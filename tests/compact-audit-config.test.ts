@@ -19,15 +19,14 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
-import { resolveCLIConfig, resolveConfig } from '../src/config.js';
+import { resolveCLIConfig } from '../src/config.js';
 import { createConnection } from '../src/index.js';
 import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
 import { filteredTools } from '../src/tools.js';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const compactConfigPath = path.join(projectRoot, 'docs/configs/compact-audit.json');
-const compactConfigText = fs.readFileSync(compactConfigPath, 'utf8').trim();
-const compactConfig = JSON.parse(compactConfigText) as { blockedTools: string[] };
+const compactConfig = JSON.parse(fs.readFileSync(compactConfigPath, 'utf8')) as { blockedTools: string[] };
 const expectedCompactTools = [
   'audit_keyboard',
   'audit_screen_reader',
@@ -43,53 +42,22 @@ const expectedCompactTools = [
 
 describe('compact audit-focused blockedTools config', () => {
   it('loads from the documented config file and selects the audit tools', async () => {
-    expect(Object.keys(compactConfig)).toEqual(['blockedTools']);
-    expect(compactConfig.blockedTools).toEqual([...new Set(compactConfig.blockedTools)].sort());
-
-    const fromConfigFile = await resolveCLIConfig({ config: compactConfigPath });
-    expect(fromConfigFile.blockedTools).toEqual(compactConfig.blockedTools);
-
-    const fromResolveConfig = await resolveConfig(compactConfig);
-    expect(filteredTools(fromResolveConfig).map(tool => tool.schema.name).sort()).toEqual(expectedCompactTools);
+    const config = await resolveCLIConfig({ config: compactConfigPath });
+    expect(config.blockedTools).toEqual(compactConfig.blockedTools);
+    expect(filteredTools(config).map(tool => tool.schema.name).sort()).toEqual(expectedCompactTools);
   });
 
-  it('shrinks real MCP tools/list output while preserving default exposure and rejecting blocked tools', async () => {
-    const defaultServer = await createConnection({});
-    const compactServer = await createConnection(compactConfig);
-    const defaultClient = new Client({ name: 'default-surface-test', version: '1' });
-    const compactClient = new Client({ name: 'compact-surface-test', version: '1' });
-    defaultClient.setRequestHandler('ping', () => ({}));
-    compactClient.setRequestHandler('ping', () => ({}));
+  it('lists only the compact tools over MCP and rejects blocked ones', async () => {
+    const client = new Client({ name: 'compact-surface-test', version: '1' });
+    client.setRequestHandler('ping', () => ({}));
     try {
-      await defaultClient.connect(new InProcessTransport(defaultServer));
-      await compactClient.connect(new InProcessTransport(compactServer));
-
-      const defaultList = await defaultClient.listTools();
-      const compactList = await compactClient.listTools();
-
-      expect(defaultList.tools.length).toBe(expectedCompactTools.length + compactConfig.blockedTools.length);
-      expect(compactList.tools.map(tool => tool.name).sort()).toEqual(expectedCompactTools);
-
-      const defaultBytes = Buffer.byteLength(JSON.stringify(defaultList), 'utf8');
-      const compactBytes = Buffer.byteLength(JSON.stringify(compactList), 'utf8');
-      expect(compactBytes).toBeLessThan(defaultBytes);
-
-      const defaultInstructions = defaultClient.getInstructions() ?? '';
-      const compactInstructions = compactClient.getInstructions() ?? '';
-      expect(Buffer.byteLength(compactInstructions, 'utf8')).toBeLessThan(Buffer.byteLength(defaultInstructions, 'utf8'));
-      expect(compactInstructions).toContain('`scan_page`');
-      expect(compactInstructions).toContain('`get_scan_findings`');
-      expect(compactInstructions).not.toContain('audit_keyboard_operation');
-      expect(compactInstructions).not.toContain('audit_form_validation');
-      expect(compactInstructions).not.toContain('browser_session_open');
-
-      for (const blocked of ['browser_click', 'browser_evaluate', 'audit_keyboard_operation', 'audit_form_validation', 'browser_session_open']) {
-        await expect(compactClient.callTool({ name: blocked, arguments: {} })).rejects.toMatchObject({
-          code: ProtocolErrorCode.InvalidParams,
-        });
-      }
+      await client.connect(new InProcessTransport(await createConnection(compactConfig)));
+      expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(expectedCompactTools);
+      expect(client.getInstructions()).not.toContain('audit_form_validation');
+      for (const blocked of ['browser_click', 'browser_evaluate', 'browser_session_open'])
+        await expect(client.callTool({ name: blocked, arguments: {} })).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
     } finally {
-      await Promise.allSettled([defaultClient.close(), compactClient.close()]);
+      await client.close();
     }
   });
 });

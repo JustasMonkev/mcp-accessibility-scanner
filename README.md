@@ -305,25 +305,14 @@ mcp-accessibility-scanner --headless --isolated --config /path/to/compact-audit.
 
 With no extra capabilities, the profile keeps ten tools: navigation, snapshot and screenshot; Axe and retained findings; site and matrix scans; keyboard, screen-reader and text-spacing audits. It uses `blockedTools` because `allowedTools` adds to the defaults rather than replacing them.
 
-Use the default configuration (or unblock the tools you need) for sign-in, menus, dialogs, typing, clicks, uploads, scripted keyboard or form-validation scenarios, tab/viewport management, or console/network inspection. The profile also omits the session tools needed to retain state between handshake-free HTTP calls. For terminal workflows without MCP schema discovery, use the [interactive CLI](#interactive-repl-interactive-subcommand). This profile is not a security boundary: page-provided WebMCP tools are outside the exact-name filter and may still appear after navigation.
+Use the default configuration for sign-in, clicks, typing, dialogs, uploads, scripted keyboard or form scenarios, tab/viewport management, console/network inspection, or session tools over stateless HTTP. This profile is not a security boundary: page-provided WebMCP tools may still appear after navigation.
 
 | Built-in catalog | Tools | Serialized `tools/list` result |
 | --- | ---: | ---: |
 | Default | 37 | 54,049 bytes |
 | Compact | 10 | 24,747 bytes |
 
-Measured with this checkout of scanner 5.0.1, before navigation, over stdio with no extra `--caps`. The sizes are UTF-8 bytes of `JSON.stringify(await client.listTools())`, without the JSON-RPC envelope or initialization instructions. The 54.2% reduction is in discovery bytes, not per-turn model tokens.
-
-From a checkout, reproduce the measurement and run the Chromium smoke test:
-
-```sh
-npm run build
-node bench/tool-surface-bench.mjs
-npx playwright install chromium
-npm test -- tests/compact-audit-config.integration.test.ts
-```
-
-On the [local demo](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/assets/accessibility-demo.html), the compact profile rejected `browser_click`. It navigated to the fixture, ran `scan_page` with retention and an annotated screenshot, then ran `audit_keyboard` and read its JSON report. After the keyboard audit, `get_scan_findings` still returned all four Axe findings: `button-name` (`.icon`), `color-contrast` (`.muted`), `image-alt` (`img`), and `label` (`#email`).
+Measured over stdio with scanner 5.0.1, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 54.2% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
 
 #### Configuration Options
 
@@ -861,7 +850,7 @@ decomposed spellings such as `Café` are treated consistently.
 
 **How names are measured:** the AI snapshot can omit a name carried by rendered children (`<a><strong>Docs</strong></a>`, a button whose label sits in a `<span>`), so the audit installs its own copy of axe-core in the element's current frame when it needs a name the snapshot does not supply. When both checks are on, those names also label reading-order findings, including headings. The page's own `window.axe`, if any, is left as it was. Installing is bounded (10 s for the main frame, 1 s per child frame). A frame that refuses the copy (a blocking CSP, a page that removes it) is measured without names. The result says so: a `WARNING: accessible names could not be measured for N of these` line, `elementsWithoutMeasuredName` in the structured summary, and `elements.unmeasuredNames` in the JSON report. In those frames the snapshot's own names stand, including literal slash-delimited names such as `/` and `/docs/`, A control there with no snapshot name is not counted as `missing-accessible-name`, because a name carried by its children cannot be ruled out: it is listed as inconclusive instead (a `Missing name inconclusive` line and `inconclusiveNames` with the full `count` and up to `maxFindingsPerCheck` refs in the structured result and JSON report). Treat the name findings of a run with a non-zero count as partial and check those refs by hand. A frame that times out or stops answering is not evaluated by any check: its elements are counted as `unresolved` (with their own warning), and if that leaves nothing evaluated the audit fails rather than report a clean page. Every read of a frame is bounded by the same budgets (10 s main frame, 1 s child frame; the lookup that tells which frame owns an element gets the larger one), so a frame that stops answering cannot hold the audit open. Each ref lookup gets 1 s. Missing refs are not retried. Overlapping audits share two per-page limits: 200 ref lookups and four frame operations. A timed-out operation still occupies its slot until it settles. If timed-out work fills either pool and prevents new work from starting, the result says where measurement stopped.
 
-**Bounds:** `maxElements` (default 400) caps how many *screen-reader-reachable* accessibility tree elements are analyzed. The snapshot also refs `aria-hidden` subtrees, which no check reports, so measuring continues past them until the budget is filled with reachable elements (up to a hard ceiling of twice `maxElements` measured, so a page built mostly of hidden refs stays bounded). `maxFindingsPerCheck` (default 20) caps the findings listed per check. Both truncations are stated in the summary and the JSON report, and the full counts are always reported. Clean, partial/truncated, and flagged summaries all state that results are browser accessibility-tree and geometry heuristics only (not real screen-reader output), keep coverage warnings visible, and note that manual assistive-technology verification is required. Always writes a JSON report (default filename: `audit-screen-reader-{timestamp}-{token}.json`).
+**Bounds:** `maxElements` (default 400) caps how many *screen-reader-reachable* accessibility tree elements are analyzed. The snapshot also refs `aria-hidden` subtrees, which no check reports, so measuring continues past them until the budget is filled with reachable elements (up to a hard ceiling of twice `maxElements` measured, so a page built mostly of hidden refs stays bounded). `maxFindingsPerCheck` (default 20) caps the findings listed per check. Both truncations are stated in the summary and the JSON report, and the full counts are always reported. Every summary states that results are browser accessibility-tree heuristics, not real screen-reader output. Always writes a JSON report (default filename: `audit-screen-reader-{timestamp}-{token}.json`).
 
 **Example flow:**
 ```text
@@ -1518,7 +1507,7 @@ To check whether a utility change speeds up an MCP call, run the same scenario a
 `bench/mcp-bench.mjs` measures what a client actually waits for: it serves a fixed
 synthetic site, speaks MCP to the built server over stdio, and times real
 `tools/call` round trips for navigation, interaction, snapshots and every audit
-tool. Build first — it runs the compiled server from `lib/`. To measure `tools/list` tool counts and serialized UTF-8 byte sizes instead of latency, run `node bench/tool-surface-bench.mjs` after building; see [Compact audit-focused MCP setup](#compact-audit-focused-mcp-setup).
+tool. Build first — it runs the compiled server from `lib/`.
 
 ```bash
 npm run build

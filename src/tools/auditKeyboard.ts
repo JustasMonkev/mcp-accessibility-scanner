@@ -856,23 +856,17 @@ function describePossibleFocusTrap(result: KeyboardAuditResult, checkFocusTrap: 
   return 'no (within tested stops)';
 }
 
-function renderKeyboardSummary(
-  result: KeyboardAuditResult,
-  options: Pick<KeyboardAuditOptions, 'checkFocusTrap'>,
-  response: Response,
-  reportPath: string,
-): string {
+function renderKeyboardSummary(result: KeyboardAuditResult, checkFocusTrap: boolean, response: Response, reportPath: string): string {
   const skipLinkResult = result.skipLink.found
     ? `found at step ${result.skipLink.step}${result.skipLink.activated ? ', activated' : ''}`
     : 'not found';
-  const possibleFocusTrap = describePossibleFocusTrap(result, options.checkFocusTrap);
   return [
     `Unique focus stops: ${result.uniqueFingerprints}`,
     `Skip link: ${skipLinkResult}`,
     `No visible focus indicator: ${result.focusVisibilityIssues.length}`,
     ...previewOf(result.focusVisibilityIssues, stop => `- Step ${stop.step} (${stop.key}): ${describeElement(stop)}`.trim()),
     '',
-    `Possible focus trap (heuristic focus cycle): ${possibleFocusTrap}`,
+    `Possible focus trap (heuristic focus cycle): ${describePossibleFocusTrap(result, checkFocusTrap)}`,
     `Focus jumps: ${result.focusJumpIssues.length}`,
     ...previewOf(result.focusJumpIssues, stop => `- Step ${stop.step}: deltaY=${stop.scrollDeltaY}, inViewport=${stop.inViewport}`),
     '',
@@ -1005,7 +999,7 @@ const auditKeyboard = defineTabTool({
     });
 
     response.addCode('// Pressed Tab/Shift+Tab and audited focus behavior heuristics.');
-    response.addResult(renderKeyboardSummary(result, auditOptions, response, reportResource.path));
+    response.addResult(renderKeyboardSummary(result, auditOptions.checkFocusTrap, response, reportResource.path));
   },
 });
 

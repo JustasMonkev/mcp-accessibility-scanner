@@ -568,48 +568,19 @@ function elementCountSuffix({ totalElements, analyzedElements, limitations }: Me
   return '';
 }
 
-function checkedScopeLabel(options: Pick<ScreenReaderAuditOptions, 'checkNames' | 'checkReadingOrder'>): string {
-  if (options.checkNames && options.checkReadingOrder)
-    return 'browser accessibility-tree names and visual order versus Playwright ARIA snapshot order';
-  if (options.checkNames)
-    return 'browser accessibility-tree names (reading-order check disabled)';
-  if (options.checkReadingOrder)
-    return 'visual order versus Playwright ARIA snapshot order (accessible-name checks disabled)';
-  return 'no enabled checks';
-}
-
-function isPartialMeasurement(result: ScreenReaderAuditResult, measurement: Measurement): boolean {
-  const { unresolvedElements, unmeasuredNames, truncatedElements, stoppedAtFrameWorkLimit, stoppedAtRefWorkLimit } = measurement.limitations;
-  return truncatedElements > 0
-    || stoppedAtFrameWorkLimit !== null
-    || stoppedAtRefWorkLimit !== null
-    || unresolvedElements > 0
-    || unmeasuredNames > 0
-    || result.inconclusiveNames.count > 0;
-}
-
-function renderEmptySummaryLine(
-  result: ScreenReaderAuditResult,
-  measurement: Measurement,
-  options: Pick<ScreenReaderAuditOptions, 'checkNames' | 'checkReadingOrder'>,
-): string {
+function renderEmptySummaryLine(result: ScreenReaderAuditResult, measurement: Measurement, options: ScreenReaderAuditOptions): string {
   if (!options.checkNames && !options.checkReadingOrder)
-    return '- No checks were enabled (both checkNames and checkReadingOrder are false); nothing was evaluated.';
+    return '- No checks were enabled; nothing was evaluated.';
   if (measurement.analyzedElements === 0)
-    return '- No ref-bearing accessibility-tree elements were found to analyze; nothing was evaluated.';
-  const scope = checkedScopeLabel(options);
-  if (isPartialMeasurement(result, measurement))
-    return `- No heuristic issues flagged for ${scope} in the evaluated subset, but coverage was partial (see coverage warnings above); unevaluated or inconclusive elements were not tested.`;
-  return `- No heuristic issues flagged for ${scope} in the analyzed elements.`;
+    return '- No accessibility-tree elements were analyzed; nothing was evaluated.';
+  const { unresolvedElements, unmeasuredNames, truncatedElements, stoppedAtFrameWorkLimit, stoppedAtRefWorkLimit } = measurement.limitations;
+  const partial = truncatedElements || unresolvedElements || unmeasuredNames || result.inconclusiveNames.count || stoppedAtFrameWorkLimit !== null || stoppedAtRefWorkLimit !== null;
+  return partial
+    ? '- No heuristic issues flagged, but coverage was partial (see warnings above); unevaluated or inconclusive elements were not tested.'
+    : '- No heuristic issues flagged in the analyzed elements.';
 }
 
-function renderScreenReaderSummary(
-  result: ScreenReaderAuditResult,
-  measurement: Measurement,
-  totalFindings: number,
-  options: ScreenReaderAuditOptions,
-  reportPath: string,
-): string {
+function renderScreenReaderSummary(result: ScreenReaderAuditResult, measurement: Measurement, totalFindings: number, options: ScreenReaderAuditOptions, reportPath: string): string {
   const { unresolvedElements, unmeasuredNames } = measurement.limitations;
   const findingLines = result.findings.map(finding => (
     `- [${finding.check}] WCAG ${finding.wcag} — ${finding.problem}\n  Fix: ${finding.fix}${finding.ref ? `\n  Ref: ${finding.ref}` : ''}`

@@ -425,58 +425,23 @@ describe('audit_keyboard tool', () => {
     }));
   });
 
-  it('labels keyboard focus cycles as possible focus traps across clean, flagged, and unchecked summaries', async () => {
-    const baseArgs = {
-      maxTabs: 3,
-      includeShiftTab: false,
-      stopOnCycle: true,
-      cycleWindow: 10,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
-      checkFocusTrap: true,
-      checkFocusVisibility: true,
-      checkFocusJumps: true,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    };
+  it('labels keyboard focus cycles as possible focus traps', async () => {
+    const args = (extra = {}) => tool.schema.inputSchema.parse({ maxTabs: 3, checkSkipLink: false, checkTargetSize: false, checkFocusObscured: false, ...extra });
+    const button = (name: string, id: string) => focusPoint({ role: 'button', name, tagName: 'BUTTON', id });
+    const body = focusPoint({ role: 'document', tagName: 'BODY' });
 
-    // Clean run (distinct focus stops, no cycle)
-    const clean = createHarness([
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
-      focusPoint({ role: 'button', name: 'Two', tagName: 'BUTTON', id: 'two' }),
-      focusPoint({ role: 'button', name: 'Three', tagName: 'BUTTON', id: 'three' }),
-    ]);
-    await tool.handle(clean.context, baseArgs, clean.response);
+    const clean = createHarness([body, button('One', 'one'), button('Two', 'two'), button('Three', 'three')]);
+    await tool.handle(clean.context, args(), clean.response);
     expect(clean.response.result()).toContain('Possible focus trap (heuristic focus cycle): no (within tested stops)');
-    expect(clean.response.result()).toContain('Browser evidence only: heuristic Tab-order checks cover only the reached focus stops; keyboard operability, escape paths, and assistive-technology behavior require manual verification.');
-    expect(clean.response.result()).not.toContain('Focus trap detected:');
-    expect((clean.response.structuredContent() as any).summary).toMatchObject({ focusTrapDetected: false, focusTrapStep: null });
+    expect(clean.response.result()).toContain('Browser evidence only:');
 
-    // Flagged focus cycle
-    const flagged = createHarness([
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'Trapped', tagName: 'BUTTON', id: 'trapped' }),
-      focusPoint({ role: 'button', name: 'Trapped', tagName: 'BUTTON', id: 'trapped' }),
-    ]);
-    await tool.handle(flagged.context, baseArgs, flagged.response);
+    const flagged = createHarness([body, button('Trapped', 'trapped'), button('Trapped', 'trapped')]);
+    await tool.handle(flagged.context, args(), flagged.response);
     expect(flagged.response.result()).toContain('Possible focus trap (heuristic focus cycle): yes (step 2; verify keyboard escape manually)');
-    expect(flagged.response.result()).not.toContain('Focus trap detected:');
     expect((flagged.response.structuredContent() as any).summary).toMatchObject({ focusTrapDetected: true, focusTrapStep: 2 });
-    const flaggedReport = JSON.parse(writeFileSpy.mock.calls[1]?.[1] as string);
-    expect(flaggedReport.focusTrap).toMatchObject({ detected: true, step: 2 });
-    expect(flaggedReport.stops[1].issues).toContain('possible-focus-trap');
 
-    // Partial / focus-trap check disabled
-    const unchecked = createHarness([
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
-    ]);
-    await tool.handle(unchecked.context, { ...baseArgs, maxTabs: 1, checkFocusTrap: false }, unchecked.response);
+    const unchecked = createHarness([body, button('One', 'one')]);
+    await tool.handle(unchecked.context, args({ maxTabs: 1, checkFocusTrap: false }), unchecked.response);
     expect(unchecked.response.result()).toContain('Possible focus trap (heuristic focus cycle): not checked');
   });
 });

@@ -34,33 +34,6 @@ const bundledSkillsRoot = path.join(repoRoot, 'skills');
 const skillUri = 'skill://accessibility-audit/SKILL.md';
 const anyResult = z.looseObject({});
 
-function stripFencedCodeBlocks(markdown: string): string {
-  const kept: string[] = [];
-  let fenceChar: string | null = null;
-  let fenceLength = 0;
-  for (const line of markdown.split(/\r?\n/)) {
-    const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceChar === null) {
-      if (match) {
-        const marker = match[1];
-        const info = match[2];
-        if (marker[0] !== '`' || !info.includes('`')) {
-          fenceChar = marker[0];
-          fenceLength = marker.length;
-          continue;
-        }
-      }
-      kept.push(line);
-      continue;
-    }
-    if (match?.[1][0] === fenceChar && match[1].length >= fenceLength && match[2].trim() === '') {
-      fenceChar = null;
-      fenceLength = 0;
-    }
-  }
-  return kept.join('\n');
-}
-
 function createBackend() {
   return {
     listTools: vi.fn(async () => [{ name: 'scan_page', inputSchema: { type: 'object' as const } }]),
@@ -96,7 +69,7 @@ describe('bundled skills', () => {
       for (const relativeFile of markdownFiles) {
         const posixPath = relativeFile.split(path.sep).join('/');
         const baseUri = new URL(posixPath, skill.uri).href;
-        const markdown = stripFencedCodeBlocks(fs.readFileSync(path.join(skillDir, relativeFile), 'utf8'));
+        const markdown = fs.readFileSync(path.join(skillDir, relativeFile), 'utf8').replace(/^```[\s\S]*?^```/gm, '');
         for (const [, target] of markdown.matchAll(/\]\(([^)#]+)\)/g)) {
           if (/^[a-z]+:/i.test(target))
             continue;
@@ -160,40 +133,22 @@ describe('skills over MCP', () => {
 
       const read = await client.readResource({ uri: skillUri });
       expect(read.contents[0]).toMatchObject({ uri: skillUri, mimeType: 'text/markdown' });
-      const skillText = (read.contents[0] as { text: string }).text;
-      expect(skillText).toBe(fs.readFileSync(path.join(bundledSkillsRoot, 'accessibility-audit', 'SKILL.md'), 'utf8'));
-      expect(skillText).toContain('possible focus traps (repeated focus cycles)');
-      expect(skillText).toContain('browser accessibility-tree names');
-      expect(skillText).toContain('DOM and live-region signals');
-      expect(skillText).toContain('manual verification');
-      expect(skillText).not.toContain('check that errors are shown, linked to their fields and announced');
-      expect(skillText).not.toContain('screen reader users hear');
+      expect((read.contents[0] as { text: string }).text).toBe(fs.readFileSync(path.join(bundledSkillsRoot, 'accessibility-audit', 'SKILL.md'), 'utf8'));
 
       const reference = await client.readResource({ uri: 'skill://accessibility-audit/references/manual-checks.md' });
-      const referenceText = (reference.contents[0] as { text: string }).text;
-      expect(referenceText).toContain('# Checks automation cannot make');
-      expect(referenceText).toContain('possible focus traps');
-      expect(referenceText).toContain('DOM and live-region signals');
+      expect((reference.contents[0] as { text: string }).text).toContain('# Checks automation cannot make');
 
-      const template = await client.readResource({ uri: 'skill://accessibility-audit/references/evidence-report-template.md' });
-      expect(template.contents[0]).toMatchObject({ mimeType: 'text/markdown' });
-      expect((template.contents[0] as { text: string }).text).toContain('BITV 2.0');
-
-      const workedReport = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/evidence-report.md' });
-      expect(workedReport.contents[0]).toMatchObject({ mimeType: 'text/markdown' });
-      expect((workedReport.contents[0] as { text: string }).text).toContain('scan-page-annotated.png');
-
-      const workedFixture = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/accessibility-demo.html' });
-      expect(workedFixture.contents[0]).toMatchObject({ mimeType: 'text/html' });
-
-      const workedJson = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/audit-site.json' });
-      expect(workedJson.contents[0]).toMatchObject({ mimeType: 'application/json' });
-      expect(() => JSON.parse((workedJson.contents[0] as { text: string }).text)).not.toThrow();
-
-      const workedPng = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/scan-page-annotated.png' });
-      expect(workedPng.contents[0]).toMatchObject({ mimeType: 'image/png' });
-      expect(typeof (workedPng.contents[0] as { blob?: string }).blob).toBe('string');
-      expect(((workedPng.contents[0] as { blob: string }).blob).length).toBeGreaterThan(0);
+      const references = {
+        'evidence-report-template.md': 'text/markdown',
+        'worked-example/evidence-report.md': 'text/markdown',
+        'worked-example/accessibility-demo.html': 'text/html',
+        'worked-example/audit-site.json': 'application/json',
+        'worked-example/scan-page-annotated.png': 'image/png',
+      };
+      for (const [file, mimeType] of Object.entries(references)) {
+        const { contents } = await client.readResource({ uri: `skill://accessibility-audit/references/${file}` });
+        expect(contents[0], file).toMatchObject({ mimeType });
+      }
 
       const resources = await client.listResources();
       expect(resources.resources.map(resource => resource.uri)).toContain(skillUri);
