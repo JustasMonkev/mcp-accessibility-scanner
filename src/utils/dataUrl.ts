@@ -153,7 +153,7 @@ function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefin
   const parser = new SaxesParser({});
   let depth = 0;
   let completed = false;
-  let fieldEnd: number | undefined;
+  let fieldEnd: SvgFieldEnd | undefined;
   let textStart = start;
   const endMarkup = () => { textStart = start + parser.position; };
   parser.on('opentag', () => {
@@ -164,29 +164,34 @@ function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefin
     completed = --depth === 0;
     endMarkup();
   });
-  if (wrapper) {
-    const { open, close } = wrapper;
-    const isWrapperEnd = open === close
-      ? (position: number, at: number) => isQuotedFieldEnd(text, position) || (depth === 1 && at === 0 && /\s/.test(text[position + 1] ?? ''))
-      : (position: number) => isRawPayloadBoundarySuffix(text, position + 1);
-    parser.on('comment', endMarkup);
-    parser.on('cdata', endMarkup);
-    parser.on('processinginstruction', endMarkup);
-    parser.on('text', value => {
-      if (fieldEnd !== undefined || !value.includes(close))
-        return;
-      // Saxes reports character data when it consumes the next '<'. Check the
-      // source span, not decoded XML entities or delimiters in attributes/CDATA.
-      const raw = text.slice(textStart, start + parser.position - 1);
-      for (let at = raw.indexOf(close); at !== -1; at = raw.indexOf(close, at + 1)) {
-        const position = textStart + at;
-        if (isWrapperEnd(position, at)) {
-          fieldEnd = position;
-          break;
-        }
+  // Without a wrapper, a source location such as `:19` ends the value.
+  const close = wrapper?.close ?? ':';
+  const isFieldEnd = (position: number, at: number) => {
+    if (!wrapper) {
+      sourceLocationSuffix.lastIndex = position + 1;
+      return sourceLocationSuffix.test(text);
+    }
+    if (wrapper.open !== close)
+      return isRawPayloadBoundarySuffix(text, position + 1);
+    return isQuotedFieldEnd(text, position) || (depth === 1 && at === 0 && /\s/.test(text[position + 1] ?? ''));
+  };
+  parser.on('comment', endMarkup);
+  parser.on('cdata', endMarkup);
+  parser.on('processinginstruction', endMarkup);
+  parser.on('text', value => {
+    if (fieldEnd !== undefined || !value.includes(close))
+      return;
+    // Saxes reports character data when it consumes the next '<'. Check the
+    // source span, not decoded XML entities or delimiters in attributes/CDATA.
+    const raw = text.slice(textStart, start + parser.position - 1);
+    for (let at = raw.indexOf(close); at !== -1; at = raw.indexOf(close, at + 1)) {
+      const position = textStart + at;
+      if (isFieldEnd(position, at)) {
+        fieldEnd = { position, depth };
+        break;
       }
-    });
-  }
+    }
+  });
   svgScanBoundary.lastIndex = start + 4;
   let offset = start;
   try {
@@ -209,18 +214,23 @@ function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefin
   } catch {
     // Non-XML markup retains the ordinary URL boundary rules.
   }
-  return fieldEnd ?? start;
+  return fieldEnd?.position ?? start;
 }
 
-// A wrapper-like character in the text of a complete root is payload when
-// ending there would leave the rest of the line with a different delimiter
-// balance than ending at the root's own closing wrapper.
-function chooseSvgEnd(text: string, fieldEnd: number | undefined, rootEnd: number, wrapper: Wrapper | undefined): number {
-  if (fieldEnd === undefined || !wrapper)
+type SvgFieldEnd = { position: number; depth: number };
+
+// A field-like end in the text of a complete root is payload when the root
+// itself ends the value and either the end sits inside a child element whose
+// close tag follows it, or ending there would leave the rest of the line with a
+// different delimiter balance than ending at the root.
+function chooseSvgEnd(text: string, fieldEnd: SvgFieldEnd | undefined, rootEnd: number, wrapper: Wrapper | undefined): number {
+  if (!fieldEnd)
     return rootEnd;
-  if (text[rootEnd] === wrapper.close && wrapperBalance(text, fieldEnd + 1, wrapper) !== wrapperBalance(text, rootEnd + 1, wrapper))
+  const rootEndsValue = wrapper ? text[rootEnd] === wrapper.close : isRawPayloadBoundarySuffix(text, rootEnd);
+  const unbalanced = wrapper !== undefined && wrapperBalance(text, fieldEnd.position + 1, wrapper) !== wrapperBalance(text, rootEnd + 1, wrapper);
+  if (rootEndsValue && (fieldEnd.depth > 1 || unbalanced))
     return rootEnd;
-  return fieldEnd;
+  return fieldEnd.position;
 }
 
 function wrapperBalance(text: string, from: number, { open, close }: Wrapper): number {

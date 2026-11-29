@@ -155,3 +155,23 @@ it('stops SVG lookahead at an unquoted wrapper close', () => {
   const text = 'url(data:image/svg+xml,<svg><text>a) b</text></svg>) done';
   expect(truncateDataUrls(text)).toBe('url(data:image/svg+xml,...) done');
 });
+
+it('keeps paired field-like quotes inside a nested SVG element as payload', () => {
+  const ref = fc.integer({ min: 1, max: 1000 });
+  fc.assert(fc.property(ref, fc.constantFrom('"', "'"), (id, quote) => {
+    const svg = '<svg><text>literal ' + quote + ' [ref=e' + id + '] secret ' + quote + ' text</text></svg>';
+    const prefix = '- img ' + quote + 'data:image/svg+xml,';
+    const suffix = quote + ' [ref=e' + (id + 1) + ']';
+    expect(truncateDataUrls(prefix + svg + suffix)).toBe(prefix + '...' + suffix);
+  }), { examples: [[1, '"']] });
+});
+
+it('stops SVG lookahead at a source location suffix', () => {
+  const line = fc.integer({ min: 1, max: 100_000 });
+  fc.assert(fc.property(line, fc.constantFrom('<svg>', '<svg width="20"><g/>'), (at, svg) => {
+    const suffix = ':' + at + ' visible </svg> trailing';
+    expect(truncateDataUrls('[LOG] data:image/svg+xml,' + svg + suffix)).toBe('[LOG] data:image/svg+xml,...' + suffix);
+  }), { examples: [[19, '<svg>']] });
+  expect(truncateDataUrls('[LOG] data:image/svg+xml,<svg><text>at:19 ok</text></svg> done'))
+      .toBe('[LOG] data:image/svg+xml,... done');
+});
