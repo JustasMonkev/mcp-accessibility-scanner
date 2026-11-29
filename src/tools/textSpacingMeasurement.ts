@@ -361,15 +361,8 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
   };
 
   const waitForLayout = () => new Promise<void>(resolve => {
-    let done = false;
-    const finish = () => {
-      if (!done) {
-        done = true;
-        resolve();
-      }
-    };
-    requestAnimationFrame(() => requestAnimationFrame(finish));
-    setTimeout(finish, 150);
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    setTimeout(resolve, 150);
   });
 
   startPhase();
@@ -388,32 +381,21 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
     * { line-height: ${overrides.lineHeight} !important; letter-spacing: ${overrides.letterSpacingEm}em !important; word-spacing: ${overrides.wordSpacingEm}em !important; }
     p { margin-bottom: ${overrides.paragraphSpacingEm}em !important; }
   }`);
-  const adopted = roots;
   try {
-    for (const root of adopted)
+    for (const root of roots)
       root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
     await waitForLayout();
     startPhase();
 
-    const after: (Phase | null)[] = [];
-    let stale = 0;
-    for (const element of candidates) {
-      if (!element.isConnected) {
-        stale++;
-        after.push(null);
-        continue;
-      }
-      after.push(measurePhase(element));
-    }
+    const after = candidates.map(element => element.isConnected ? measurePhase(element) : null);
+    const stale = after.filter(phase => !phase).length;
 
-    const blocked: TextSpacingBlocked[] = [];
     const blockedByElement = new Map<HTMLElement, TextSpacingBlocked>();
     const recordBlocked = (element: HTMLElement, property: string) => {
       let entry = blockedByElement.get(element);
       if (!entry) {
         entry = { selector: selectorFor(element), text: textSample(element), properties: [], inlineImportant: [] };
         blockedByElement.set(element, entry);
-        blocked.push(entry);
       }
       entry.properties.push(property);
       if (element.style.getPropertyPriority(property) === 'important')
@@ -427,15 +409,12 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
       if (!(fontSize > 0))
         return;
       const px = (value: string) => value === 'normal' ? 0 : parseFloat(value);
-      const failed: string[] = [];
       if (!(px(style.letterSpacing) >= fontSize * overrides.letterSpacingEm - 0.1))
-        failed.push('letter-spacing');
+        recordBlocked(element, 'letter-spacing');
       if (!(px(style.wordSpacing) >= fontSize * overrides.wordSpacingEm - 0.1))
-        failed.push('word-spacing');
+        recordBlocked(element, 'word-spacing');
       if (style.lineHeight === 'normal' || !(parseFloat(style.lineHeight) >= fontSize * overrides.lineHeight - 0.5))
-        failed.push('line-height');
-      for (const property of failed)
-        recordBlocked(element, property);
+        recordBlocked(element, 'line-height');
     });
     for (const paragraph of paragraphs) {
       if (!paragraph.isConnected)
@@ -543,10 +522,10 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
       overlapLinesTruncated: candidates.filter((_, index) => before[index].visibleLines.length > maxOverlapLines || (after[index]?.visibleLines.length ?? 0) > maxOverlapLines).length,
       clipped,
       overlaps,
-      blocked,
+      blocked: [...blockedByElement.values()],
     };
   } finally {
-    for (const root of adopted)
+    for (const root of roots)
       root.adoptedStyleSheets = root.adoptedStyleSheets.filter(entry => entry !== sheet);
   }
 }

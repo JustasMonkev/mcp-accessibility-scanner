@@ -16,6 +16,7 @@
 
 import { z } from 'zod';
 import { defineTool } from './tool.js';
+import { rejectOnAbort } from '../utils/timeout.js';
 
 import type { Response } from '../response.js';
 import type { Tab } from '../tab.js';
@@ -74,8 +75,6 @@ async function waitForFirstTextCondition(tab: Tab, conditions: TextCondition[], 
     await tab.page.getByText(text).first().waitFor({ state, timeout, signal: waitSignal });
     return `Waited for ${text}`;
   });
-  for (const pendingWait of waits)
-    pendingWait.catch(() => {});
   try {
     response.addResult(await Promise.race(waits));
   } finally {
@@ -102,19 +101,15 @@ function replayableTextWait(conditions: TextCondition[], timeout: number | undef
   ].join('\n');
 }
 
-function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    signal?.throwIfAborted();
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, milliseconds);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+async function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await rejectOnAbort(() => new Promise<void>(resolve => {
+      timer = setTimeout(resolve, milliseconds);
+    }), signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default [

@@ -489,9 +489,7 @@ const click = defineTabTool({
     const method = params.doubleClick ? 'dblclick' : 'click';
     response.addCode(`await page.${await generateLocator(locator)}.${method}(${buttonAttr});`);
 
-    await tab.waitForCompletion(async () => {
-      await locator[method]({ button });
-    });
+    await tab.waitForCompletion(() => locator[method]({ button }));
   },
 });
 
@@ -518,9 +516,7 @@ const drag = defineTabTool({
       { ref: params.endRef, element: params.endElement },
     ]);
 
-    await tab.waitForCompletion(async () => {
-      await startLocator.dragTo(endLocator);
-    });
+    await tab.waitForCompletion(() => startLocator.dragTo(endLocator));
 
     response.addCode(`await page.${await generateLocator(startLocator)}.dragTo(page.${await generateLocator(endLocator)});`);
   },
@@ -557,9 +553,7 @@ const drop = defineTabTool({
     const locator = await tab.refLocator(params);
     response.addCode(`await page.${await generateLocator(locator)}.drop(${JSON.stringify(payload)});`);
 
-    await tab.waitForCompletion(async () => {
-      await locator.drop(files ? { ...payload, files } : payload);
-    });
+    await tab.waitForCompletion(() => locator.drop(files ? { ...payload, files } : payload));
   },
 });
 
@@ -579,9 +573,7 @@ const hover = defineTabTool({
     const locator = await tab.refLocator(params);
     response.addCode(`await page.${await generateLocator(locator)}.hover();`);
 
-    await tab.waitForCompletion(async () => {
-      await locator.hover();
-    });
+    await tab.waitForCompletion(() => locator.hover());
   },
 });
 

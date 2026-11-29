@@ -31,12 +31,7 @@ type VariantResult = {
   url: string;
   applied: {
     viewport: { width: number; height: number } | null;
-    media: {
-      colorScheme: 'light' | 'dark' | null;
-      forcedColors: 'active' | 'none' | null;
-      contrast: 'more' | 'no-preference' | null;
-      reducedMotion: 'reduce' | 'no-preference' | null;
-    };
+    media: MediaState;
     zoomPercent: number | null;
   };
   summary: ReturnType<typeof summarizeAxeViolations>;
@@ -46,11 +41,7 @@ type VariantResult = {
   nodeCountByRuleId: Record<string, number>;
   comparisonIncompleteRuleIds: string[];
   targetChangesFromBaseline: RuleTargetChanges | null;
-  diffFromBaseline: {
-    newViolationIds: string[];
-    resolvedViolationIds: string[];
-    changedCounts: Record<string, { baseline: number; variant: number }>;
-  } | null;
+  diffFromBaseline: ReturnType<typeof computeDiffFromBaseline> | null;
 };
 
 const variantSchema = z.object({
@@ -104,10 +95,12 @@ const scanPageMatrixSchema = z.object({
   ...axeRuleSchemaShape,
 });
 
-type MediaState = VariantResult['applied']['media'];
+type VariantMedia = NonNullable<Variant['media']>;
+type MediaState = { [K in keyof VariantMedia]-?: NonNullable<VariantMedia[K]> | null };
 
-async function readPageState(page: playwright.Page): Promise<{ zoom: string, media: MediaState }> {
-  return await page.evaluate(() => {
+async function capturePageState(page: playwright.Page): Promise<PageState> {
+  const viewport = page.viewportSize();
+  const state = await page.evaluate((): Pick<PageState, 'zoom' | 'media'> => {
     const firstMatching = <T extends string>(feature: string, values: T[]): T | null =>
       values.find(value => matchMedia(`(${feature}: ${value})`).matches) ?? null;
     return {
@@ -120,6 +113,7 @@ async function readPageState(page: playwright.Page): Promise<{ zoom: string, med
       },
     };
   });
+  return { viewport, ...state };
 }
 
 function normalizeMedia(variantMedia: z.output<typeof variantSchema>['media'] | undefined, original: MediaState): MediaState {
@@ -134,7 +128,7 @@ function normalizeMedia(variantMedia: z.output<typeof variantSchema>['media'] | 
 function computeDiffFromBaseline(
   baselineCounts: Record<string, number>,
   variantCounts: Record<string, number>
-): VariantResult['diffFromBaseline'] {
+) {
   const baselineIds = Object.keys(baselineCounts);
   const variantIds = Object.keys(variantCounts);
   const newViolationIds = variantIds.filter(id => !baselineCounts[id]).sort();
@@ -158,12 +152,6 @@ type VariantScan = {
   incompleteRuleIds: string[];
   targetKeysByRule: Map<string, Set<string>>;
 };
-
-async function capturePageState(page: playwright.Page): Promise<PageState> {
-  const viewport = page.viewportSize();
-  const { zoom, media } = await readPageState(page);
-  return { viewport, zoom, media };
-}
 
 async function setZoom(page: playwright.Page, zoom: string): Promise<void> {
   await page.evaluate(value => {

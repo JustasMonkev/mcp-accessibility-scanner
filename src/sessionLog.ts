@@ -36,19 +36,11 @@ export interface IFileStorage {
   appendFile(filePath: string, content: string): Promise<void>;
 }
 
-class NodeFileStorage implements IFileStorage {
-  async readFile(filePath: string): Promise<string> {
-    return await fs.promises.readFile(filePath, 'utf-8');
-  }
-
-  async writeFile(filePath: string, content: string): Promise<void> {
-    await fs.promises.writeFile(filePath, content);
-  }
-
-  async appendFile(filePath: string, content: string): Promise<void> {
-    await fs.promises.appendFile(filePath, content);
-  }
-}
+const nodeFileStorage: IFileStorage = {
+  readFile: filePath => fs.promises.readFile(filePath, 'utf-8'),
+  writeFile: (filePath, content) => fs.promises.writeFile(filePath, content),
+  appendFile: (filePath, content) => fs.promises.appendFile(filePath, content),
+};
 
 type LogEntry = {
   toolCall?: {
@@ -63,7 +55,7 @@ type LogEntry = {
   tab?: Tab;
   browserSessionId?: string;
   code: string;
-  tabSnapshot?: TabSnapshot;
+  tabSnapshot?: Pick<TabSnapshot, 'url' | 'ariaSnapshot'>;
 };
 
 const sessionHandlePattern = /\b(bs|scan)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -115,7 +107,7 @@ export class SessionLog {
 
   private _redactSecrets: ((text: string) => string) | undefined;
 
-  constructor(sessionFolder: string, storage: IFileStorage = new NodeFileStorage(), redactUrlParams?: readonly string[]) {
+  constructor(sessionFolder: string, storage: IFileStorage = nodeFileStorage, redactUrlParams?: readonly string[]) {
     this._folder = sessionFolder;
     this._file = path.join(this._folder, 'session.md');
     this._storage = storage;
@@ -126,7 +118,7 @@ export class SessionLog {
     const sessionFolder = await outputFile(config, `session-${Date.now()}-${createShortGuid()}`);
     await fs.promises.mkdir(sessionFolder, { recursive: true });
     printToStderr(`Session: ${sessionFolder}`);
-    return new SessionLog(sessionFolder, new NodeFileStorage(), config.redactUrlParams);
+    return new SessionLog(sessionFolder, nodeFileStorage, config.redactUrlParams);
   }
 
   logResponse(response: Response, meta?: Record<string, unknown>) {
@@ -191,11 +183,7 @@ export class SessionLog {
       code,
       tabSnapshot: {
         url: tab.page.url(),
-        title: '',
         ariaSnapshot: action.ariaSnapshot || '',
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [],
       },
     };
     this._appendEntry(entry);

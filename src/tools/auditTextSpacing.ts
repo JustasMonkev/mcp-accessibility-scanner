@@ -220,9 +220,8 @@ const auditTextSpacingSchema = z.object({
 const pageLocks = new WeakMap<Page, Promise<void>>();
 
 async function withPageLock<T>(page: Page, run: () => Promise<T>): Promise<T> {
-  const previous = pageLocks.get(page) ?? Promise.resolve();
-  let release!: () => void;
-  const current = previous.then(() => new Promise<void>(resolve => { release = resolve; }));
+  const previous = pageLocks.get(page);
+  const { promise: current, resolve: release } = Promise.withResolvers<void>();
   pageLocks.set(page, current);
   await previous;
   try {

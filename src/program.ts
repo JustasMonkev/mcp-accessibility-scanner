@@ -175,18 +175,19 @@ configureBaseProgram()
 
       const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(options);
 
+      const skills = await loadBundledSkills();
       if (options.extension) {
         await mcpServer.start(browserBackendFactory(config, extensionContextFactory, {
           name: 'Playwright w/ extension',
           title: 'Accessibility Scanner (browser extension)',
           nameInConfig: 'playwright-extension',
-          skills: await loadBundledSkills(),
+          skills,
         }), config.server);
         return;
       }
 
       if (options.vscode) {
-        await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), await loadBundledSkills());
+        await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills);
         return;
       }
 
@@ -209,15 +210,13 @@ configureBaseProgram()
           },
         ];
         const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false) };
-        exitCleanups.push(async () => {
-          await sharedSelection.slot.dispose();
-        });
+        exitCleanups.push(() => sharedSelection.slot.dispose());
         const factory: mcpServer.ServerBackendFactory = {
           name: 'Playwright w/ switch',
           nameInConfig: 'playwright-switch',
           version: packageJSON.version,
           redactUrlParams: config.redactUrlParams,
-          skills: await loadBundledSkills(),
+          skills,
           create: () => new ProxyBackend(makeProviders(false), undefined, config),
           createStateless: () => new ProxyBackend(makeProviders(true), sharedSelection, config),
         };
@@ -229,7 +228,7 @@ configureBaseProgram()
         name: 'Playwright',
         title: 'Accessibility Scanner',
         nameInConfig: 'playwright',
-        skills: await loadBundledSkills(),
+        skills,
       }), config.server);
     });
 
@@ -358,20 +357,12 @@ function setupExitWatchdog(cleanup: () => Promise<void> = () => Context.disposeA
     process.exit(0);
   };
 
-  if (exitOnStdinClose) {
-    process.stdin.on('close', () => {
-      void handleExit();
-    });
-  }
-  process.on('SIGINT', () => {
-    void handleExit();
-  });
-  process.on('SIGTERM', () => {
-    void handleExit();
-  });
-  process.on('SIGHUP', () => {
-    void handleExit();
-  });
+  const onExit = () => { void handleExit(); };
+  if (exitOnStdinClose)
+    process.stdin.on('close', onExit);
+  process.on('SIGINT', onExit);
+  process.on('SIGTERM', onExit);
+  process.on('SIGHUP', onExit);
   return handleExit;
 }
 

@@ -20,50 +20,11 @@ const KEEP_N = 10;
 const KEEP_REF_ALL = /\[ref=[^\]]+\]/g;
 const HAS_REF = /\[ref=[^\]]+\]/;
 const ROLE_PREFIX_RE = /^\s*-\s*['"]?([a-z][a-z0-9-]*)\b/i;
+// Roles whose own line must survive even when their descendants can collapse.
+// Subtree-protected roles below already preserve the line itself.
 const PROTECTED_LINE_ROLES = new Set([
-  'alert',
-  'banner',
-  'button',
-  'checkbox',
-  'columnheader',
-  'combobox',
-  'dialog',
-  'form',
-  'grid',
-  'gridcell',
-  'heading',
-  'input',
-  'link',
-  'listbox',
-  'main',
-  'menu',
-  'menuitem',
-  'menuitemcheckbox',
-  'menuitemradio',
-  'navigation',
-  'option',
-  'radio',
-  'rowheader',
-  'search',
-  'searchbox',
-  'select',
-  'slider',
-  'spinbutton',
-  'status',
-  'switch',
-  'tab',
-  'textbox',
-  'tree',
-  'treegrid',
-  'treeitem',
-  'region',
-]);
-const REF_PROTECTED_LINE_ROLES = new Set([
-  'grid',
-  'gridcell',
-  'scrollbar',
-  'separator',
-  'treegrid',
+  'alert', 'banner', 'columnheader', 'dialog', 'form', 'grid', 'gridcell',
+  'heading', 'main', 'navigation', 'region', 'rowheader', 'search', 'status', 'treegrid',
 ]);
 const REF_PROTECTED_DESCENDANT_ROLES = new Set([
   'columnheader',
@@ -159,34 +120,18 @@ export function compressAriaSnapshot(yaml: string): CompressResult {
   let skipBelowIndent: number | undefined;
 
   for (const line of lines) {
-    if (line.indent === line.text.length) {
-      if (skipBelowIndent === undefined)
-        output.push(line.text);
-      else
-        totalRemoved++;
-      continue;
-    }
-
-    if (skipBelowIndent !== undefined && line.indent <= skipBelowIndent)
+    if (line.indent !== line.text.length && skipBelowIndent !== undefined && line.indent <= skipBelowIndent)
       skipBelowIndent = undefined;
 
-    if (skipBelowIndent !== undefined) {
-      totalRemoved++;
-      continue;
-    }
-
-    const group = line.group;
-    if (!group) {
-      output.push(line.text);
-      continue;
-    }
-
-    if (group.total > FIRE_THRESHOLD && ++group.seen > KEEP_N) {
-      totalRemoved++;
+    if (skipBelowIndent === undefined) {
+      const group = line.group;
+      if (!group || group.total <= FIRE_THRESHOLD || ++group.seen <= KEEP_N) {
+        output.push(line.text);
+        continue;
+      }
       skipBelowIndent = line.indent;
-    } else {
-      output.push(line.text);
     }
+    totalRemoved++;
   }
 
   if (totalRemoved === 0)
@@ -197,33 +142,20 @@ export function compressAriaSnapshot(yaml: string): CompressResult {
 }
 
 function hasCrowdedParent(yaml: string): boolean {
-  const indents: number[] = [];
-  const stack: number[] = [];
-  const children = new Map<number, number>();
-  for (let start = 0; start <= yaml.length;) {
-    let end = yaml.indexOf('\n', start);
-    if (end === -1)
-      end = yaml.length;
-    let indent = start;
-    while (indent < end && yaml.charCodeAt(indent) === 32)
-      indent++;
-    indent -= start;
-    if (start + indent < end) {
-      const code = yaml.charCodeAt(start + indent);
-      if (code <= 32 || code >= 0x80)
-        indent = indentOf(yaml.slice(start, end));
-    }
-    if (start + indent < end) {
-      while (stack.length && indents[stack[stack.length - 1]] >= indent)
+  const root = { indent: -1, children: 0 };
+  const stack = [root];
+  for (let start = 0; start < yaml.length;) {
+    const newline = yaml.indexOf('\n', start);
+    const end = newline < 0 ? yaml.length : newline;
+    const text = yaml.slice(start, end);
+    const indent = indentOf(text);
+    if (indent !== text.length) {
+      while (stack[stack.length - 1].indent >= indent)
         stack.pop();
-      const parent = stack[stack.length - 1] ?? -1;
-      const count = (children.get(parent) ?? 0) + 1;
-      if (count > FIRE_THRESHOLD)
+      if (++stack[stack.length - 1].children > FIRE_THRESHOLD)
         return true;
-      children.set(parent, count);
-      stack.push(indents.length);
+      stack.push({ indent, children: 0 });
     }
-    indents.push(indent);
     start = end + 1;
   }
   return false;
@@ -241,19 +173,19 @@ function parseSnapshotLines(yaml: string): SnapshotLine[] {
     }
     const parentIndex = stack[stack.length - 1] ?? -1;
     const parent = lines[parentIndex];
-    const role = roleOf(text);
+    const role = ROLE_PREFIX_RE.exec(text)?.[1]?.toLowerCase();
     const hasRef = text.includes('[ref=') && HAS_REF.test(text);
     const hasCursorPointer = hasRef && text.includes('[cursor=pointer]');
     const protectedRow = role === 'row' && hasRef && !!parent?.underRowContainer;
-    const protectedSubtree = !!parent?.protectedSubtree || protectedRow || shouldKeepSubtree(role) ||
-        shouldKeepRefProtectedDescendants(role, hasRef) || hasCursorPointer;
+    const protectedSubtree = !!parent?.protectedSubtree || protectedRow || hasCursorPointer ||
+        (role !== undefined && (PROTECTED_SUBTREE_ROLES.has(role) || hasRef && REF_PROTECTED_DESCENDANT_ROLES.has(role)));
     if (!blank)
       stack.push(lines.length);
     lines.push({
       text, indent, parentIndex, role, shape: 0, protectedSubtree, group: undefined,
-      protectedLine: shouldKeepLine(role, hasRef),
+      protectedLine: role !== undefined && PROTECTED_LINE_ROLES.has(role),
       containsProtectedSubtree: protectedSubtree,
-      underRowContainer: !!parent?.underRowContainer || isRowContainerRole(role),
+      underRowContainer: !!parent?.underRowContainer || role === 'grid' || role === 'treegrid',
     });
   }
 
@@ -297,35 +229,6 @@ function signature(line: string): string {
   return result.trimStart().slice(0, 80);
 }
 
-function roleOf(line: string): string | undefined {
-  return ROLE_PREFIX_RE.exec(line)?.[1]?.toLowerCase();
-}
-
-function shouldKeepLine(role: string | undefined, hasRef: boolean): boolean {
-  if (role === undefined)
-    return false;
-  return PROTECTED_LINE_ROLES.has(role) || hasRef && REF_PROTECTED_LINE_ROLES.has(role);
-}
-
-function shouldKeepSubtree(role: string | undefined): boolean {
-  return role !== undefined && PROTECTED_SUBTREE_ROLES.has(role);
-}
-
-function shouldKeepRefProtectedDescendants(role: string | undefined, hasRef: boolean): boolean {
-  return role !== undefined && hasRef && REF_PROTECTED_DESCENDANT_ROLES.has(role);
-}
-
-const ROW_CONTAINER_ROLES = new Set(['grid', 'treegrid']);
-
-function isRowContainerRole(role: string | undefined): boolean {
-  return role !== undefined && ROW_CONTAINER_ROLES.has(role);
-}
-
 function indentOf(line: string): number {
-  let index = 0;
-  while (index < line.length && line.charCodeAt(index) === 32)
-    index++;
-  if (index < line.length && (line.charCodeAt(index) <= 32 || line.charCodeAt(index) >= 0x80))
-    return line.length - line.trimStart().length;
-  return index;
+  return line.length - line.trimStart().length;
 }

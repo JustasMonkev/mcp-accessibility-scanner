@@ -205,21 +205,6 @@ function countBands(rects: Rect[], axis: Axis): number {
   return bands.count;
 }
 
-function groupBy<T, K>(items: Iterable<T>, keyOf: (item: T) => K | undefined): Map<K, T[]> {
-  const groups = new Map<K, T[]>();
-  for (const item of items) {
-    const key = keyOf(item);
-    if (key === undefined)
-      continue;
-    const group = groups.get(key);
-    if (group)
-      group.push(item);
-    else
-      groups.set(key, [item]);
-  }
-  return groups;
-}
-
 function isLayoutRelevant(node: ScreenReaderNode): node is ScreenReaderNode & { rect: Rect } {
   if (!node.ref || !node.rect || node.positionFixed || node.floating || node.ariaHidden)
     return false;
@@ -321,12 +306,12 @@ function visibleLabelMissingFromName(node: ScreenReaderNode, visibleText: string
 }
 
 function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
-  const siblingsWithSameName = groupBy(nodes, node => {
+  const controls = nodes.values().filter(node => node.ref && !node.ariaHidden && labelInNameRoles.has(node.role));
+  const siblingsWithSameName = Map.groupBy(controls, node => {
     const normalized = normalizeText(node.name);
-    if (!node.ref || node.ariaHidden || !normalized || !labelInNameRoles.has(node.role))
-      return undefined;
-    return `${node.parent ?? -1}|${node.role}|${normalized}`;
+    return normalized ? `${node.parent ?? -1}|${node.role}|${normalized}` : undefined;
   });
+  siblingsWithSameName.delete(undefined);
 
   for (const group of siblingsWithSameName.values()) {
     const targets = new Set(group.map(node => node.href));
@@ -370,10 +355,10 @@ function visitsBackwards(rects: Rect[], axis: ReadingAxis): boolean {
 }
 
 function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
-  const childrenByParent = groupBy(nodes.filter(isLayoutRelevant), node => node.parent ?? undefined);
+  const childrenByParent = Map.groupBy(nodes.filter(isLayoutRelevant), node => node.parent ?? null);
 
   for (const [parentIndex, siblings] of childrenByParent) {
-    if (siblings.length < 2)
+    if (parentIndex === null || siblings.length < 2)
       continue;
     const rects = siblings.map(node => node.rect);
     const rows = countBands(rects, 'y');
@@ -487,11 +472,7 @@ const auditScreenReader = defineTabTool({
     const { factsByIndex, totalElements, analyzedElements, limitations } = measurement;
     const { unresolvedElements: unresolvedCount, unmeasuredNames, truncatedElements, stoppedAtFrameWorkLimit, stoppedAtRefWorkLimit } = limitations;
 
-    const result = analyzeScreenReader(withElementFacts(ariaNodes, factsByIndex), {
-      checkNames: params.checkNames,
-      checkReadingOrder: params.checkReadingOrder,
-      maxFindingsPerCheck: params.maxFindingsPerCheck,
-    });
+    const result = analyzeScreenReader(withElementFacts(ariaNodes, factsByIndex), params);
 
     const totalFindings = Object.values(result.countByCheck).reduce((sum, count) => sum + count, 0);
 

@@ -60,23 +60,7 @@ type FocusStop = FocusPoint & {
 };
 
 /** @public */
-export type KeyboardAuditOptions = {
-  maxTabs: number;
-  includeShiftTab: boolean;
-  stopOnCycle: boolean;
-  cycleWindow: number;
-  checkSkipLink: boolean;
-  skipLinkMaxTabs: number;
-  activateSkipLink: boolean;
-  checkFocusTrap: boolean;
-  checkFocusVisibility: boolean;
-  checkFocusJumps: boolean;
-  checkTargetSize: boolean;
-  checkFocusObscured: boolean;
-  jumpScrollThresholdPx: number;
-  screenshotOnIssue: boolean;
-  maxIssueScreenshots: number;
-};
+export type KeyboardAuditOptions = Omit<z.output<typeof auditKeyboardSchema>, 'reportFile' | 'settleAfterKeyMs'>;
 
 type KeyboardAuditCallbacks = {
   pressKey: (key: PressableKey) => Promise<void>;
@@ -88,49 +72,13 @@ type KeyboardAuditCallbacks = {
   captureScreenshot?: (label: string) => Promise<string>;
 };
 
-type SkipLinkActivation = {
-  attempted: boolean;
-  hashChanged: boolean;
-  focusChanged: boolean;
-  scrollChanged: boolean;
-  navigationOccurred: boolean;
-  urlBefore: string | null;
-  urlAfter: string | null;
-};
-
-type KeyboardAuditResult = {
-  stops: FocusStop[];
-  uniqueFingerprints: number;
-  skipLink: {
-    found: boolean;
-    step: number | null;
-    activated: boolean;
-    activation: SkipLinkActivation | null;
-  };
-  focusVisibilityIssues: FocusStop[];
-  focusJumpIssues: FocusStop[];
-  targetSizeIssues: FocusStop[];
-  targetSizeInconclusive: FocusStop[];
-  focusObscuredIssues: FocusStop[];
-  focusTrap: {
-    detected: boolean;
-    step: number | null;
-    cycleFingerprint: string | null;
-    recentFingerprints: string[];
-  };
-  screenshots: string[];
-};
+type SkipLinkActivation = Awaited<ReturnType<typeof activateSkipLink>>['activation'];
+type KeyboardAuditResult = Awaited<ReturnType<typeof runKeyboardFocusAudit>>;
 
 function buildFingerprint(point: FocusPoint): string {
   if (point.focusIdentity !== undefined)
     return point.focusIdentity;
-  return [
-    point.role ?? '',
-    point.name ?? '',
-    point.href ?? '',
-    point.tagName ?? '',
-    point.id ?? '',
-  ].join('|');
+  return [point.role, point.name, point.href, point.tagName, point.id].join('|');
 }
 
 function isLikelySkipLink(point: FocusPoint): boolean {
@@ -141,14 +89,8 @@ function isLikelySkipLink(point: FocusPoint): boolean {
   const value = `${point.name ?? ''} ${point.text ?? ''} ${point.id ?? ''}`.toLowerCase();
   if (/\bskip\b/.test(value))
     return true;
-  if (!point.href)
-    return false;
-  try {
-    const hash = new URL(point.href).hash.toLowerCase();
-    return hash.length > 1 && /(main|content)/.test(hash);
-  } catch {
-    return false;
-  }
+  const hash = point.href && URL.parse(point.href)?.hash.toLowerCase();
+  return !!hash && /(main|content)/.test(hash);
 }
 
 const MIN_TARGET_SIZE_PX = 24;
@@ -188,11 +130,9 @@ function isFocusEntirelyObscured(point: FocusPoint): boolean {
 function didUrlHashChange(urlBefore: string | null, urlAfter: string | null): boolean {
   if (!urlBefore || !urlAfter)
     return false;
-  try {
-    return new URL(urlBefore).hash !== new URL(urlAfter).hash;
-  } catch {
-    return false;
-  }
+  const before = URL.parse(urlBefore);
+  const after = URL.parse(urlAfter);
+  return !!before && !!after && before.hash !== after.hash;
 }
 
 type FocusIssue = { name: string, screenshotLabel: string };
@@ -228,7 +168,7 @@ function detectFocusTrap(stops: FocusStop[], before: FocusPoint, stop: FocusStop
   return [...recentStops.map(previous => previous.fingerprint), stop.fingerprint];
 }
 
-async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbacks): Promise<{ activation: SkipLinkActivation, focusAfter: FocusPoint | null }> {
+async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbacks) {
   const urlBefore = callbacks.getCurrentUrl ? await callbacks.getCurrentUrl() : null;
   let navigationOccurred = false;
   if (callbacks.activateSkipLink)
@@ -237,7 +177,7 @@ async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbac
     await callbacks.pressKey('Enter');
   const after = await callbacks.getActiveElementInfo();
   const urlAfter = callbacks.getCurrentUrl ? await callbacks.getCurrentUrl() : null;
-  const activation: SkipLinkActivation = {
+  const activation = {
     attempted: true,
     hashChanged: didUrlHashChange(urlBefore, urlAfter),
     focusChanged: stop.fingerprint !== buildFingerprint(after),
@@ -257,12 +197,22 @@ async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbac
 export async function runKeyboardFocusAudit(
   options: KeyboardAuditOptions,
   callbacks: KeyboardAuditCallbacks
-): Promise<KeyboardAuditResult> {
+) {
   const stops: FocusStop[] = [];
   const uniqueFingerprints = new Set<string>();
   const screenshots: string[] = [];
-  const skipLink: KeyboardAuditResult['skipLink'] = { found: false, step: null, activated: false, activation: null };
-  const focusTrap: KeyboardAuditResult['focusTrap'] = { detected: false, step: null, cycleFingerprint: null, recentFingerprints: [] };
+  const skipLink: {
+    found: boolean;
+    step: number | null;
+    activated: boolean;
+    activation: SkipLinkActivation | null;
+  } = { found: false, step: null, activated: false, activation: null };
+  const focusTrap: {
+    detected: boolean;
+    step: number | null;
+    cycleFingerprint: string | null;
+    recentFingerprints: string[];
+  } = { detected: false, step: null, cycleFingerprint: null, recentFingerprints: [] };
   let lastKnownPoint: FocusPoint | null = null;
 
   const recordIssue = async (stop: FocusStop, issue: FocusIssue) => {

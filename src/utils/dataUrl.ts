@@ -16,8 +16,6 @@
 
 import type { ConsoleMessage } from '../tab.js';
 
-const dataUrlPrefix = 'data:';
-const encodedDataUrlPrefix = 'data%3a';
 const maxDataUrlMetadataLength = 120;
 
 const compactConsoleMessages = new WeakMap<ConsoleMessage, string>();
@@ -34,27 +32,21 @@ export function formatConsoleMessage(message: ConsoleMessage): string {
 }
 
 export function truncateDataUrls(text: string): string {
-  let start = findDataUrlStart(text, 0);
-  if (start === -1)
-    return text;
-
   let result = '';
   let offset = 0;
-  while (start !== -1) {
-    result += text.slice(offset, start);
-
-    const match = parseDataUrl(text, start);
-    if (!match) {
-      const prefixLength = dataUrlPrefixLengthAt(text, start);
-      result += text.slice(start, start + prefixLength);
-      offset = start + prefixLength;
-    } else {
-      result += `${match.displayPrefix}...`;
-      offset = findDataUrlEnd(text, match);
-    }
-    start = findDataUrlStart(text, offset);
+  dataUrlPrefixPattern.lastIndex = 0;
+  for (let prefix = dataUrlPrefixPattern.exec(text); prefix; prefix = dataUrlPrefixPattern.exec(text)) {
+    if (!isDataUrlStartBoundary(text, prefix.index))
+      continue;
+    const match = parseDataUrl(text, prefix.index);
+    if (!match)
+      continue;
+    result += text.slice(offset, prefix.index) + match.displayPrefix + '...';
+    offset = findDataUrlEnd(text, match);
+    dataUrlPrefixPattern.lastIndex = offset;
   }
-
+  if (!offset)
+    return text;
   return result + text.slice(offset);
 }
 
@@ -68,38 +60,35 @@ type DataUrlMatch = {
 
 const dataUrlPrefixPattern = /data(?::|%3a)/gi;
 
-function findDataUrlStart(text: string, offset: number): number {
-  dataUrlPrefixPattern.lastIndex = offset;
-  for (let match = dataUrlPrefixPattern.exec(text); match; match = dataUrlPrefixPattern.exec(text)) {
-    if (isDataUrlStartBoundary(text, match.index))
-      return match.index;
-  }
-  return -1;
-}
-
-function dataUrlPrefixLengthAt(text: string, start: number): number {
-  return startsWithIgnoreCase(text, start, encodedDataUrlPrefix) ? encodedDataUrlPrefix.length : dataUrlPrefix.length;
-}
-
 function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
-  const isEncodedPrefix = startsWithIgnoreCase(text, start, encodedDataUrlPrefix);
-  const metadataStart = start + (isEncodedPrefix ? encodedDataUrlPrefix.length : dataUrlPrefix.length);
+  const isEncodedPrefix = text[start + 4] === '%';
+  const metadataStart = start + (isEncodedPrefix ? 'data%3a'.length : 'data:'.length);
   const delimiter = findDataUrlDelimiter(text, metadataStart);
   if (!delimiter)
     return;
 
   const metadata = text.slice(metadataStart, delimiter.start);
-  const isEncodedMetadata = isEncodedPrefix || containsPercentEncoding(metadata);
+  const isEncodedMetadata = isEncodedPrefix || /%[0-9a-f]{2}/i.test(metadata);
   const decodedMetadata = decodeDataUrlMetadata(metadata, isEncodedMetadata);
   if (!isValidDataUrlMetadata(metadata, decodedMetadata))
     return;
 
+  const parts = decodedMetadata.split(';');
+  const isBase64 = parts.some(part => part.toLowerCase() === 'base64');
+  let displayPrefix = text.slice(start, delimiter.end);
+  if (metadata.length > maxDataUrlMetadataLength) {
+    const mediaType = parts[0].includes('/') ? parts[0] : '';
+    const compact = mediaType + (isBase64 ? ';base64' : '');
+    const displayMetadata = isEncodedMetadata ? encodeURIComponent(compact) : compact;
+    displayPrefix = text.slice(start, metadataStart) + displayMetadata + text.slice(delimiter.start, delimiter.end);
+  }
+  const preceding = text[start - 1];
   return {
     payloadStart: delimiter.end,
-    displayPrefix: dataUrlDisplayPrefix(text, start, delimiter, { raw: metadata, decoded: decodedMetadata, isEncoded: isEncodedMetadata }),
-    isBase64: decodedMetadata.toLowerCase().split(';').includes('base64'),
-    isEmbeddedQueryValue: start > 0 && text[start - 1] === '=',
-    quote: dataUrlQuoteAt(text, start),
+    displayPrefix,
+    isBase64,
+    isEmbeddedQueryValue: preceding === '=',
+    quote: preceding === '"' || preceding === "'" ? preceding : undefined,
   };
 }
 
@@ -115,29 +104,6 @@ function findDataUrlDelimiter(text: string, offset: number): { start: number; en
   }
 }
 
-type DataUrlMetadata = { raw: string, decoded: string, isEncoded: boolean };
-
-function dataUrlDisplayPrefix(text: string, start: number, delimiter: { start: number; end: number }, metadata: DataUrlMetadata): string {
-  if (metadata.raw.length <= maxDataUrlMetadataLength)
-    return text.slice(start, delimiter.end);
-
-  const scheme = text.slice(start, start + dataUrlPrefixLengthAt(text, start));
-  const compactMetadata = encodeDataUrlMetadata(compactDataUrlMetadata(metadata.decoded), metadata.isEncoded);
-  const delimiterText = text.slice(delimiter.start, delimiter.end);
-  return `${scheme}${compactMetadata}${delimiterText}`;
-}
-
-function compactDataUrlMetadata(decodedMetadata: string): string {
-  const parts = decodedMetadata.split(';');
-  const mediaType = parts[0]?.includes('/') ? parts[0] : '';
-  const base64 = parts.some(part => part.toLowerCase() === 'base64') ? ';base64' : '';
-  return `${mediaType}${base64}`;
-}
-
-function encodeDataUrlMetadata(metadata: string, isEncoded: boolean): string {
-  return isEncoded ? encodeURIComponent(metadata) : metadata;
-}
-
 function isValidDataUrlMetadata(metadata: string, decodedMetadata: string): boolean {
   if (!metadata)
     return true;
@@ -146,9 +112,7 @@ function isValidDataUrlMetadata(metadata: string, decodedMetadata: string): bool
   if (decodedMetadata.startsWith(';'))
     return true;
 
-  const mediaTypeEnd = decodedMetadata.indexOf(';');
-  const mediaType = mediaTypeEnd === -1 ? decodedMetadata : decodedMetadata.slice(0, mediaTypeEnd);
-  return /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(mediaType);
+  return /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;|$)/.test(decodedMetadata);
 }
 
 function decodeDataUrlMetadata(metadata: string, isEncoded: boolean): string {
@@ -176,17 +140,17 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
 
   const boundary = match.quote ? quotedPayloadBoundary : rawPayloadBoundary;
   boundary.lastIndex = match.payloadStart;
-  const markup = isRawMarkupPayload(text, match.payloadStart);
+  const markup = text[match.payloadStart] === '<' || text.slice(match.payloadStart, match.payloadStart + 3).toLowerCase() === '%3c';
   for (let candidate = boundary.exec(text); candidate; candidate = boundary.exec(text)) {
     const position = candidate.index;
     const char = text[position];
-    if (isLineBreak(char))
+    if (char === '\n' || char === '\r')
       return position;
     if (match.quote) {
       if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position)))
         return position;
     } else if (char === '&') {
-      if (match.isEmbeddedQueryValue && isQueryParamBoundary(text, match, position))
+      if (match.isEmbeddedQueryValue && looksLikeQueryParam(text, position + 1) && isRawPayloadCompleteBefore(text, match.payloadStart, position))
         return position;
     } else if (isRawPayloadSuffixBoundary(text, match, position, markup)) {
       return position;
@@ -195,125 +159,42 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
   return text.length;
 }
 
-function dataUrlQuoteAt(text: string, start: number): '"' | '\'' | undefined {
-  const char = start > 0 ? text[start - 1] : undefined;
-  return char === '"' || char === '\'' ? char : undefined;
-}
-
-function isLineBreak(char: string): boolean {
-  return char === '\n' || char === '\r';
-}
-
-function isWhitespace(char: string | undefined): boolean {
-  if (char === undefined)
-    return false;
-  const code = char.charCodeAt(0);
-  if (code < 0x80)
-    return code === 32 || (code >= 9 && code <= 13);
-  return /\s/.test(char);
-}
-
-function isQueryParamBoundary(text: string, match: DataUrlMatch, ampersand: number): boolean {
-  if (!looksLikeQueryParam(text, ampersand + 1))
-    return false;
-  return isRawPayloadCompleteBefore(text, match.payloadStart, ampersand);
-}
-
 function isRawPayloadCompleteBefore(text: string, payloadStart: number, end: number): boolean {
   let position = end - 1;
-  while (position >= payloadStart && isWhitespace(text[position]))
+  while (position >= payloadStart && /\s/.test(text[position]))
     position--;
-  return text[position] === '>' || (position >= payloadStart + 2 && startsWithIgnoreCase(text, position - 2, '%3e'));
+  return text[position] === '>' || (position >= payloadStart + 2 && text.slice(position - 2, position + 1).toLowerCase() === '%3e');
 }
 
 function isRawPayloadSuffixBoundary(text: string, match: DataUrlMatch, position: number, markup: boolean): boolean {
   const char = text[position];
-  if (isWhitespace(char))
+  if (/\s/.test(char))
     return !markup || isRawPayloadCompleteBefore(text, match.payloadStart, position);
-  if (isRawPayloadWrapperBoundary(text, match, position))
-    return true;
-  if (char === '%')
-    return isRawPayloadCompleteBefore(text, match.payloadStart, position) || isRawPayloadBoundarySuffix(text, position + 3);
-  if (char !== ':')
-    return false;
-  if (markup && !isRawPayloadCompleteBefore(text, match.payloadStart, position))
-    return false;
-  return looksLikeSourceLocationSuffix(text, position);
+  if (char === ':') {
+    sourceLocationSuffix.lastIndex = position + 1;
+    return sourceLocationSuffix.test(text) && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position));
+  }
+  // The remaining candidates are a raw or percent-encoded closing delimiter.
+  const after = position + (char === '%' ? 3 : 1);
+  return isRawPayloadCompleteBefore(text, match.payloadStart, position) || isRawPayloadBoundarySuffix(text, after);
 }
 
-function isRawMarkupPayload(text: string, payloadStart: number): boolean {
-  return text[payloadStart] === '<' || startsWithIgnoreCase(text, payloadStart, '%3c');
-}
-
-function looksLikeSourceLocationSuffix(text: string, colon: number): boolean {
-  let position = colon + 1;
-  if (!/\d/.test(text[position] || ''))
-    return false;
-  while (position < text.length && /\d/.test(text[position]))
-    position++;
-  return position === text.length || isLineBreak(text[position]) || isWhitespace(text[position]);
-}
-
-const queryParamTerminators = ['&', '#', '"', '\'', '<', '>', ')', '}', '`'];
-const boundarySuffixStarts = ['"', '\'', ')', ']', '}', '`'];
-const wrapperClosers = [')', ']', '}'];
+const sourceLocationSuffix = /\d+(?=\s|$)/y;
+const queryParamName = /[^\s=&#"'<>)}`]+=/y;
 
 function looksLikeQueryParam(text: string, offset: number): boolean {
-  if (offset >= text.length)
-    return false;
-  for (let position = offset; position < text.length; position++) {
-    const char = text[position];
-    if (char === '=')
-      return position > offset;
-    if (isLineBreak(char) || isWhitespace(char) || queryParamTerminators.includes(char))
-      return false;
-  }
-  return false;
-}
-
-function containsPercentEncoding(text: string): boolean {
-  return /%[0-9a-f]{2}/i.test(text);
+  queryParamName.lastIndex = offset;
+  return queryParamName.test(text);
 }
 
 function isDataUrlStartBoundary(text: string, start: number): boolean {
-  if (start === 0)
+  if (!start || !/[\w-]/.test(text[start - 1]))
     return true;
-  if (!/[A-Za-z0-9_-]/.test(text[start - 1]))
-    return true;
-
-  const encodedChar = percentEncodedCharBefore(text, start);
-  return !!encodedChar && !/[A-Za-z0-9_-]/.test(encodedChar);
-}
-
-function isRawPayloadWrapperBoundary(text: string, match: DataUrlMatch, position: number): boolean {
-  return wrapperClosers.includes(text[position]) && (isRawPayloadCompleteBefore(text, match.payloadStart, position) || isRawPayloadBoundarySuffix(text, position + 1));
+  const before = text.slice(Math.max(0, start - 3), start);
+  return /^%[0-9a-f]{2}$/i.test(before) && !/[\w-]/.test(String.fromCharCode(parseInt(before.slice(1), 16)));
 }
 
 function isRawPayloadBoundarySuffix(text: string, offset: number): boolean {
-  if (offset >= text.length)
-    return true;
   const char = text[offset];
-  return isLineBreak(char) || isWhitespace(char) || boundarySuffixStarts.includes(char) || (char === '&' && looksLikeQueryParam(text, offset + 1));
-}
-
-function percentEncodedCharBefore(text: string, position: number): string | undefined {
-  return position >= 3 ? percentEncodedCharAt(text, position - 3) : undefined;
-}
-
-function percentEncodedCharAt(text: string, position: number): string | undefined {
-  if (position < 0 || text[position] !== '%' || !/^[0-9a-f]{2}$/i.test(text.slice(position + 1, position + 3)))
-    return;
-  return String.fromCharCode(Number.parseInt(text.slice(position + 1, position + 3), 16));
-}
-
-function startsWithIgnoreCase(text: string, position: number, value: string): boolean {
-  if (position < 0 || position + value.length > text.length)
-    return false;
-  for (let index = 0; index < value.length; index++) {
-    const char = text.charCodeAt(position + index);
-    const expected = value.charCodeAt(index);
-    if (char !== expected && !(char >= 65 && char <= 90 && char + 32 === expected))
-      return false;
-  }
-  return true;
+  return char === undefined || /[\s"')\]}`]/.test(char) || (char === '&' && looksLikeQueryParam(text, offset + 1));
 }
