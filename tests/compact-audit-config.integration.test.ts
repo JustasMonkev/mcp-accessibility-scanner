@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 import { createConnection } from '../src/index.js';
 import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
@@ -51,7 +53,7 @@ async function startDemoServer(): Promise<{ server: http.Server, url: string }> 
   return { server, url: `http://127.0.0.1:${address.port}/accessibility-demo.html` };
 }
 
-it('navigates, runs Axe and keyboard audits, and retrieves evidence under the compact audit config', async () => {
+it.skipIf(!existsSync(chromium.executablePath()))('navigates, runs Axe and keyboard audits, and retrieves evidence under the compact audit config', async () => {
   const compactConfig = JSON.parse(await fs.readFile(compactConfigPath, 'utf8')) as { blockedTools: string[] };
   let outputDir: string | undefined;
   let httpServer: http.Server | undefined;
