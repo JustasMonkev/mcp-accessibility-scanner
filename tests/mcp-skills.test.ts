@@ -29,9 +29,37 @@ import { loadBundledSkills } from '../src/skills.js';
 
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 
-const bundledSkillsRoot = path.join(import.meta.dirname, '..', 'skills');
+const repoRoot = path.join(import.meta.dirname, '..');
+const bundledSkillsRoot = path.join(repoRoot, 'skills');
 const skillUri = 'skill://accessibility-audit/SKILL.md';
 const anyResult = z.looseObject({});
+
+function stripFencedCodeBlocks(markdown: string): string {
+  const kept: string[] = [];
+  let fenceChar: string | null = null;
+  let fenceLength = 0;
+  for (const line of markdown.split(/\r?\n/)) {
+    const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceChar === null) {
+      if (match) {
+        const marker = match[1];
+        const info = match[2];
+        if (marker[0] !== '`' || !info.includes('`')) {
+          fenceChar = marker[0];
+          fenceLength = marker.length;
+          continue;
+        }
+      }
+      kept.push(line);
+      continue;
+    }
+    if (match?.[1][0] === fenceChar && match[1].length >= fenceLength && match[2].trim() === '') {
+      fenceChar = null;
+      fenceLength = 0;
+    }
+  }
+  return kept.join('\n');
+}
 
 function createBackend() {
   return {
@@ -63,13 +91,77 @@ describe('bundled skills', () => {
       expect(Array.isArray(skill.resources)).toBe(true);
       const published = new Set((skill.resources as { uri: string }[]).map(resource => resource.uri));
       const skillDir = path.join(bundledSkillsRoot, String(skill.frontmatter.name));
-      const markdown = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
-      for (const [, target] of markdown.matchAll(/\]\(([^)#]+)\)/g)) {
-        if (/^[a-z]+:/i.test(target))
-          continue;
-        expect(published, `${skill.uri} links to ${target}`).toContain(new URL(target, skill.uri).href);
+      const markdownFiles = fs.readdirSync(skillDir, { recursive: true, encoding: 'utf8' })
+        .filter(file => file.endsWith('.md'));
+      for (const relativeFile of markdownFiles) {
+        const posixPath = relativeFile.split(path.sep).join('/');
+        const baseUri = new URL(posixPath, skill.uri).href;
+        const markdown = stripFencedCodeBlocks(fs.readFileSync(path.join(skillDir, relativeFile), 'utf8'));
+        for (const [, target] of markdown.matchAll(/\]\(([^)#]+)\)/g)) {
+          if (/^[a-z]+:/i.test(target))
+            continue;
+          expect(published, `${baseUri} links to ${target}`).toContain(new URL(target, baseUri).href);
+        }
       }
     }
+  });
+
+  it('ships valid, self-contained worked-example evidence matching the checked-in demo fixture', () => {
+    const exampleDir = path.join(bundledSkillsRoot, 'accessibility-audit', 'references', 'worked-example');
+    const demoFixture = fs.readFileSync(path.join(exampleDir, 'accessibility-demo.html'), 'utf8');
+    const docsFixture = fs.readFileSync(path.join(repoRoot, 'docs', 'assets', 'accessibility-demo.html'), 'utf8');
+    expect(demoFixture).toBe(docsFixture);
+
+    const pngHeader = fs.readFileSync(path.join(exampleDir, 'scan-page-annotated.png')).subarray(0, 8);
+    expect([...pngHeader]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    const jsonFiles = ['audit-site.json', 'audit-keyboard.json', 'audit-screen-reader.json', 'audit-text-spacing.json'];
+    for (const file of jsonFiles) {
+      const raw = fs.readFileSync(path.join(exampleDir, file), 'utf8');
+      expect(raw, `${file} must not embed local home paths`).not.toMatch(/\/Users\/|\/home\/|C:\\Users\\/i);
+      expect(() => JSON.parse(raw)).not.toThrow();
+    }
+
+    const siteReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-site.json'), 'utf8')) as {
+      version: string;
+      summary: { violations: { id: string }[]; incomplete: { id: string }[] };
+    };
+    expect(siteReport.version).toBe('v2');
+    expect(siteReport.summary.violations.map(v => v.id).sort()).toEqual(['button-name', 'color-contrast', 'image-alt', 'label']);
+    expect(siteReport.summary.incomplete.map(i => i.id)).toEqual(['color-contrast']);
+
+    const keyboardReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-keyboard.json'), 'utf8')) as {
+      version: string;
+      skipLink: { found: boolean };
+      focusVisibilityIssues: unknown[];
+      screenshots: string[];
+    };
+    expect(keyboardReport.version).toBe('v1');
+    expect(keyboardReport.skipLink.found).toBe(false);
+    expect(keyboardReport.focusVisibilityIssues.length).toBeGreaterThan(0);
+    expect(keyboardReport.screenshots).toEqual([]);
+
+    const srReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-screen-reader.json'), 'utf8')) as {
+      version: string;
+      totalFindings: number;
+    };
+    expect(srReport.version).toBe('v1');
+    expect(srReport.totalFindings).toBe(2);
+
+    const tsReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-text-spacing.json'), 'utf8')) as {
+      version: string;
+      totalFindings: number;
+    };
+    expect(tsReport.version).toBe('v1');
+    expect(tsReport.totalFindings).toBe(0);
+  });
+
+  it('keeps the CLI site recipe scoped as an automated WCAG 2.2 A+AA scan', () => {
+    const cliSkill = fs.readFileSync(path.join(repoRoot, 'SKILL.md'), 'utf8');
+    expect(cliSkill).not.toMatch(/###\s+Full WCAG 2\.2 AA audit of a site/i);
+    expect(cliSkill).toMatch(/###\s+Automated WCAG 2\.2 AA site scan/);
+    expect(cliSkill).toContain('"violationsTag":["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]');
+    expect(cliSkill).toMatch(/only one input to a full accessibility review/i);
   });
 
   it('names only tools the server defines', async () => {
@@ -114,6 +206,26 @@ describe('skills over MCP', () => {
       expect(referenceText).toContain('# Checks automation cannot make');
       expect(referenceText).toContain('possible focus traps');
       expect(referenceText).toContain('DOM and live-region signals');
+
+      const template = await client.readResource({ uri: 'skill://accessibility-audit/references/evidence-report-template.md' });
+      expect(template.contents[0]).toMatchObject({ mimeType: 'text/markdown' });
+      expect((template.contents[0] as { text: string }).text).toContain('BITV 2.0');
+
+      const workedReport = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/evidence-report.md' });
+      expect(workedReport.contents[0]).toMatchObject({ mimeType: 'text/markdown' });
+      expect((workedReport.contents[0] as { text: string }).text).toContain('scan-page-annotated.png');
+
+      const workedFixture = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/accessibility-demo.html' });
+      expect(workedFixture.contents[0]).toMatchObject({ mimeType: 'text/html' });
+
+      const workedJson = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/audit-site.json' });
+      expect(workedJson.contents[0]).toMatchObject({ mimeType: 'application/json' });
+      expect(() => JSON.parse((workedJson.contents[0] as { text: string }).text)).not.toThrow();
+
+      const workedPng = await client.readResource({ uri: 'skill://accessibility-audit/references/worked-example/scan-page-annotated.png' });
+      expect(workedPng.contents[0]).toMatchObject({ mimeType: 'image/png' });
+      expect(typeof (workedPng.contents[0] as { blob?: string }).blob).toBe('string');
+      expect(((workedPng.contents[0] as { blob: string }).blob).length).toBeGreaterThan(0);
 
       const resources = await client.listResources();
       expect(resources.resources.map(resource => resource.uri)).toContain(skillUri);

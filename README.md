@@ -575,7 +575,7 @@ The server also publishes [Agent Skills](https://agentskills.io/specification) a
 
 | Skill | What it covers |
 |-------|----------------|
-| `accessibility-audit` | How to scope, run and report a WCAG audit with this server's tools: single pages, interactive flows and whole sites. Includes a reference list of the success criteria automation cannot check, for the report's "not covered" section. |
+| `accessibility-audit` | How to scope, run and report a WCAG audit with this server's tools: single pages, interactive flows and whole sites. Bundles a copyable Markdown evidence report template (`references/evidence-report-template.md`), a worked local-demo example with real JSON and annotated screenshot artifacts (`references/worked-example/evidence-report.md`), and a reference list of the success criteria automation cannot check (`references/manual-checks.md`). |
 
 The skills are served in every server mode (stdio and HTTP, standalone, `--extension`, `--connect-tool` and `--vscode`) and by `createConnection`. The server declares the extension, with `directoryRead`, next to `tools` and `resources`, and answers:
 

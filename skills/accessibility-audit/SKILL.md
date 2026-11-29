@@ -14,7 +14,7 @@ Automated checks collect browser evidence (DOM, CSS geometry, accessibility tree
 Before you run anything, settle these. Ask the user only when the request does not answer them.
 
 - **Target**: one page, one flow (sign in, checkout, a form), or a site crawl.
-- **Standard**: the default Axe tags cover WCAG 2.0, 2.1 and 2.2 at A, AA and AAA, plus Section 508. Most requests mean WCAG 2.2 AA. To report against that, pass `violationsTag: ["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]`.
+- **Standard**: the default Axe tags cover WCAG 2.0, 2.1 and 2.2 at A, AA and AAA, plus Section 508. Most requests mean WCAG 2.2 AA. To report against that, pass `violationsTag: ["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]` (both Level A and Level AA tags are required for an AA target). If the user is reviewing against another standard or edition (such as EN 301 549 or BITV 2.0), record it in the report's target-standard field without claiming a BITV mapping or a procurement-ready conformance verdict.
 - **State**: pages behind a sign-in, a cookie banner or a modal need to be put into the right state with the browser tools before scanning.
 - **Session**: on a stateless connection (MCP 2026-07-28 over HTTP, with no `initialize` session), each request can run in a fresh default browser, so a page you navigate to may be gone by the next call. Call `browser_session_open` first and pass its `browserSessionId` to every browser tool call in the audit. If it is rejected, or it is not in the tool list, check whether the page survives: call `browser_navigate`, then `browser_snapshot` as a separate call. If the page is still there (modes that share one live browser, such as `--extension` or CDP attach), continue on the default session. `retainFindings` is unavailable there, so rely on the inline findings and say in the report when a rule was cut off at `maxNodesPerViolation`. If the page is gone (for example `--cdp-launch` without `--isolated`, which closes the launched app after every request), stop. Tell the user the audit needs a stateful connection or a configuration where `browser_session_open` works, rather than reporting scans of a blank page. A stateful connection can use the default session as it is.
 
@@ -50,19 +50,22 @@ Use `audit_site` instead of calling `scan_page` once per URL.
 
 ## 5. Write the report
 
-Lead with what matters most to users, not with the raw tool output.
+Lead with what matters most to users, not with the raw tool output. Start from the reusable evidence template in [references/evidence-report-template.md](references/evidence-report-template.md) (see [references/worked-example/evidence-report.md](references/worked-example/evidence-report.md) for a completed local-demo example with real JSON and screenshot artifacts).
 
-1. **Summary**: what was tested (URLs, states, viewports), against which standard, and with which tools. Give counts by impact level.
+1. **Metadata, scope and summary**: record the asked-for scope and explicit exclusions, the target standard and edition (including BITV 2.0 where applicable, without claiming a BITV mapping or a procurement-ready conformance verdict), tested URLs/states/viewports, scanner/Axe/Playwright/browser versions, tool run IDs (`scanId` or report filenames), coverage warnings, and finding counts by impact level.
 2. **Findings**, most severe first (`critical`, `serious`, `moderate`, `minor`). For each finding, give:
-   - the Axe rule id and the WCAG success criterion;
-   - what browser evidence was observed and who may be affected, for example "the button exposes no accessible name in the browser accessibility tree, so assistive-technology users may only get its role (verify manually with a screen reader)";
-   - where it occurs: a selector or a snapshot ref, and how many nodes;
+   - a report finding ID, the tool and rule id, and the WCAG success criterion;
+   - what the browser observed and who may be affected (for example, a button has no accessible name; verify its announcement manually);
+   - where it occurs: URL, UI state, viewport, a selector or a snapshot ref, and how many nodes;
+   - the tool run ID / `scanId` and links to the JSON report and screenshot evidence;
    - a concrete fix, ideally as a corrected HTML snippet;
    - the remediation link the tool returned.
-3. **Needs manual review**: every incomplete result you could not resolve, coverage warnings (truncated elements, stale refs, inconclusive names, unscanned frames), heuristic findings from `audit_keyboard`, `audit_screen_reader`, `audit_form_validation` and `audit_text_spacing` (such as possible keyboard traps, browser accessibility-tree name/order mismatches, and DOM/live-region signals), and unmeasured assistive-technology behavior (actual screen-reader speech, live-region announcements, and voice control).
-4. **Not covered**: list the criteria automation cannot check. See [references/manual-checks.md](references/manual-checks.md).
+3. **Incomplete results (needs manual review)**: keep every Axe `incomplete` result (and any inconclusive heuristic output) in its own section with its evidence link and reviewer disposition rather than folding it into confirmed violations or passes.
+4. **Manual checks and reviewer observations**: keep heuristic findings from `audit_keyboard`, `audit_screen_reader`, `audit_text_spacing`, `audit_form_validation` and `audit_keyboard_operation` that require human confirmation — plus any human manual checks — separate from automated Axe violations.
+5. **Untested scope and not covered**: list untested routes, UI states, viewports, frames or truncated nodes, and the criteria automation cannot check. See [references/manual-checks.md](references/manual-checks.md).
 
-Combine duplicates: one finding per rule per component, with every place it occurs listed under it. Never invent a finding the tools did not produce. Label anything you only judged by eye as a reviewer observation.
+
+Combine duplicates: one finding per rule per component, with every place it occurs listed under it. Never invent a finding the tools did not produce. Label anything you only judged by eye as a reviewer observation. Keep review scheduling, grading/scoring and project-specific rules outside the server.
 
 ## 6. Finish
 
