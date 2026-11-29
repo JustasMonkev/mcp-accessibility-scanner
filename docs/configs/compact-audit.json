@@ -1,0 +1,31 @@
+{
+  "blockedTools": [
+    "audit_form_validation",
+    "audit_keyboard_operation",
+    "browser_click",
+    "browser_close",
+    "browser_console_messages",
+    "browser_default_timeout",
+    "browser_drag",
+    "browser_drop",
+    "browser_emulate_media",
+    "browser_evaluate",
+    "browser_file_upload",
+    "browser_fill_form",
+    "browser_find",
+    "browser_handle_dialog",
+    "browser_hover",
+    "browser_navigate_back",
+    "browser_navigation_timeout",
+    "browser_network_request",
+    "browser_network_requests",
+    "browser_press_key",
+    "browser_resize",
+    "browser_select_option",
+    "browser_session_close",
+    "browser_session_open",
+    "browser_tabs",
+    "browser_type",
+    "browser_wait_for"
+  ]
+}

@@ -295,6 +295,106 @@ Page-provided WebMCP tools remain discoverable by default and are **outside this
 
 This controls dispatch by tool name, not equivalent actions through other tools: for example, blocking `browser_click` does not prevent a page click through `browser_evaluate`. See the [adoption decision](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/decisions/002-tool-filtering.md).
 
+##### Compact audit-focused MCP setup
+
+Default tool exposure is unchanged, and there is no separate named mode. When you want a smaller MCP tool catalog for accessibility audits without general browser automation, use [`docs/configs/compact-audit.json`](docs/configs/compact-audit.json) (or copy its `blockedTools` list into your own config file):
+
+```json
+{
+  "blockedTools": [
+    "audit_form_validation",
+    "audit_keyboard_operation",
+    "browser_click",
+    "browser_close",
+    "browser_console_messages",
+    "browser_default_timeout",
+    "browser_drag",
+    "browser_drop",
+    "browser_emulate_media",
+    "browser_evaluate",
+    "browser_file_upload",
+    "browser_fill_form",
+    "browser_find",
+    "browser_handle_dialog",
+    "browser_hover",
+    "browser_navigate_back",
+    "browser_navigation_timeout",
+    "browser_network_request",
+    "browser_network_requests",
+    "browser_press_key",
+    "browser_resize",
+    "browser_select_option",
+    "browser_session_close",
+    "browser_session_open",
+    "browser_tabs",
+    "browser_type",
+    "browser_wait_for"
+  ]
+}
+```
+
+Pass the file through `--config` alongside your usual flags (this config sets only `blockedTools`, so browser, output directory and `--storage-state` options still work as usual):
+
+```json
+{
+  "mcpServers": {
+    "accessibility-scanner": {
+      "command": "mcp-accessibility-scanner",
+      "args": [
+        "--headless",
+        "--isolated",
+        "--output-dir",
+        "./a11y-output",
+        "--config",
+        "/path/to/compact-audit.json"
+      ]
+    }
+  }
+}
+```
+
+This profile targets the default catalog (with no extra `--caps`) and exposes **10 tools**: `browser_navigate`, `browser_snapshot`, `browser_take_screenshot`, `scan_page`, `get_scan_findings`, `audit_site`, `scan_page_matrix`, `audit_keyboard`, `audit_screen_reader` and `audit_text_spacing`. If you only audit single pages, you can also add `audit_site` and `scan_page_matrix` to `blockedTools`.
+
+**Excluded tools (27):**
+- **Page interaction and mutating workflows (13):** `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_hover`, `browser_drag`, `browser_drop`, `browser_select_option`, `browser_file_upload`, `browser_handle_dialog`, `browser_evaluate`, plus the caller-scripted mutating scenario audits `audit_keyboard_operation` and `audit_form_validation`.
+- **Browser, tab, viewport, media, history, timeout and wait management (8):** `browser_close`, `browser_navigate_back`, `browser_resize`, `browser_emulate_media`, `browser_tabs`, `browser_wait_for`, `browser_navigation_timeout`, `browser_default_timeout`.
+- **Snapshot search and diagnostic monitoring (4):** `browser_find`, `browser_console_messages`, `browser_network_requests`, `browser_network_request`.
+- **Multi-session management (2):** `browser_session_open`, `browser_session_close`.
+
+**When to choose another setup:**
+- **Use this compact config** for single-page, matrix or site-crawl audits on directly navigable URLs, including authenticated audits using `--isolated --storage-state ./auth.json` or an already-signed-in `--extension` / CDP browser.
+- **Use the full default configuration** (or remove the specific tools you need from `blockedTools`) when you must interact with the page first (interactive sign-in, dismissing cookie banners, opening menus or modals, handling native dialogs), run `audit_keyboard_operation` or `audit_form_validation`, inspect console/network logs, or connect from a handshake-free stateless HTTP client that needs `browser_session_open` and `browser_session_close` to keep page state and retained findings across requests.
+- **Use the [`interactive` CLI REPL](#interactive-repl-interactive-subcommand)** (`mcp-accessibility-scanner interactive`) for manual terminal audits or local scripting where no MCP client loads `tools/list` schemas into an LLM context at all.
+
+**Policy limits:**
+- Dynamic page-registered WebMCP tools (`webmcp_<name>_<identity>`) are **outside** the exact-name policy: a visited page can still register tools that appear in `tools/list`, and `webmcp_*` names are rejected in `blockedTools` and `allowedTools`.
+- This configuration is **not a security boundary**. It shrinks MCP discovery and exact-name dispatch for built-in tools; it does not sandbox the browser, isolate untrusted pages or block page scripts and WebMCP tools.
+
+**Measured MCP `tools/list` size:**
+
+| Profile | Listed tools | `tools/list` result JSON (UTF-8 bytes) | `tools` array JSON (UTF-8 bytes) | `initialize` `instructions` (UTF-8 bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 37 | 53,684 | 53,674 | 1,653 |
+| Compact (`docs/configs/compact-audit.json`) | 10 | 24,390 | 24,380 | 1,020 |
+| Delta | -27 (-73.0%) | -29,294 (-54.6%) | -29,294 (-54.6%) | -633 (-38.3%) |
+
+*Methodology:* Measured against the built MCP server (`cli.js`) over stdio (`StdioClientTransport` via `@modelcontextprotocol/client`) on a freshly initialized server with `--headless --isolated --browser chromium`, no extra `--caps` and no page-registered WebMCP tools. Byte counts are exact UTF-8 byte lengths of compact `JSON.stringify` output (`Buffer.byteLength(..., 'utf8')`). Token counts are not reported here because MCP clients rewrite tool definitions into provider-specific schemas with different tokenizers, and `tools/list` discovery size is distinct from per-turn model token usage. Reproduce after building with:
+
+```bash
+npm run build
+node bench/tool-surface-bench.mjs
+```
+
+**Local-fixture smoke test:**
+Run the same script with `--smoke` to verify the compact profile end-to-end against the local fixture [`docs/assets/accessibility-demo.html`](docs/assets/accessibility-demo.html) served over loopback HTTP (`127.0.0.1`):
+
+```bash
+npm run build
+node bench/tool-surface-bench.mjs --smoke
+```
+
+On the compact profile, `tools/list` exposed only the 10 listed tools and calling blocked `browser_click` was rejected (`not found`). The workflow then ran `browser_navigate`, `scan_page` (`retainFindings: true`, `maxNodesPerViolation: 1`, `annotateScreenshot: true`), `audit_keyboard` (`maxTabs: 10`), and evidence retrieval with `get_scan_findings`. Against `docs/assets/accessibility-demo.html`, `scan_page` reported 4 violation rules (`button-name`, `color-contrast`, `image-alt`, `label`), retained a `scanId`, and saved an annotated full-page PNG; `audit_keyboard` recorded 10 focus stops (4 unique), 6 focus visibility issues, `skipLinkFound: false`, and saved its JSON report; and `get_scan_findings` retrieved all 4 retained violation nodes (`[".icon"]`, `[".muted"]`, `["img"]`, `["#email"]`) from the `scanId` after `audit_keyboard` completed.
+
 #### Configuration Options
 
 Relative filesystem paths in a JSON config file resolve from the directory containing that file, not the server's working directory. This applies only to these fields:
@@ -1488,7 +1588,7 @@ To check whether a utility change speeds up an MCP call, run the same scenario a
 `bench/mcp-bench.mjs` measures what a client actually waits for: it serves a fixed
 synthetic site, speaks MCP to the built server over stdio, and times real
 `tools/call` round trips for navigation, interaction, snapshots and every audit
-tool. Build first — it runs the compiled server from `lib/`.
+tool. Build first — it runs the compiled server from `lib/`. To measure `tools/list` tool counts and serialized UTF-8 byte sizes instead of latency (and optionally smoke-test the compact profile), run `node bench/tool-surface-bench.mjs` after building; see [Compact audit-focused MCP setup](#compact-audit-focused-mcp-setup).
 
 ```bash
 npm run build
