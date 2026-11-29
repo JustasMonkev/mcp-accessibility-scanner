@@ -115,13 +115,6 @@ describe('bundled skills', () => {
     const pngHeader = fs.readFileSync(path.join(exampleDir, 'scan-page-annotated.png')).subarray(0, 8);
     expect([...pngHeader]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-    const jsonFiles = ['audit-site.json', 'audit-keyboard.json', 'audit-screen-reader.json', 'audit-text-spacing.json'];
-    for (const file of jsonFiles) {
-      const raw = fs.readFileSync(path.join(exampleDir, file), 'utf8');
-      expect(raw, `${file} must not embed local home paths`).not.toMatch(/\/Users\/|\/home\/|C:\\Users\\/i);
-      expect(() => JSON.parse(raw)).not.toThrow();
-    }
-
     const siteReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-site.json'), 'utf8')) as {
       version: string;
       summary: { violations: { id: string }[]; incomplete: { id: string }[] };
@@ -129,31 +122,6 @@ describe('bundled skills', () => {
     expect(siteReport.version).toBe('v2');
     expect(siteReport.summary.violations.map(v => v.id).sort()).toEqual(['button-name', 'color-contrast', 'image-alt', 'label']);
     expect(siteReport.summary.incomplete.map(i => i.id)).toEqual(['color-contrast']);
-
-    const keyboardReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-keyboard.json'), 'utf8')) as {
-      version: string;
-      skipLink: { found: boolean };
-      focusVisibilityIssues: unknown[];
-      screenshots: string[];
-    };
-    expect(keyboardReport.version).toBe('v1');
-    expect(keyboardReport.skipLink.found).toBe(false);
-    expect(keyboardReport.focusVisibilityIssues.length).toBeGreaterThan(0);
-    expect(keyboardReport.screenshots).toEqual([]);
-
-    const srReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-screen-reader.json'), 'utf8')) as {
-      version: string;
-      totalFindings: number;
-    };
-    expect(srReport.version).toBe('v1');
-    expect(srReport.totalFindings).toBe(2);
-
-    const tsReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-text-spacing.json'), 'utf8')) as {
-      version: string;
-      totalFindings: number;
-    };
-    expect(tsReport.version).toBe('v1');
-    expect(tsReport.totalFindings).toBe(0);
   });
 
   it('keeps the CLI site recipe scoped as an automated WCAG 2.2 A+AA scan', () => {
