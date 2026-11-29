@@ -93,18 +93,20 @@ describe('audit_form_validation public tool', () => {
 
   it('records associated errors and changed live-ancestor status without requiring every error to be live', async () => {
     await fixture(`<form novalidate><input id=email aria-describedby=error><button id=submit>Submit</button><p id=error></p><div aria-live=polite><p id=status></p></div></form><script>document.querySelector('form').onsubmit=e=>{e.preventDefault(); email.setAttribute('aria-invalid','true'); error.textContent='Correct the email'; document.getElementById('status').textContent='Validation failed';}</script>`);
-    const { report } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
+    const { report, response } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
     expect(report.outcome).toBe('completed');
     expect(report.findings).toEqual([]);
     expect(report.observed.fields[0]).toMatchObject({ invalid: true, associatedErrors: ['#error'] });
     expect(report.observed.feedback[1]).toMatchObject({ changed: true, live: 'polite', exposed: true });
+    expect(response.result()).toContain('Form validation audit: completed. Findings: 0. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.');
   });
 
   it('reports missing identification/association and hidden or ineffective feedback', async () => {
     await fixture(`<form novalidate><input id=email aria-describedby=hint><p id=hint>Instructions</p><button id=submit>Submit</button><div aria-live=polite><p id=error aria-live=off></p><p id=status aria-hidden=true></p></div></form><script>document.querySelector('form').onsubmit=e=>{e.preventDefault(); error.textContent='Error'; document.getElementById('status').textContent='Failed';}</script>`);
-    const { report } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
+    const { report, response } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
     expect(report.findings.map((f: { check: string }) => f.check)).toEqual(expect.arrayContaining(['invalid-field-not-identified', 'error-not-associated', 'feedback-not-exposed', 'status-not-programmatic']));
     expect(report.observed.feedback[0].live).toBe('off');
+    expect(response.result()).toContain(`Form validation audit: completed. Findings: ${report.findings.length}. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.`);
   });
 
   it.each([
@@ -371,13 +373,14 @@ describe('audit_form_validation public tool', () => {
 
   it('remains incomplete when baseline feedback was truncated even if submitted feedback is short', async () => {
     await fixture(`<form novalidate><input id=email aria-describedby=error><button id=submit>Submit</button><p id=error></p></form><script>error.textContent='x'.repeat(10001); document.querySelector('form').onsubmit=e=>{e.preventDefault(); error.textContent='Correct email';}</script>`);
-    const { report } = await run();
+    const { report, response } = await run();
     expect(report).toMatchObject({
       outcome: 'incomplete',
       incomplete: ['feedback-text-truncated'],
       observed: { feedback: [{ selector: '#error', changed: true, textPresent: true, textTruncated: false }] },
       findings: [],
     });
+    expect(response.result()).toContain('Form validation audit: incomplete. Findings: 0. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.');
   });
 
   it('recognizes native validation through host-qualified open-shadow selectors', async () => {

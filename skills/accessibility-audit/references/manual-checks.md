@@ -15,12 +15,12 @@ Axe, together with this server's heuristic audits, gives evidence for only some 
 
 ## Operable
 
-- **2.1.1 Keyboard**: whether every piece of functionality works by keyboard. `audit_keyboard` checks reachability, and `audit_keyboard_operation` checks only the scenarios you script. Neither tool, nor Axe, flags a click handler on an element that cannot take focus, such as `<div onclick>` posing as a button. Look in `browser_snapshot` for controls that look clickable but are missing from the tab order.
+- **2.1.1 Keyboard / 2.1.2 No Keyboard Trap**: whether every piece of functionality works by keyboard and users can always move focus away without getting stuck. `audit_keyboard` checks reachability across tested Tab stops and flags repeated focus cycles as possible focus traps (not confirmed traps — verify Escape and other exit paths manually), and `audit_keyboard_operation` checks only the scenarios you script. Neither tool, nor Axe, flags a click handler on an element that cannot take focus, such as `<div onclick>` posing as a button. Look in `browser_snapshot` for controls that look clickable but are missing from the tab order.
 - **2.2.x Enough time**: session timeouts, and whether moving, auto-updating or carousel content can be paused, stopped or hidden.
 - **2.3.1 Three flashes**: content that flashes.
 - **2.4.4 / 2.4.9 Link purpose**: whether link text makes sense in its context or on its own.
 - **2.4.5 Multiple ways**: whether pages can be found in more than one way (navigation, search, sitemap).
-- **2.4.6 Headings and labels**: whether headings and labels *describe* their content. `audit_screen_reader` flags only generic names.
+- **2.4.6 Headings and labels**: whether headings and labels *describe* their content. `audit_screen_reader` flags only generic names in the browser accessibility tree.
 - **2.5.1 Pointer gestures**: multipoint or path-based gestures (pinch, swipe, drawing a path) that have no single-pointer alternative.
 - **2.5.2 Pointer cancellation**: for each action a single pointer triggers, at least one of these must hold: the down event does not run the action; the action completes on the up event and can be aborted before release (for example by moving off the target) or undone afterwards; the up event reverses whatever the down event did; or completing on the down event is essential, such as a piano key.
 - **2.5.7 Dragging movements**: whether every drag action has a single-pointer alternative.
@@ -34,7 +34,7 @@ Axe, together with this server's heuristic audits, gives evidence for only some 
 
 ## Robust
 
-- **4.1.3 Status messages**: whether status updates are actually announced. `audit_form_validation` checks whether a live region is present, but not whether a screen reader announces it.
+- **4.1.3 Status messages**: whether status updates are actually announced. `audit_form_validation` checks DOM and live-region signals (whether an active live region is present and updated), not whether a screen reader announces it.
 
 ## Assistive technology
 

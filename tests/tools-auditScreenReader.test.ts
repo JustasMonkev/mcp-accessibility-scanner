@@ -390,7 +390,7 @@ describe('analyzeScreenReader reading order', () => {
     ]);
 
     expect(result.countByCheck['reading-order-mismatch']).toBe(1);
-    expect(result.findings[0].problem).toContain('DOM order [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
+    expect(result.findings[0].problem).toContain('browser accessibility-tree order is [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
     expect(result.findings[0].problem).toContain('visual order is [paragraph showing "Last in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "First in DOM" (div)]');
   });
 
@@ -1275,6 +1275,7 @@ describe('audit_screen_reader tool measurement', () => {
     expect(result).toContain('WARNING: accessible names could not be measured for 2 of these');
     expect(result).toContain('missing-accessible-name | 0');
     expect(result).toContain('Missing name inconclusive (no snapshot name, accessible name not measured; not counted as missing-accessible-name): 2');
+    expect(result).toContain('coverage was partial (see coverage warnings above)');
     expect(result).not.toContain('No screen-reader-level issues detected');
   });
 
@@ -1481,6 +1482,144 @@ describe('audit_screen_reader tool measurement', () => {
     expect(result).toContain('missing-accessible-name | 2');
     expect(harness.ownerFrames.calls).toBe(2);
     expect(harness.disposals.count).toBe(3);
+  });
+
+  it('labels clean summaries as heuristic browser evidence without claiming observed screen-reader speech', async () => {
+    const harness = createToolHarness({
+      snapshot: [
+        '- generic:',
+        '  - button "Save changes" [ref=e1]',
+        '  - link "Billing settings" [ref=e2]',
+      ].join('\n'),
+      factsFor: ref => ref === 'e1'
+        ? { selector: 'button#save', visibleText: 'Save changes', rect: rect(10, 10) }
+        : { selector: 'a#billing', visibleText: 'Billing settings', href: '/billing', rect: rect(10, 50) },
+    });
+    const response = new Response(harness.context, 'audit_screen_reader', {});
+    await tool.handle(harness.context, { checkNames: true, checkReadingOrder: true, maxElements: 50, maxFindingsPerCheck: 20 }, response);
+
+    const text = response.result();
+    expect(text).toContain('Findings: 0');
+    expect(text).toContain('No heuristic issues flagged for browser accessibility-tree names and visual-vs-tree order in the analyzed elements.');
+    expect(text).toContain('Browser evidence only: this heuristic audit inspects browser accessibility-tree names and element geometry; it does not test actual screen-reader speech, announcements, or full-page assistive-technology behavior (manual verification required).');
+    expect(text).not.toContain('No screen-reader-level issues detected');
+    const structured = response.structuredContent() as any;
+    expect(structured).toMatchObject({
+      kind: 'audit_screen_reader',
+      summary: { totalFindings: 0, elementsAnalyzed: 2, elementsTruncated: 0, elementsUnresolved: 0 },
+      findings: [],
+      inconclusiveNames: { count: 0, elements: [] },
+    });
+  });
+
+  it('keeps partial coverage caveats visible on clean truncated or partially stale runs', async () => {
+    const truncatedHarness = createToolHarness({
+      snapshot: [
+        '- generic:',
+        ...Array.from({ length: 5 }, (_, index) => `  - button "Action ${index + 1}" [ref=b${index + 1}]`),
+      ].join('\n'),
+      factsFor: ref => ({ selector: `button#${ref}`, visibleText: `Action ${ref.slice(1)}`, rect: rect(10, Number(ref.slice(1)) * 40) }),
+    });
+    const truncatedText = await run(truncatedHarness, 2);
+    expect(truncatedText).toContain('Elements analyzed: 2 (truncated: analyzed the first 2 of 5; raise maxElements to see the rest)');
+    expect(truncatedText).toContain('Findings: 0');
+    expect(truncatedText).toContain('in the evaluated subset, but coverage was partial (see coverage warnings above); unevaluated or inconclusive elements were not tested.');
+    expect(truncatedText).toContain('Browser evidence only:');
+    expect(truncatedText).not.toContain('No screen-reader-level issues detected');
+
+    const staleHarness = createToolHarness({
+      snapshot: [
+        '- generic:',
+        '  - button "Save" [ref=b1]',
+        '  - button "Cancel" [ref=b2]',
+      ].join('\n'),
+      staleRefs: ref => ref === 'b2',
+      factsFor: () => ({ selector: 'button#save', visibleText: 'Save', rect: rect(10, 10) }),
+    });
+    const staleText = await run(staleHarness, 10);
+    expect(staleText).toContain('WARNING: 1 of these went stale before measurement');
+    expect(staleText).toContain('in the evaluated subset, but coverage was partial (see coverage warnings above)');
+    expect(staleText).not.toContain('No screen-reader-level issues detected');
+  });
+
+  it('labels flagged findings as browser accessibility-tree evidence while preserving finding IDs and report structure', async () => {
+    const harness = createToolHarness({
+      snapshot: [
+        '- generic [ref=e0]:',
+        '  - button [ref=e1]',
+        '  - link "Read more" [ref=e2]',
+        '  - img "IMG_2048.jpg" [ref=e3]',
+        '  - button "Submit form" [ref=e4]',
+        '  - link "Download" [ref=e5]',
+        '  - link "Download" [ref=e6]',
+        '  - generic [ref=e7]:',
+        '    - button "First in tree" [ref=e8]',
+        '    - button "Second in tree" [ref=e9]',
+      ].join('\n'),
+      factsFor: ref => {
+        const byRef: Record<string, Partial<ElementFacts>> = {
+          e1: { selector: 'button#empty' },
+          e2: { selector: 'a#more', visibleText: 'Read more', href: 'https://example.com/more' },
+          e3: { selector: 'img#photo' },
+          e4: { selector: 'button#send', visibleText: 'Send' },
+          e5: { selector: 'a#a', visibleText: 'Download', href: 'https://example.com/a.pdf' },
+          e6: { selector: 'a#b', visibleText: 'Download', href: 'https://example.com/b.pdf' },
+          e7: { selector: 'div.row', rect: rect(0, 0, 300, 40) },
+          e8: { selector: 'button#first', visibleText: 'First in tree', rect: rect(200, 10, 80, 20) },
+          e9: { selector: 'button#second', visibleText: 'Second in tree', rect: rect(10, 10, 80, 20) },
+        };
+        return byRef[ref] ?? {};
+      },
+    });
+    const response = new Response(harness.context, 'audit_screen_reader', {});
+    await tool.handle(harness.context, { checkNames: true, checkReadingOrder: true, maxElements: 50, maxFindingsPerCheck: 20 }, response);
+
+    const text = response.result();
+    const expectedChecks = [
+      'missing-accessible-name',
+      'uninformative-accessible-name',
+      'filename-as-accessible-name',
+      'label-in-name-mismatch',
+      'duplicate-accessible-name',
+      'reading-order-mismatch',
+    ];
+    const structured = response.structuredContent() as any;
+    expect(structured.findings.map((finding: { check: string }) => finding.check)).toEqual(expectedChecks);
+    expect(structured.summary.totalFindings).toBe(6);
+    const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+    expect(report.version).toBe('v1');
+    expect(report.countByCheck).toEqual({
+      'missing-accessible-name': 1,
+      'uninformative-accessible-name': 1,
+      'filename-as-accessible-name': 1,
+      'label-in-name-mismatch': 1,
+      'duplicate-accessible-name': 1,
+      'reading-order-mismatch': 1,
+    });
+    expect(text).toContain('exposes no accessible name in the browser accessibility tree');
+    expect(text).toContain('exposes the generic accessible name "Read more" in the browser accessibility tree');
+    expect(text).toContain('exposes the file name "IMG_2048.jpg" as its accessible name in the browser accessibility tree');
+    expect(text).toContain('while its browser accessibility-tree name is "Submit form"');
+    expect(text).toContain('share the browser accessible name "Download"');
+    expect(text).toContain('the browser accessibility-tree order is [button "First in tree" (button#first) -> button "Second in tree" (button#second)]');
+    expect(text).toContain('Browser evidence only:');
+    expect(text).not.toMatch(/is announced as|reads the file name aloud|screen reader announces only|screen readers and keyboard users follow/);
+  });
+
+  it('does not claim checks passed when both checkNames and checkReadingOrder are disabled or no elements were analyzed', async () => {
+    const harness = createToolHarness({
+      snapshot: '- button "Save" [ref=e1]',
+      factsFor: () => ({ selector: 'button#save', visibleText: 'Save', rect: rect(10, 10) }),
+    });
+    const text = await run(harness, 10, false, false);
+    expect(text).toContain('No checks were enabled (both checkNames and checkReadingOrder are false); nothing was evaluated.');
+    expect(text).not.toContain('No heuristic issues flagged');
+
+    const emptyHarness = createToolHarness({ snapshot: '- generic:' });
+    const emptyText = await run(emptyHarness, 10, true, true);
+    expect(emptyText).toContain('Elements analyzed: 0');
+    expect(emptyText).toContain('No ref-bearing accessibility-tree elements were found to analyze; nothing was evaluated.');
+    expect(emptyText).not.toContain('No heuristic issues flagged');
   });
 });
 

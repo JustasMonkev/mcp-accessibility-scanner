@@ -167,7 +167,7 @@ Run accessibility scans across viewport, media, and zoom variants. Compares each
 
 ### audit_keyboard
 
-Audit keyboard tab order, focus visibility, skip links, and focus traps. Writes a JSON report.
+Heuristic audit of keyboard tab order, focus visibility, skip links, and possible focus traps (repeated focus cycles). Writes a JSON report.
 
 ```json
 {
@@ -183,7 +183,7 @@ Audit keyboard tab order, focus visibility, skip links, and focus traps. Writes 
 **Key options:**
 - `includeShiftTab` - Alternate Tab/Shift+Tab
 - `activateSkipLink` - Press Enter when skip link found
-- `stopOnCycle` (default true) - Stop on focus trap detection
+- `stopOnCycle` (default true) - Stop once a possible focus cycle/trap is detected
 - `jumpScrollThresholdPx` (default 800) - Scroll delta for jump detection
 
 ### audit_text_spacing

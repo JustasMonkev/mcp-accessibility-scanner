@@ -100,10 +100,20 @@ describe('skills over MCP', () => {
 
       const read = await client.readResource({ uri: skillUri });
       expect(read.contents[0]).toMatchObject({ uri: skillUri, mimeType: 'text/markdown' });
-      expect((read.contents[0] as { text: string }).text).toBe(fs.readFileSync(path.join(bundledSkillsRoot, 'accessibility-audit', 'SKILL.md'), 'utf8'));
+      const skillText = (read.contents[0] as { text: string }).text;
+      expect(skillText).toBe(fs.readFileSync(path.join(bundledSkillsRoot, 'accessibility-audit', 'SKILL.md'), 'utf8'));
+      expect(skillText).toContain('possible focus traps (repeated focus cycles)');
+      expect(skillText).toContain('browser accessibility-tree names');
+      expect(skillText).toContain('DOM and live-region signals');
+      expect(skillText).toContain('manual verification');
+      expect(skillText).not.toContain('check that errors are shown, linked to their fields and announced');
+      expect(skillText).not.toContain('screen reader users hear');
 
       const reference = await client.readResource({ uri: 'skill://accessibility-audit/references/manual-checks.md' });
-      expect((reference.contents[0] as { text: string }).text).toContain('# Checks automation cannot make');
+      const referenceText = (reference.contents[0] as { text: string }).text;
+      expect(referenceText).toContain('# Checks automation cannot make');
+      expect(referenceText).toContain('possible focus traps');
+      expect(referenceText).toContain('DOM and live-region signals');
 
       const resources = await client.listResources();
       expect(resources.resources.map(resource => resource.uri)).toContain(skillUri);

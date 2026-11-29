@@ -94,9 +94,9 @@ describe('server instructions follow the tool policy', () => {
 
   it('is unchanged when nothing is blocked', () => {
     expect(serverInstructions({})).toBe(intro + ' Use `browser_navigate` to load a page first. Then use `scan_page` to scan the current page for WCAG violations, `audit_site` to crawl and scan multiple pages of a site, '
-      + '`scan_page_matrix` to compare the current page across viewport, color-scheme, reduced-motion and zoom variants, `audit_keyboard` to check keyboard navigation, focus visibility and skip links, '
-      + '`audit_screen_reader` to check accessible name quality and reading order, `audit_text_spacing` to check that text survives the WCAG 1.4.12 text spacing overrides '
-      + 'without being clipped or overlapping, `audit_keyboard_operation` to exercise caller-defined keyboard steps and check their outcomes, and `audit_form_validation` to check caller-defined form errors and feedback after validation. Results are returned as markdown with axe-core rule ids, impact levels, '
+      + '`scan_page_matrix` to compare the current page across viewport, color-scheme, reduced-motion and zoom variants, `audit_keyboard` to check keyboard navigation, focus visibility, skip links and possible focus traps, '
+      + '`audit_screen_reader` to check browser accessibility-tree names and visual-vs-tree order, `audit_text_spacing` to check that text survives the WCAG 1.4.12 text spacing overrides '
+      + 'without being clipped or overlapping, `audit_keyboard_operation` to exercise caller-defined keyboard steps and check their outcomes, and `audit_form_validation` to check caller-defined form errors and DOM/live-region feedback after validation. Results are returned as markdown with axe-core rule ids, impact levels, '
       + 'failure summaries and remediation links. For all nodes from one observation, set retainFindings on `scan_page` and page through `get_scan_findings`. Regular browser interaction tools (click, type, snapshot, screenshot, tabs) are also available for navigating to '
       + 'the state you want to audit. To work with several separate browsers at once, `browser_session_open` returns a browserSessionId that the non-session browser '
       + 'tools accept as an optional argument; omit it to use the default session, and close extra sessions with `browser_session_close` when done. Modes that share '
@@ -127,7 +127,7 @@ describe('server instructions follow the tool policy', () => {
     expect(skipNavigate).toContain('Use `audit_site` to crawl and scan multiple pages of a site and `scan_page_matrix` to compare the current page across viewport, color-scheme, reduced-motion and zoom variants.');
     expect(skipNavigate).not.toContain('Then use');
     expect(serverInstructions({ blockedTools: ['scan_page', 'audit_site', 'scan_page_matrix', 'audit_keyboard', 'audit_text_spacing', 'audit_keyboard_operation', 'audit_form_validation'] }))
-        .toContain('Then use `audit_screen_reader` to check accessible name quality and reading order.');
+        .toContain('Then use `audit_screen_reader` to check browser accessibility-tree names and visual-vs-tree order.');
     const noClose = serverInstructions({ blockedTools: ['browser_session_close'] });
     expect(noClose).toContain('omit it to use the default session. Modes that share');
     expect(noClose).not.toContain('close extra sessions');

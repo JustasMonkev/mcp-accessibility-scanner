@@ -157,7 +157,7 @@ const auditFormValidation = defineTabTool({
   schema: {
     name: 'audit_form_validation',
     title: 'Audit explicit form validation scenario',
-    description: 'Enter caller-specified invalid text values via keyboard by default (direct fill/click opt-in), then inspect expected errors/status feedback. Mutates and may submit the page; never discovers forms. Main document and open shadow roots only. Checks for an active live region before submission and at the end of observation; does not certify screen reader announcements.',
+    description: 'Enter caller-specified invalid text values via keyboard by default (direct fill/click opt-in), then inspect expected errors/status feedback. Mutates and may submit the page; never discovers forms. Main document and open shadow roots only. Checks DOM and live-region signals before submission and at the end of observation; does not verify actual screen-reader announcements.',
     inputSchema,
     type: 'destructive',
     idempotent: false,
@@ -258,7 +258,7 @@ const auditFormValidation = defineTabTool({
     };
     const resource = await writeJsonReport(response, reportPath, report, { name: 'audit-form-validation-report', title: 'Form validation audit', description: 'Observed form error associations, dynamic feedback semantics, and focus evidence; no submitted values or feedback text.' });
     response.setStructuredContent({ kind: 'audit_form_validation', interactionMode: params.interactionMode, report: resource, outcome: report.outcome, summary: { fieldCount: fields.length, feedbackCount: feedback.length, findingCount: report.findings.length, incomplete }, reportUri: resource.uri });
-    response.addResult(`Form validation audit: ${report.outcome}. Findings: ${report.findings.length}. Manual screen reader and error suggestion review required.\nJSON report: ${resource.path}`);
+    response.addResult(`Form validation audit: ${report.outcome}. Findings: ${report.findings.length}. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.\nJSON report: ${resource.path}`);
   },
 });
 

@@ -848,17 +848,31 @@ function describeElement(stop: FocusStop): string {
   return `${stop.role ?? 'unknown-role'} ${stop.name ?? ''}`;
 }
 
-function renderKeyboardSummary(result: KeyboardAuditResult, response: Response, reportPath: string): string {
+function describePossibleFocusTrap(result: KeyboardAuditResult, checkFocusTrap: boolean): string {
+  if (!checkFocusTrap)
+    return 'not checked';
+  if (result.focusTrap.detected)
+    return `yes (step ${result.focusTrap.step}; verify keyboard escape manually)`;
+  return 'no (within tested stops)';
+}
+
+function renderKeyboardSummary(
+  result: KeyboardAuditResult,
+  options: Pick<KeyboardAuditOptions, 'checkFocusTrap'>,
+  response: Response,
+  reportPath: string,
+): string {
   const skipLinkResult = result.skipLink.found
     ? `found at step ${result.skipLink.step}${result.skipLink.activated ? ', activated' : ''}`
     : 'not found';
+  const possibleFocusTrap = describePossibleFocusTrap(result, options.checkFocusTrap);
   return [
     `Unique focus stops: ${result.uniqueFingerprints}`,
     `Skip link: ${skipLinkResult}`,
     `No visible focus indicator: ${result.focusVisibilityIssues.length}`,
     ...previewOf(result.focusVisibilityIssues, stop => `- Step ${stop.step} (${stop.key}): ${describeElement(stop)}`.trim()),
     '',
-    `Focus trap detected: ${result.focusTrap.detected ? `yes (step ${result.focusTrap.step})` : 'no'}`,
+    `Possible focus trap (heuristic focus cycle): ${possibleFocusTrap}`,
     `Focus jumps: ${result.focusJumpIssues.length}`,
     ...previewOf(result.focusJumpIssues, stop => `- Step ${stop.step}: deltaY=${stop.scrollDeltaY}, inViewport=${stop.inViewport}`),
     '',
@@ -873,6 +887,7 @@ function renderKeyboardSummary(result: KeyboardAuditResult, response: Response, 
     ...previewOf(result.focusObscuredIssues, stop => `- Step ${stop.step}: ${describeElement(stop)} hidden behind ${stop.obstruction?.blockedBy ?? 'other content'}`.replace(/\s+/g, ' ')),
     ...(result.screenshots.length ? ['', 'Issue screenshots:', ...result.screenshots.map(path => `- ${response.formatFilePath(path)}`)] : []),
     '',
+    'Browser evidence only: heuristic Tab-order checks cover only the reached focus stops; keyboard operability, escape paths, and assistive-technology behavior require manual verification.',
     `JSON report: ${reportPath}`,
   ].join('\n');
 }
@@ -881,12 +896,12 @@ const auditKeyboardSchema = z.object({
   settleAfterKeyMs: z.number().int().min(0).max(5000).optional().describe('Delay after each audit keypress. Defaults to the server settle timeout. Set to 0 for synchronous focus changes; delayed UI updates can be missed.'),
   maxTabs: z.number().int().min(1).max(200).default(50).describe('Maximum number of Tab keypresses.'),
   includeShiftTab: z.boolean().default(false).describe('Alternate with Shift+Tab during the sequence.'),
-  stopOnCycle: z.boolean().default(true).describe('Stop once a focus cycle/trap is detected.'),
+  stopOnCycle: z.boolean().default(true).describe('Stop once a possible focus cycle/trap is detected.'),
   cycleWindow: z.number().int().min(2).max(50).default(10).describe('Recent-window size used for cycle detection.'),
   checkSkipLink: z.boolean().default(true).describe('Check early focus stops for a skip link.'),
   skipLinkMaxTabs: z.number().int().min(1).max(20).default(3).describe('Maximum early steps to look for a skip link.'),
   activateSkipLink: z.boolean().default(false).describe('Press Enter when skip link is found.'),
-  checkFocusTrap: z.boolean().default(true).describe('Detect likely focus trap/cycle.'),
+  checkFocusTrap: z.boolean().default(true).describe('Flag repeated focus cycles as possible focus traps.'),
   checkFocusVisibility: z.boolean().default(true).describe('Check focus ring visibility heuristic.'),
   checkFocusJumps: z.boolean().default(true).describe('Detect large scroll jumps and invisible focus.'),
   checkTargetSize: z.boolean().default(true).describe('Check target size against WCAG 2.2 SC 2.5.8 (24x24 CSS px, spacing/inline exceptions applied).'),
@@ -919,7 +934,7 @@ const auditKeyboard = defineTabTool({
   schema: {
     name: 'audit_keyboard',
     title: 'Audit keyboard focus flow',
-    description: 'Audit keyboard tab order, focus visibility, jumps, skip links, and focus traps.',
+    description: 'Heuristic audit of keyboard tab order, focus visibility, jumps, skip links, and possible focus traps across tested focus stops; manual keyboard and assistive-technology verification is still required.',
     inputSchema: auditKeyboardSchema,
     type: 'destructive',
   },
@@ -990,7 +1005,7 @@ const auditKeyboard = defineTabTool({
     });
 
     response.addCode('// Pressed Tab/Shift+Tab and audited focus behavior heuristics.');
-    response.addResult(renderKeyboardSummary(result, response, reportResource.path));
+    response.addResult(renderKeyboardSummary(result, auditOptions, response, reportResource.path));
   },
 });
 
