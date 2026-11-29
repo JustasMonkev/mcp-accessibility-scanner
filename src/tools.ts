@@ -110,7 +110,7 @@ const auditGuidance: [tool: string, purpose: string][] = [
   ['audit_site', 'to crawl and scan multiple pages of a site'],
   ['scan_page_matrix', 'to compare the current page across viewport, color-scheme, reduced-motion and zoom variants'],
   ['audit_keyboard', 'to check keyboard navigation, focus visibility, skip links and possible focus traps'],
-  ['audit_screen_reader', 'to check browser accessibility-tree names and visual-vs-tree order'],
+  ['audit_screen_reader', 'to check browser accessibility-tree names and visual order versus Playwright ARIA snapshot order'],
   ['audit_text_spacing', 'to check that text survives the WCAG 1.4.12 text spacing overrides without being clipped or overlapping'],
   ['audit_keyboard_operation', 'to exercise caller-defined keyboard steps and check their outcomes'],
   ['audit_form_validation', 'to check caller-defined form errors and DOM/live-region feedback after validation'],

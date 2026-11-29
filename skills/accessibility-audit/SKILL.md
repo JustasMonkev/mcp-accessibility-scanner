@@ -27,7 +27,7 @@ Before you run anything, settle these. Ask the user only when the request does n
    - Only `maxNodesPerViolation` nodes per rule (10 by default) are shown inline. When the report needs every affected node and `get_scan_findings` is in the tool list, set `retainFindings: true` on this first scan. Then page through `get_scan_findings` with the returned `scanId` (follow `nextOffset` until it is `null`). Retention cannot be switched on afterwards: if a scan without it was cut off, scan again with `retainFindings: true`. Without `get_scan_findings`, retained nodes cannot be read back: raise `maxNodesPerViolation` (up to 50) instead, and say in the report which rules were still cut off.
    - Set `annotateScreenshot: true` when the user wants a visual. It costs a full-page screenshot.
 3. `audit_keyboard` collects heuristic browser evidence for tab order, visible focus rings, possible focus traps (repeated focus cycles), skip links, focus obscured (WCAG 2.4.11) and target size (WCAG 2.5.8) across the tested Tab stops; verify keyboard operability and escape paths manually.
-4. `audit_screen_reader` inspects browser accessibility-tree names and compares browser accessibility-tree order against visual layout. It reports heuristic browser evidence only — it does not run a real screen reader or observe speech/announcements, and a clean or truncated run does not prove whole-page coverage; keep coverage warnings visible and verify assistive-technology behavior manually.
+4. `audit_screen_reader` inspects browser accessibility-tree names and compares Playwright ARIA snapshot order against visual layout. It reports heuristic browser evidence only — it does not run a real screen reader or observe speech/announcements, and a clean or truncated run does not prove whole-page coverage; keep coverage warnings visible and verify assistive-technology behavior manually.
 5. `audit_text_spacing` checks WCAG 1.4.12: whether text is clipped or overlaps under the required spacing overrides.
 6. When responsive or user-preference behavior matters, run `scan_page_matrix`. Its variants cover mobile, desktop, forced colors, reduced motion and 200% zoom, each compared with the baseline.
 
@@ -57,13 +57,12 @@ Lead with what matters most to users, not with the raw tool output. Start from t
    - a report finding ID, the tool and rule id, and the WCAG success criterion;
    - what the browser observed and who may be affected (for example, a button has no accessible name; verify its announcement manually);
    - where it occurs: URL, UI state, viewport, a selector or a snapshot ref, and how many nodes;
-   - the tool run ID / `scanId` and links to the JSON report and screenshot evidence;
+   - the run ID and evidence from that state: save or quote the original tool response or retrieved nodes, and link only files actually captured. Attribute a later scan to its own run ID;
    - a concrete fix, ideally as a corrected HTML snippet;
    - the remediation link the tool returned.
 3. **Incomplete results (needs manual review)**: keep every Axe `incomplete` result (and any inconclusive heuristic output) in its own section with its evidence link and reviewer disposition rather than folding it into confirmed violations or passes.
 4. **Manual checks and reviewer observations**: keep heuristic findings from `audit_keyboard`, `audit_screen_reader`, `audit_text_spacing`, `audit_form_validation` and `audit_keyboard_operation` that require human confirmation — plus any human manual checks — separate from automated Axe violations.
 5. **Untested scope and not covered**: list untested routes, UI states, viewports, frames or truncated nodes, and the criteria automation cannot check. See [references/manual-checks.md](references/manual-checks.md).
-
 
 Combine duplicates: one finding per rule per component, with every place it occurs listed under it. Never invent a finding the tools did not produce. Label anything you only judged by eye as a reviewer observation. Keep review scheduling, grading/scoring and project-specific rules outside the server.
 

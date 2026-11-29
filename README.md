@@ -309,10 +309,10 @@ Use the default configuration (or unblock the tools you need) for sign-in, menus
 
 | Built-in catalog | Tools | Serialized `tools/list` result |
 | --- | ---: | ---: |
-| Default | 37 | 54,021 bytes |
-| Compact | 10 | 24,719 bytes |
+| Default | 37 | 54,049 bytes |
+| Compact | 10 | 24,747 bytes |
 
-Measured with scanner 5.0.1 (tool definitions at `7427991`), before navigation, over stdio with no extra `--caps`. The sizes are UTF-8 bytes of `JSON.stringify(await client.listTools())`, without the JSON-RPC envelope or initialization instructions. The 54.2% reduction is in discovery bytes, not per-turn model tokens.
+Measured with this checkout of scanner 5.0.1, before navigation, over stdio with no extra `--caps`. The sizes are UTF-8 bytes of `JSON.stringify(await client.listTools())`, without the JSON-RPC envelope or initialization instructions. The 54.2% reduction is in discovery bytes, not per-turn model tokens.
 
 From a checkout, reproduce the measurement and run the Chromium smoke test:
 
@@ -848,7 +848,7 @@ Name comparisons normalize canonically equivalent Unicode text, so composed and
 decomposed spellings such as `Café` are treated consistently.
 
 **Check (`checkReadingOrder`)**
-- `reading-order-mismatch`: browser accessibility-tree order versus visual position (WCAG 1.3.2), i.e. `order`, `flex-direction: row-reverse`, absolute positioning
+- `reading-order-mismatch`: Playwright ARIA snapshot order versus visual position (WCAG 1.3.2), i.e. `order`, `flex-direction: row-reverse`, absolute positioning
 
 **What it deliberately does not detect**
 - Reading order is only compared between siblings that form a single row or a single column. Genuine two-dimensional layouts (grid, CSS multi-column, wrapped flex) have no single correct linear order and are skipped rather than guessed.

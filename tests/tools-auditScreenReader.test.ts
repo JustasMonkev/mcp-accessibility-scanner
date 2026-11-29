@@ -321,7 +321,7 @@ describe('analyzeScreenReader reading order', () => {
     ]);
     expect(result.findings.map(finding => finding.check)).toEqual(['reading-order-mismatch']);
     expect(result.findings[0].problem).toContain('First in DOM');
-    expect(result.findings[0].fix).toContain('Reorder the source');
+    expect(result.findings[0].fix).toContain('Verify the intended sequence with assistive technology');
   });
 
   it('flags a column whose visual order is reversed by absolute positioning', () => {
@@ -390,7 +390,7 @@ describe('analyzeScreenReader reading order', () => {
     ]);
 
     expect(result.countByCheck['reading-order-mismatch']).toBe(1);
-    expect(result.findings[0].problem).toContain('browser accessibility-tree order is [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
+    expect(result.findings[0].problem).toContain('Playwright ARIA snapshot order is [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
     expect(result.findings[0].problem).toContain('visual order is [paragraph showing "Last in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "First in DOM" (div)]');
   });
 
@@ -1500,7 +1500,7 @@ describe('audit_screen_reader tool measurement', () => {
 
     const text = response.result();
     expect(text).toContain('Findings: 0');
-    expect(text).toContain('No heuristic issues flagged for browser accessibility-tree names and visual-vs-tree order in the analyzed elements.');
+    expect(text).toContain('No heuristic issues flagged for browser accessibility-tree names and visual order versus Playwright ARIA snapshot order in the analyzed elements.');
     expect(text).toContain('Browser evidence only: this heuristic audit inspects browser accessibility-tree names and element geometry; it does not test actual screen-reader speech, announcements, or full-page assistive-technology behavior (manual verification required).');
     expect(text).not.toContain('No screen-reader-level issues detected');
     const structured = response.structuredContent() as any;
@@ -1601,7 +1601,7 @@ describe('audit_screen_reader tool measurement', () => {
     expect(text).toContain('exposes the file name "IMG_2048.jpg" as its accessible name in the browser accessibility tree');
     expect(text).toContain('while its browser accessibility-tree name is "Submit form"');
     expect(text).toContain('share the browser accessible name "Download"');
-    expect(text).toContain('the browser accessibility-tree order is [button "First in tree" (button#first) -> button "Second in tree" (button#second)]');
+    expect(text).toContain('the Playwright ARIA snapshot order is [button "First in tree" (button#first) -> button "Second in tree" (button#second)]');
     expect(text).toContain('Browser evidence only:');
     expect(text).not.toMatch(/is announced as|reads the file name aloud|screen reader announces only|screen readers and keyboard users follow/);
   });

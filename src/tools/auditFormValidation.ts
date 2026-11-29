@@ -258,7 +258,7 @@ const auditFormValidation = defineTabTool({
     };
     const resource = await writeJsonReport(response, reportPath, report, { name: 'audit-form-validation-report', title: 'Form validation audit', description: 'Observed form error associations, dynamic feedback semantics, and focus evidence; no submitted values or feedback text.' });
     response.setStructuredContent({ kind: 'audit_form_validation', interactionMode: params.interactionMode, report: resource, outcome: report.outcome, summary: { fieldCount: fields.length, feedbackCount: feedback.length, findingCount: report.findings.length, incomplete }, reportUri: resource.uri });
-    response.addResult(`Form validation audit: ${report.outcome}. Findings: ${report.findings.length}. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.\nJSON report: ${resource.path}`);
+    response.addResult(`Form validation audit: ${report.outcome}. Findings: ${report.findings.length}. This check is limited to DOM/live-region signals; verify announcements and error suggestions manually.\nJSON report: ${resource.path}`);
   },
 });
 

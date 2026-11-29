@@ -385,8 +385,8 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
       role: parent?.role ?? 'generic',
       name: parent?.name ?? null,
       selector: parent?.selector ?? null,
-      problem: `Inside ${parent ? describe(parent) : 'the page'}, the browser accessibility-tree order is [${label(siblings)}] while the ${rtl ? 'right-to-left ' : ''}visual order is [${label(visualOrder)}].`,
-      fix: 'Reorder the source so DOM order matches the visual order; CSS order, flex-direction: row-reverse and absolute positioning move pixels without changing accessibility-tree order.',
+      problem: `Inside ${parent ? describe(parent) : 'the page'}, the Playwright ARIA snapshot order is [${label(siblings)}] while the ${rtl ? 'right-to-left ' : ''}visual order is [${label(visualOrder)}].`,
+      fix: 'Verify the intended sequence with assistive technology. If it is confusing, align the source and visual order.',
     });
   }
 }
@@ -443,7 +443,7 @@ export function analyzeScreenReader(
 
 const auditScreenReaderSchema = z.object({
   checkNames: z.boolean().default(true).describe('Check browser accessibility-tree name quality (missing, generic, filename, label-in-name, duplicate sibling names).'),
-  checkReadingOrder: z.boolean().default(true).describe('Compare browser accessibility-tree order against visual position to flag possible reading-order mismatches.'),
+  checkReadingOrder: z.boolean().default(true).describe('Compare Playwright ARIA snapshot order against visual position to flag possible reading-order mismatches.'),
   maxElements: z.number().int().min(1).max(2000).default(400).describe('Maximum accessibility tree elements to analyze; extra elements are reported as truncated.'),
   maxFindingsPerCheck: z.number().int().min(1).max(200).default(20).describe('Maximum findings kept per check; the full count is still reported.'),
   reportFile: z.string().optional().describe('Output JSON report file name.'),
@@ -454,7 +454,7 @@ const auditScreenReader = defineTabTool({
   schema: {
     name: 'audit_screen_reader',
     title: 'Audit accessibility tree names and reading order',
-    description: 'Heuristic audit of browser accessibility-tree names and visual-vs-tree order using element geometry. Does not drive a screen reader or verify announcements; manual assistive-technology verification is still required.',
+    description: 'Heuristic audit of browser accessibility-tree names and visual order versus Playwright ARIA snapshot order using element geometry. Does not drive a screen reader or verify announcements; manual assistive-technology verification is still required.',
     inputSchema: auditScreenReaderSchema,
     type: 'readOnly',
   },
@@ -570,11 +570,11 @@ function elementCountSuffix({ totalElements, analyzedElements, limitations }: Me
 
 function checkedScopeLabel(options: Pick<ScreenReaderAuditOptions, 'checkNames' | 'checkReadingOrder'>): string {
   if (options.checkNames && options.checkReadingOrder)
-    return 'browser accessibility-tree names and visual-vs-tree order';
+    return 'browser accessibility-tree names and visual order versus Playwright ARIA snapshot order';
   if (options.checkNames)
     return 'browser accessibility-tree names (reading-order check disabled)';
   if (options.checkReadingOrder)
-    return 'visual-vs-tree reading order (accessible-name checks disabled)';
+    return 'visual order versus Playwright ARIA snapshot order (accessible-name checks disabled)';
   return 'no enabled checks';
 }
 

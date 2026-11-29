@@ -98,7 +98,7 @@ describe('audit_form_validation public tool', () => {
     expect(report.findings).toEqual([]);
     expect(report.observed.fields[0]).toMatchObject({ invalid: true, associatedErrors: ['#error'] });
     expect(report.observed.feedback[1]).toMatchObject({ changed: true, live: 'polite', exposed: true });
-    expect(response.result()).toContain('Form validation audit: completed. Findings: 0. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.');
+    expect(response.result()).toContain('Form validation audit: completed. Findings: 0. This check is limited to DOM/live-region signals; verify announcements and error suggestions manually.');
   });
 
   it('reports missing identification/association and hidden or ineffective feedback', async () => {
@@ -106,7 +106,7 @@ describe('audit_form_validation public tool', () => {
     const { report, response } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
     expect(report.findings.map((f: { check: string }) => f.check)).toEqual(expect.arrayContaining(['invalid-field-not-identified', 'error-not-associated', 'feedback-not-exposed', 'status-not-programmatic']));
     expect(report.observed.feedback[0].live).toBe('off');
-    expect(response.result()).toContain(`Form validation audit: completed. Findings: ${report.findings.length}. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.`);
+    expect(response.result()).toContain(`Form validation audit: completed. Findings: ${report.findings.length}. This check is limited to DOM/live-region signals; verify announcements and error suggestions manually.`);
   });
 
   it.each([
@@ -380,7 +380,7 @@ describe('audit_form_validation public tool', () => {
       observed: { feedback: [{ selector: '#error', changed: true, textPresent: true, textTruncated: false }] },
       findings: [],
     });
-    expect(response.result()).toContain('Form validation audit: incomplete. Findings: 0. Observed DOM/live-region signals only; manual screen reader announcement and error suggestion review required.');
+    expect(response.result()).toContain('Form validation audit: incomplete. Findings: 0. This check is limited to DOM/live-region signals; verify announcements and error suggestions manually.');
   });
 
   it('recognizes native validation through host-qualified open-shadow selectors', async () => {
@@ -600,8 +600,9 @@ describe('keyboard form scenarios', () => {
     { attributes: '', script: "email.addEventListener('input',()=>other.focus())", reason: 'focus-changed' },
   ])('does not submit when a keyboard field cannot retain the scenario ($reason)', async ({ attributes, script, reason }) => {
     await fixture(`<form novalidate><input id=email ${attributes}><input id=other><button id=submit>Submit</button><p id=error></p></form><script>${script}; document.querySelector('form').onsubmit=e=>{e.preventDefault(); document.documentElement.dataset.submitted='yes'};</script>`);
-    const { report } = await run({ ...scenario, interactionMode: undefined });
+    const { report, response } = await run({ ...scenario, interactionMode: undefined });
     expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false, findings: [], incomplete: [reason] });
+    expect(response.result()).toContain('This check is limited to DOM/live-region signals');
     expect(await page.evaluate(() => document.documentElement.dataset.submitted)).toBeUndefined();
     expect(await page.locator('#other').inputValue()).toBe('');
   });
