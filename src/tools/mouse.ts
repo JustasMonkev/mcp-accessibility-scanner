@@ -22,16 +22,18 @@ const elementSchema = z.object({
   element: z.string().describe('Human-readable element description used to obtain permission to interact with the element'),
 });
 
+const positionSchema = elementSchema.extend({
+  x: z.number().describe('X coordinate'),
+  y: z.number().describe('Y coordinate'),
+});
+
 const mouseMove = defineTabTool({
   capability: 'vision',
   schema: {
     name: 'browser_mouse_move_xy',
     title: 'Move mouse',
     description: 'Move mouse to a given position',
-    inputSchema: elementSchema.extend({
-      x: z.number().describe('X coordinate'),
-      y: z.number().describe('Y coordinate'),
-    }),
+    inputSchema: positionSchema,
     type: 'readOnly',
   },
 
@@ -39,9 +41,7 @@ const mouseMove = defineTabTool({
     response.addCode(`// Move mouse to (${params.x}, ${params.y})`);
     response.addCode(`await page.mouse.move(${params.x}, ${params.y});`);
 
-    await tab.waitForCompletion(async () => {
-      await tab.page.mouse.move(params.x, params.y);
-    });
+    await tab.waitForCompletion(() => tab.page.mouse.move(params.x, params.y));
   },
 });
 
@@ -51,9 +51,7 @@ const mouseClick = defineTabTool({
     name: 'browser_mouse_click_xy',
     title: 'Click',
     description: 'Click mouse button at a given position',
-    inputSchema: elementSchema.extend({
-      x: z.number().describe('X coordinate'),
-      y: z.number().describe('Y coordinate'),
+    inputSchema: positionSchema.extend({
       button: z.enum(['left', 'right', 'middle']).optional().describe('Button to click, defaults to left'),
       clickCount: z.number().min(1).optional().describe('Number of clicks, defaults to 1'),
       delay: z.number().min(0).optional().describe('Time to wait between mouse down and mouse up in milliseconds, defaults to 0'),
@@ -75,9 +73,7 @@ const mouseClick = defineTabTool({
     response.addCode(`// Click mouse at coordinates (${params.x}, ${params.y})`);
     response.addCode(`await page.mouse.click(${params.x}, ${params.y}${optionsArg});`);
 
-    await tab.waitForCompletion(async () => {
-      await tab.page.mouse.click(params.x, params.y, options);
-    });
+    await tab.waitForCompletion(() => tab.page.mouse.click(params.x, params.y, options));
   },
 });
 

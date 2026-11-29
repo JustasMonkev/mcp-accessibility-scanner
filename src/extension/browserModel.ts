@@ -171,7 +171,7 @@ export class BrowserModel {
   }
 
   async closeTarget(targetId: string | undefined): Promise<{ success: boolean }> {
-    const tabSession = targetId ? this._findTabSession(session => session.targetInfo?.targetId === targetId) : undefined;
+    const tabSession = targetId ? this._tabSessions.values().find(session => session.targetInfo?.targetId === targetId) : undefined;
     if (!tabSession)
       return { success: false };
     await this._sendToExtension('chrome.tabs.remove', [tabSession.tabId]);
@@ -181,7 +181,7 @@ export class BrowserModel {
   getTargetInfo(sessionId: string | undefined): any {
     if (!sessionId)
       return undefined;
-    return this._findTabSession(session => session.sessionId === sessionId)?.targetInfo;
+    return this._tabSessions.values().find(session => session.sessionId === sessionId)?.targetInfo;
   }
 
   async sendBrowserCommand(method: string, params: any): Promise<any> {
@@ -192,10 +192,10 @@ export class BrowserModel {
   }
 
   async sendCommand(sessionId: string, method: string, params: any): Promise<any> {
-    let tabSession = this._findTabSession(session => session.sessionId === sessionId);
+    let tabSession = this._tabSessions.values().find(session => session.sessionId === sessionId);
     let cdpSessionId: string | undefined;
     if (!tabSession) {
-      tabSession = this._findTabSession(session => session.childSessions.has(sessionId));
+      tabSession = this._tabSessions.values().find(session => session.childSessions.has(sessionId));
       cdpSessionId = sessionId;
     }
     if (!tabSession)
@@ -302,13 +302,5 @@ export class BrowserModel {
         targetId: tabSession.targetInfo?.targetId,
       },
     });
-  }
-
-  private _findTabSession(predicate: (session: TabSession) => boolean): TabSession | undefined {
-    for (const session of this._tabSessions.values()) {
-      if (predicate(session))
-        return session;
-    }
-    return undefined;
   }
 }

@@ -16,6 +16,7 @@
 
 import { z } from 'zod';
 import { defineTool } from './tool.js';
+import type { Tab } from '../tab.js';
 
 const minTimeoutMs = 30_000;
 const maxTimeoutMs = 1_200_000;
@@ -59,48 +60,47 @@ const browserTabs = defineTool({
   },
 });
 
-const navigationTimeout = defineTool({
-  capability: 'core-tabs',
-  schema: {
-    name: 'browser_navigation_timeout',
-    title: 'Navigation timeout',
-    description: 'Sets the timeout for navigation and page load actions. Only affects existing tabs and does not persist across browser context recreation.',
-    inputSchema: z.object({
-      timeout: timeoutSchema('navigation'),
-    }),
-    type: 'destructive',
-  },
-  handle: async (context, params, response) => {
-    for (const tab of context.useTabs())
-      tab.page.setDefaultNavigationTimeout(params.timeout);
+type TimeoutTool = {
+  name: string;
+  title: string;
+  purpose: string;
+  description: string;
+  set: (tab: Tab, ms: number) => void;
+};
 
-    response.addResult(`Navigation timeout set to ${params.timeout}ms for all tabs.`);
-    response.setIncludeTabs();
-  },
-});
-
-const defaultTimeout = defineTool({
-  capability: 'core-tabs',
-  schema: {
-    name: 'browser_default_timeout',
-    title: 'Default timeout',
-    description: 'Sets the default timeout for all Playwright operations (clicks, fills, etc). Only affects existing tabs and does not persist across browser context recreation.',
-    inputSchema: z.object({
-      timeout: timeoutSchema('default operations'),
-    }),
-    type: 'destructive',
-  },
-  handle: async (context, params, response) => {
-    for (const tab of context.useTabs())
-      tab.setDefaultTimeout(params.timeout);
-
-    response.addResult(`Default timeout set to ${params.timeout}ms for all tabs.`);
-    response.setIncludeTabs();
-  },
-});
+function timeoutTool({ name, title, purpose, description, set }: TimeoutTool) {
+  return defineTool({
+    capability: 'core-tabs',
+    schema: {
+      name,
+      title,
+      description: `${description} Only affects existing tabs and does not persist across browser context recreation.`,
+      inputSchema: z.object({ timeout: timeoutSchema(purpose) }),
+      type: 'destructive',
+    },
+    handle: async (context, params, response) => {
+      for (const tab of context.useTabs())
+        set(tab, params.timeout);
+      response.addResult(`${title} set to ${params.timeout}ms for all tabs.`);
+      response.setIncludeTabs();
+    },
+  });
+}
 
 export default [
   browserTabs,
-  navigationTimeout,
-  defaultTimeout
+  timeoutTool({
+    name: 'browser_navigation_timeout',
+    title: 'Navigation timeout',
+    purpose: 'navigation',
+    description: 'Sets the timeout for navigation and page load actions.',
+    set: (tab, ms) => tab.page.setDefaultNavigationTimeout(ms),
+  }),
+  timeoutTool({
+    name: 'browser_default_timeout',
+    title: 'Default timeout',
+    purpose: 'default operations',
+    description: 'Sets the default timeout for all Playwright operations (clicks, fills, etc).',
+    set: (tab, ms) => tab.setDefaultTimeout(ms),
+  }),
 ];

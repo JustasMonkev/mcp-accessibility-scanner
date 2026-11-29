@@ -38,9 +38,7 @@ const pressKey = defineTabTool({
     response.setIncludeSnapshot();
     response.addCode(`await page.keyboard.press(${javascript.quote(params.key)});`);
 
-    await tab.waitForCompletion(async () => {
-      await tab.page.keyboard.press(params.key);
-    });
+    await tab.waitForCompletion(() => tab.page.keyboard.press(params.key));
   },
 });
 
@@ -65,14 +63,11 @@ const type = defineTabTool({
     const locatorSource = `await page.${await generateLocator(locator)}`;
 
     await tab.waitForCompletion(async () => {
-      if (params.slowly) {
+      const method = params.slowly ? 'pressSequentially' : 'fill';
+      if (params.slowly)
         response.setIncludeSnapshot();
-        response.addCode(`${locatorSource}.pressSequentially(${javascript.quote(params.text)});`);
-        await locator.pressSequentially(params.text);
-      } else {
-        response.addCode(`${locatorSource}.fill(${javascript.quote(params.text)});`);
-        await locator.fill(params.text);
-      }
+      response.addCode(`${locatorSource}.${method}(${javascript.quote(params.text)});`);
+      await locator[method](params.text);
 
       if (params.submit) {
         response.setIncludeSnapshot();

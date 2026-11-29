@@ -14,140 +14,47 @@
  * limitations under the License.
  */
 
-type Point = { x: number, y: number };
+type SelectorAction = {
+  selector: string;
+  ref?: string;
+} & (
+  | {
+    name: 'click';
+    button: 'left' | 'middle' | 'right';
+    modifiers: number;
+    clickCount: number;
+    position?: { x: number; y: number };
+  }
+  | { name: 'check' }
+  | { name: 'uncheck' }
+  | { name: 'fill'; text: string }
+  | { name: 'press'; key: string; modifiers: number }
+  | { name: 'select'; options: string[] }
+  | { name: 'setInputFiles'; files: string[] }
+  | { name: 'assertText'; text: string; substring: boolean }
+  | { name: 'assertValue'; value: string }
+  | { name: 'assertChecked'; checked: boolean }
+  | { name: 'assertVisible' }
+  | { name: 'assertSnapshot'; ariaSnapshot: string }
+);
 
-export type ActionName =
-  'check' |
-  'click' |
-  'closePage' |
-  'fill' |
-  'navigate' |
-  'openPage' |
-  'press' |
-  'select' |
-  'uncheck' |
-  'setInputFiles' |
-  'assertText' |
-  'assertValue' |
-  'assertChecked' |
-  'assertVisible' |
-  'assertSnapshot';
+export type Action = {
+  signals: Signal[];
+  ariaSnapshot?: string;
+} & (
+  | SelectorAction
+  | { name: 'closePage' }
+  | { name: 'openPage'; url: string }
+  | { name: 'navigate'; url: string }
+);
 
-export type ActionBase = {
-  name: ActionName,
-  signals: Signal[],
-  ariaSnapshot?: string,
-};
+export type Signal =
+  | { name: 'navigation'; url: string }
+  | { name: 'popup'; popupAlias: string }
+  | { name: 'download'; downloadAlias: string }
+  | { name: 'dialog'; dialogAlias: string };
 
-export type ActionWithSelector = ActionBase & {
-  selector: string,
-  ref?: string,
-};
-
-export type ClickAction = ActionWithSelector & {
-  name: 'click',
-  button: 'left' | 'middle' | 'right',
-  modifiers: number,
-  clickCount: number,
-  position?: Point,
-};
-
-export type CheckAction = ActionWithSelector & {
-  name: 'check',
-};
-
-export type UncheckAction = ActionWithSelector & {
-  name: 'uncheck',
-};
-
-export type FillAction = ActionWithSelector & {
-  name: 'fill',
-  text: string,
-};
-
-export type NavigateAction = ActionBase & {
-  name: 'navigate',
-  url: string,
-};
-
-export type OpenPageAction = ActionBase & {
-  name: 'openPage',
-  url: string,
-};
-
-export type ClosesPageAction = ActionBase & {
-  name: 'closePage',
-};
-
-export type PressAction = ActionWithSelector & {
-  name: 'press',
-  key: string,
-  modifiers: number,
-};
-
-export type SelectAction = ActionWithSelector & {
-  name: 'select',
-  options: string[],
-};
-
-export type SetInputFilesAction = ActionWithSelector & {
-  name: 'setInputFiles',
-  files: string[],
-};
-
-export type AssertTextAction = ActionWithSelector & {
-  name: 'assertText',
-  text: string,
-  substring: boolean,
-};
-
-export type AssertValueAction = ActionWithSelector & {
-  name: 'assertValue',
-  value: string,
-};
-
-export type AssertCheckedAction = ActionWithSelector & {
-  name: 'assertChecked',
-  checked: boolean,
-};
-
-export type AssertVisibleAction = ActionWithSelector & {
-  name: 'assertVisible',
-};
-
-export type AssertSnapshotAction = ActionWithSelector & {
-  name: 'assertSnapshot',
-  ariaSnapshot: string,
-};
-
-export type Action = ClickAction | CheckAction | ClosesPageAction | OpenPageAction | UncheckAction | FillAction | NavigateAction | PressAction | SelectAction | SetInputFilesAction | AssertTextAction | AssertValueAction | AssertCheckedAction | AssertVisibleAction | AssertSnapshotAction;
-
-export type BaseSignal = {
-};
-
-export type NavigationSignal = BaseSignal & {
-  name: 'navigation',
-  url: string,
-};
-
-export type PopupSignal = BaseSignal & {
-  name: 'popup',
-  popupAlias: string,
-};
-
-export type DownloadSignal = BaseSignal & {
-  name: 'download',
-  downloadAlias: string,
-};
-
-export type DialogSignal = BaseSignal & {
-  name: 'dialog',
-  dialogAlias: string,
-};
-
-export type Signal = NavigationSignal | PopupSignal | DownloadSignal | DialogSignal;
-
-export type FrameDescription = {
+type FrameDescription = {
   pageGuid: string;
   pageAlias: string;
   framePath: string[];

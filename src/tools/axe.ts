@@ -437,8 +437,8 @@ function findFramesMissedByAxe(
   });
 }
 
-function haveSameFrames(left: readonly Frame[], right: readonly Frame[]): boolean {
-  return left.length === right.length && left.every((frame, index) => frame === right[index]);
+function sameSequence<T>(left: readonly T[], right: readonly T[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 async function injectAxeIntoFrames(
@@ -455,32 +455,22 @@ async function injectAxeIntoFrames(
       frame => withFrameTimeout(installAxe(frame, token), undefined),
   );
 
-  const stableFrameIds = new Map<Frame, number>();
-  const frameId = (frame: Frame) => {
-    let id = stableFrameIds.get(frame);
-    if (id === undefined) {
-      id = stableFrameIds.size;
-      stableFrameIds.set(frame, id);
-    }
-    return id;
-  };
-  let previousSignature: string | undefined;
+  let previous: { frames: Frame[], covered: boolean[], inScope: Frame[] } | undefined;
   for (let round = 0; round < maxCoverageCheckRounds; round++) {
     const frames = childFramesOf(page);
     const covered = await withConcurrency(frames, frame => hasReachableAxe(frame, token));
     const missed = findFramesMissedByAxe(frames, covered, mainFrame);
     const scopeResults = await withConcurrency(missed, frame => isFrameInScope(frame, mainFrame, include, exclude));
-    const inScope = new Set(missed.filter((_, index) => scopeResults[index]));
-    if (!haveSameFrames(frames, childFramesOf(page))) {
-      previousSignature = undefined;
+    const inScope = missed.filter((_, index) => scopeResults[index]);
+    if (!sameSequence(frames, childFramesOf(page))) {
+      previous = undefined;
       continue;
     }
     if (!missed.length)
       return [];
-    const signature = frames.map((frame, index) => `${frameId(frame)}:${covered[index] ? 1 : 0}:${inScope.has(frame) ? 1 : 0}`).join(',');
-    if (signature === previousSignature)
-      return missed.filter(frame => inScope.has(frame)).map(describeFrame);
-    previousSignature = signature;
+    if (previous && sameSequence(frames, previous.frames) && sameSequence(covered, previous.covered) && sameSequence(inScope, previous.inScope))
+      return inScope.map(describeFrame);
+    previous = { frames, covered, inScope };
   }
   throw new Error('The frame tree kept changing while Axe coverage was checked. Retry the scan once the page settles.');
 }

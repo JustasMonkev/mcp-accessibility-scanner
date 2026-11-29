@@ -17,14 +17,18 @@
 import type { JSONRPCMessage, MessageExtraInfo, Server, Transport, TransportSendOptions } from '@modelcontextprotocol/server';
 
 export class InProcessTransport implements Transport {
-  private _server: Server;
-  private _serverTransport: InProcessServerTransport;
   private _connected = false;
+  private readonly _serverTransport: Transport = {
+    start: async () => {},
+    send: async message => {
+      this.onmessage?.(message, undefined);
+    },
+    close: async () => {
+      this._serverTransport.onclose?.();
+    },
+  };
 
-  constructor(server: Server) {
-    this._server = server;
-    this._serverTransport = new InProcessServerTransport(this);
-  }
+  constructor(private readonly _server: Server) {}
 
   async start(): Promise<void> {
     if (this._connected)
@@ -38,7 +42,7 @@ export class InProcessTransport implements Transport {
     if (!this._connected)
       throw new Error('Transport not connected');
 
-    this._serverTransport._receiveFromClient(message);
+    this._serverTransport.onmessage?.(message);
   }
 
   async close(): Promise<void> {
@@ -54,36 +58,4 @@ export class InProcessTransport implements Transport {
   onmessage?: ((message: JSONRPCMessage, extra?: MessageExtraInfo) => void) | undefined;
   sessionId?: string | undefined;
   setProtocolVersion?: ((version: string) => void) | undefined;
-
-  _receiveFromServer(message: JSONRPCMessage, extra?: MessageExtraInfo): void {
-    this.onmessage?.(message, extra);
-  }
-}
-
-class InProcessServerTransport implements Transport {
-  private _clientTransport: InProcessTransport;
-
-  constructor(clientTransport: InProcessTransport) {
-    this._clientTransport = clientTransport;
-  }
-
-  async start(): Promise<void> {
-  }
-
-  async send(message: JSONRPCMessage, options?: TransportSendOptions): Promise<void> {
-    this._clientTransport._receiveFromServer(message);
-  }
-
-  async close(): Promise<void> {
-    this.onclose?.();
-  }
-
-  onclose?: (() => void) | undefined;
-  onerror?: ((error: Error) => void) | undefined;
-  onmessage?: ((message: JSONRPCMessage, extra?: MessageExtraInfo) => void) | undefined;
-  sessionId?: string | undefined;
-  setProtocolVersion?: ((version: string) => void) | undefined;
-  _receiveFromClient(message: JSONRPCMessage): void {
-    this.onmessage?.(message);
-  }
 }

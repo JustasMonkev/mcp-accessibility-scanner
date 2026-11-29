@@ -49,26 +49,16 @@ const measureChunkSize = 200;
 
 const refResolutionTimeoutMs = 1000;
 
-type CollectElementFactsInput =
-  | (SVGElement | HTMLElement)[]
-  | {
-    elements: (SVGElement | HTMLElement)[];
-    measureNames: boolean;
-    measureNameMask?: boolean[];
-  };
+type ElementFactsInput<T> = T[] | {
+  elements: T[];
+  measureNames: boolean;
+  measureNameMask?: boolean[];
+};
 
-type ReadElementFactsInput =
-  | playwright.ElementHandle<SVGElement | HTMLElement>[]
-  | {
-    elements: playwright.ElementHandle<SVGElement | HTMLElement>[];
-    measureNames: boolean;
-    measureNameMask?: boolean[];
-  };
-
-function collectElementFacts(input: CollectElementFactsInput): ElementFacts[] {
-  const elements = Array.isArray(input) ? input : input.elements;
-  const measureNames = Array.isArray(input) ? true : input.measureNames;
-  const measureNameMask = Array.isArray(input) ? undefined : input.measureNameMask;
+function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>): ElementFacts[] {
+  const { elements, measureNames, measureNameMask } = Array.isArray(input)
+    ? { elements: input, measureNames: true, measureNameMask: undefined }
+    : input;
   const memoize = <V>(compute: (element: Element) => V) => {
     const cache = new Map<Element, V>();
     return (element: Element): V => {
@@ -371,7 +361,7 @@ function collectElementFacts(input: CollectElementFactsInput): ElementFacts[] {
 /** @public */
 export async function readElementFacts(
   target: Pick<playwright.Frame, 'evaluate'>,
-  input: ReadElementFactsInput,
+  input: ElementFactsInput<playwright.ElementHandle<SVGElement | HTMLElement>>,
 ): Promise<ElementFacts[]> {
   return target.evaluate(collectElementFacts, input);
 }
@@ -449,7 +439,6 @@ export async function measureScreenReaderElements(
   const unavailableFrames = new Set<playwright.Frame>();
   let unmeasuredNames = 0;
   let analyzedElements = 0;
-  let resolvedCount = 0;
   let reachable = 0;
   const pools = workPoolsByPage.get(page) ?? { frames: createWorkPool(frameConcurrency), refs: createWorkPool(measureChunkSize) };
   workPoolsByPage.set(page, pools);
@@ -572,7 +561,6 @@ export async function measureScreenReaderElements(
     if (batchNeedsNames && nameMask)
       unmeasuredNames += facts.filter((fact, position) => nameMask[position] && !fact.nameMeasured).length;
     batch.forEach((entry, position) => factsByIndex.set(entry.index, facts[position]));
-    resolvedCount += batch.length;
     reachable += facts.filter(fact => !fact.ariaHidden).length;
   };
 
@@ -593,7 +581,7 @@ export async function measureScreenReaderElements(
       break;
   }
 
-  const unresolvedCount = analyzedElements - resolvedCount;
+  const resolvedCount = factsByIndex.size;
   if (!analyzedElements && refWorkSaturated)
     throw new Error(`Timed-out ref lookups reached the ${pools.refs.limit}-operation limit. No new lookups could start, so nothing was evaluated. Re-run audit_screen_reader once the page is responding.`);
   if (analyzedElements && !resolvedCount) {
@@ -605,7 +593,7 @@ export async function measureScreenReaderElements(
     totalElements: refIndexes.length,
     analyzedElements,
     limitations: {
-      unresolvedElements: unresolvedCount,
+      unresolvedElements: analyzedElements - resolvedCount,
       unmeasuredNames,
       truncatedElements: refIndexes.length - analyzedElements,
       stoppedAtFrameWorkLimit: frameWorkSaturated ? pools.frames.limit : null,

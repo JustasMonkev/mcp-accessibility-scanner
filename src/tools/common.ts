@@ -55,9 +55,7 @@ const resize = defineTabTool({
   handle: async (tab, params, response) => {
     response.addCode(`await page.setViewportSize({ width: ${params.width}, height: ${params.height} });`);
 
-    await tab.waitForCompletion(async () => {
-      await tab.page.setViewportSize({ width: params.width, height: params.height });
-    });
+    await tab.waitForCompletion(() => tab.page.setViewportSize({ width: params.width, height: params.height }));
   },
 });
 
@@ -87,9 +85,7 @@ const emulateMedia = defineTabTool({
       return;
     }
     response.addCode(`await page.emulateMedia(${javascript.formatObject(options)});`);
-    await tab.waitForCompletion(async () => {
-      await tab.page.emulateMedia(options);
-    });
+    await tab.waitForCompletion(() => tab.page.emulateMedia(options));
   },
 });
 

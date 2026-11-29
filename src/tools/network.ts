@@ -41,12 +41,7 @@ const requests = defineTabTool({
     const limit = params.limit ?? Infinity;
     const entries = tab.requests(params.all, params.afterId, limit + 1);
     const hasMore = entries.size > limit;
-    const shown: [number, Request][] = [];
-    for (const entry of entries) {
-      if (shown.length === limit)
-        break;
-      shown.push(entry);
-    }
+    const shown = [...entries].slice(0, limit);
     const lastShownId = hasMore ? shown.at(-1)?.[0] : undefined;
     const omitted = tab.omittedRequests(params.all, params.afterId, lastShownId);
     if (omitted)
@@ -82,17 +77,7 @@ const requestDetails = defineTabTool({
       return;
     }
 
-    const requestResponse = request.existingResponse();
-    const details: RequestDetails = {
-      index: params.index,
-      request,
-      requestHeaders: await readOrDescribeFailure(tab, () => request.allHeaders(), 'reading the request headers'),
-      response: requestResponse,
-      responseHeaders: requestResponse ? await readOrDescribeFailure(tab, () => requestResponse.allHeaders(), 'reading the response headers') : undefined,
-    };
-    if (requestResponse)
-      details.responseBody = await readResponseBody(tab, request, requestResponse, headersOf(details.responseHeaders));
-    for (const line of renderRequestDetails(details))
+    for (const line of await requestDetailsLines(tab, params.index, request))
       response.addResult(line);
   },
 });
@@ -110,27 +95,24 @@ function section(title: string, lines: string[]): string[] {
   return ['', `#### ${title}`, ...lines];
 }
 
-type Read<T> = { value: T } | { error: string };
+type Read<T> = { value: T, error?: never } | { value?: never, error: string };
 
-type RequestDetails = {
-  index: number,
-  request: Request,
-  requestHeaders: Read<Record<string, string>>,
-  response: Response | null,
-  responseHeaders?: Read<Record<string, string>>,
-  responseBody?: Read<Buffer>,
-};
-
-function renderRequestDetails(details: RequestDetails): string[] {
-  const { index, request, response } = details;
+async function requestDetailsLines(tab: Tab, index: number, request: Request): Promise<string[]> {
+  const response = request.existingResponse();
+  const readHeaders = (source: Request | Response, kind: string) =>
+    readOrDescribeFailure(tab, () => source.allHeaders(), `reading the ${kind} headers`);
+  const requestHeaders = await readHeaders(request, 'request');
+  const responseHeaders = response ? await readHeaders(response, 'response') : undefined;
+  const responseHeaderValues = responseHeaders?.value ?? {};
+  const body = response ? await readResponseBody(tab, request, response, responseHeaderValues) : undefined;
   const result = [
     `### ${requestLine(index, request)}`,
-    ...section('Request headers', renderHeaderSection(details.requestHeaders)),
+    ...section('Request headers', renderHeaderSection(requestHeaders)),
   ];
 
   const postData = request.postDataBuffer();
   if (postData?.length)
-    result.push(...section('Request body', summarizeBody(postData, contentTypeOf(headersOf(details.requestHeaders)))));
+    result.push(...section('Request body', summarizeBody(postData, contentTypeOf(requestHeaders.value ?? {}))));
 
   const failure = request.failure();
   if (!response)
@@ -141,8 +123,8 @@ function renderRequestDetails(details: RequestDetails): string[] {
         `[${response.status()}] ${response.statusText()}`,
         ...(failure ? [`The transfer then failed: ${failure.errorText}`] : []),
       ]),
-      ...section('Response headers', renderHeaderSection(details.responseHeaders)),
-      ...section('Response body', renderResponseBody(details.responseBody, contentTypeOf(headersOf(details.responseHeaders)))),
+      ...section('Response headers', renderHeaderSection(responseHeaders)),
+      ...section('Response body', renderResponseBody(body, contentTypeOf(responseHeaderValues))),
   );
   return result;
 }
@@ -157,7 +139,7 @@ async function readOrDescribeFailure<T>(tab: Tab, fetch: () => Promise<T>, descr
 
 async function readResponseBody(tab: Tab, request: Request, response: Response, headers: Record<string, string>): Promise<Read<Buffer>> {
   const body = await readOrDescribeFailure(tab, () => response.body(), 'reading the response body');
-  if ('value' in body)
+  if (body.value !== undefined)
     return body;
   const status = response.status();
   const bodyless = request.method() === 'HEAD' || status === 204 || status === 205;
@@ -167,17 +149,7 @@ async function readResponseBody(tab: Tab, request: Request, response: Response, 
     return body;
   const empty = await readOrDescribeFailure(tab, async () =>
     await response.finished() === null && !request.failure() && (await request.sizes()).responseBodySize === 0, 'confirming an empty response body');
-  return 'value' in empty && empty.value ? { value: Buffer.alloc(0) } : body;
-}
-
-function headersOf(read: Read<Record<string, string>> | undefined): Record<string, string> {
-  return read && 'value' in read ? read.value : {};
-}
-
-function renderHeaderSection(read: Read<Record<string, string>> | undefined): string[] {
-  if (!read)
-    return ['<none>'];
-  return 'error' in read ? [`<headers unavailable: ${read.error}>`] : renderHeaders(read.value);
+  return empty.value ? { value: Buffer.alloc(0) } : body;
 }
 
 const newlines = /\r?\n/g;
@@ -191,7 +163,10 @@ const sensitiveHeaderNames = new Set([
   'x-auth-token',
 ]);
 
-function renderHeaders(headers: Record<string, string>): string[] {
+function renderHeaderSection(read: Read<Record<string, string>> | undefined): string[] {
+  if (read?.error !== undefined)
+    return [`<headers unavailable: ${read.error}>`];
+  const headers = read?.value ?? {};
   const names = Object.keys(headers).sort();
   if (!names.length)
     return ['<none>'];
@@ -211,7 +186,7 @@ function contentTypeOf(headers: Record<string, string>): string {
 function renderResponseBody(read: Read<Buffer> | undefined, mimeType: string): string[] {
   if (!read)
     return ['<empty>'];
-  return 'error' in read ? [`<body unavailable: ${read.error}>`] : summarizeBody(read.value, mimeType);
+  return read.error !== undefined ? [`<body unavailable: ${read.error}>`] : summarizeBody(read.value, mimeType);
 }
 
 function summarizeBody(body: Buffer, mimeType: string): string[] {

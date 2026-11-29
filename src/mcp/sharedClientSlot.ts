@@ -160,3 +160,87 @@ export class SharedClientSlot {
     });
   }
 }
+
+export abstract class ProxyClientOwner {
+  protected readonly _ownedSlot = new SharedClientSlot();
+  protected _currentSlot = this._ownedSlot;
+  protected _currentClient: Client | undefined;
+  protected _currentClientIsDefault = false;
+  protected _closed = false;
+  private _transition: Promise<void> = Promise.resolve();
+
+  protected abstract _setCurrentClient(connect: () => Promise<Client>, notifyOnChange: boolean, isDefault: boolean): Promise<void>;
+
+  protected _useClient(slot: SharedClientSlot, client: Client | undefined, isDefault: boolean): void {
+    this._currentSlot = slot;
+    this._currentClient = client;
+    this._currentClientIsDefault = isDefault;
+  }
+
+  protected _acquireShared(slot: SharedClientSlot | undefined): boolean {
+    if (!slot)
+      return false;
+    const client = slot.acquire();
+    if (!client)
+      return false;
+    this._useClient(slot, client, false);
+    return true;
+  }
+
+  protected _assertOpen(): void {
+    if (this._closed)
+      throw new Error('The connection closed before the switch could run.');
+  }
+
+  // Serialize the entire transition across the shared and owned slots, not
+  // just each slot's individual replace. A failed switch must not block later ones.
+  protected _queueSharedSwitch(apply: () => Promise<void>): Promise<void> {
+    const result = this._transition.then(() => {
+      this._assertOpen();
+      return apply();
+    });
+    this._transition = result.catch(() => {});
+    return result;
+  }
+
+  protected async _applySharedSwitch(slot: SharedClientSlot, connect: () => Promise<Client>, toDefault: boolean): Promise<void> {
+    const previousShared = this._currentSlot === this._ownedSlot ? undefined : this._currentClient;
+    const connectWhileOpen = async () => {
+      this._assertOpen();
+      return await connect();
+    };
+    // Don't clear the shared selection until the replacement default is ready.
+    const defaultClient = toDefault ? await slot.clearAfter(connectWhileOpen) : undefined;
+    const shared = toDefault ? undefined : await slot.replace(connectWhileOpen);
+    if (this._closed) {
+      await defaultClient?.close().catch(logUnhandledError);
+      if (shared)
+        await slot.release(shared);
+      return;
+    }
+    if (defaultClient) {
+      try {
+        await this._setCurrentClient(async () => defaultClient, false, true);
+      } catch (error) {
+        await defaultClient.close().catch(logUnhandledError);
+        throw error;
+      }
+    } else if (shared) {
+      this._useClient(slot, shared, false);
+      await this._ownedSlot.replace(undefined);
+    }
+    if (previousShared)
+      await slot.release(previousShared);
+  }
+
+  protected _closeClients(): void {
+    this._closed = true;
+    void this._ownedSlot.dispose().catch(logUnhandledError);
+    // A switch in flight may still release its previous shared lease. Release
+    // the one this backend actually holds only after the transition settles.
+    this._transition = this._transition.then(async () => {
+      if (this._currentSlot !== this._ownedSlot && this._currentClient)
+        await this._currentSlot.release(this._currentClient);
+    }).catch(logUnhandledError);
+  }
+}

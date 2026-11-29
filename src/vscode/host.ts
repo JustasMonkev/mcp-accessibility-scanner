@@ -21,7 +21,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import * as mcpServer from '../mcp/server.js';
 import { ToolRelay } from '../mcp/toolRelay.js';
-import { SharedClientSlot } from '../mcp/sharedClientSlot.js';
+import { ProxyClientOwner, SharedClientSlot } from '../mcp/sharedClientSlot.js';
 import { assertToolNotBlocked, isToolBlocked } from '../mcp/toolPolicy.js';
 import { logUnhandledError } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';
@@ -44,41 +44,35 @@ const contextSwitchOptions = z.object({
   lib: z.string().optional().describe('The library to use for the connection'),
 });
 
+function connectError(message: string): CallToolResult {
+  return { content: [{ type: 'text', text: `### Result\n${message}\n` }], isError: true };
+}
+
 /** @public */
-export class VSCodeProxyBackend implements ServerBackend {
+export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBackend {
   readonly dynamicToolList = true;
 
-  private _currentClient: Client | undefined;
-  private _ownsCurrentClient = true;
-  private _currentClientIsDefault = false;
   private _sessionClient: Promise<Client> | undefined;
   private _contextSwitchTool: Tool;
   private _clientVersion?: ClientVersion;
   private _backendContext: ServerBackendContext | undefined;
   private _listedClient: Client | undefined;
   private _providerGeneration = 0;
-  private _ownedSlot = new SharedClientSlot();
-  private _transition: Promise<unknown> = Promise.resolve();
-  private _closed = false;
   private _relay = new ToolRelay(client => {
     if (!this._sharedSlot && this._listedClient === client)
       return this._backendContext?.notifyToolListChanged();
   }, logUnhandledError);
 
   constructor(private readonly _config: FullConfig, private readonly _defaultTransportFactory: () => Promise<Transport>, private readonly _sharedSlot?: SharedClientSlot) {
+    super();
     this._contextSwitchTool = this._defineContextSwitchTool();
   }
 
   async initialize(context: ServerBackendContext, clientVersion: ClientVersion): Promise<void> {
     this._backendContext = context;
     this._clientVersion = clientVersion;
-    const shared = this._sharedSlot?.acquire();
-    if (shared) {
-      this._currentClient = shared;
-      this._ownsCurrentClient = false;
-      this._currentClientIsDefault = false;
+    if (this._acquireShared(this._sharedSlot))
       return;
-    }
     await this._setCurrentClient(() => this._connectDefaultClient(), false, true);
   }
 
@@ -122,8 +116,7 @@ export class VSCodeProxyBackend implements ServerBackend {
       const client = this._currentClient;
       if (!client)
         throw new Error('Initialize the VS Code backend before running tools.');
-      const slot = this._ownsCurrentClient ? this._ownedSlot : this._sharedSlot;
-      return await (slot ? slot.withLease(client, () => use(client)) : use(client));
+      return await this._currentSlot.withLease(client, () => use(client));
     }
     return await use(await this._sessionClientForTool());
   }
@@ -143,20 +136,10 @@ export class VSCodeProxyBackend implements ServerBackend {
   serverClosed?(): void {
     if (this._closed)
       return;
-    this._closed = true;
     this._relay.close();
     this._backendContext = undefined;
     this._listedClient = undefined;
-    void this._ownedSlot.dispose().catch(logUnhandledError);
-    // The shared lease is released once, after any in-progress switch
-    // settles: that switch may still release the client it replaces, or move
-    // this backend onto the client it publishes.
-    const released = this._transition.then(async () => {
-      if (!this._ownsCurrentClient && this._currentClient)
-        await this._sharedSlot?.release(this._currentClient);
-    });
-    this._transition = released.catch(() => {});
-    void released.catch(logUnhandledError);
+    this._closeClients();
     void this._sessionClient?.then(client => client.close()).catch(logUnhandledError);
   }
 
@@ -166,12 +149,8 @@ export class VSCodeProxyBackend implements ServerBackend {
     // other field in place of both, is an error that keeps the current
     // provider.
     if (params.connectionString === undefined && params.lib === undefined) {
-      if (unknownFields.length) {
-        return {
-          content: [{ type: 'text', text: `### Result\nInvalid input: unknown field(s) ${unknownFields.map(field => `\`${field}\``).join(', ')}. Pass both \`connectionString\` and \`lib\` to switch providers, or omit all fields to disconnect.\n` }],
-          isError: true,
-        };
-      }
+      if (unknownFields.length)
+        return connectError(`Invalid input: unknown field(s) ${unknownFields.map(field => `\`${field}\``).join(', ')}. Pass both \`connectionString\` and \`lib\` to switch providers, or omit all fields to disconnect.`);
       if (this._sharedSlot)
         await this._switchSharedClient(this._sharedSlot, undefined);
       else
@@ -180,36 +159,18 @@ export class VSCodeProxyBackend implements ServerBackend {
         content: [{ type: 'text', text: '### Result\nSuccessfully disconnected.\n' }],
       };
     }
-    if (!params.connectionString?.trim() || !params.lib?.trim()) {
-      return {
-        content: [{ type: 'text', text: '### Result\nInvalid input: switching providers needs both `connectionString` and `lib` as non-blank strings. Omit both to disconnect.\n' }],
-        isError: true,
-      };
-    }
+    if (!params.connectionString?.trim() || !params.lib?.trim())
+      return connectError('Invalid input: switching providers needs both `connectionString` and `lib` as non-blank strings. Omit both to disconnect.');
 
-    const libError = validateBrowserConnectLib(params.lib);
-    if (libError) {
-      return {
-        content: [{ type: 'text', text: `### Result\n${libError}\n` }],
-        isError: true,
-      };
-    }
-    const connectionError = validateBrowserConnectConnectionString(params.connectionString);
-    if (connectionError) {
-      return {
-        content: [{ type: 'text', text: `### Result\n${connectionError}\n` }],
-        isError: true,
-      };
-    }
+    const validationError = validateBrowserConnectLib(params.lib) || validateBrowserConnectConnectionString(params.connectionString);
+    if (validationError)
+      return connectError(validationError);
 
     try {
       assertNetworkPolicySupported(this._config, false);
       assertStorageStateDoesNotResetUserProfile(this._config, vscodeProfileConflictRemedy);
     } catch (error) {
-      return {
-        content: [{ type: 'text', text: `### Result\n${errorMessage(error)}\n` }],
-        isError: true,
-      };
+      return connectError(errorMessage(error));
     }
 
     const { connectionString, lib } = params;
@@ -236,76 +197,14 @@ export class VSCodeProxyBackend implements ServerBackend {
     });
   }
 
-  // A shared switch spans two slots: the process-wide one and this backend's
-  // owned one. The whole transition (shared publication, owned clear, owned
-  // publication) runs as one step, one switch at a time, so an owned
-  // replacement still connecting for an earlier switch cannot publish after a
-  // later shared publication and then be closed by its clear.
-  private async _switchSharedClient(sharedSlot: SharedClientSlot, createTransport: (() => Promise<Transport>) | undefined): Promise<void> {
-    const result = this._transition.then(() => this._applySharedSwitch(sharedSlot, createTransport));
-    this._transition = result.catch(() => {});
-    await result;
-  }
-
-  private async _applySharedSwitch(sharedSlot: SharedClientSlot, createTransport: (() => Promise<Transport>) | undefined): Promise<void> {
-    this._assertOpen();
-    const previousShared = this._ownsCurrentClient ? undefined : this._currentClient;
-    // A disconnect readies this backend's default provider, handshake
-    // included, as the process-wide step that clears the shared selection: a
-    // default that fails to start fails the switch and leaves every request,
-    // existing or new, on the shared provider, and a later switch from another
-    // request waits for this one instead of being cleared by it. A request
-    // closed meanwhile connects no default, so the step fails and the shared
-    // selection stays.
-    const defaultClient = createTransport ? undefined : await sharedSlot.clearAfter(this._whileOpen(async () => {
-      const defaultTransport = await this._defaultTransportFactory();
+  private _switchSharedClient(slot: SharedClientSlot, createTransport: (() => Promise<Transport>) | undefined): Promise<void> {
+    return this._queueSharedSwitch(() => this._applySharedSwitch(slot, async () => {
+      if (createTransport)
+        return await this._connectClient(await createTransport());
+      const transport = await this._defaultTransportFactory();
       this._assertOpen();
-      return await this._connectClient(defaultTransport);
-    }));
-    const shared = createTransport ? await sharedSlot.replace(this._whileOpen(async () => this._connectClient(await createTransport()))) : undefined;
-    if (this._closed) {
-      // serverClosed() ran while the replacement connected: the switch still
-      // applies process-wide, but this backend keeps no lease on its
-      // replacement and publishes nothing into its disposed owned slot. Its
-      // lease on `previousShared`, still the current client, is released by
-      // serverClosed() once this settles.
-      await defaultClient?.close().catch(logUnhandledError);
-      if (shared)
-        await sharedSlot.release(shared);
-      return;
-    }
-    if (defaultClient) {
-      // The owned slot refuses a client it never took if it was disposed in
-      // the meantime; close it here then.
-      await this._setCurrentClient(async () => defaultClient, false, true).catch(async error => {
-        await defaultClient.close().catch(logUnhandledError);
-        throw error;
-      });
-    } else if (shared) {
-      this._currentClient = shared;
-      this._ownsCurrentClient = false;
-      this._currentClientIsDefault = false;
-      await this._ownedSlot.replace(undefined);
-    }
-    if (previousShared)
-      await sharedSlot.release(previousShared);
-  }
-
-  private _assertOpen(): void {
-    if (this._closed)
-      throw new Error('The connection closed before the switch could run.');
-  }
-
-  // Wraps a process-wide slot step's connect: the step can wait in the
-  // slot's queue behind other requests' switches, so a request closed by the
-  // time it starts creates no transport and the step fails, leaving the
-  // shared selection as it is. A connect already under way when the request
-  // closes carries on.
-  private _whileOpen<T>(connect: () => Promise<T>): () => Promise<T> {
-    return async () => {
-      this._assertOpen();
-      return await connect();
-    };
+      return await this._connectClient(transport);
+    }, !createTransport));
   }
 
   private _defineContextSwitchTool(): Tool {
@@ -328,16 +227,14 @@ export class VSCodeProxyBackend implements ServerBackend {
   // created inside `connect`, in turn: once serverClosed() has disposed the
   // owned slot, a replacement still queued is neither created nor published,
   // and one that finishes connecting afterwards is closed.
-  private async _setCurrentClient(connect: () => Promise<Client>, notifyOnChange: boolean, isDefault = false) {
+  protected async _setCurrentClient(connect: () => Promise<Client>, notifyOnChange: boolean, isDefault = false) {
     await this._ownedSlot.replace(connect, {
       lease: false,
       publish: client => {
         ++this._providerGeneration;
         if (isDefault || this._listedClient === this._currentClient)
           this._listedClient = undefined;
-        this._currentClient = client;
-        this._ownsCurrentClient = true;
-        this._currentClientIsDefault = isDefault;
+        this._useClient(this._ownedSlot, client, isDefault);
       },
     });
     if (notifyOnChange)

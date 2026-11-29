@@ -20,7 +20,7 @@ const identifierStart = /^[\p{ID_Start}$_][\p{ID_Continue}$]*/u;
 export function isFunctionSource(source: string): boolean {
   let body = source.slice(skipTrivia(source, 0));
   for (;;) {
-    const afterAsync = body.slice(skipAsyncKeyword(body));
+    const afterAsync = /^async\b/.test(body) ? body.slice(skipTrivia(body, 'async'.length)) : body;
     if (/^function\b/.test(afterAsync))
       return true;
     if (afterAsync[0] !== '(') {
@@ -40,30 +40,16 @@ export function isFunctionSource(source: string): boolean {
   }
 }
 
-function skipAsyncKeyword(source: string): number {
-  const keyword = /^async\b/.exec(source)?.[0];
-  return keyword ? skipTrivia(source, keyword.length) : 0;
-}
-
 function matchingDelimiter(source: string, start: number, open: string, close: string): number {
   let depth = 0;
   for (let offset = start; offset < source.length; offset++) {
     const char = source[offset];
     if (char === '/' && (source[offset + 1] === '/' || source[offset + 1] === '*')) {
-      const end = skipTrivia(source, offset);
-      if (end === offset)
-        return -1;
-      offset = end - 1;
+      offset = skipTrivia(source, offset) - 1;
     } else if (char === '"' || char === '\'' || char === '`') {
-      const end = endOfString(source, offset);
-      if (end === -1)
-        return -1;
-      offset = end;
+      offset = endOfString(source, offset);
     } else if (char === '/' && startsRegex(source, offset)) {
-      const end = endOfRegex(source, offset);
-      if (end === -1)
-        return -1;
-      offset = end;
+      offset = endOfRegex(source, offset);
     } else if (char === open) {
       depth++;
     } else if (char === close) {
@@ -71,6 +57,8 @@ function matchingDelimiter(source: string, start: number, open: string, close: s
       if (!depth)
         return offset;
     }
+    if (offset === -1)
+      return -1;
   }
   return -1;
 }
@@ -118,22 +106,12 @@ function endOfRegex(source: string, start: number): number {
   return -1;
 }
 
+// An unfinished comment consumes the rest of the input, just like a line comment at EOF.
+const trivia = /\s+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y;
+
 function skipTrivia(source: string, offset: number): number {
-  for (;;) {
-    while (offset < source.length && whitespace.test(source[offset]))
-      offset++;
-    if (source.startsWith('//', offset)) {
-      const lineEnd = source.indexOf('\n', offset);
-      if (lineEnd === -1)
-        return source.length;
-      offset = lineEnd + 1;
-    } else if (source.startsWith('/*', offset)) {
-      const commentEnd = source.indexOf('*/', offset + 2);
-      if (commentEnd === -1)
-        return source.length;
-      offset = commentEnd + 2;
-    } else {
-      return offset;
-    }
-  }
+  trivia.lastIndex = offset;
+  while (trivia.test(source))
+    offset = trivia.lastIndex;
+  return offset;
 }

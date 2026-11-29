@@ -48,9 +48,9 @@ const evaluate = defineTabTool({
     response.setIncludeSnapshot();
 
     const locator = params.ref && params.element ? await tab.refLocator({ ref: params.ref, element: params.element }) : undefined;
-    const source = toFunctionSource(params.function, !!locator);
+    // The newline keeps a trailing line comment from swallowing the closing parenthesis.
+    const expression = `(${toFunctionSource(params.function, !!locator)}\n)`;
     const target = locator ? `page.${await generateLocator(locator)}` : 'page';
-    const expression = asBrowserExpression(source);
     // Replay hands Playwright the same function the tool does: one whose
     // toString() is the source, so the browser evaluates and calls it exactly
     // as in the live call. A Node function literal would run parts of the
@@ -59,7 +59,7 @@ const evaluate = defineTabTool({
     response.addCode(`await ${target}.evaluate(Object.assign(() => {}, { toString: () => ${quote(expression)} }));`);
 
     await tab.waitForCompletion(async () => {
-      const func = functionSerializingAs(expression);
+      const func = Object.assign(() => {}, { toString: () => expression });
       const result = locator ? await locator.evaluate(func) : await tab.page.evaluate(func);
       response.addResult(formatEvaluationResult(result));
     });
@@ -102,31 +102,15 @@ function hasJSONContents(value: object, parents: readonly object[]): boolean {
     && Object.values(value).every(child => canFormatAsJSON(child, childParents));
 }
 
-// Playwright parses a function's source as `(source)` before evaluating it, so a
-// trailing line comment would swallow that `)`. Close the group on its own line.
-function asBrowserExpression(source: string): string {
-  return `(${source}\n)`;
-}
-
-function functionSerializingAs(source: string): () => void {
-  const func = () => {};
-  func.toString = () => source;
-  return func;
-}
-
 /** @public */
 export function toFunctionSource(source: string, onElement: boolean): string {
   if (isFunctionSource(source))
     return source;
-  const expression = withoutTrailingSemicolons(source);
+  const expression = source.replace(/[\s;]+$/, '');
   if (!expression.trim())
     throw new Error('The "function" argument is empty. Pass a function such as `() => document.title`, or an expression such as `document.title`.');
   const parameters = onElement ? '(element)' : '()';
   return `${parameters} => (\n${expression}\n)`;
-}
-
-function withoutTrailingSemicolons(source: string): string {
-  return source.replace(/[\s;]+$/, '');
 }
 
 export default [
