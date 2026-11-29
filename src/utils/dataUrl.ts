@@ -130,6 +130,7 @@ function decodeDataUrlMetadata(metadata: string, isEncoded: boolean): string {
 const base64PayloadEnd = /[\s"'<>)\]}`:&]|%(?:22|27|29|5d|7d|60)/gi;
 const base64Alphabet = /[A-Za-z0-9+/=]*/y;
 const quotedPayloadBoundary = /["'\r\n]/g;
+const quotedFieldSuffix = /[ \t]*(?:\[ref=|,[ \t]*(?:["'{[\d-]|true\b|false\b|null\b)|[}\]]|$)/y;
 const rawPayloadBoundary = /[\r\n:&)\]}]|[^\S\r\n]+|%(?:22|27|29|5d|7d|60)/gi;
 
 // A delimiter after a child tag is still part of the payload. Let XML decide
@@ -137,42 +138,66 @@ const rawPayloadBoundary = /[\r\n:&)\]}]|[^\S\r\n]+|%(?:22|27|29|5d|7d|60)/gi;
 const svgStart = /<svg(?=[\s/>])/iy;
 const svgScanBoundary = /<svg(?=[\s/>])|[>\r\n]/gi;
 
-function afterSvgRoot(text: string, start: number): number {
+function findSvgBoundary(text: string, start: number, quote: DataUrlMatch['quote']): number | undefined {
   svgStart.lastIndex = start;
   if (!svgStart.test(text))
-    return start;
+    return undefined;
   const parser = new SaxesParser({});
   let depth = 0;
   let completed = false;
-  parser.on('opentag', () => { depth++; });
-  parser.on('closetag', () => { completed = --depth === 0; });
+  let fieldEnd: number | undefined;
+  let textStart = start;
+  const endMarkup = () => { textStart = start + parser.position; };
+  parser.on('opentag', () => {
+    depth++;
+    endMarkup();
+  });
+  parser.on('closetag', () => {
+    completed = --depth === 0;
+    endMarkup();
+  });
+  if (quote) {
+    parser.on('comment', endMarkup);
+    parser.on('cdata', endMarkup);
+    parser.on('processinginstruction', endMarkup);
+    parser.on('text', value => {
+      if (fieldEnd !== undefined || !value.includes(quote))
+        return;
+      // Saxes reports character data when it consumes the next '<'. Check the
+      // source span, not decoded XML entities or quotes in attributes/CDATA.
+      const raw = text.slice(textStart, start + parser.position - 1);
+      for (let at = raw.indexOf(quote); at !== -1; at = raw.indexOf(quote, at + 1)) {
+        const position = textStart + at;
+        if (isQuotedFieldEnd(text, position) || (depth === 1 && at === 0 && /\s/.test(text[position + 1] ?? ''))) {
+          fieldEnd = position;
+          break;
+        }
+      }
+    });
+  }
   svgScanBoundary.lastIndex = start + 4;
   let offset = start;
   try {
     for (let end = svgScanBoundary.exec(text); end; end = svgScanBoundary.exec(text)) {
+      const next = end[0] === '>' ? end.index + 1 : end.index;
       if (end[0].length > 1) {
         // Another raw SVG URL starts a separate candidate, not an invitation
         // to rescan the rest of this line for each unfinished root.
         const preceding = text.slice(offset, end.index);
         if (/(?:,|%2c)$/i.test(preceding) && /data(?::|%3a)/i.test(preceding))
-          return start;
-        parser.write(text.slice(offset, end.index));
-        offset = end.index;
-        continue;
+          break;
+      } else if (end[0] !== '>') {
+        break;
       }
-      if (end[0] !== '>')
-        return start;
-      const next = end.index + 1;
       parser.write(text.slice(offset, next));
       offset = next;
-      if (completed)
-        return offset;
+      if (fieldEnd !== undefined || completed)
+        return fieldEnd ?? offset;
     }
   } catch {
     // Non-XML markup retains the ordinary URL boundary rules.
-    return start;
   }
-  return start;
+  return fieldEnd ?? start;
 }
 
 function findDataUrlEnd(text: string, match: DataUrlMatch): number {
@@ -184,7 +209,8 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
   }
 
   const boundary = match.quote ? quotedPayloadBoundary : rawPayloadBoundary;
-  boundary.lastIndex = afterSvgRoot(text, match.payloadStart);
+  const svgBoundary = findSvgBoundary(text, match.payloadStart, match.quote);
+  boundary.lastIndex = svgBoundary ?? match.payloadStart;
   const markup = text[match.payloadStart] === '<' || text.slice(match.payloadStart, match.payloadStart + 3).toLowerCase() === '%3c';
   for (let candidate = boundary.exec(text); candidate; candidate = boundary.exec(text)) {
     const position = candidate.index;
@@ -192,7 +218,7 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
     if (char === '\n' || char === '\r')
       return position;
     if (match.quote) {
-      if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position)))
+      if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position) || (svgBoundary !== undefined && isQuotedFieldEnd(text, position))))
         return position;
     } else if (char === '&') {
       if (match.isEmbeddedQueryValue && looksLikeQueryParam(text, position + 1) && isRawPayloadCompleteBefore(text, match.payloadStart, position))
@@ -202,6 +228,16 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
     }
   }
   return text.length;
+}
+
+function isQuotedFieldEnd(text: string, position: number): boolean {
+  quotedFieldSuffix.lastIndex = position + 1;
+  if (!quotedFieldSuffix.test(text))
+    return false;
+  let start = position;
+  while (text[start - 1] === '\\')
+    start--;
+  return (position - start) % 2 === 0;
 }
 
 function isRawPayloadCompleteBefore(text: string, payloadStart: number, end: number): boolean {

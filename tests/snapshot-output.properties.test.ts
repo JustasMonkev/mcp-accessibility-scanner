@@ -112,3 +112,25 @@ it('preserves the next wrapper and source location even after a row of partial S
         .toBe(('"data:image/svg+xml,..." [ref=e2]' + separator).repeat(count) + 'data:image/svg+xml,...:' + line);
   }));
 });
+
+it('keeps the surrounding fields when an unrelated value closes a partial SVG', () => {
+  const partial = fc.constantFrom('<svg>', '<svg width="20"><g/>', '<svg> <text>unfinished');
+  const ref = fc.integer({ min: 1, max: 1000 });
+  fc.assert(fc.property(partial, ref, fc.constantFrom('"', "'"), (svg, id, quote) => {
+    const prefix = 'data:image/svg+xml,';
+    const suffix = quote + ' [ref=e' + id + '] - text "literal </svg>" [ref=e' + (id + 1) + ']';
+    expect(truncateDataUrls('- img ' + quote + prefix + svg + suffix)).toBe('- img ' + quote + prefix + '...' + suffix);
+    const json = (payload: string) => JSON.stringify({ url: prefix + payload, label: '</svg>' });
+    expect(truncateDataUrls(json(svg))).toBe(json('...'));
+    const list = (payload: string) => JSON.stringify([prefix + payload, id, 'literal </svg>']);
+    expect(truncateDataUrls(list(svg))).toBe(list('...'));
+  }), { examples: [['<svg>', 1, '"'], ['<svg> <text>unfinished', 2, "'"]] });
+});
+
+it('keeps quotes that belong to SVG text and attributes inside the payload', () => {
+  const svg = `<svg data-label='", "example":' width="20"><text>"Hello", said the label &quot;, "next"</text><![CDATA[" [ref=e2]]]></svg>`;
+  const prefix = '- img "data:image/svg+xml,';
+  expect(truncateDataUrls(prefix + svg + '" [ref=e7]')).toBe(prefix + '..." [ref=e7]');
+  const serialized = JSON.stringify({ url: 'data:image/svg+xml,<svg><text>literal " [ref=e2]</text></svg>', label: 'kept' });
+  expect(truncateDataUrls(serialized)).toBe(JSON.stringify({ url: 'data:image/svg+xml,...', label: 'kept' }));
+});

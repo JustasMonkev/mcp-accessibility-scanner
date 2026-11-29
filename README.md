@@ -903,7 +903,7 @@ Set default operation timeout for existing tabs. Timeouts apply to the underlyin
 
 #### `browser_snapshot`
 Capture accessibility snapshot of the current page (better than screenshot for analysis).
-Large `data:` URL payloads in snapshot output are truncated to their media type prefix, including literal SVG with whitespace between elements. The surrounding snapshot text and element references are preserved.
+Large `data:` URL payloads in snapshot output are truncated to their media type prefix, including literal SVG with whitespace between elements. Surrounding text, element references and JSON fields are preserved even when a quoted SVG is unfinished.
 AI snapshots mark a visually present subtree excluded from accessibility queries with `[aria-hidden]` on its boundary element. Descendants are not marked again.
 - Parameters: `compress` (optional boolean, default false), `boxes` (optional boolean; overrides `snapshot.boxes` for this call)
   - When `compress` is true, repeated non-interactive ARIA snapshot nodes are collapsed in the rendered response when a repeated structural pattern appears more than 100 times. The first 10 examples of each collapsed pattern are kept. Siblings with different nested role sequences are separate patterns: a late card with a status where the others have a paragraph is not hidden by their count. This is a structural sample, not a lossless copy of names or text.

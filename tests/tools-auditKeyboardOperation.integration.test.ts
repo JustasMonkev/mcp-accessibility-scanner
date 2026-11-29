@@ -19,6 +19,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { chromium } from 'playwright';
 import auditKeyboardOperationTools from '../src/tools/auditKeyboardOperation.js';
@@ -60,11 +61,14 @@ async function audit(args: unknown, signal?: AbortSignal) {
   const params = tool.schema.inputSchema.parse(args);
   const response = new Response(context, tool.schema.name, params);
   await tool.handle(context, params, response, signal);
-  const report = JSON.parse(await fs.readFile(path.join(directory, 'report.json'), 'utf8'));
+  const [resource] = response.resourceLinks();
+  expect(resource).toMatchObject({ uri: pathToFileURL(path.join(directory, params.reportFile!)).href, mimeType: 'application/json' });
+  const report = JSON.parse(await fs.readFile(new URL(resource.uri), 'utf8'));
   return { report, response };
 }
 
 it('property: typing stops at the first identity or editability change and never sends the remainder to another field', async () => {
+  let sample = 0;
   const tail = fc.string({ unit: fc.constantFrom('a', 'Z', '7', 'é', '🙂'), minLength: 1, maxLength: 5 });
   await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), tail,
       fc.constantFrom('focus', 'replace', 'readonly', 'disabled'), async (cut, tail, interruption) => {
@@ -89,7 +93,7 @@ it('property: typing stops at the first identity or editability change and never
             field.readOnly = interruption === 'readonly';
           };
         }, { cut, interruption });
-        const { report, response } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
+        const { report, response } = await audit({ reportFile: `typing-${sample++}.json`, timeoutMs: 0, steps: [
           { text, expect: [{ selector: '#field', value: text }] },
           { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
         ] });

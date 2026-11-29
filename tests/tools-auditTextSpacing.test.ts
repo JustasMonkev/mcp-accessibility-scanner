@@ -146,22 +146,65 @@ describe('audit_text_spacing screenshot failure handling', () => {
             const { context, page } = harness({ apply: applied ? 'ok' : 'hang', screenshot: captured ? 'ok' : 'reject' });
             const frame = page.mainFrame();
             const evaluate = frame.evaluate.getMockImplementation();
-            let active = 0;
-            let peak = 0;
+            const measurementGate = Promise.withResolvers<void>();
+            const capture = Promise.withResolvers<void>();
+            const cleanup = Promise.withResolvers<void>();
+            const events: string[] = [];
             frame.evaluate.mockImplementation(async (fn: unknown, args: unknown) => {
               if (fn === measureTextSpacing) {
-                peak = Math.max(peak, ++active);
-                await new Promise(resolve => setTimeout(resolve, 1));
-                active--;
+                events.push('measure');
+                await measurementGate.promise;
+              }
+              if (fn === applyTextSpacing)
+                events.push('apply');
+              if (fn === removeTextSpacing) {
+                events.push('remove-start');
+                await cleanup.promise;
+                const result = await evaluate(fn, args);
+                events.push('remove-end');
+                return result;
               }
               return evaluate(fn, args);
             });
+            const screenshot = page.screenshot.getMockImplementation()!;
+            page.screenshot.mockImplementation(async () => {
+              events.push('capture-start');
+              await capture.promise;
+              try {
+                await screenshot();
+              } finally {
+                events.push('capture-end');
+              }
+            });
             const responses = requested.map(() => new Response(context, 'audit_text_spacing', {}));
             const runs = requested.map((screenshot, i) => tool.handle(context, tool.schema.inputSchema.parse({ screenshot }), responses[i]));
-            await vi.runAllTimersAsync();
-            await Promise.all(runs);
-            expect(peak).toBe(1);
-            expect(page.screenshot).toHaveBeenCalledTimes(applied ? requested.filter(Boolean).length : 0);
+            const firstScreenshot = requested.indexOf(true);
+            try {
+              await vi.advanceTimersByTimeAsync(0);
+              expect(events).toEqual(['measure']);
+              measurementGate.resolve();
+              if (applied && firstScreenshot !== -1) {
+                const firstWave = [...Array<string>(firstScreenshot + 1).fill('measure'), 'apply', 'capture-start'];
+                await vi.advanceTimersByTimeAsync(0);
+                expect(events).toEqual(firstWave);
+                capture.resolve();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(events).toEqual([...firstWave, 'capture-end', 'remove-start']);
+              }
+            } finally {
+              measurementGate.resolve();
+              capture.resolve();
+              cleanup.resolve();
+              await vi.runAllTimersAsync();
+              await Promise.all(runs);
+            }
+            const expected = requested.flatMap(takeScreenshot => {
+              if (!takeScreenshot)
+                return ['measure'];
+              const captureEvents = applied ? ['capture-start', 'capture-end'] : [];
+              return ['measure', 'apply', ...captureEvents, 'remove-start', 'remove-end'];
+            });
+            expect(events).toEqual(expected);
             for (const [i, response] of responses.entries()) {
               expect(!!response.structuredContent()?.screenshot).toBe(requested[i] && applied && captured);
               expect(response.result().includes('Screenshot (overrides applied)')).toBe(requested[i] && applied && captured);
@@ -260,7 +303,10 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
           vi.useFakeTimers();
           try {
             const delay = arrival + (tooLate ? 2000 : 0);
-            const setup = harness(() => new Promise(resolve => setTimeout(() => resolve(measurement), delay)),
+            const setup = harness(() => new Promise(resolve => setTimeout(() => {
+              setup.events.push('child-measure-ended');
+              resolve(measurement);
+            }, delay)),
                 { ...measurement, measured: empty ? 0 : measurement.measured, stoppedEarly: empty ? 'node-limit' : null });
             const response = new Response(setup.context, 'audit_text_spacing', {});
             const outcome = tool.handle(setup.context, tool.schema.inputSchema.parse({}), response)
@@ -269,7 +315,7 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
             const result = await outcome;
             expect(result.ok).toBe(!empty);
             expect(result.message.includes('reload')).toBe(tooLate);
-            expect(setup.events).toEqual(['child-remove']);
+            expect(setup.events).toEqual(tooLate ? ['child-remove', 'child-measure-ended'] : ['child-measure-ended', 'child-remove']);
           } finally {
             vi.useRealTimers();
             vi.restoreAllMocks();

@@ -881,14 +881,19 @@ describe('axe helpers', () => {
       frame.evaluate = async (callback: (arg: unknown) => unknown, arg: unknown) => callback(arg);
       const scans = handles.map(() => runAxeScan(page));
       await started.promise;
-      if (navigate)
+      if (navigate) {
         page.emit('framenavigated', frame);
+        await runAxeScan(page);
+      }
       for (const i of priorities.keys().toArray().sort((a, b) => priorities[a] - priorities[b])) {
         compiles[i].resolve(handles[i]);
         await scans[i];
       }
       await runAxeScan(page);
       expect(compile).toHaveBeenCalledTimes(handles.length + Number(navigate));
+      const winner = navigate ? next : handles.at(-1)!;
+      expect(winner.install).toHaveBeenCalledTimes(1);
+      expect(winner.dispose).not.toHaveBeenCalled();
       for (const [i, handle] of handles.entries())
         expect(handle.dispose).toHaveBeenCalledTimes(navigate || i < handles.length - 1 ? 1 : 0);
       expect(page.listenerCount('framenavigated')).toBe(1);

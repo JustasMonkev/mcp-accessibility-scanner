@@ -519,6 +519,7 @@ describe('browser sessions', () => {
         const opener = await client();
         try {
           create.mockClear();
+          logResponse.mockClear();
           await opener.listTools();
           expect(create).not.toHaveBeenCalled();
           for (let i = 0; i < failures; i++) {
@@ -529,13 +530,21 @@ describe('browser sessions', () => {
           const ids = await Promise.all(Array.from({ length: sessions }, () => openSession(opener)));
           expect(new Set(ids).size).toBe(sessions);
           expect(create).toHaveBeenCalledTimes(failures + 1);
-          const ownerLog = logResponse.mock.contexts.at(-1);
+          const ownerLog = await create.mock.results.at(-1)!.value;
+          expect(logResponse).toHaveBeenCalledTimes(sessions);
+          for (const [i, [response]] of logResponse.mock.calls.entries()) {
+            expect(response.toolName).toBe('browser_session_open');
+            expect(logResponse.mock.contexts[i]).toBe(ownerLog);
+          }
           for (const browserSessionId of ids) {
             const router = await client();
             try {
+              const nextEntry = logResponse.mock.calls.length;
               const result = await router.callTool('browser_session_close', { browserSessionId });
               expect(result.isError).not.toBe(true);
-              expect(logResponse.mock.contexts.at(-1)).toBe(ownerLog);
+              expect(logResponse).toHaveBeenCalledTimes(nextEntry + 1);
+              expect(logResponse.mock.calls[nextEntry][0]).toMatchObject({ toolName: 'browser_session_close', toolArgs: { browserSessionId } });
+              expect(logResponse.mock.contexts[nextEntry]).toBe(ownerLog);
             } finally {
               router.serverClosed();
             }
@@ -826,7 +835,7 @@ describe('browser sessions', () => {
 
   it('expires only after running calls finish, recording activity ends and the bounded download grace elapses', async () => {
     vi.useFakeTimers();
-    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 1000 }), fc.integer({ min: 1, max: 4 }), fc.boolean(), async (ttl, count, pendingDownload) => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 1000 }), fc.integer({ min: 1, max: 4 }), fc.boolean(), fc.boolean(), async (ttl, count, pendingDownload, recording) => {
       const registry = new BrowserSessionRegistry(ttl);
       const { factory } = makeFactory();
       const context = new Context({ tools: [], config: await resolveConfig({}), browserContextFactory: factory, clientInfo: {}, sessionLog: undefined });
@@ -843,19 +852,22 @@ describe('browser sessions', () => {
           done();
         }
         await vi.advanceTimersByTimeAsync(ttl - 1);
-        activity.mockReturnValue(Date.now());
+        if (recording)
+          activity.mockReturnValue(Date.now());
         await vi.advanceTimersByTimeAsync(1);
-        expect(dispose).not.toHaveBeenCalled();
-        activity.mockReturnValue(undefined);
-        await vi.advanceTimersByTimeAsync(ttl - 1);
-        expect(dispose).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
+        if (recording || pendingDownload) {
+          expect(dispose).not.toHaveBeenCalled();
+          activity.mockReturnValue(undefined);
+          await vi.advanceTimersByTimeAsync(ttl - 1);
+          expect(dispose).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        }
         expect(dispose).toHaveBeenCalledTimes(1);
         expect(() => registry.resolve(id)).toThrow('Unknown browserSessionId');
       } finally {
         await registry.disposeAll();
       }
-    }), { numRuns: 24, examples: [[100, 2, true]] });
+    }), { numRuns: 24, examples: [[100, 2, true, true], [100, 1, true, false], [100, 1, false, true], [100, 1, false, false]] });
   });
 
   it('reaps a session whose download never settles once the grace period lapses', async () => {

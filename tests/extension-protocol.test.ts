@@ -936,7 +936,7 @@ describe('extension protocol v2', () => {
 
           const reconnecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, new AbortController().signal);
           let reconnected = false;
-          void reconnecting.then(() => reconnected = true);
+          void reconnecting.then(() => reconnected = true, () => {});
           expect(spawn).toHaveBeenCalledTimes(++launches);
           second = new WebSocket(relay.extensionEndpoint());
           await once(second, 'open');

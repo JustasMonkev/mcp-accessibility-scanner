@@ -86,6 +86,7 @@ describe('closePage', () => {
           let last = close;
           if (timesOut) {
             await vi.advanceTimersByTimeAsync(1);
+            expect(finished).toBe(true);
             expect(await close).toContain('Timed out after ' + budget + 'ms');
             last = context.closeTab(undefined);
           }
@@ -93,6 +94,7 @@ describe('closePage', () => {
           expect(await last).toBe('about:blank');
           expect(page.close).toHaveBeenCalledOnce();
         } finally {
+          gate.resolve();
           await context.dispose();
         }
       }), { numRuns: 24, examples: [[5000, true], [8000, false]] });

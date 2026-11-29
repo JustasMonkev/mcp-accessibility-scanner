@@ -107,15 +107,15 @@ describe('check-runtime-deps', () => {
   test('rejects a runtime import of a devDependency', () => {
     const result = run('check-runtime-deps.mjs', project({ 'src/a.ts': "import { vi } from 'vitest';\nexport const a = vi;\n" }));
     assert.equal(result.status, 1);
-    assert.match(result.output, /src\/a\.ts:1: vitest is only a devDependency/);
+    assert.match(result.output, /src[\\/]a\.ts:1: vitest is only a devDependency/);
   });
 
   test('rejects inline type-only imports and re-exports of a devDependency under verbatimModuleSyntax', () => {
     const source = "import { type Mock } from 'vitest';\nexport { type Mock as Other } from 'vitest';\nexport const a: Mock | undefined = undefined;\n";
     const result = run('check-runtime-deps.mjs', project({ 'src/a.ts': source }));
     assert.equal(result.status, 1);
-    assert.match(result.output, /src\/a\.ts:1: vitest is only a devDependency/);
-    assert.match(result.output, /src\/a\.ts:2: vitest is only a devDependency/);
+    assert.match(result.output, /src[\\/]a\.ts:1: vitest is only a devDependency/);
+    assert.match(result.output, /src[\\/]a\.ts:2: vitest is only a devDependency/);
     const erased = run('check-runtime-deps.mjs', project({ 'src/a.ts': source, 'tsconfig.json': tsconfigWithoutVerbatim }));
     assert.equal(erased.status, 0, erased.output);
   });
@@ -136,7 +136,7 @@ describe('check-runtime-deps', () => {
       const result = run('check-runtime-deps.mjs', project(files));
       const expected = forms.flatMap(([, kind], i) => kind === 'always' || (kind === 'verbatim' && verbatim) ? [i + 1] : []);
       assert.equal(result.status, 1, result.output);
-      assert.deepEqual([...result.output.matchAll(/src\/a\.ts:(\d+): vitest is only a devDependency/g)].map(match => Number(match[1])), expected);
+      assert.deepEqual([...result.output.matchAll(/src[\\/]a\.ts:(\d+): vitest is only a devDependency/g)].map(match => Number(match[1])), expected);
     }
   });
 

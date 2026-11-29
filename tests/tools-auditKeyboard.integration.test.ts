@@ -214,7 +214,7 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
         }
         if (kind === 'document') {
           await ok('browser_evaluate', { function: '() => history.forward()' });
-          expect(await ok('browser_evaluate', { function: '() => location.pathname === "/target"' })).toContain('true');
+          await expect.poll(() => ok('browser_evaluate', { function: '() => location.pathname === "/target"' }), { timeout: 5000 }).toContain('true');
         }
       } finally {
         await ok('browser_tabs', { action: 'close' });

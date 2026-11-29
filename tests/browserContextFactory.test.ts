@@ -1255,15 +1255,25 @@ describe('browserContextFactory', () => {
 
   it('replaces each restored document once before importing storage, then navigates only the fresh pages', async () => {
     const url = fc.constantFrom('about:blank', 'https://app.example/a', 'https://app.example/b');
-    await fc.assert(fc.asyncProperty(fc.array(url, { minLength: 1, maxLength: 6 }), async urls => {
+    await fc.assert(fc.asyncProperty(fc.array(url, { minLength: 1, maxLength: 6 }), fc.nat(), async (urls, index) => {
       const restored = urls.map(createMockPage);
+      const gate = Promise.withResolvers<void>();
+      const held = restored[index % restored.length];
+      held.close.mockImplementation(() => gate.promise);
       const browserContext = createMockBrowserContext();
       browserContext.pages.mockReturnValue(restored);
       const replacements = collectFreshPages(browserContext);
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const config = await resolveConfig({ browser: { contextOptions: { storageState: { cookies: [], origins: [] } } } });
-      const handle = await contextFactory(config).createContext({}, new AbortController().signal);
+      const creating = contextFactory(config).createContext({}, new AbortController().signal);
       try {
+        await vi.waitFor(() => expect(held.close).toHaveBeenCalledOnce(), { interval: 1 });
+        // Let restoration continue if it mistakenly started the close without awaiting it.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(browserContext.setStorageState).not.toHaveBeenCalled();
+        gate.resolve();
+        await creating;
+        expect(browserContext.setStorageState).toHaveBeenCalledOnce();
         const applied = browserContext.setStorageState.mock.invocationCallOrder[0];
         for (const page of restored) {
           expect(page.close).toHaveBeenCalledTimes(1);
@@ -1276,9 +1286,10 @@ describe('browserContextFactory', () => {
           expect(page.goto.mock.invocationCallOrder[0]).toBeGreaterThan(applied);
         expect(replacements).toHaveLength(restored.length);
       } finally {
-        await handle.close();
+        gate.resolve();
+        await (await creating).close();
       }
-    }), { numRuns: 16, examples: [[['https://app.example/a', 'https://app.example/a', 'about:blank']]] });
+    }), { numRuns: 16, examples: [[['https://app.example/a', 'https://app.example/a', 'about:blank'], 1]] });
   });
 
   it('parks persistent startup pages before the storage state lands', async () => {
@@ -1856,7 +1867,7 @@ describe('browserContextFactory', () => {
       const order = fc.uniqueArray(fc.integer({ min: 0, max: 7 }), { minLength: 2, maxLength: 8 });
       await fc.assert(fc.asyncProperty(order, fc.integer({ min: 1, max: 3 }), async (priorities, nextCount) => {
         const firstContexts = priorities.map(() => createMockBrowserContext());
-        const secondContexts = Array.from({ length: nextCount }, () => createMockBrowserContext());
+        const secondContexts = Array.from({ length: nextCount + 1 }, () => createMockBrowserContext());
         const first = createMockBrowser(firstContexts[0]);
         const second = createMockBrowser(secondContexts[0]);
         for (const ctx of firstContexts)
@@ -1870,8 +1881,11 @@ describe('browserContextFactory', () => {
         expect(vi.mocked(obtain)).toHaveBeenCalledTimes(1);
         const disconnected = first.on.mock.calls.find(([event]: [string]) => event === 'disconnected')[1];
         disconnected();
-        const newer = await Promise.all(secondContexts.map(acquire));
+        const newer = await Promise.all(secondContexts.slice(0, nextCount).map(acquire));
         disconnected();
+        newer.push(await acquire());
+        expect(newer.at(-1)!.browserContext).toBe(secondContexts[nextCount]);
+        expect(vi.mocked(obtain)).toHaveBeenCalledTimes(2);
         const sorted = priorities.map((priority, index) => ({ priority, index })).sort((a, b) => a.priority - b.priority);
         for (const { index } of sorted.slice(0, -1)) {
           await Promise.all([older[index].close(), older[index].close()]);

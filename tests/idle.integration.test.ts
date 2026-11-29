@@ -30,7 +30,7 @@ it('reopens an idle owned context and reports recovery exactly once under each s
   try {
     await fc.assert(fc.asyncProperty(fc.constantFrom('allow', 'only', 'omit'), fc.constantFrom('png', 'webp', 'jpeg'), async (policy, format) => {
       await checkIdleRecovery(browser, policy, format);
-    }), { numRuns: 4, examples: [['allow', 'png'], ['only', 'png']] });
+    }), { numRuns: 5, examples: [['allow', 'png'], ['only', 'png'], ['omit', 'webp']] });
   } finally {
     await browser.close();
   }
@@ -60,7 +60,10 @@ async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'on
     expect(resumed.isError, JSON.stringify(resumed.content)).not.toBe(true);
     expect(contexts).toHaveLength(2);
     expect(resumed.content).toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('Use browser_navigate') }));
-    expect(resumed.content.some(item => item.type === 'image' && item.mimeType === 'image/' + format)).toBe(imageResponses !== 'omit');
+    if (imageResponses === 'omit')
+      expect(resumed.content).not.toContainEqual(expect.objectContaining({ type: 'image' }));
+    else
+      expect(resumed.content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/' + format }));
     if (imageResponses === 'only')
       expect(resumed.content).not.toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('Took the') }));
     const next = await backend.callTool('browser_snapshot', {});
