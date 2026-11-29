@@ -222,20 +222,21 @@ type SvgFieldEnd = { position: number; depth: number };
 // A field-like end in the text of a complete root is payload when the root
 // itself ends the value and either the end sits inside a child element whose
 // close tag follows it, or ending there would leave the rest of the line with a
-// different delimiter balance than ending at the root.
+// different delimiter balance than ending at the root. The two balances differ
+// only by the delimiters from the field end through the root's closer, so only
+// that span is counted.
 function chooseSvgEnd(text: string, fieldEnd: SvgFieldEnd | undefined, rootEnd: number, wrapper: Wrapper | undefined): number {
   if (!fieldEnd)
     return rootEnd;
   const rootEndsValue = wrapper ? text[rootEnd] === wrapper.close : isRawPayloadBoundarySuffix(text, rootEnd);
-  const unbalanced = wrapper !== undefined && wrapperBalance(text, fieldEnd.position + 1, wrapper) !== wrapperBalance(text, rootEnd + 1, wrapper);
-  if (rootEndsValue && (fieldEnd.depth > 1 || unbalanced))
+  if (rootEndsValue && (fieldEnd.depth > 1 || (wrapper && wrapperBalance(text, fieldEnd.position + 1, rootEnd + 1, wrapper) !== 0)))
     return rootEnd;
   return fieldEnd.position;
 }
 
-function wrapperBalance(text: string, from: number, { open, close }: Wrapper): number {
+function wrapperBalance(text: string, from: number, to: number, { open, close }: Wrapper): number {
   let balance = 0;
-  for (let position = from; position < text.length && text[position] !== '\n' && text[position] !== '\r'; position++) {
+  for (let position = from; position < to; position++) {
     if (text[position] === close && !isEscaped(text, position))
       balance++;
     else if (text[position] === open)

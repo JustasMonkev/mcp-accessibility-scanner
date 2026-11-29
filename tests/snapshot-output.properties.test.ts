@@ -175,3 +175,13 @@ it('stops SVG lookahead at a source location suffix', () => {
   expect(truncateDataUrls('[LOG] data:image/svg+xml,<svg><text>at:19 ok</text></svg> done'))
       .toBe('[LOG] data:image/svg+xml,... done');
 });
+
+it('truncates many complete SVG URLs with field-like quotes in linear time', () => {
+  const entry = '"data:image/svg+xml,<svg><text>" [ref=e1]</text></svg>" ';
+  const text = entry.repeat(8000);
+  const start = performance.now();
+  const result = truncateDataUrls(text);
+  const elapsed = performance.now() - start;
+  expect(result).toBe('"data:image/svg+xml,..." '.repeat(8000));
+  expect(elapsed).toBeLessThan(1500);
+});
