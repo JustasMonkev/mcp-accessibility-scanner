@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -118,6 +119,25 @@ describe('Config', () => {
       } finally {
         process.chdir(originalCwd);
       }
+    });
+
+    it('anchors paths to their source after file, environment and CLI precedence', async () => {
+      const file = await writeConfigFile({});
+      const segment = fc.stringMatching(/^[a-z][a-z0-9]{0,12}$/);
+      await fc.assert(fc.asyncProperty(segment, fc.boolean(), fc.boolean(), async (leaf, env, cli) => {
+        const filePath = `./file/${leaf}`;
+        const envPath = `./env/${leaf}`;
+        const cliPath = `./cli/${leaf}`;
+        await fs.promises.writeFile(file, JSON.stringify({ outputDir: filePath, browser: { contextOptions: { storageState: filePath } } }));
+        vi.stubEnv('PLAYWRIGHT_MCP_CONFIG', file);
+        vi.stubEnv('PLAYWRIGHT_MCP_OUTPUT_DIR', env ? envPath : undefined);
+        vi.stubEnv('PLAYWRIGHT_MCP_STORAGE_STATE', env ? envPath : undefined);
+        const options = cli ? { outputDir: cliPath, storageState: cliPath } : {};
+        const config = await resolveCLIConfig(options);
+        const expected = cli ? cliPath : env ? envPath : path.join(path.dirname(file), filePath);
+        expect(config.outputDir).toBe(expected);
+        expect(config.browser.contextOptions.storageState).toBe(expected);
+      }), { numRuns: 16 });
     });
 
     it('keeps CLI and environment browser paths cwd-relative with CLI taking precedence', async () => {
@@ -265,6 +285,27 @@ describe('Config', () => {
       expect(config.browser.contextOptions.proxy).toEqual(options.proxy);
     });
 
+    it('honors context proxy precedence and canonicalizes certificate bypass hosts only for the interceptor', async () => {
+      const host = fc.stringMatching(/^[a-zA-Z]{1,10}$/).map(value => `${value}.test`);
+      await fc.assert(fc.asyncProperty(fc.array(host, { minLength: 1, maxLength: 4 }), fc.boolean(), fc.boolean(), async (hosts, override, isolated) => {
+        const launch = { ...proxy, bypass: hosts.join(',') };
+        const selected = override ? { server: 'http://override.test:3128', bypass: '' } : launch;
+        const config = await resolveConfig({ browser: {
+          isolated, launchOptions: { proxy: launch },
+          contextOptions: { clientCertificates, proxy: override ? selected : undefined },
+        } });
+        expect(config.browser.launchOptions.proxy).toEqual(launch);
+        expect(config.browser.contextOptions.proxy).toEqual({ ...selected, bypass: selected.bypass.toLowerCase() });
+        const firefox = await resolveConfig({ browser: {
+          browserName: 'firefox', isolated, launchOptions: { proxy: launch }, contextOptions: { clientCertificates },
+        } });
+        if (isolated)
+          expect(() => contextFactory(firefox)).not.toThrow();
+        else
+          expect(() => contextFactory(firefox)).toThrow(/Firefox/);
+      }), { numRuns: 20, examples: [[['Private.TEST', 'Internal.Test'], false, false]] });
+    });
+
     it('lowercases certificate proxy bypass entries for the interceptor\'s hostname match', async () => {
       const launchProxy = { ...proxy, bypass: 'Private.TEST,.Internal.Test' };
       const config = await resolveConfig({ browser: { launchOptions: { proxy: launchProxy }, contextOptions: { clientCertificates } } });
@@ -378,6 +419,19 @@ describe('Config', () => {
       ['proxy.test:3128', { server: 'proxy.test:3128' }],
     ])('moves credentials out of --proxy-server %s', async (proxyServer, expected) => {
       expect((await resolveCLIConfig({ proxyServer, proxyBypass: 'private.test' })).browser.launchOptions.proxy).toEqual({ ...expected, bypass: 'private.test' });
+    });
+
+    it('decodes valid neighboring escapes while preserving a literal percent in proxy credentials', async () => {
+      const piece = fc.constantFrom('a', '0', ' ', ':', '@', '/', 'é', '東');
+      const part = fc.array(piece, { maxLength: 12 }).map(chars => chars.join(''));
+      await fc.assert(fc.asyncProperty(part, part, fc.boolean(), async (left, right, scheme) => {
+        const raw = `${encodeURIComponent(left)}%word${encodeURIComponent(right)}`;
+        const server = `${scheme ? 'http://' : ''}user:${raw}@proxy.test:3128`;
+        const config = await resolveCLIConfig({ proxyServer: server });
+        expect(config.browser.launchOptions.proxy).toMatchObject({
+          server: 'http://proxy.test:3128', username: 'user', password: `${left}%word${right}`,
+        });
+      }), { examples: [['p@ss', 'é', true]] });
     });
 
     it('moves credentials out of PLAYWRIGHT_MCP_PROXY_SERVER', async () => {
@@ -694,6 +748,46 @@ describe('Config', () => {
       process.env.PLAYWRIGHT_MCP_SANDBOX = 'true';
       expect((await resolveCLIConfig({ browser: 'chromium' })).browser.launchOptions.chromiumSandbox).toBe(true);
     });
+
+    it('uses the local bundle default only when no sandbox policy was requested', async () => {
+      const platform = vi.spyOn(os, 'platform');
+      await fc.assert(fc.asyncProperty(fc.constantFrom('linux', 'darwin', 'win32'), fc.constantFrom('chromium', 'chrome', 'chrome-for-testing'),
+          fc.boolean(), fc.boolean(), fc.option(fc.boolean(), { nil: undefined }), async (host, channel, customBinary, remote, explicit) => {
+            platform.mockReturnValue(host);
+            const { browser } = await resolveConfig({ browser: {
+              browserName: 'chromium', remoteEndpoint: remote ? 'ws://example.test' : undefined,
+              launchOptions: { channel, executablePath: customBinary ? '/test/browser' : undefined, chromiumSandbox: explicit },
+            } });
+            const bundled = channel !== 'chrome' && !customBinary;
+            expect(browser.launchOptions.chromiumSandbox).toBe(explicit ?? (remote ? undefined : host !== 'linux' || !bundled));
+          }), { examples: [['linux', 'chrome-for-testing', false, false, undefined], ['linux', 'chromium', false, true, undefined]] });
+    });
+  });
+
+  it('validates the winning file-path policy and preserves zero settle time across layers', async () => {
+    const mode = fc.constantFrom('relative', 'absolute', 'invalid');
+    const optionalMode = fc.option(mode, { nil: undefined });
+    const timeout = fc.option(fc.integer({ min: 0, max: 1000 }), { nil: undefined });
+    const config = await writeConfigFile({});
+    try {
+      await fc.assert(fc.asyncProperty(mode, optionalMode, optionalMode, timeout, timeout, timeout,
+          async (fileMode, envMode, cliMode, fileTime, envTime, cliTime) => {
+            await fs.promises.writeFile(config, JSON.stringify({ filePaths: fileMode, timeouts: { settle: fileTime } }));
+            vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', envMode);
+            vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_SETTLE', envTime?.toString());
+            const resolved = resolveCLIConfig({ config, filePaths: cliMode, timeoutSettle: cliTime });
+            const winner = cliMode ?? envMode ?? fileMode;
+            if (winner === 'invalid') {
+              await expect(resolved).rejects.toThrow('filePaths');
+            } else {
+              const result = await resolved;
+              expect(result.filePaths).toBe(winner);
+              expect(result.timeouts.settle).toBe(cliTime ?? envTime ?? fileTime ?? 500);
+            }
+          }), { numRuns: 30, examples: [['invalid', 'invalid', 'relative', 50, 25, 0], ['absolute', undefined, undefined, 50, 0, undefined]] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('reads the settle timeout from the environment and lets CLI override it', async () => {
@@ -782,6 +876,19 @@ describe('Config', () => {
         await expect(resolveConfig(file(value) as Config)).rejects.toThrow(`${name} (`);
     });
 
+    it('accepts only in-range JSON integers, not coercible values, for every numeric setting', async () => {
+      const value = fc.oneof(fc.integer({ min: -2, max: 65538 }), fc.constantFrom(null, false, '', '30s', 0, 1, 65535, 65536, 2147483647, 2147483648), fc.string(), fc.integer().map(n => n + 0.5));
+      await fc.assert(fc.asyncProperty(fc.constantFrom(...settings), value, async (setting, raw) => {
+        const max = setting.cli === 'port' || setting.cli === 'cdpLaunchPort' ? 65535 : 2147483647;
+        const min = setting.cli === 'cdpLaunchPort' || setting.cli === 'cdpLaunchStartupTimeout' ? 1 : 0;
+        const configured = resolveConfig(setting.file(raw) as Config);
+        if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max)
+          await expect(configured).rejects.toThrow(setting.name);
+        else
+          expect(await configured).toHaveProperty(setting.name, raw);
+      }), { examples: [[settings[0], null], [settings[1], 65536], [settings[2], 0], [settings[3], '30s']] });
+    });
+
     it.each(settings)('rejects an explicit JSON null for $name instead of treating it as omitted', async ({ name, file }) => {
       // server.port: null started an HTTP listener on an ephemeral port, and
       // cdpLaunch.port: null allocated a port whose reservation was never released.
@@ -811,6 +918,27 @@ describe('Config', () => {
           if (name.startsWith('PLAYWRIGHT_MCP_'))
             vi.stubEnv(name, undefined);
         }
+      });
+
+      it('merges launch ports by source and rejects settings left without a command', async () => {
+        const file = await writeConfigFile({});
+        const port = fc.option(fc.integer({ min: 1, max: 65535 }), { nil: undefined });
+        const command = fc.option(fc.constantFrom('config file', 'environment', 'CLI'), { nil: undefined });
+        await fc.assert(fc.asyncProperty(command, port, port, port, fc.boolean(), async (source, filePort, envPort, cliPort, blankEnv) => {
+          const fileLaunch = filePort === undefined && source !== 'config file' ? undefined : { port: filePort, command: source === 'config file' ? 'app' : undefined };
+          await fs.promises.writeFile(file, JSON.stringify({ browser: { cdpLaunch: fileLaunch } }));
+          vi.stubEnv('PLAYWRIGHT_MCP_CONFIG', file);
+          vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND', source === 'environment' ? 'app' : undefined);
+          vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_PORT', blankEnv ? ' \t ' : envPort?.toString());
+          const resolved = resolveCLIConfig({ cdpLaunchPort: cliPort, cdpLaunchCommand: source === 'CLI' ? 'app' : undefined });
+          const winner = cliPort ?? (blankEnv ? undefined : envPort) ?? filePort;
+          if (!source && winner !== undefined)
+            await expect(resolved).rejects.toThrow(/needs a command/);
+          else if (source)
+            expect((await resolved).browser.cdpLaunch).toEqual({ command: 'app', port: winner });
+          else
+            expect((await resolved).browser.cdpLaunch).toBeUndefined();
+        }), { numRuns: 45, examples: [['CLI', 9001, 9222, undefined, false], [undefined, undefined, 9222, undefined, false], [undefined, undefined, undefined, undefined, true]] });
       });
 
       it('validates a startup timeout from the environment against a CLI command', async () => {
@@ -1001,6 +1129,18 @@ describe('Config', () => {
       expect(config.browser.cdpTimeout).toBe(4321);
     });
 
+    it('preserves all colons and commas inside CDP header values, including through environment parsing', async () => {
+      const field = fc.stringMatching(/^[a-z]{1,8}$/);
+      const value = fc.array(fc.constantFrom('a', 'X', '0', ':', ',', ' '), { maxLength: 16 }).map(chars => chars.join('').trim());
+      await fc.assert(fc.asyncProperty(fc.uniqueArray(fc.tuple(field, value), { selector: ([name]) => name, minLength: 1, maxLength: 6 }), async entries => {
+        const headers = entries.map(([name, value]) => `X-${name}: ${value}`);
+        process.env.PLAYWRIGHT_MCP_CDP_HEADERS = headers.join('\n');
+        const expected = Object.fromEntries(entries.map(([name, value]) => [`X-${name}`, value]));
+        expect((await resolveCLIConfig({})).browser.cdpHeaders).toEqual(expected);
+        expect((await resolveCLIConfig({ cdpHeader: headers })).browser.cdpHeaders).toEqual(expected);
+      }), { numRuns: 24, examples: [[[['forward', 'a:b, c']]]] });
+    });
+
     it('reads CDP headers and timeout from environment variables', async () => {
       delete process.env.PLAYWRIGHT_MCP_CDP_HEADERS;
       delete process.env.PLAYWRIGHT_MCP_CDP_TIMEOUT;
@@ -1070,6 +1210,30 @@ describe('Config', () => {
 
       expect(config.browser.contextOptions.isMobile).toBe(true);
       expect(config.browser.contextOptions.userAgent).toContain('Pixel 10');
+    });
+
+    it('selects mobile emulation from the effective browser and only for local launches', async () => {
+      const config = await writeConfigFile({});
+      const engine = fc.constantFrom('chromium', 'firefox', 'webkit');
+      await fc.assert(fc.asyncProperty(engine, fc.option(engine, { nil: undefined }),
+          fc.constantFrom('local', 'remoteEndpoint', 'cdpEndpoint', 'extension', 'cdpLaunch'), async (fileEngine, cliEngine, provider) => {
+            await fs.promises.writeFile(config, JSON.stringify({ browser: {
+              browserName: fileEngine, remoteEndpoint: provider === 'remoteEndpoint' ? 'ws://example.test' : undefined,
+            } }));
+            const resolved = resolveCLIConfig({ config, browser: cliEngine, mobile: true,
+              extension: provider === 'extension', cdpEndpoint: provider === 'cdpEndpoint' ? 'http://example.test' : undefined,
+              cdpLaunchCommand: provider === 'cdpLaunch' ? 'test-browser' : undefined,
+            });
+            const effective = cliEngine ?? fileEngine;
+            if (effective === 'firefox' || provider !== 'local') {
+              await expect(resolved).rejects.toThrow(/mobile/i);
+            } else {
+              const { browser } = await resolved;
+              expect(browser.browserName).toBe(effective);
+              expect(browser.contextOptions.isMobile).toBe(true);
+              expect(browser.contextOptions.userAgent).toContain(effective === 'webkit' ? 'iPhone' : 'Pixel');
+            }
+          }), { numRuns: 35, examples: [['firefox', 'webkit', 'local'], ['chromium', undefined, 'remoteEndpoint']] });
     });
 
     it('uses a WebKit mobile device for WebKit', async () => {

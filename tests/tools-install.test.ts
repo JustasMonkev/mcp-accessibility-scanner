@@ -18,6 +18,7 @@ import childProcess, { ChildProcess } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import installTools from '../src/tools/install.js';
 import { Response } from '../src/response.js';
 import type { Context } from '../src/context.js';
@@ -163,5 +164,29 @@ describe('browser_install platform selection', () => {
     expect(script).toContain('case 0x8664: return "X64";');
     expect(script).toContain('case 0x014c: return "X86";');
     expect(script).not.toMatch(/RuntimeInformation|process\.arch|os\.machine|\$env:|switch \(processMachine\)/);
+  });
+
+  it('dispatches the requested installer only when its native platform is supported', async () => {
+    const os = fc.constantFrom('win32', 'darwin', 'linux');
+    const machine = fc.oneof(fc.constantFrom('Arm64', 'X64', 'X86'), fc.string({ maxLength: 8 }));
+    const selected = fc.constantFrom('chrome', 'chrome-beta', 'chromium', 'firefox', 'webkit');
+    await fc.assert(fc.asyncProperty(os, machine, fc.constantFrom('x64', 'arm64', 'ia32'), selected, async (platform, native, nodeArch, channel) => {
+      Object.defineProperty(process, 'platform', { value: platform });
+      Object.defineProperty(process, 'arch', { value: nodeArch });
+      nativeArchitecture = native;
+      vi.mocked(childProcess.fork).mockClear();
+      vi.mocked(childProcess.execFile).mockClear();
+      const ctx = context({ launchOptions: { channel } });
+      const invocation = install.handle(ctx, {}, new Response(ctx, 'browser_install', {}));
+      const needsProbe = platform === 'win32' && ['chrome', 'chrome-beta'].includes(channel);
+      if (needsProbe && !['X64', 'X86'].includes(native.trim())) {
+        await expect(invocation).rejects.toThrow(/Windows/);
+        expect(childProcess.fork).not.toHaveBeenCalled();
+      } else {
+        await invocation;
+        expect(childProcess.fork).toHaveBeenCalledExactlyOnceWith(expect.any(String), ['install', channel], expect.any(Object));
+      }
+      expect(childProcess.execFile).toHaveBeenCalledTimes(needsProbe ? 1 : 0);
+    }), { examples: [['win32', 'Arm64', 'x64', 'chrome'], ['win32', ' X64 ', 'arm64', 'chrome-beta']] });
   });
 });

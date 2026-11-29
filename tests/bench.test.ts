@@ -20,6 +20,7 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { verifyScreenReader } from '../bench/screen-reader.mjs';
 
 const temporaryDirectories: string[] = [];
@@ -34,39 +35,34 @@ it('compares totals over only the shared end-to-end scenarios', () => {
   temporaryDirectories.push(directory);
   const before = path.join(directory, 'before.json');
   const after = path.join(directory, 'after.json');
-  fs.writeFileSync(before, JSON.stringify({
-    label: 'before',
-    totalMedianMs: 110,
-    scenarios: [
-      { name: 'shared', median: 10 },
-      { name: 'removed', median: 100 },
-      { name: 'micro-shared', median: 1000, micro: true },
-    ],
-  }));
-  fs.writeFileSync(after, JSON.stringify({
-    label: 'after',
-    totalMedianMs: 1020,
-    scenarios: [
-      { name: 'shared', median: 20 },
-      { name: 'added', median: 1000 },
-      { name: 'micro-shared', median: 2000, micro: true },
-    ],
-  }));
-
-  const output = execFileSync(process.execPath, ['bench/mcp-bench.mjs', '--compare', before, after], {
-    cwd: path.resolve(import.meta.dirname, '..'),
-    encoding: 'utf8',
+  const row = fc.record({
+    inBoth: fc.boolean(), beforeMicro: fc.boolean(), afterMicro: fc.boolean(),
+    beforeMs: fc.integer({ min: 1, max: 100 }), afterMs: fc.integer({ min: 1, max: 100 }),
   });
-
-  const totalRow = output.split('\n').find(line => line.includes('TOTAL (end-to-end tool calls)'));
-  expect(totalRow?.split('|').map(cell => cell.trim())).toEqual([
-    '', 'TOTAL (end-to-end tool calls)', '10.0', '20.0', '+100.0%', '0.50x', '',
-  ]);
-  expect(output).toMatch(/^\| shared\s+\|/m);
-  expect(output).not.toMatch(/^\| added\s+\|/m);
-  expect(output).not.toMatch(/^\| removed\s+\|/m);
-  expect(output).not.toContain('110.0');
-  expect(output).not.toContain('1020.0');
+  fc.assert(fc.property(fc.array(row, { maxLength: 10 }), rows => {
+    const old = [{ name: 'shared', median: 10, micro: false }];
+    const next = [{ name: 'shared', median: 20, micro: false }];
+    let beforeSum = 10;
+    let afterSum = 20;
+    for (const [i, r] of rows.entries()) {
+      old.push({ name: 'case-' + i, median: r.beforeMs, micro: r.beforeMicro });
+      next.push({ name: (r.inBoth ? 'case-' : 'new-') + i, median: r.afterMs, micro: r.afterMicro });
+      if (r.inBoth && !r.beforeMicro && !r.afterMicro) {
+        beforeSum += r.beforeMs;
+        afterSum += r.afterMs;
+      }
+    }
+    fs.writeFileSync(before, JSON.stringify({ label: 'before', totalMedianMs: 9000, scenarios: old }));
+    fs.writeFileSync(after, JSON.stringify({ label: 'after', totalMedianMs: 8000, scenarios: next.reverse() }));
+    const output = execFileSync(process.execPath, ['bench/mcp-bench.mjs', '--compare', before, after], {
+      cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8',
+    });
+    const cells = output.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').map(cell => cell.trim()));
+    expect(cells.map(c => c[1]).slice(2, -1).sort()).toEqual(['shared', ...rows.flatMap((r, i) => r.inBoth ? ['case-' + i] : [])].sort());
+    expect(cells.at(-1)?.slice(1, 4)).toEqual(['TOTAL (end-to-end tool calls)', beforeSum.toFixed(1), afterSum.toFixed(1)]);
+    const change = (afterSum - beforeSum) / beforeSum * 100;
+    expect(cells.at(-1)?.slice(4, 6)).toEqual([`${change >= 0 ? '+' : ''}${change.toFixed(1)}%`, `${(beforeSum / afterSum).toFixed(2)}x`]);
+  }), { numRuns: 12 });
 });
 
 it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
@@ -108,34 +104,28 @@ it('preserves interaction benchmark evidence when the output directory is reused
   expect(fs.readFileSync(summary, 'utf8')).toBe('{"observations":3}');
 });
 
-it('rejects an invalid report directory before starting the benchmark', () => {
+it.each([
+  { target: 'missing/report.json', diagnostic: 'ENOENT' },
+  { target: 'file/report.json', diagnostic: '--out parent must be a directory' },
+  { target: 'directory', diagnostic: '--out must name a file' },
+])('rejects report target $target before starting any benchmark work', ({ target, diagnostic }) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
   temporaryDirectories.push(directory);
+  fs.mkdirSync(path.join(directory, 'directory'));
+  fs.writeFileSync(path.join(directory, 'file'), 'preserve');
   const result = spawnSync(process.execPath, [
-    'bench/mcp-bench.mjs', '--out', path.join(directory, 'missing', 'report.json'),
+    'bench/mcp-bench.mjs', '--out', path.join(directory, target),
+    '--server', path.join(directory, 'missing-server'), '--lib', directory,
   ], {
-    cwd: path.resolve(import.meta.dirname, '..'),
-    encoding: 'utf8',
+    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8',
+    // Allocating a benchmark workspace before validation must not mask the report error.
+    env: { ...process.env, TMPDIR: path.join(directory, 'absent-workspace') },
   });
-
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('ENOENT');
-});
-
-it('rejects a report path whose parent is a file', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
-  temporaryDirectories.push(directory);
-  const parent = path.join(directory, 'file');
-  fs.writeFileSync(parent, 'not a directory');
-  const result = spawnSync(process.execPath, [
-    'bench/mcp-bench.mjs', '--out', path.join(parent, 'report.json'),
-  ], {
-    cwd: path.resolve(import.meta.dirname, '..'),
-    encoding: 'utf8',
-  });
-
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('--out parent must be a directory');
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(diagnostic);
+  expect(result.stderr).toContain(path.join(directory, target.split('/')[0]));
+  expect(fs.readdirSync(directory).sort()).toEqual(['directory', 'file']);
+  expect(fs.readFileSync(path.join(directory, 'file'), 'utf8')).toBe('preserve');
 });
 
 it('rejects an unmatched scenario prefix without launching the MCP server', () => {

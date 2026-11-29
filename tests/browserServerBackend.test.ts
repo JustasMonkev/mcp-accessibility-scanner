@@ -213,9 +213,13 @@ describe('BrowserServerBackend.callTool', () => {
   it('rejects tool calls before initialize with a clear error', async () => {
     const config = await resolveConfig({});
     const backend = new BrowserServerBackend(config, unusedFactory);
-    await expect(backend.callTool('browser_default_timeout', { timeout: 30000 }))
-        .rejects.toThrow(/Initialize the browser backend before running browser tools/);
-    await expect(backend.callTool('browser_default_timeout', { timeout: 30000, browserSessionId: 'bs_1' }))
-        .rejects.toThrow(/Initialize the browser backend before running browser tools/);
+    for (const [name, args] of [
+      ['browser_default_timeout', { timeout: 30000 }], ['browser_tabs', { action: 'list' }], ['browser_navigate', { url: 'about:blank' }],
+    ] as const) {
+      for (const browserSessionId of [undefined, 'bs_1']) {
+        await expect(backend.callTool(name, { ...args, browserSessionId }))
+            .rejects.toThrow(/Initialize the browser backend before running browser tools/);
+      }
+    }
   });
 });

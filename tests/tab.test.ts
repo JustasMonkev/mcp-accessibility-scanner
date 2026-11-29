@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { chromium, type Browser } from 'playwright';
@@ -326,6 +327,36 @@ describe('Tab', () => {
   });
 
   describe('goBackReturningOnDialog', () => {
+    it('returns a dialog without waiting for the navigation and attaches its late errors only to the original document', async () => {
+      await fc.assert(fc.asyncProperty(fc.string(), fc.boolean(), fc.array(fc.boolean(), { maxLength: 8 }), async (message, back, navigations) => {
+        const pending = Promise.withResolvers<null>();
+        mockPage.goBack = vi.fn(() => pending.promise);
+        mockPage.goto = vi.fn(() => pending.promise);
+        const tab = new Tab(mockContext, mockPage, onPageClose);
+        try {
+          const running = back ? tab.goBackReturningOnDialog({ waitUntil: 'commit' }) : tab.navigate('https://example.com/', { returnOnDialog: true });
+          const dialog = { type: () => back ? 'beforeunload' : 'alert', message: () => message };
+          mockPage.emit('dialog', dialog);
+          await running;
+          expect(tab.modalStates()).toEqual([expect.objectContaining({ type: 'dialog', dialog })]);
+          mockPage.emit('dialogclosed', { ...dialog });
+          expect(tab.modalStates()).toHaveLength(1);
+          mockPage.emit('dialogclosed', dialog);
+          for (const main of navigations)
+            mockPage.emit('framenavigated', { parentFrame: () => main ? null : {} });
+          pending.reject(new Error('navigation interrupted'));
+          await new Promise(resolve => setImmediate(resolve));
+          expect(tab.modalStates()).toEqual([]);
+          const errors = tab.consoleMessages().map(m => m.text);
+          expect(errors).toEqual(navigations.includes(true) ? [] : [expect.stringContaining('navigation interrupted')]);
+          expect(tab.listenerCount('modalState')).toBe(0);
+        } finally {
+          pending.resolve(null);
+          tab.dispose();
+        }
+      }), { numRuns: 32 });
+    });
+
     it.each(['unchanged', 'subframe', 'main frame'])('handles a delayed failure after a dialog with %s navigation', async frame => {
       const pending = Promise.withResolvers<null>();
       mockPage.goBack.mockReturnValue(pending.promise);
@@ -511,6 +542,34 @@ describe('Tab', () => {
       expect(mockPage.listenerCount('download')).toBe(1);
     });
 
+    it('distinguishes a real download from navigation failure and removes temporary download listeners on every outcome', async () => {
+      vi.useFakeTimers();
+      await fc.assert(fc.asyncProperty(fc.constantFrom('document', 'download', 'abort', 'missing'), fc.nat(25), async (kind, delay) => {
+        const tab = new Tab(mockContext, mockPage, onPageClose);
+        tab.setDefaultTimeout(50);
+        const download = { suggestedFilename: () => 'f.txt', saveAs: vi.fn(async () => {}) };
+        mockPage.goto = vi.fn(async () => {
+          if (kind === 'document')
+            return;
+          if (kind === 'download')
+            setTimeout(() => mockPage.emit('download', download), delay);
+          throw new Error(kind === 'abort' ? 'net::ERR_ABORTED' : 'Download is starting');
+        });
+        mockPage.waitForLoadState = vi.fn(async () => {});
+        try {
+          const outcome = tab.navigate('https://example.com/path').catch((error: Error) => error.message);
+          await vi.advanceTimersByTimeAsync(550 + delay);
+          expect(await outcome).toBe(({ document: 'document', download: 'download', abort: 'net::ERR_ABORTED', missing: 'Download is starting' })[kind]);
+          expect(download.saveAs).toHaveBeenCalledTimes(kind === 'download' ? 1 : 0);
+          expect(mockPage.waitForLoadState).toHaveBeenCalledTimes(kind === 'document' ? 1 : 0);
+          expect(mockPage.listenerCount('download')).toBe(1);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          tab.dispose();
+        }
+      }), { numRuns: 16 });
+    });
+
     it('waits for an explicitly reported download', async () => {
       const download = {
         suggestedFilename: vi.fn().mockReturnValue('download.txt'),
@@ -551,6 +610,39 @@ describe('Tab', () => {
       // Echo the requested file name back as the full path, like the real
       // outputFile() does, so the assertions can see what would be written.
       (mockContext.outputFile as any).mockImplementation(async (name: string) => `/tmp/out/${name}`);
+    });
+
+    it('tracks every concurrent save through completion with distinct byte-bounded names and honest failure state', async () => {
+      const suggested = fc.tuple(fc.constantFrom('report', '€', '𐀀'), fc.integer({ min: 1, max: 280 }), fc.constantFrom('', '.pdf', '.txt  ', '.'));
+      await fc.assert(fc.asyncProperty(suggested, fc.array(fc.boolean(), { minLength: 2, maxLength: 6 }), async ([base, repeats, extension], failures) => {
+        const tab = new Tab(mockContext, mockPage, onPageClose);
+        vi.mocked(mockContext.trackPendingDownload).mockClear();
+        const filename = base.repeat(repeats) + extension;
+        const downloads = failures.map(fail => {
+          const download = makeDownload(filename);
+          if (fail)
+            download.saveAs.mockRejectedValue(new Error('disk full'));
+          mockPage.emit('download', download);
+          return download;
+        });
+        try {
+          const saves = vi.mocked(mockContext.trackPendingDownload).mock.calls.map(([promise]) => promise);
+          const results = await Promise.allSettled(saves);
+          expect(results.map(r => r.status)).toEqual(failures.map(f => f ? 'rejected' : 'fulfilled'));
+          const names = downloads.map(d => path.basename(d.saveAs.mock.calls[0][0]));
+          expect(new Set(names).size).toBe(names.length);
+          for (const name of names) {
+            expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+            expect(name).not.toMatch(/[. ]$/);
+            expect(name.endsWith(extension.trimEnd().replace(/^\.$/, ''))).toBe(true);
+            expect(name.isWellFormed()).toBe(true);
+          }
+          const snapshot = await tab.captureSnapshot();
+          expect(snapshot.downloads.map(d => [d.finished, d.error])).toEqual(failures.map(f => [!f, f ? 'disk full' : undefined]));
+        } finally {
+          tab.dispose();
+        }
+      }), { numRuns: 32 });
     });
 
     it('retains a failed save without advertising it as pending or completed', async () => {
@@ -748,6 +840,43 @@ describe('Tab', () => {
       expect(snapshot.title).toBe('Example Page');
       expect(snapshot.ariaSnapshot).toContain('Page snapshot unavailable');
       expect(snapshot.ariaSnapshot).toContain('capturing page accessibility snapshot');
+    });
+
+    it('never publishes or caches an earlier document when snapshot completions race main-frame navigation and timeouts', async () => {
+      vi.useFakeTimers();
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 8 }), fc.nat(99), fc.boolean(), async (count, rotate, timeout) => {
+        const tab = new Tab(mockContext, mockPage, onPageClose);
+        tab.setDefaultTimeout(40);
+        const resolvers = Array.from({ length: count }, () => Promise.withResolvers<string>());
+        const snapshots = resolvers.map((_, i) => 'button "page ' + i + '" [ref=e' + i + ']');
+        mockPage.ariaSnapshot = vi.fn();
+        const pending = resolvers.map(({ promise }) => {
+          mockPage.ariaSnapshot.mockReturnValueOnce(promise);
+          mockPage.emit('framenavigated', { parentFrame: () => null });
+          return tab.captureSnapshot();
+        });
+        try {
+          for (let i = 0; i < count; i++) {
+            const id = (i + rotate) % count;
+            if (id === count - 1 || !timeout)
+              resolvers[id].resolve(snapshots[id]);
+          }
+          await vi.advanceTimersByTimeAsync(40);
+          const results = await Promise.all(pending);
+          expect(results.at(-1)?.ariaSnapshot).toBe(snapshots.at(-1));
+          for (const result of results.slice(0, -1))
+            expect(result.ariaSnapshot).toContain('Page snapshot unavailable');
+          for (const [i, deferred] of resolvers.entries())
+            deferred.resolve(snapshots[i]);
+          await Promise.resolve();
+          locatorSnapshot = snapshots[count - 1];
+          mockPage.ariaSnapshot.mockClear();
+          await tab.refLocator({ element: 'current page', ref: 'e' + (count - 1) });
+          expect(mockPage.ariaSnapshot).not.toHaveBeenCalled();
+        } finally {
+          tab.dispose();
+        }
+      }), { numRuns: 20 });
     });
 
     it('does not cache an accessibility snapshot that resolves after its timeout', async () => {
@@ -1183,6 +1312,127 @@ describe('Tab', () => {
     });
   });
 
+  it('pages stable request IDs across navigation, initial attachment, late responses and eviction gaps', async () => {
+    const traffic = fc.array(fc.record({ size: fc.integer({ min: 1, max: 245 }), late: fc.boolean() }), { minLength: 2, maxLength: 5 });
+    await fc.assert(fc.asyncProperty(traffic, fc.nat(600), fc.integer({ min: 1, max: 75 }), async (batches, cursor, limit) => {
+      mockPage.goto = vi.fn().mockResolvedValue(null);
+      mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const requests = Array.from({ length: batches.reduce((n, batch) => n + batch.size, 0) }, () => ({ isNavigationRequest: () => false }));
+      let previous: number[] = [];
+      let offset = 0;
+      try {
+        for (const { size, late } of batches) {
+          await tab.navigate('https://example.com/' + offset);
+          const ids = Array.from({ length: size }, (_, i) => offset + i + 1);
+          for (const id of ids) {
+            const request = requests[id - 1];
+            if (!late)
+              mockPage.emit('request', request);
+            mockPage.emit('response', { request: () => request });
+          }
+          mockPage.emit('response', { request: () => requests[0] });
+          const current = ids.slice(-200);
+          for (const all of [true, false]) {
+            const retained = all ? [...previous, ...current] : current;
+            const expected = retained.filter(id => id > cursor).slice(0, limit);
+            const entries = [...tab.requests(all, cursor, limit)];
+            expect(entries.map(([id]) => id)).toEqual(expected);
+            for (const [id, request] of entries)
+              expect(request).toBe(requests[id - 1]);
+            const end = expected.at(-1) ?? cursor;
+            const start = Math.max(cursor, all ? 0 : offset);
+            expect(tab.omittedRequests(all, cursor, end)).toBe(Math.max(0, end - start - expected.length));
+          }
+          previous = [...previous, ...current].slice(-200);
+          offset += size;
+        }
+      } finally {
+        tab.dispose();
+      }
+      expect(tab.requests(true).size).toBe(0);
+    }), { numRuns: 32, examples: [[[{ size: 3, late: true }, { size: 245, late: false }], 2, 3]] });
+  });
+
+  it('reports only new console messages since each snapshot but retains the full bounded explicit-navigation history', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 1, max: 220 }), { minLength: 2, maxLength: 5 }), fc.nat(300), async (sizes, firstLine) => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      let lines: string[] = [];
+      try {
+        for (const size of sizes) {
+          mockPage.emit('framenavigated', { parentFrame: () => null });
+          const batch = Array.from({ length: size }, (_, i) => {
+            const line = firstLine + lines.length + i;
+            mockPage.emit('console', { type: () => 'log', text: () => 'message ' + line, location: () => ({ url: 'app.js', lineNumber: line }) });
+            return '[LOG] message ' + line + ' @ app.js:' + (line + 1);
+          });
+          lines = lines.concat(batch);
+          const snapshot = await tab.captureSnapshot();
+          expect(snapshot.consoleMessages.map(String)).toEqual(batch.slice(-200));
+          expect(snapshot.omittedConsoleMessages).toBe(Math.max(0, size - 200));
+          expect(tab.consoleMessages().map(String)).toEqual(lines.slice(-200));
+          expect(tab.omittedConsoleMessages()).toBe(Math.max(0, lines.length - 200));
+        }
+      } finally {
+        tab.dispose();
+      }
+    }), { numRuns: 20, examples: [[[201, 1], 0]] });
+  });
+
+  it('uses the live shared timeout and never waits more than five seconds to refresh a title', async () => {
+    vi.useFakeTimers();
+    mockPage.title = vi.fn(() => new Promise(() => {}));
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 8000 }), async timeout => {
+      const first = new Tab(mockContext, mockPage, onPageClose);
+      first.setDefaultTimeout(timeout);
+      const second = new Tab(mockContext, mockPage, onPageClose);
+      try {
+        const done = vi.fn();
+        const limit = Math.min(timeout || 5000, 5000);
+        const title = second.updateTitle().then(done);
+        await vi.advanceTimersByTimeAsync(limit - 1);
+        expect(done).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await title;
+        expect(done).toHaveBeenCalledOnce();
+        expect(second.lastTitle()).toBe('about:blank');
+      } finally {
+        first.dispose();
+        second.dispose();
+      }
+    }), { numRuns: 20, examples: [[0], [6000]] });
+  });
+
+  it('does not reuse a cached ref when its descriptor or document changes', async () => {
+    const descriptor = fc.record({
+      role: fc.constantFrom('button', 'generic', 'link'),
+      name: fc.constantFrom('', ' "Save"', ' "Warning: Save"'),
+      hidden: fc.boolean(), quoted: fc.boolean(),
+    });
+    await fc.assert(fc.asyncProperty(descriptor, fc.nat(999), fc.boolean(), fc.boolean(), async (d, id, changed, navigate) => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const line = (ref: number) => {
+        const entry = d.role + d.name + (d.hidden ? ' [aria-hidden]' : '') + ' [ref=e' + ref + ']';
+        return d.quoted ? "- '" + entry + "'" : '- ' + entry;
+      };
+      mockPage.ariaSnapshot = vi.fn().mockResolvedValue(line(id));
+      try {
+        await tab.captureSnapshot();
+        if (navigate)
+          mockPage.emit('framenavigated', { parentFrame: () => null });
+        locatorSnapshot = line(changed ? id + 1 : id);
+        mockPage.ariaSnapshot.mockResolvedValue(locatorSnapshot);
+        const target = tab.refLocator({ element: 'target', ref: 'e' + id });
+        if (changed)
+          await expect(target).rejects.toThrow('not found');
+        else
+          await expect(target).resolves.toBeDefined();
+        expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(navigate || changed ? 2 : 1);
+      } finally {
+        tab.dispose();
+      }
+    }));
+  });
   describe('requests', () => {
     it('caps earlier-navigation requests at 200 without reusing evicted IDs', async () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
@@ -1266,6 +1516,39 @@ describe('Tab', () => {
       expect(tab.omittedRequests(false, 303)).toBe(0);
       expect(tab.omittedRequests(false, 503)).toBe(0);
       expect(tab.omittedRequests(true, 503)).toBe(0);
+    });
+
+    it('reports only final main-document status despite late archived, redirected and iframe responses', async () => {
+      const kinds = fc.array(fc.constantFrom('old', 'redirect', 'child', 'asset'), { minLength: 1, maxLength: 16 });
+      await fc.assert(fc.asyncProperty(kinds, fc.integer({ min: 200, max: 599 }), fc.boolean(), async (late, status, evict) => {
+        const tab = new Tab(mockContext, mockPage, onPageClose);
+        mockPage.goto = vi.fn(async () => {});
+        mockPage.waitForLoadState = vi.fn(async () => {});
+        const old = { isNavigationRequest: () => true, redirectedTo: () => null };
+        mockPage.emit('request', old);
+        try {
+          await tab.navigate('https://example.com/new');
+          const current = { ...old };
+          mockPage.emit('request', current);
+          if (evict) {
+            for (let i = 0; i < 201; i++)
+              mockPage.emit('request', { isNavigationRequest: () => false });
+          }
+          const reply = (request: object, main: boolean, code: number) => mockPage.emit('response', {
+            request: () => request, frame: () => main ? mockPage.mainFrame() : {}, status: () => code, statusText: () => String(code),
+          });
+          reply(current, true, status);
+          for (const kind of late) {
+            const request = kind === 'old' ? old : { isNavigationRequest: () => kind !== 'asset', redirectedTo: () => kind === 'redirect' ? {} : null };
+            reply(request, kind !== 'child', 100);
+          }
+          expect((await tab.captureSnapshot()).mainDocumentStatus).toEqual({ status, statusText: String(status) });
+          await tab.goBack({ waitUntil: 'commit' });
+          expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
+        } finally {
+          tab.dispose();
+        }
+      }), { numRuns: 32 });
     });
 
     it('records the main document status even after its request left the bounded list', async () => {

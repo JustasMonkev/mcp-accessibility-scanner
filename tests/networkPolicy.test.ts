@@ -16,6 +16,7 @@
 
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../src/networkPolicy.js';
 import { resolveConfig } from '../src/config.js';
 import { createConnection } from '../src/index.js';
@@ -38,6 +39,34 @@ function createMockContext() {
 const restrictedConfig = { browser: { browserName: 'chromium' }, network: { allowedOrigins: ['*.example'], blockedOrigins: ['tracker.example'] } } as FullConfig;
 
 describe('ensureNetworkPolicyRoutes', () => {
+  it('shares each installation attempt and installs routes once per context after recovery', async () => {
+    const wave = fc.array(fc.nat(3), { minLength: 1, maxLength: 8 });
+    await fc.assert(fc.asyncProperty(fc.array(wave, { minLength: 1, maxLength: 4 }), fc.nat(3), async (waves, failures) => {
+      const { browser, session } = createMockContext();
+      const contexts = Array.from({ length: 4 }, () => ({
+        browser: () => browser, route: vi.fn().mockResolvedValue(undefined), routeWebSocket: vi.fn().mockResolvedValue(undefined),
+      }));
+      for (let i = 0; i < failures; i++)
+        session.send.mockRejectedValueOnce(new Error('Unavailable'));
+      const installed = new Set<number>();
+      // Include a final successful wave even when all the preceding attempts failed.
+      for (const [i, ids] of [...Array.from({ length: failures }, () => waves[0]), ...waves].entries()) {
+        const results = await Promise.allSettled(ids.map(id => ensureNetworkPolicyRoutes(restrictedConfig, contexts[id] as unknown as BrowserContext)));
+        expect(results.map(result => result.status)).toEqual(ids.map(() => i < failures ? 'rejected' : 'fulfilled'));
+        if (i >= failures) {
+          for (const id of ids)
+            installed.add(id);
+        }
+        for (const [id, ctx] of contexts.entries()) {
+          expect(ctx.route).toHaveBeenCalledTimes(Number(installed.has(id)));
+          expect(ctx.routeWebSocket).toHaveBeenCalledTimes(Number(installed.has(id)));
+        }
+      }
+      expect(browser.newBrowserCDPSession).toHaveBeenCalledTimes(failures + 1);
+      expect(session.detach).toHaveBeenCalledTimes(failures);
+    }), { examples: [[[[0, 0, 1], [1, 2, 0]], 1]], numRuns: 32 });
+  });
+
   it('touches nothing when no policy is configured', async () => {
     const { context, browser, routeWebSocket } = createMockContext();
     await ensureNetworkPolicyRoutes({ network: undefined } as FullConfig, context);

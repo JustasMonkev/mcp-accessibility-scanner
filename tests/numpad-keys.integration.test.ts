@@ -33,7 +33,9 @@ const DOM_KEY_LOCATION_NUMPAD = 3;
 const presses = [
   { press: 'NumpadSubtract', key: '-', code: 'NumpadSubtract', typed: '-' },
   { press: 'NumpadDecimal', key: 'Delete', code: 'NumpadDecimal', typed: '' },
-  { press: 'Shift+Numpad1', key: '1', code: 'Numpad1', typed: '1' },
+  ...Array.from({ length: 10 }, (_, digit) => ({
+    press: `Shift+Numpad${digit}`, key: String(digit), code: `Numpad${digit}`, typed: digit === 1 ? '1' : undefined,
+  })),
   { press: 'Shift+NumpadDecimal', key: '.', code: 'NumpadDecimal', typed: '.' },
 ];
 
@@ -94,7 +96,15 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
       if (event.location !== DOM_KEY_LOCATION_NUMPAD)
         found.push(`${expected.press} ${type} location is not numpad`);
     }
-    if (typed !== expected.typed)
+    // Keep the historical #244 controls strict. For additional digits the key
+    // events are portable, but native text insertion can differ by engine.
+    let expectedText = expected.typed;
+    if (expectedText === undefined) {
+      await page.locator('textarea').fill('');
+      await page.keyboard.press(expected.press);
+      expectedText = await page.locator('textarea').inputValue();
+    }
+    if (typed !== expectedText)
       found.push(`${expected.press} typed ${JSON.stringify(typed)}`);
   }
   const pin = `${playwrightCoreVersion}/${browserName}`;

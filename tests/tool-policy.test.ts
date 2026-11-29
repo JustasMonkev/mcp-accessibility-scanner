@@ -14,9 +14,13 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { Client } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { describe, expect, it, vi } from 'vitest';
+import type { Dialog, FileChooser } from 'playwright';
+import { BrowserSessionRegistry } from '../src/browserSessions.js';
+import { renderModalStates } from '../src/tab.js';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { resolveConfig } from '../src/config.js';
 import { createConnection } from '../src/index.js';
@@ -27,7 +31,6 @@ import type { ServerBackendContext } from '../src/mcp/server.js';
 import { allTools, filteredTools, serverInstructions } from '../src/tools.js';
 import { VSCodeProxyBackend } from '../src/vscode/host.js';
 
-const pageTool = 'webmcp_prepare_0123456789abcdef0123';
 // A built-in that the proxy tests treat as the tool a downstream provider lists.
 const hiddenTool = 'browser_take_screenshot';
 const names = (tools: { name: string }[]) => tools.map(tool => tool.name);
@@ -81,10 +84,14 @@ describe('exact-name tool policy', () => {
   it.each(['allowedTools', 'blockedTools'] as const)('rejects generated WebMCP names in %s instead of silently ignoring them', async option => {
     // These names embed a per-run scope, document and registration identity, so
     // one copied from tools/list can never match after a restart.
-    await expect(resolveConfig({ [option]: [pageTool] })).rejects.toThrow(`Unknown tool in ${option}: ${pageTool}. Page-registered WebMCP tool names are generated for each server run and registration`);
-    await expect(resolveConfig({ [option]: ['browser_navigate', pageTool] })).rejects.toThrow(/cannot be configured ahead of time/);
-    expect(() => filteredTools({ [option]: [pageTool] } as any)).toThrow(/Unknown tool/);
-    expect(() => new BrowserServerBackend({ [option]: [pageTool] } as any, unusedFactory)).toThrow(/Unknown tool/);
+    const suffix = fc.stringMatching(/^[0-9a-f]{20}$/);
+    await fc.assert(fc.asyncProperty(fc.stringMatching(/^[a-z]{1,16}$/), suffix, async (name, suffix) => {
+      const pageTool = `webmcp_${name}_${suffix}`;
+      await expect(resolveConfig({ [option]: [pageTool] })).rejects.toThrow(`Unknown tool in ${option}: ${pageTool}. Page-registered WebMCP tool names are generated for each server run and registration`);
+      await expect(resolveConfig({ [option]: ['browser_navigate', pageTool] })).rejects.toThrow(/cannot be configured ahead of time/);
+      expect(() => filteredTools({ [option]: [pageTool] } as any)).toThrow(/Unknown tool/);
+      expect(() => new BrowserServerBackend({ [option]: [pageTool] } as any, unusedFactory)).toThrow(/Unknown tool/);
+    }), { numRuns: 12, examples: [['prepare', '0123456789abcdef0123']] });
   });
 });
 
@@ -228,3 +235,46 @@ for (const kind of ['direct', 'VS Code']) {
     }
   });
 }
+
+it('lists exactly the default tools plus allowed names minus blocked names, and recommends only available tools', async () => {
+  const defaults = new Set(filteredTools(await resolveConfig({})).map(tool => tool.schema.name));
+  const catalog = allTools.map(tool => tool.schema.name);
+  await fc.assert(fc.asyncProperty(fc.subarray(catalog), fc.subarray(catalog), async (allowedTools, blockedTools) => {
+    const config = await resolveConfig({ allowedTools, blockedTools });
+    const backend = new BrowserServerBackend(config, unusedFactory);
+    const expected = new Set([...defaults, ...allowedTools].filter(name => !blockedTools.includes(name)));
+    expect(new Set(names(await backend.listTools()))).toEqual(expected);
+    for (const [, name] of serverInstructions(config).matchAll(/`([a-z_]+)`/g))
+      expect(expected.has(name)).toBe(true);
+    for (const name of blockedTools)
+      await expect(backend.callTool(name, {})).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
+  }), { numRuns: 24, examples: [[['browser_install'], ['browser_install']], [[], catalog]] });
+});
+
+it('names the real handler for every modal even when the catalog blocks it', async () => {
+  const handlers = ['browser_handle_dialog', 'browser_file_upload'];
+  await fc.assert(fc.asyncProperty(fc.subarray(handlers), fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), async (blockedTools, dialogs) => {
+    const registry = new BrowserSessionRegistry();
+    const backend = new BrowserServerBackend(await resolveConfig({ blockedTools }), unusedFactory, registry);
+    try {
+      await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'test', version: '1' });
+      const opened = await backend.callTool('browser_session_open', {});
+      const details = opened.structuredContent;
+      if (!details || typeof details !== 'object' || !('browserSessionId' in details))
+        throw new Error('Expected browser_session_open to return a browserSessionId');
+      const context = registry.resolve(String(details.browserSessionId));
+      const states = dialogs.map((dialog, i) => dialog
+        ? { type: 'dialog' as const, description: `event-${i}`, dialog: {} as Dialog }
+        : { type: 'fileChooser' as const, description: `event-${i}`, fileChooser: {} as FileChooser });
+      const [, ...lines] = renderModalStates(context, states);
+      for (const [i, line] of lines.entries()) {
+        const handler = handlers[dialogs[i] ? 0 : 1];
+        expect(line).toContain(handler);
+        expect(line.includes('this server blocks it')).toBe(blockedTools.includes(handler));
+      }
+    } finally {
+      backend.serverClosed();
+      await registry.disposeAll();
+    }
+  }), { numRuns: 16, examples: [[handlers, [true, false]], [[], [false, true]]] });
+});

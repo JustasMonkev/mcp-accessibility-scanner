@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import screenshotTools from '../src/tools/screenshot.js';
 import { Response } from '../src/response.js';
@@ -80,6 +81,43 @@ describe('Screenshot Tools', () => {
     await screenshotTool.handle(mockContext, params, response);
 
     expect(mockPage.screenshot).toHaveBeenCalledWith(expect.objectContaining({ scale: 'device' }));
+  });
+
+  it('publishes only nonempty captures and cleans failed artifacts without touching unrelated files', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-property-captures-'));
+    const sentinel = path.join(dir, 'keep');
+    try {
+      await fs.writeFile(sentinel, 'keep');
+      const config = await resolveConfig({ outputDir: dir });
+      mockTab.context.outputFile = (name: string, exclusive: boolean) => outputFile(config, name, exclusive);
+      await fc.assert(fc.asyncProperty(fc.constantFrom('png', 'jpeg', 'webp'), fc.boolean(), fc.boolean(), fc.uint8Array({ maxLength: 12 }),
+          async (type, fullPage, named, bytes) => {
+            let saved = '';
+            mockPage.screenshot = async ({ path: file }: { path: string }) => {
+              saved = file;
+              await fs.writeFile(file, bytes);
+              return Buffer.from(bytes);
+            };
+            const params = screenshotTool.schema.inputSchema.parse({ type, fullPage, filename: named ? 'capture.' + type : undefined });
+            const fresh = new Response(mockContext, 'browser_take_screenshot', {});
+            const capture = screenshotTool.handle(mockContext, params, fresh);
+            if (!bytes.length) {
+              await expect(capture).rejects.toThrow('empty ' + type);
+              await fresh.cleanupFilesOnError();
+              expect(fresh.images()).toEqual([]);
+              expect(fresh.result()).toBe('');
+            } else {
+              await capture;
+              expect(await fs.readFile(saved)).toEqual(Buffer.from(bytes));
+              expect(fresh.images()).toEqual(fullPage ? [] : [{ contentType: 'image/' + type, data: Buffer.from(bytes) }]);
+              await fs.unlink(saved);
+            }
+            expect(await fs.readFile(sentinel, 'utf8')).toBe('keep');
+            expect(await fs.readdir(dir)).toEqual(['keep']);
+          }), { numRuns: 20, examples: [['webp', true, true, new Uint8Array()]] });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('reserves a caller-supplied filename without clobbering it', async () => {

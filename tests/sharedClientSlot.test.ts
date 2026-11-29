@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import { describe, expect, it, vi } from 'vitest';
 import { SharedClientSlot } from '../src/mcp/sharedClientSlot.js';
 
 import type { Client } from '@modelcontextprotocol/client';
@@ -36,34 +37,34 @@ function makeFakeClient() {
 }
 
 describe('SharedClientSlot', () => {
-  it('dispose waits for a close that release() started', async () => {
-    const slot = new SharedClientSlot();
-    const outgoing = makeFakeClient();
-    const incoming = makeFakeClient();
-    await slot.replace(async () => outgoing as unknown as Client);
-    // The publishing caller's lease keeps `outgoing` open; the replacement
-    // retires it instead of closing it.
-    await slot.replace(async () => incoming as unknown as Client);
-    expect(outgoing.closeCalls).toBe(0);
+  it('dispose waits for every retired close that release already started, in any completion order', async () => {
+    await fc.assert(fc.asyncProperty(fc.uniqueArray(fc.nat(15), { minLength: 1, maxLength: 6 }), async priorities => {
+      const slot = new SharedClientSlot();
+      const outgoing = priorities.map(priority => ({ priority, client: makeFakeClient() }));
+      for (const { client } of outgoing)
+        await slot.replace(async () => client as unknown as Client);
+      const current = makeFakeClient();
+      await slot.replace(async () => current as unknown as Client);
+      const releases = outgoing.map(({ client }) => slot.release(client as unknown as Client));
+      expect(outgoing.map(({ client }) => client.closeCalls)).toEqual(priorities.map(() => 1));
 
-    // Releasing the last lease starts the close, which stays pending.
-    void slot.release(outgoing as unknown as Client);
-    expect(outgoing.closeCalls).toBe(1);
+      let disposed = false;
+      const disposing = slot.dispose().then(() => { disposed = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(current.closeCalls).toBe(1);
+      current.finishClose();
+      for (const { client } of outgoing.sort((a, b) => a.priority - b.priority)) {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(disposed).toBe(false);
+        client.finishClose();
+      }
 
-    let disposed = false;
-    const disposing = slot.dispose().then(() => { disposed = true; });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(incoming.closeCalls).toBe(1);
-    incoming.finishClose();
-    await new Promise(resolve => setTimeout(resolve, 0));
-    // `incoming` is closed, but `outgoing` is still closing.
-    expect(incoming.closed).toBe(true);
-    expect(disposed).toBe(false);
-
-    outgoing.finishClose();
-    await disposing;
-    expect(outgoing.closed).toBe(true);
-    expect(outgoing.closeCalls).toBe(1);
+      await Promise.all([disposing, ...releases]);
+      for (const client of [current, ...outgoing.map(provider => provider.client)]) {
+        expect(client.closed).toBe(true);
+        expect(client.closeCalls).toBe(1);
+      }
+    }), { numRuns: 12, examples: [[[0]], [[2, 0, 1]]] });
   });
 
   it('refuses to connect or publish a replacement once disposed', async () => {
@@ -189,4 +190,76 @@ describe('SharedClientSlot', () => {
     await disposing;
     expect(current.closeCalls).toBe(1);
   });
+});
+
+it('retires each provider only after its final lease across switches and failed preparations', async () => {
+  const step = fc.constantFrom('replace', 'acquire', 'release', 'clear', 'fail');
+  await fc.assert(fc.asyncProperty(fc.array(step, { maxLength: 32 }), async steps => {
+    const slot = new SharedClientSlot();
+    type Provider = { close: ReturnType<typeof vi.fn>, leases: number };
+    const providers: Provider[] = [];
+    const leases: Provider[] = [];
+    let current: Provider | undefined;
+    for (const action of ['replace', ...steps]) {
+      if (action === 'replace') {
+        current = { close: vi.fn(async () => {}), leases: 0 };
+        providers.push(current);
+        const client = current as unknown as Client;
+        await slot.replace(async () => client, { lease: false });
+      } else if (action === 'acquire') {
+        expect(slot.acquire()).toBe(current);
+        if (current) {
+          leases.push(current);
+          current.leases++;
+        }
+      } else if (action === 'release' && leases.length) {
+        const oldest = leases.shift()!;
+        oldest.leases--;
+        await slot.release(oldest as unknown as Client);
+      } else if (action === 'clear') {
+        await slot.clearAfter(async () => {});
+        current = undefined;
+      } else if (action === 'fail') {
+        await expect(slot.clearAfter(async () => { throw new Error('default unavailable'); })).rejects.toThrow('default unavailable');
+      }
+      for (const provider of providers)
+        expect(provider.close).toHaveBeenCalledTimes(provider !== current && provider.leases === 0 ? 1 : 0);
+    }
+    const disposing = slot.dispose();
+    expect(slot.acquire()).toBeUndefined();
+    await disposing;
+    for (const provider of providers)
+      expect(provider.close).toHaveBeenCalledTimes(1);
+  }), { examples: [[['acquire', 'acquire', 'replace', 'fail', 'release', 'clear', 'release']]] });
+});
+
+it('disposal during connection rejects every queued transition before it can acquire or publish', async () => {
+  await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 9 }), async clears => {
+    const slot = new SharedClientSlot();
+    const current = { close: vi.fn(async () => {}) };
+    const incoming = { close: vi.fn(async () => {}) };
+    await slot.replace(async () => current as unknown as Client, { lease: false });
+    const admitted = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const publish = vi.fn();
+    const replacing = slot.replace(async () => {
+      admitted.resolve();
+      await proceed.promise;
+      return incoming as unknown as Client;
+    }, { publish });
+    await admitted.promise;
+    const neverConnect = vi.fn(async () => incoming as unknown as Client);
+    const queued = clears.map(clear => clear ? slot.clearAfter(neverConnect) : slot.replace(neverConnect));
+    const settled = Promise.allSettled([replacing, ...queued]);
+    const disposing = slot.dispose();
+    expect(slot.acquire()).toBeUndefined();
+    proceed.resolve();
+    for (const result of await settled)
+      expect(result).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('disposed') }) });
+    await disposing;
+    expect(neverConnect).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(incoming.close).toHaveBeenCalledTimes(1);
+    expect(current.close).toHaveBeenCalledTimes(1);
+  }), { numRuns: 20, examples: [[[true, false]]] });
 });

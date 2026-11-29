@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,6 +122,30 @@ describe('Snapshot Tools', () => {
     expect(jsonSchema.properties?.regex).toBeDefined();
     expect(() => findTool.schema.inputSchema.parse({ regex: '(' })).toThrow();
     expect(() => findTool.schema.inputSchema.parse({ regex: '(?=a)a' })).toThrow();
+  });
+
+  it('returns the ordered union of match context windows, repeating ancestors only across separated snippets', async () => {
+    const matches = fc.array(fc.boolean(), { minLength: 1, maxLength: 60 });
+    await fc.assert(fc.asyncProperty(matches, fc.integer({ min: 1, max: 8 }), fc.boolean(), async (mask, maxResults, regex) => {
+      const rows = mask.map((hit, i) => `  - text "${hit ? 'Needle' : 'Other'} ${i}"`);
+      const root = '- main:';
+      const indices = mask.flatMap((hit, i) => hit ? [i] : []);
+      const response = findResponse();
+      const params = regex ? { regex: '/needle/i', maxResults } : { text: 'needle', maxResults };
+      await findTool.handle(findContext([root, ...rows].join('\n')) as any, params, response as any);
+      const rendered = response.addResult.mock.calls[0][0] as string;
+      if (!indices.length) {
+        expect(rendered).toMatch(/^No matches found/);
+        return;
+      }
+      expect(rendered).toMatch(new RegExp('^Found ' + indices.length + ' match'));
+      const windows = new Set(indices.slice(0, maxResults).flatMap(i =>
+        rows.map((_, k) => k).filter(k => Math.abs(k - i) <= 3)));
+      const snippets = rendered.split('\n\n').slice(1).filter(chunk => chunk !== '----');
+      expect(snippets.map(chunk => chunk.split('\n')[0])).toEqual(snippets.map(() => root));
+      expect(snippets.flatMap(chunk => chunk.split('\n').slice(1))).toEqual(rows.filter((_, i) => windows.has(i)));
+      expect(snippets).toHaveLength([...windows].filter(i => !windows.has(i - 1)).length);
+    }), { examples: [[[true, false, false, false, false, false, false, false, true, true], 2, false]] });
   });
 
   it('should find snapshot lines by case-insensitive text', async () => {
@@ -847,6 +872,29 @@ describe('scan_page annotated screenshots', () => {
     expect(second.evaluate.mock.calls[0][1].layerId).not.toBe(layerId);
   });
 
+  it('groups all applicable rule labels for the first fifty distinct reachable targets, including shadow descendants', async () => {
+    const target = (i: number) => i % 3 ? ['#n' + i] : [['my-card', '#n' + i]];
+    const extra = fc.array(fc.integer({ min: 0, max: 67 }), { minLength: 1, maxLength: 12 });
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 45, max: 64 }), extra, async (count, again) => {
+      const initial = Array.from({ length: count }, (_, i) => i);
+      const repeated = [...new Set(again)];
+      const plan = [initial, repeated];
+      const ids = ['label', 'contrast'];
+      const violations = plan.map((indices, rule) => ({
+        id: ids[rule], tags: ['wcag2a'], nodes: indices.map(i => ({ target: target(i), html: '<div id="n' + i + '">' })),
+      }));
+      const retained = [...new Set(plan.flat())].slice(0, 50);
+      const marks = retained.map(i => ({
+        path: target(i).flat(), labels: ids.filter((_, rule) => plan[rule].includes(i)),
+      }));
+      const marked = marks.reduce((n, item) => n + item.labels.length, 0);
+      const harness = scanHarness({ violations, markedNodes: marked });
+      await scanPageTool.handle(harness.context as any, scanParams(), harness.response as any);
+      expect(harness.evaluate.mock.calls[0][1].marks).toEqual(marks);
+      expect(harness.results()).toContain('Marked ' + marked + ' of ' + (count + repeated.length) + ' violating nodes.');
+    }), { numRuns: 24, examples: [[52, [0, 51, 50]]] });
+  });
+
   it('keeps first-seen targets and adds shared rule labels after the annotation limit', async () => {
     const nodes = Array.from({ length: 50 }, (_, index) => ({ target: [`#n${index}`], html: `<img id="n${index}">` }));
     const harness = scanHarness({
@@ -1111,30 +1159,33 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page annotated 
     expect(results).toContain('Marked 2 of 2 violating nodes.');
   });
 
-  it('should freeze animations so a moving target keeps its marker', async () => {
-    const { drawn, animationsAfter, results } = await annotate(
-        `<style>body{margin:0}@keyframes slide{from{left:0}to{left:700px}}#one{position:absolute;top:100px;width:80px;height:80px;animation:slide 1s linear infinite}</style><div id="one"></div>
-        <script>
-          const target = document.getElementById('one');
-          const getRect = target.getBoundingClientRect.bind(target);
-          target.getBoundingClientRect = () => {
-            if (target.getAnimations().some(animation => animation.playState === 'paused' && animation.pending))
-              target.setAttribute('data-pending-pause', 'true');
-            return getRect();
-          };
-        </script>`,
-        [{ id: 'image-alt', tags: ['wcag2a'], nodes: [{ target: ['#one'], html: '<div id="one">' }] }],
-    );
+  it('freezes animations before measuring moving targets and resumes them after the annotated capture', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 30, max: 240 }), fc.integer({ min: 2, max: 720 }), fc.integer({ min: 1, max: 10 }), async (top, distance, seconds) => {
+      const { drawn, animationsAfter, results } = await annotate(
+          `<style>body{margin:0}@keyframes slide{from{left:0}to{left:${distance}px}}#one{position:absolute;top:${top}px;width:80px;height:80px;animation:slide ${seconds}s linear infinite}</style><div id="one"></div>
+          <script>
+            const target = document.getElementById('one');
+            const getRect = target.getBoundingClientRect.bind(target);
+            target.getBoundingClientRect = () => {
+              if (target.getAnimations().some(animation => animation.playState === 'paused' && animation.pending))
+                target.setAttribute('data-pending-pause', 'true');
+              return getRect();
+            };
+          </script>`,
+          [{ id: 'image-alt', tags: ['wcag2a'], nodes: [{ target: ['#one'], html: '<div id="one">' }] }],
+      );
 
-    // Paused for the capture, so the target cannot slide out from under the
-    // marker between measuring and screenshotting...
-    expect(drawn.animations).toEqual(['paused']);
-    expect(drawn.pendingPauseAtMeasurement).toBe(false);
-    expect(drawn.boxes[0].rect).toEqual(drawn.target);
-    // ...and running again once the scan is over.
-    expect(animationsAfter).toEqual(['running']);
-    expect(results).toContain('Marked 1 of 1 violating nodes.');
+      // Paused for the capture, so the target cannot slide out from under the
+      // marker between measuring and screenshotting...
+      expect(drawn.animations).toEqual(['paused']);
+      expect(drawn.pendingPauseAtMeasurement).toBe(false);
+      expect(drawn.boxes[0].rect).toEqual(drawn.target);
+      // ...and running again once the scan is over.
+      expect(animationsAfter).toEqual(['running']);
+      expect(results).toContain('Marked 1 of 1 violating nodes.');
+    }), { numRuns: 5, examples: [[100, 700, 1]] });
   });
+
 
   it('should stay visible against page CSS that would hide the overlay', async () => {
     const { drawn, results } = await annotate(

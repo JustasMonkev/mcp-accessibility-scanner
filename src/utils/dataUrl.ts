@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { SaxesParser } from '@rubensworks/saxes';
+
 import type { ConsoleMessage } from '../tab.js';
 
 const maxDataUrlMetadataLength = 120;
@@ -56,7 +58,12 @@ type DataUrlMatch = {
   isBase64: boolean;
   isEmbeddedQueryValue: boolean;
   quote: '"' | '\'' | undefined;
+  wrapper: Wrapper | undefined;
 };
+
+type Wrapper = { open: string; close: string };
+
+const bracketClosers: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
 
 const dataUrlPrefixPattern = /data(?::|%3a)/gi;
 
@@ -83,12 +90,15 @@ function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
     displayPrefix = text.slice(start, metadataStart) + displayMetadata + text.slice(delimiter.start, delimiter.end);
   }
   const preceding = text[start - 1];
+  const quote = preceding === '"' || preceding === "'" ? preceding : undefined;
+  const close = quote ?? bracketClosers[preceding];
   return {
     payloadStart: delimiter.end,
     displayPrefix,
     isBase64,
     isEmbeddedQueryValue: preceding === '=',
-    quote: preceding === '"' || preceding === "'" ? preceding : undefined,
+    quote,
+    wrapper: close ? { open: preceding, close } : undefined,
   };
 }
 
@@ -128,7 +138,112 @@ function decodeDataUrlMetadata(metadata: string, isEncoded: boolean): string {
 const base64PayloadEnd = /[\s"'<>)\]}`:&]|%(?:22|27|29|5d|7d|60)/gi;
 const base64Alphabet = /[A-Za-z0-9+/=]*/y;
 const quotedPayloadBoundary = /["'\r\n]/g;
+const quotedFieldSuffix = /[ \t]*(?:\[ref=|,[ \t]*(?:["'{[\d-]|true\b|false\b|null\b)|[}\]]|$)/y;
 const rawPayloadBoundary = /[\r\n:&)\]}]|[^\S\r\n]+|%(?:22|27|29|5d|7d|60)/gi;
+
+// A delimiter after a child tag is still part of the payload. Let XML decide
+// where a literal SVG ends, stopping before the rest of the console/snapshot line.
+const svgStart = /<svg(?=[\s/>])/iy;
+const svgScanBoundary = /<svg(?=[\s/>])|[>\r\n]/gi;
+
+function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefined): number | undefined {
+  svgStart.lastIndex = start;
+  if (!svgStart.test(text))
+    return undefined;
+  const parser = new SaxesParser({});
+  let depth = 0;
+  let completed = false;
+  let fieldEnd: SvgFieldEnd | undefined;
+  let textStart = start;
+  const endMarkup = () => { textStart = start + parser.position; };
+  parser.on('opentag', () => {
+    depth++;
+    endMarkup();
+  });
+  parser.on('closetag', () => {
+    completed = --depth === 0;
+    endMarkup();
+  });
+  // Without a wrapper, a source location such as `:19` ends the value.
+  const close = wrapper?.close ?? ':';
+  const isFieldEnd = (position: number, at: number) => {
+    if (!wrapper) {
+      sourceLocationSuffix.lastIndex = position + 1;
+      return sourceLocationSuffix.test(text);
+    }
+    if (wrapper.open !== close)
+      return isRawPayloadBoundarySuffix(text, position + 1);
+    return isQuotedFieldEnd(text, position) || (depth === 1 && at === 0 && /\s/.test(text[position + 1] ?? ''));
+  };
+  parser.on('comment', endMarkup);
+  parser.on('cdata', endMarkup);
+  parser.on('processinginstruction', endMarkup);
+  parser.on('text', value => {
+    if (fieldEnd !== undefined || !value.includes(close))
+      return;
+    // Saxes reports character data when it consumes the next '<'. Check the
+    // source span, not decoded XML entities or delimiters in attributes/CDATA.
+    const raw = text.slice(textStart, start + parser.position - 1);
+    for (let at = raw.indexOf(close); at !== -1; at = raw.indexOf(close, at + 1)) {
+      const position = textStart + at;
+      if (isFieldEnd(position, at)) {
+        fieldEnd = { position, depth };
+        break;
+      }
+    }
+  });
+  svgScanBoundary.lastIndex = start + 4;
+  let offset = start;
+  try {
+    for (let end = svgScanBoundary.exec(text); end; end = svgScanBoundary.exec(text)) {
+      const next = end[0] === '>' ? end.index + 1 : end.index;
+      if (end[0].length > 1) {
+        // Another raw SVG URL starts a separate candidate, not an invitation
+        // to rescan the rest of this line for each unfinished root.
+        const preceding = text.slice(offset, end.index);
+        if (/(?:,|%2c)$/i.test(preceding) && /data(?::|%3a)/i.test(preceding))
+          break;
+      } else if (end[0] !== '>') {
+        break;
+      }
+      parser.write(text.slice(offset, next));
+      offset = next;
+      if (completed)
+        return chooseSvgEnd(text, fieldEnd, offset, wrapper);
+    }
+  } catch {
+    // Non-XML markup retains the ordinary URL boundary rules.
+  }
+  return fieldEnd?.position ?? start;
+}
+
+type SvgFieldEnd = { position: number; depth: number };
+
+// A field-like end in the text of a complete root is payload when the root
+// itself ends the value and either the end sits inside a child element whose
+// close tag follows it, or ending there would leave the rest of the line with a
+// different delimiter balance than ending at the root. The two balances differ
+// only by the delimiters from the field end through the root's closer, so only
+// that span is counted.
+function chooseSvgEnd(text: string, fieldEnd: SvgFieldEnd | undefined, rootEnd: number, wrapper: Wrapper | undefined): number {
+  if (!fieldEnd)
+    return rootEnd;
+  const rootEndsValue = wrapper ? text[rootEnd] === wrapper.close : isRawPayloadBoundarySuffix(text, rootEnd);
+  if (rootEndsValue && (fieldEnd.depth > 1 || (wrapper && wrapperBalance(text, fieldEnd.position + 1, rootEnd + 1, wrapper) !== 0)))
+    return rootEnd;
+  return fieldEnd.position;
+}
+
+function wrapperBalance(text: string, from: number, to: number, { open, close }: Wrapper): number {
+  let balance = 0;
+  for (let position = from; position < to; position++) {
+    if (text[position] === close && !isEscaped(text, position))
+      balance++;
+    else if (text[position] === open)
+      balance--;
+  }
+  return open === close ? balance % 2 : balance;
+}
 
 function findDataUrlEnd(text: string, match: DataUrlMatch): number {
   if (match.isBase64) {
@@ -139,7 +254,8 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
   }
 
   const boundary = match.quote ? quotedPayloadBoundary : rawPayloadBoundary;
-  boundary.lastIndex = match.payloadStart;
+  const svgBoundary = findSvgBoundary(text, match.payloadStart, match.wrapper);
+  boundary.lastIndex = svgBoundary ?? match.payloadStart;
   const markup = text[match.payloadStart] === '<' || text.slice(match.payloadStart, match.payloadStart + 3).toLowerCase() === '%3c';
   for (let candidate = boundary.exec(text); candidate; candidate = boundary.exec(text)) {
     const position = candidate.index;
@@ -147,7 +263,7 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
     if (char === '\n' || char === '\r')
       return position;
     if (match.quote) {
-      if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position)))
+      if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position) || (svgBoundary !== undefined && isQuotedFieldEnd(text, position))))
         return position;
     } else if (char === '&') {
       if (match.isEmbeddedQueryValue && looksLikeQueryParam(text, position + 1) && isRawPayloadCompleteBefore(text, match.payloadStart, position))
@@ -157,6 +273,18 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
     }
   }
   return text.length;
+}
+
+function isQuotedFieldEnd(text: string, position: number): boolean {
+  quotedFieldSuffix.lastIndex = position + 1;
+  return quotedFieldSuffix.test(text) && !isEscaped(text, position);
+}
+
+function isEscaped(text: string, position: number): boolean {
+  let start = position;
+  while (text[start - 1] === '\\')
+    start--;
+  return (position - start) % 2 === 1;
 }
 
 function isRawPayloadCompleteBefore(text: string, payloadStart: number, end: number): boolean {

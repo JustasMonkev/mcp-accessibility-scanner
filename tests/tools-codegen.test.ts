@@ -14,12 +14,35 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import keyboardTools from '../src/tools/keyboard.js';
 import navigateTools from '../src/tools/navigate.js';
 import { Response } from '../src/response.js';
 
 describe('tool code generation', () => {
+  it('replays navigation URLs and keyboard input as one unchanged argument', async () => {
+    const token = fc.string({ unit: fc.constantFrom('a', 'ø', "'", '"', '\\', '\n', '\r', '`', '$', ' ') });
+    await fc.assert(fc.asyncProperty(token, async text => {
+      const tab = {
+        modalStates: () => [], navigate: vi.fn(),
+        page: { keyboard: { press: vi.fn() } },
+        waitForCompletion: async (run: () => Promise<void>) => run(),
+      };
+      const context = { config: {}, ensureTab: async () => tab, currentTabOrDie: () => tab };
+      for (const [tool, args, value] of [
+        [navigateTools[0], { url: 'https://example.com/' + text }, 'https://example.com/' + text],
+        [keyboardTools[0], { key: text }, text],
+      ] as const) {
+        const response = new Response(context as any, tool.schema.name, args);
+        await tool.handle(context as any, args as any, response);
+        const action = vi.fn();
+        await new Function('page', 'return (async () => {\n' + response.code() + '\n})();')({ goto: action, keyboard: { press: action } });
+        expect(action).toHaveBeenCalledExactlyOnceWith(value);
+      }
+    }), { examples: [["it's"], ['\n'], ['\\']] });
+  });
+
   it.each([
     ['browser_navigate', { url: `https://example.com/it's` }, ['goto', `https://example.com/it's`]],
     ['browser_press_key', { key: `'` }, ['press', `'`]],

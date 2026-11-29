@@ -14,10 +14,12 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { chromium } from 'playwright';
 import auditKeyboardOperationTools from '../src/tools/auditKeyboardOperation.js';
@@ -59,9 +61,50 @@ async function audit(args: unknown, signal?: AbortSignal) {
   const params = tool.schema.inputSchema.parse(args);
   const response = new Response(context, tool.schema.name, params);
   await tool.handle(context, params, response, signal);
-  const report = JSON.parse(await fs.readFile(path.join(directory, 'report.json'), 'utf8'));
+  const [resource] = response.resourceLinks();
+  expect(resource).toMatchObject({ uri: pathToFileURL(path.join(directory, params.reportFile!)).href, mimeType: 'application/json' });
+  const report = JSON.parse(await fs.readFile(new URL(resource.uri), 'utf8'));
   return { report, response };
 }
+
+it('property: typing stops at the first identity or editability change and never sends the remainder to another field', async () => {
+  let sample = 0;
+  const tail = fc.string({ unit: fc.constantFrom('a', 'Z', '7', 'é', '🙂'), minLength: 1, maxLength: 5 });
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), tail,
+      fc.constantFrom('focus', 'replace', 'readonly', 'disabled'), async (cut, tail, interruption) => {
+        const text = 'x'.repeat(cut) + 'private-' + tail;
+        await page.setContent('<input id="field"><input id="other">');
+        await page.evaluate(({ cut, interruption }) => {
+          const field = document.querySelector<HTMLInputElement>('#field')!;
+          field.focus();
+          field.oninput = () => {
+            document.body.dataset.typed = field.value;
+            if (field.value.length !== cut)
+              return;
+            if (interruption === 'focus')
+              document.querySelector<HTMLInputElement>('#other')!.focus();
+            if (interruption === 'replace') {
+              const replacement = document.createElement('input');
+              replacement.id = 'field';
+              field.replaceWith(replacement);
+              replacement.focus();
+            }
+            field.disabled = interruption === 'disabled';
+            field.readOnly = interruption === 'readonly';
+          };
+        }, { cut, interruption });
+        const { report, response } = await audit({ reportFile: `typing-${sample++}.json`, timeoutMs: 0, steps: [
+          { text, expect: [{ selector: '#field', value: text }] },
+          { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
+        ] });
+        expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['incomplete', 'not-run']);
+        expect(await page.locator('body').getAttribute('data-typed')).toBe(text.slice(0, cut));
+        expect(await page.locator('#other').inputValue()).toBe('');
+        if (interruption === 'replace')
+          expect(await page.locator('#field').inputValue()).toBe('');
+        expect(JSON.stringify([report, response.serialize()])).not.toContain('private-');
+      }), { numRuns: 12, examples: [[1, 'a', 'replace'], [2, 'é', 'focus']] });
+});
 
 it('operates a button, menu, and native dialog with real keys and verifies focus restoration', async () => {
   await page.setContent(`<button id="toggle" aria-expanded="false">Menu</button>

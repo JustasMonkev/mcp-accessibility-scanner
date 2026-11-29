@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { EventEmitter } from 'events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -266,16 +267,20 @@ describe('browser sessions', () => {
       response.addResult('reached');
     });
     try {
-      const steps = [{ key: 'Tab', expect: [{ selector: '#toggle', focused: true }] }];
-      const routed = await backend.callTool('audit_keyboard_operation', { browserSessionId: id, steps });
-      expect(routed.isError).not.toBe(true);
-      expect(handle).toHaveBeenCalledTimes(1);
-      expect(handle.mock.calls[0][0]).toBe(backend['_sessionRegistry']!.resolve(id));
-      expect(handle.mock.calls[0][1]).not.toHaveProperty('browserSessionId');
+      await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('Tab', 'Enter', 'Space'), { minLength: 1, maxLength: 5 }),
+          fc.stringMatching(/^extra[a-z]{1,8}$/), async (keys, unknown) => {
+            handle.mockClear();
+            const steps = keys.map(key => ({ key, expect: [{ selector: '#toggle', focused: true }] }));
+            const routed = await backend.callTool('audit_keyboard_operation', { browserSessionId: id, steps });
+            expect(routed.isError).not.toBe(true);
+            expect(handle).toHaveBeenCalledTimes(1);
+            expect(handle.mock.calls[0][0]).toBe(backend['_sessionRegistry']!.resolve(id));
+            expect(handle.mock.calls[0][1]).not.toHaveProperty('browserSessionId');
 
-      await expect(backend.callTool('audit_keyboard_operation', { browserSessionId: id, steps, unexpectedField: true }))
-          .rejects.toThrow('Unrecognized key: "unexpectedField"');
-      expect(handle).toHaveBeenCalledTimes(1);
+            await expect(backend.callTool('audit_keyboard_operation', { browserSessionId: id, steps, [unknown]: true }))
+                .rejects.toThrow(`Unrecognized key: "${unknown}"`);
+            expect(handle).toHaveBeenCalledTimes(1);
+          }), { numRuns: 12 });
     } finally {
       handle.mockRestore();
     }
@@ -489,6 +494,67 @@ describe('browser sessions', () => {
       const again = await closer.callTool('browser_session_close', { browserSessionId: id });
       expect(again.isError).toBe(true);
       expect(textOf(again)).toContain('Unknown browserSessionId');
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  it('mints a handle only after its opener log is ready and reuses that log across stateless callers', async () => {
+    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-log-ownership-'));
+    const config = await resolveConfig({ saveSession: true, outputDir });
+    const create = vi.spyOn(SessionLog, 'create');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logResponse = vi.spyOn(SessionLog.prototype, 'logResponse').mockImplementation(() => {});
+    try {
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 3 }), fc.integer({ min: 1, max: 4 }), async (failures, sessions) => {
+        const registry = new BrowserSessionRegistry();
+        const open = vi.spyOn(registry, 'open');
+        const { factory } = makeFactory();
+        const client = async () => {
+          const backend = new BrowserServerBackend(config, factory, registry);
+          await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'test', version: '1' });
+          return backend;
+        };
+        const opener = await client();
+        try {
+          create.mockClear();
+          logResponse.mockClear();
+          await opener.listTools();
+          expect(create).not.toHaveBeenCalled();
+          for (let i = 0; i < failures; i++) {
+            create.mockRejectedValueOnce(new Error('log not writable'));
+            expect((await opener.callTool('browser_session_open', {})).isError).toBe(true);
+            expect(open).not.toHaveBeenCalled();
+          }
+          const ids = await Promise.all(Array.from({ length: sessions }, () => openSession(opener)));
+          expect(new Set(ids).size).toBe(sessions);
+          expect(create).toHaveBeenCalledTimes(failures + 1);
+          const ownerLog = await create.mock.results.at(-1)!.value;
+          expect(logResponse).toHaveBeenCalledTimes(sessions);
+          for (const [i, [response]] of logResponse.mock.calls.entries()) {
+            expect(response.toolName).toBe('browser_session_open');
+            expect(logResponse.mock.contexts[i]).toBe(ownerLog);
+          }
+          for (const browserSessionId of ids) {
+            const router = await client();
+            try {
+              const nextEntry = logResponse.mock.calls.length;
+              const result = await router.callTool('browser_session_close', { browserSessionId });
+              expect(result.isError).not.toBe(true);
+              expect(logResponse).toHaveBeenCalledTimes(nextEntry + 1);
+              expect(logResponse.mock.calls[nextEntry][0]).toMatchObject({ toolName: 'browser_session_close', toolArgs: { browserSessionId } });
+              expect(logResponse.mock.contexts[nextEntry]).toBe(ownerLog);
+            } finally {
+              router.serverClosed();
+            }
+          }
+          expect(create).toHaveBeenCalledTimes(failures + 1);
+        } finally {
+          opener.serverClosed();
+          await registry.disposeAll();
+        }
+      }), { numRuns: 8, examples: [[1, 2]] });
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(outputDir, { recursive: true, force: true });
@@ -765,6 +831,43 @@ describe('browser sessions', () => {
     pendingDownload = false;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(context.dispose).toHaveBeenCalled();
+  });
+
+  it('expires only after running calls finish, recording activity ends and the bounded download grace elapses', async () => {
+    vi.useFakeTimers();
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 1000 }), fc.integer({ min: 1, max: 4 }), fc.boolean(), fc.boolean(), async (ttl, count, pendingDownload, recording) => {
+      const registry = new BrowserSessionRegistry(ttl);
+      const { factory } = makeFactory();
+      const context = new Context({ tools: [], config: await resolveConfig({}), browserContextFactory: factory, clientInfo: {}, sessionLog: undefined });
+      const dispose = vi.spyOn(context, 'dispose');
+      vi.spyOn(context, 'hasPendingDownloads').mockReturnValue(pendingDownload);
+      const activity = vi.spyOn(context, 'recordingActivityAt');
+      const id = registry.open(() => context);
+      try {
+        const calls = Array.from({ length: count }, () => context.beginToolCall('browser_tabs'));
+        for (const done of calls) {
+          await vi.advanceTimersByTimeAsync(ttl * 3);
+          await expect(registry.close(id)).rejects.toThrow('still has a tool call running');
+          done();
+          done();
+        }
+        await vi.advanceTimersByTimeAsync(ttl - 1);
+        if (recording)
+          activity.mockReturnValue(Date.now());
+        await vi.advanceTimersByTimeAsync(1);
+        if (recording || pendingDownload) {
+          expect(dispose).not.toHaveBeenCalled();
+          activity.mockReturnValue(undefined);
+          await vi.advanceTimersByTimeAsync(ttl - 1);
+          expect(dispose).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(dispose).toHaveBeenCalledTimes(1);
+        expect(() => registry.resolve(id)).toThrow('Unknown browserSessionId');
+      } finally {
+        await registry.disposeAll();
+      }
+    }), { numRuns: 24, examples: [[100, 2, true, true], [100, 1, true, false], [100, 1, false, true], [100, 1, false, false]] });
   });
 
   it('reaps a session whose download never settles once the grace period lapses', async () => {

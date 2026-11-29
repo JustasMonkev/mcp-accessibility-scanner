@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import tabsTools from '../src/tools/tabs.js';
 import { Response } from '../src/response.js';
@@ -89,6 +90,16 @@ describe('Tabs Tools', () => {
       await tabsTool.handle(mockContext, { action: 'new' }, response);
 
       expect(mockContext.newTab).toHaveBeenCalled();
+    });
+
+    it('rejects any unsupported isolation name before attaching, choosing or modifying any tab', async () => {
+      const freshName = fc.string().filter(name => name !== 'default');
+      await fc.assert(fc.asyncProperty(freshName, fc.constantFrom('list', 'select', 'close', 'new'), fc.nat(10), async (isolatedContext, action, index) => {
+        await expect(tabsTool.handle(mockContext, { isolatedContext, action, index }, response)).rejects.toThrow('is not supported');
+        expect(mockContext.ensureTab).not.toHaveBeenCalled();
+        expect(mockContext.newTab).not.toHaveBeenCalled();
+        expect(mockContext.manageExistingTab).not.toHaveBeenCalled();
+      }), { examples: [['', 'new', 0]] });
     });
 
     it('should reject isolatedContext other than default without creating a tab', async () => {

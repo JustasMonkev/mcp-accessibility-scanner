@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { selectRepresentativeUrls as selectWithStatus } from '../src/utils/representativeUrls.js';
 
 function selectRepresentativeUrls(urls: readonly string[], k: number): string[] {
@@ -56,13 +57,6 @@ function subsets<T>(items: T[], size: number): T[][] {
     return [];
   const [first, ...rest] = items;
   return [...subsets(rest, size - 1).map(subset => [first, ...subset]), ...subsets(rest, size)];
-}
-
-function seededRandom(seed: number) {
-  return () => {
-    seed = (seed * 1103515245 + 12345) % 2147483648;
-    return seed / 2147483648;
-  };
 }
 
 describe('selectRepresentativeUrls', () => {
@@ -141,6 +135,29 @@ describe('selectRepresentativeUrls', () => {
     expect(selectRepresentativeUrls(urls, 2)).toContain('https://blog.example.com/a');
   });
 
+  it('samples both route identities when only the displayed template strings coincide', () => {
+    const identifiers = fc.uniqueArray(fc.nat(9999), { minLength: 2, maxLength: 8 });
+    const forms = fc.constantFrom('literal-id', 'empty-segment', 'trailing-slash', 'query-mask', 'encoded-equals');
+    fc.assert(fc.property(identifiers, forms, fc.nat(50), (ids, form, section) => {
+      const base = `https://example.com/s${section}/items`;
+      let repeated = ids.map(id => `${base}/${id}`);
+      let distinct = base + '/:id';
+      if (form === 'empty-segment')
+        distinct = `${base}//${ids[0]}`;
+      if (form === 'trailing-slash')
+        distinct = `${base}/${ids[0]}/`;
+      if (form === 'query-mask') {
+        repeated = ids.map(id => `${base}?ref=${id}`);
+        distinct = base + '?ref=:id';
+      }
+      if (form === 'encoded-equals') {
+        repeated = repeated.map(url => url + '?a=b%3Dc');
+        distinct = `${base}/${ids[0]}?a%3Db=c`;
+      }
+      expect(selectRepresentativeUrls([...repeated, distinct], 2)).toEqual([repeated[0], distinct]);
+    }), { examples: [[[1, 2], 'encoded-equals', 0], [[1, 2], 'empty-segment', 0]] });
+  });
+
   it('counts a long chain of empty segments against the work budget', () => {
     const base = 'https://example.com' + '/'.repeat(10000);
     const urls = ['about', '1', '2'].map(route => base + route);
@@ -197,28 +214,20 @@ describe('selectRepresentativeUrls', () => {
   });
 
   it('finds the optimal selection under the coverage rule', () => {
-    const random = seededRandom(7);
-    const words = ['', ':id', 'a', 'b', 'c', '1', '2'];
-    for (let round = 0; round < 200; round++) {
-      const urls = new Set<string>();
-      const size = 2 + Math.floor(random() * 8);
-      while (urls.size < size) {
-        const depth = Math.floor(random() * 4);
-        const host = random() < 0.2 ? 'other.example' : 'example.com';
-        const path = Array.from({ length: depth }, () => words[Math.floor(random() * words.length)]).join('/');
-        const query = random() < 0.25 ? `?v=${words[Math.floor(random() * words.length)]}` : '';
-        urls.add(`https://${host}/${path}${query}`);
-      }
-      const list = [...urls];
-      const k = 1 + Math.floor(random() * Math.min(4, list.length - 1));
-
+    const segment = fc.constantFrom('', ':id', 'a', 'b', 'c', '1', '2', '%2F');
+    const route = fc.tuple(fc.constantFrom('example.com', 'other.example'), fc.array(segment, { maxLength: 4 }),
+        fc.constantFrom('', '?q=', '?q=12', '?q=:id', '?a=b%3Dc', '?a%3Db=c'))
+        .map(([host, path, query]) => `https://${host}/${path.join('/')}${query}`);
+    const routes = fc.uniqueArray(route, { minLength: 2, maxLength: 8 });
+    fc.assert(fc.property(routes, fc.integer({ min: 1, max: 4 }), (list, budget) => {
+      const k = Math.min(list.length, budget);
       const selected = selectRepresentativeUrls(list, k);
-
+      expect(list.filter(url => selected.includes(url))).toEqual(selected);
       expect(new Set(selected).size).toBe(k);
       expect(covers(list, selected), `${list.join(' ')} -> ${selected.join(' ')}`).toBe(true);
       const optimum = Math.min(...subsets(list, k).filter(subset => covers(list, subset)).map(subset => cost(list, subset)));
       expect(cost(list, selected)).toBe(optimum);
-    }
+    }), { numRuns: 200 });
   });
 
   it('merges a flat list of single pages as one part', () => {
@@ -251,7 +260,7 @@ describe('selectRepresentativeUrls', () => {
   });
 
   it('compares two sections below equally deep shared prefixes at any depth', () => {
-    for (const length of [10, 1100]) {
+    fc.assert(fc.property(fc.integer({ min: 1, max: 1200 }), length => {
       const prefix = Array.from({ length }, () => 's').join('/');
       const urls = [
         ...['x/1', 'y/1'].map(suffix => `https://example.com/a/${prefix}/${suffix}`),
@@ -262,11 +271,11 @@ describe('selectRepresentativeUrls', () => {
         urls: [`https://example.com/a/${prefix}/x/1`, `https://example.com/b/${prefix}/x/1`, `https://example.com/b/${prefix}/y/1`],
         complete: true,
       });
-    }
+    }), { examples: [[10], [1100]], numRuns: 16 });
   });
 
   it('keeps a deep miss that is summed with a shallow one', () => {
-    for (const length of [5, 64]) {
+    fc.assert(fc.property(fc.integer({ min: 1, max: 1200 }), length => {
       const prefix = Array.from({ length }, () => 's').join('/');
       const urls = [
         ...['a', 'b'].flatMap(section => ['x', 'y'].map(page => `https://example.com/${section}/${prefix}/${page}`)),
@@ -278,7 +287,7 @@ describe('selectRepresentativeUrls', () => {
         urls: [`https://example.com/a/${prefix}/x`, 'https://example.com/c/1'],
         complete: true,
       });
-    }
+    }), { examples: [[5], [64], [1075]], numRuns: 16 });
   });
 
   it('falls back to listed order and reports an incomplete selection past its work budget', () => {

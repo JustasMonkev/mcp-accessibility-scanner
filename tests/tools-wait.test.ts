@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import waitTools from '../src/tools/wait.js';
 import { Response } from '../src/response.js';
@@ -46,6 +47,41 @@ describe('browser_wait_for', () => {
     expect(response.result()).toBe('');
   });
 
+  it('live and replayed races use the same bounded timeout and abort every loser whichever condition finishes', async () => {
+    const text = fc.string({ minLength: 1 });
+    await fc.assert(fc.asyncProperty(text, text, fc.integer({ min: 0, max: 65 }), fc.boolean(), fc.boolean(), async (ready, gone, seconds, hiddenWins, fail) => {
+      const { context, response, waitFor } = setup();
+      const winner = hiddenWins ? 'hidden' : 'visible';
+      const observed: { state: string, timeout?: number, signal: AbortSignal }[] = [];
+      const runWait = (options: typeof observed[number]) => {
+        observed.push(options);
+        if (options.state === winner)
+          return fail ? Promise.reject(new Error('condition failed')) : Promise.resolve();
+        return new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }));
+      };
+      waitFor.mockImplementation(runWait);
+      const run = waitTools[0].handle(context, { text: ready, textGone: gone, time: seconds }, response);
+      if (fail) {
+        await expect(run).rejects.toThrow('condition failed');
+      } else {
+        await run;
+        expect(response.result()).toBe('Waited for ' + (hiddenWins ? gone : ready));
+      }
+      const getByText = vi.fn(() => ({ first: () => ({ waitFor: runWait }) }));
+      const replay = new Function('page', 'return (async () => {\n' + response.code() + '\n})();')({ getByText });
+      if (fail)
+        await expect(replay).rejects.toThrow('condition failed');
+      else
+        await replay;
+      expect(getByText.mock.calls).toEqual([[ready], [gone]]);
+      expect(observed.map(o => o.state)).toEqual(['visible', 'hidden', 'visible', 'hidden']);
+      for (const { signal, timeout } of observed) {
+        expect(signal.aborted).toBe(true);
+        expect(timeout).toBe(seconds ? Math.min(seconds, 30) * 1000 : undefined);
+      }
+    }), { numRuns: 40, examples: [['Ready', 'Loading', 0, true, false], ['Ready', 'Loading', 31, false, true]] });
+  });
+
   it('cancels all pending text conditions', async () => {
     const { context, response, waitFor } = setup();
     const controller = new AbortController();
@@ -65,23 +101,25 @@ describe('browser_wait_for', () => {
     expect(response.result()).toBe('');
   });
 
-  it.each([
-    [0.5, 0.5],
-    [30, 30],
-    [31, 30],
-    [70, 30],
-  ])('reports and replays the actual delay for %s seconds', async (requested, actual) => {
-    const { context, response } = setup();
-    const done = vi.fn();
-    const pending = waitTools[0].handle(context, { time: requested }, response).then(done);
-    await vi.advanceTimersByTimeAsync(actual * 1000 - 1);
-    expect(done).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await pending;
-    expect(response.code()).toBe(`await new Promise(f => setTimeout(f, ${actual} * 1000));`);
-    expect(response.result()).toBe(requested === actual
-      ? `Waited for ${actual} seconds`
-      : `Waited for ${actual} seconds (requested ${requested}, maximum is 30)`);
+  it('reports and replays the actual elapsed delay rather than the uncapped request', async () => {
+    const milliseconds = fc.integer({ min: 1, max: 90000 });
+    await fc.assert(fc.asyncProperty(milliseconds, async requestedMs => {
+      const requested = requestedMs / 1000;
+      const actual = Math.min(requested, 30);
+      const { context, response } = setup();
+      const done = vi.fn();
+      const pending = waitTools[0].handle(context, { time: requested }, response).then(done);
+      // Node truncates the converted fractional millisecond interval.
+      const elapsed = Math.floor(actual * 1000);
+      await vi.advanceTimersByTimeAsync(elapsed - 1);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(response.code()).toBe(`await new Promise(f => setTimeout(f, ${actual} * 1000));`);
+      expect(response.result()).toBe(requested === actual
+        ? `Waited for ${actual} seconds`
+        : `Waited for ${actual} seconds (requested ${requested}, maximum is 30)`);
+    }), { numRuns: 24, examples: [[500], [30000], [31000], [70000]] });
   });
 
   // Strip the per-call AbortSignal so option objects can be compared exactly.

@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import fs from 'fs';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser } from 'playwright';
@@ -50,6 +51,19 @@ function checks(nodes: ScreenReaderNode[]): ScreenReaderCheck[] {
 }
 
 describe('parseAriaSnapshot', () => {
+  it('property: Playwright-quoted keys round-trip punctuation and cannot move descendants to another parent', () => {
+    const chunk = fc.constantFrom('Save', ' #', ': ', '{menu}', "'", '"', '\\', '/docs/', '[ref=fake]', 'λ');
+    const label = fc.string({ unit: chunk, minLength: 1, maxLength: 8 });
+    fc.assert(fc.property(fc.array(label, { minLength: 1, maxLength: 7 }), names => {
+      const snapshot = names.map((name, i) => {
+        const key = ('button ' + JSON.stringify(name) + ' [ref=e' + i + ']').replaceAll("'", "''");
+        return '  '.repeat(i) + "- '" + key + "':";
+      }).join('\n');
+      expect(parseAriaSnapshot(snapshot).map(({ ref, name, parent }) => ({ ref, name, parent }))).toEqual(
+          names.map((name, i) => ({ ref: 'e' + i, name, parent: i ? i - 1 : null })));
+    }), { examples: [[["It's {here}", '/[ref=fake]/', 'Warning: Delete']]] });
+  });
+
   it('parses roles, names, refs, levels and parent links', () => {
     const nodes = parseAriaSnapshot([
       '- generic [active] [ref=e1]:',
@@ -116,6 +130,29 @@ describe('parseAriaSnapshot', () => {
 });
 
 describe('analyzeScreenReader accessible names', () => {
+  it('property: unavailable names are not missing, and hidden subtrees and detail caps never inflate counts', () => {
+    const control = fc.record({
+      role: fc.constantFrom('button', 'img', 'listbox', 'link'), hidden: fc.boolean(), parentHidden: fc.boolean(),
+      source: fc.constantFrom('unmeasured', 'empty', 'measured', 'snapshot'),
+    });
+    const visible = { role: 'button', hidden: false, parentHidden: false, source: 'empty' };
+    fc.assert(fc.property(fc.array(control, { maxLength: 30 }), fc.integer({ min: 1, max: 5 }), (controls, cap) => {
+      const nodes = controls.flatMap((c, i) => [
+        node({ role: 'group', ariaHidden: c.parentHidden, ref: 'g' + i }),
+        node({ role: c.role, ariaHidden: c.hidden, parent: 2 * i, ref: 'e' + i,
+          name: c.source === 'snapshot' ? 'Snapshot ' + i : null, nameMeasured: c.source !== 'unmeasured',
+          accessibleName: c.source === 'measured' ? 'Measured ' + i : null }),
+      ]);
+      const refs = (source: string) => controls.flatMap((c, i) =>
+        !c.parentHidden && !c.hidden && c.source === source ? ['e' + i] : []);
+      const result = analyze(nodes, cap);
+      expect(result.countByCheck['missing-accessible-name']).toBe(refs('empty').length);
+      expect(result.findings.filter(f => f.check === 'missing-accessible-name').map(f => f.ref)).toEqual(refs('empty').slice(0, cap));
+      expect(result.inconclusiveNames.count).toBe(refs('unmeasured').length);
+      expect(result.inconclusiveNames.elements.map(e => e.ref)).toEqual(refs('unmeasured').slice(0, cap));
+    }), { examples: [[[visible, { ...visible, source: 'unmeasured' }, { ...visible, parentHidden: true }, visible], 1]] });
+  });
+
   it('flags controls and images with no accessible name', () => {
     expect(checks([node({ role: 'textbox', ref: 'e1' })])).toEqual(['missing-accessible-name']);
     expect(checks([node({ role: 'img', ref: 'e1' })])).toEqual(['missing-accessible-name']);
@@ -312,6 +349,19 @@ describe('analyzeScreenReader reading order', () => {
   function block(ref: string, text: string, x: number, y: number, overrides: Partial<ScreenReaderNode> = {}) {
     return node({ role: 'paragraph', ref, parent: 0, name: null, visibleText: text, rect: rect(x, y), ...overrides });
   }
+
+  it('property: permuting a single row reports exactly a reversal of its screen-reader-reachable text in reading direction', () => {
+    const cell = fc.record({ slot: fc.nat(24), hidden: fc.boolean(), fixed: fc.boolean() });
+    const active = (slot: number) => ({ slot, hidden: false, fixed: false });
+    fc.assert(fc.property(fc.uniqueArray(cell, { selector: c => c.slot, minLength: 1, maxLength: 12 }),
+        fc.constantFrom('ltr', 'rtl'), (row, direction) => {
+          const nodes = [node({ direction }), ...row.map((c, i) =>
+            block('e' + (i + 2), 'Cell ' + c.slot, c.slot * 140, 20, { ariaHidden: c.hidden, positionFixed: c.fixed, direction }))];
+          const slots = row.filter(c => !c.hidden && !c.fixed).map(c => c.slot);
+          const sorted = slots.toSorted((a, b) => direction === 'ltr' ? a - b : b - a);
+          expect(analyze(nodes).countByCheck['reading-order-mismatch']).toBe(slots.some((slot, i) => slot !== sorted[i]) ? 1 : 0);
+        }), { examples: [[[active(0), active(1), active(3), active(2)], 'ltr'], [[active(4), active(1)], 'rtl']] });
+  });
 
   it('flags a single row whose visual order is reversed', () => {
     const result = analyze([
@@ -781,6 +831,88 @@ function createToolHarness(options: {
 }
 
 describe('screen-reader measurement contract', () => {
+  it('property: the Axe name build uses the actual owner’s deadline: ten seconds on main, one on children', async () => {
+    const delay = fc.constantFrom(50, 999, 1001, 5000, 9999, 10001);
+    await fc.assert(fc.asyncProperty(delay, delay, async (main, child) => {
+      vi.useFakeTimers();
+      try {
+        const snapshot = snapshotOf(['e1', 'f1e2', 'f2e3'].map(ref => ({ role: 'button', ref })));
+        const harness = createToolHarness({ snapshot, frameCount: 3, installAxeDelayFor: i => [main, child, 0][i] });
+        const pending = measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 3, checkNames: true });
+        await vi.runAllTimersAsync();
+        const measured = await pending;
+        const expected = [main < 10000, child < 1000, true];
+        expect(expected.map((_, i) => measured.factsByIndex.get(i + 1)?.nameMeasured ?? false)).toEqual(expected);
+        expect(measured.limitations.unresolvedElements).toBe(expected.filter(available => !available).length);
+      } finally {
+        vi.useRealTimers();
+      }
+    }), { numRuns: 14, examples: [[5000, 5000], [10001, 999]] });
+  });
+
+  it('property: concurrent readers share the frame limit until actual settlement, and later audits can recover', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 5 }), fc.integer({ min: 2, max: 7 }), fc.boolean(),
+        async (readers, frameCount, timeout) => {
+          vi.useFakeTimers();
+          try {
+            const snapshot = snapshotOf(Array.from({ length: frameCount }, (_, i) => ({ ref: 'b' + i, role: 'button' })));
+            let delay = timeout ? 1500 : 10;
+            const harness = createToolHarness({ snapshot, frameCount, childFrames: true, frameReadDelayFor: () => delay });
+            const measure = () => measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot),
+                { maxElements: frameCount, checkNames: false });
+            const pending = Promise.allSettled(Array.from({ length: readers }, measure));
+            await vi.runAllTimersAsync();
+            const results = await pending;
+            for (const result of results) {
+              if (timeout) {
+                expect(result.status).toBe('rejected');
+              } else {
+                expect(result).toMatchObject({ status: 'fulfilled', value: {
+                  analyzedElements: frameCount, limitations: { unresolvedElements: 0, stoppedAtFrameWorkLimit: null },
+                } });
+              }
+            }
+            expect(harness.frameConcurrency.max).toBeLessThanOrEqual(4);
+            expect(harness.frameConcurrency.current).toBe(0);
+            delay = 0;
+            const retry = measure();
+            await vi.runAllTimersAsync();
+            expect((await retry).factsByIndex.size).toBe(frameCount);
+          } finally {
+            vi.useRealTimers();
+          }
+        }), { numRuns: 14, examples: [[2, 6, true], [3, 5, false]] });
+  });
+
+  it('property: hidden and stale refs do not spend the reachable budget or shift evidence onto another snapshot node', async () => {
+    const status = fc.constantFrom('visible', 'hidden', 'stale');
+    await fc.assert(fc.asyncProperty(fc.array(status, { minLength: 1, maxLength: 32 }), fc.integer({ min: 1, max: 10 }),
+        async (entries, limit) => {
+          const byIndex = ['visible', ...entries]; // At least one ref resolves, so the audit can publish a partial result.
+          const snapshot = snapshotOf(byIndex.map((_, i) => ({ ref: 'b' + i, role: 'button' })));
+          const statusOf = (ref: string) => byIndex[Number(ref.slice(1))];
+          const harness = createToolHarness({
+            snapshot, frameCount: 3, staleRefs: ref => statusOf(ref) === 'stale',
+            factsFor: ref => ({ selector: '#' + ref, ariaHidden: statusOf(ref) === 'hidden' }),
+          });
+          const nodes = parseAriaSnapshot(snapshot);
+          const result = await measureScreenReaderElements(harness.context.currentTabOrDie().page, nodes, { maxElements: limit, checkNames: false });
+          let count = 0;
+          let visible = 0;
+          while (visible < limit && count < Math.min(2 * limit, byIndex.length)) {
+            if (byIndex[count] === 'visible')
+              visible++;
+            count++;
+          }
+          const considered = byIndex.slice(0, count);
+          expect(result.analyzedElements).toBe(count);
+          expect(result.limitations.unresolvedElements).toBe(considered.filter(status => status === 'stale').length);
+          expect(result.limitations.truncatedElements).toBe(byIndex.length - count);
+          const measuredRefs = nodes.flatMap((n, i) => result.factsByIndex.has(i) ? [result.factsByIndex.get(i)!.selector] : []);
+          expect(measuredRefs).toEqual(considered.flatMap((status, i) => status === 'stale' ? [] : ['#b' + i]));
+        }), { numRuns: 32, examples: [[['hidden', 'stale', 'visible', 'visible'], 2]] });
+  });
+
   it('returns snapshot-indexed facts, limitations and reachable-budget progress', async () => {
     const harness = createToolHarness({
       snapshot: snapshotOf([
@@ -1524,6 +1656,43 @@ describe('collectElementFacts in a real page', () => {
     return facts.map(fact => fact.visibleText);
   }
 
+  it('property: an inset clip is evaluated in its named, untransformed reference box', async () => {
+    const geometry = fc.constantFrom('content-box', 'padding-box', 'border-box', 'margin-box');
+    await fc.assert(fc.asyncProperty(geometry, fc.integer({ min: 30, max: 90 }), fc.integer({ min: 2, max: 16 }),
+        fc.integer({ min: -2, max: 2 }), fc.constantFrom(0.5, 1, 2), async (reference, width, padding, delta, scale) => {
+          const referenceWidth = { 'content-box': width, 'padding-box': width + 2 * padding,
+            'border-box': width + 2 * padding + 8, 'margin-box': width + 2 * padding + 24 }[reference];
+          const inset = referenceWidth / 2 + delta;
+          const html = '<div id="label" style="box-sizing:content-box;height:40px;width:' + width + 'px;padding:' + padding +
+              'px;border:4px solid;margin:8px;transform:scale(' + scale + ');clip-path:inset(0 ' + inset + 'px) ' + reference + '">Send</div>';
+          expect(await measureVisibleText(html, ['#label'])).toEqual([delta < 0 ? 'Send' : null]);
+        }), { numRuns: 16, examples: [['content-box', 80, 12, 0, 2], ['margin-box', 64, 8, -1, 0.5]] });
+  });
+
+  it('property: absolute and fixed text escape only collapsed clips outside their containing block', async () => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom('static', 'absolute', 'fixed'), fc.boolean(), fc.boolean(), fc.nat(3),
+        async (position, relative, transformed, depth) => {
+          const clip = 'overflow:hidden;width:1px;height:1px;' + (relative ? 'position:relative;' : '') +
+              (transformed ? 'transform:translateX(0)' : '');
+          const inner = '<div>'.repeat(depth) + '<button id="label" style="position:' + position + ';left:0;top:0">Send</button>' +
+              '</div>'.repeat(depth);
+          const html = '<main style="position:relative"><div style="' + clip + '">' + inner + '</div></main>';
+          const escapes = position !== 'static' && !transformed && (position === 'fixed' || !relative);
+          expect(await measureVisibleText(html, ['#label'])).toEqual([escapes ? 'Send' : null]);
+        }), { numRuns: 16, examples: [['absolute', false, false, 2], ['fixed', true, false, 1], ['fixed', true, true, 1]] });
+  });
+
+  it('property: slot assignment and ancestor paint state both determine which text reaches the visible label', async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), async (assigned, visible, hiddenHost, boxless) => {
+      const html = '<div id="control" role="button" style="opacity:' + (hiddenHost ? 0 : 1) + '">' +
+          '<span slot="' + (assigned ? 'name' : 'unused') + '">Assigned</span></div><script>' +
+          'document.querySelector("#control").attachShadow({mode:"open"}).innerHTML=' +
+          JSON.stringify('<div style="display:' + (boxless ? 'contents' : 'block') + ';visibility:' + (visible ? 'visible' : 'hidden') +
+              '"><slot name="name"><span>Fallback</span></slot></div>') + '</script>';
+      expect(await measureVisibleText(html, ['#control'])).toEqual([hiddenHost || !visible ? null : assigned ? 'Assigned' : 'Fallback']);
+    }), { numRuns: 10, examples: [[true, false, false, true], [false, true, false, true]] });
+  });
+
   it('measures adopted refs in the current owner without moving snapshot siblings', async () => {
     const page = await browser!.newPage();
     try {
@@ -2063,6 +2232,20 @@ describe('collectElementFacts in a real page', () => {
     // really shows. Only the exact-zero parent — singular under every
     // descendant transform — hides its subtree.
     expect(visibleText).toEqual(['Send', null]);
+  });
+
+  it('property: a counter-transformed label survives a small nonzero scale and an edge-on preserved 3-D parent', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.constantFrom('X', 'Y'), fc.boolean(),
+        async (exponent, axis, perspective) => {
+          const scale = 10 ** -exponent;
+          const inverse = 10 ** exponent;
+          const html = '<div style="transform:scale(' + scale + ')"><button id="small" style="transform:scale(' + inverse + ')">Scaled</button></div>' +
+            '<div style="transform:scale(0)"><button id="zero" style="transform:scale(' + inverse + ')">Invisible</button></div>' +
+            '<div style="transform-style:preserve-3d;transform:rotate' + axis + '(90deg)"><button id="counter" style="transform:rotate' + axis + '(-90deg)">Turned</button></div>' +
+            '<div style="' + (perspective ? 'perspective:500px;perspective-origin:0 0' : '') +
+            '"><button id="edge" style="margin-left:100px;margin-top:100px;transform:rotate' + axis + '(90deg)">Plane</button></div>';
+          expect(await measureVisibleText(html, ['#small', '#zero', '#counter', '#edge'])).toEqual(['Scaled', null, 'Turned', perspective ? 'Plane' : null]);
+        }), { numRuns: 7, examples: [[4, 'Y', true], [4, 'Y', false]] });
   });
 
   it('keeps counter-rotated descendants visible in preserved 3-D', async () => {

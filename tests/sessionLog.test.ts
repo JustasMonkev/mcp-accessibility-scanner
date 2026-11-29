@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -139,6 +140,41 @@ describe('session log folders', () => {
       vi.useRealTimers();
       await fs.promises.rm(folder, { recursive: true, force: true });
     }
+  });
+
+  it('keeps each session’s latest action update on its original tab on either side of a log flush', async () => {
+    const operation = fc.record({ tab: fc.integer({ min: 0, max: 2 }), flush: fc.boolean(), update: fc.boolean() });
+    await fc.assert(fc.asyncProperty(fc.array(operation, { minLength: 1, maxLength: 24 }), fc.uuid(), async (operations, handle) => {
+      const files = new Map<string, string>();
+      const log = new SessionLog('/unused', {
+        readFile: async file => files.get(file) ?? '',
+        writeFile: async (file, text) => { files.set(file, text); },
+        appendFile: async (file, text) => { files.set(file, (files.get(file) ?? '') + text); },
+      });
+      const tabs = Array.from({ length: 3 }, (_, i) => ({
+        context: { options: { browserSessionId: 'bs_' + handle.slice(0, -1) + i } }, page: { url: () => 'about:blank' },
+      } as Parameters<SessionLog['logUserAction']>[1]));
+      const expected: number[] = [];
+      const latest = new Map<number, number>();
+      for (const [i, { tab, update, flush }] of operations.entries()) {
+        const action = { name: 'fill' as const, selector: 'input', text: 'field-' + i, signals: [] };
+        log.logUserAction(action, tabs[tab], 'code-' + i, update);
+        if (!update) {
+          latest.set(tab, expected.length);
+          expected.push(i);
+        } else if (latest.has(tab)) {
+          expected[latest.get(tab)!] = i;
+        }
+        if (flush)
+          await log.flush();
+      }
+      await log.flush();
+      const file = files.get('/unused/session.md') ?? '';
+      expect([...file.matchAll(/^code-(\d+)$/gm)].map(match => Number(match[1]))).toEqual(expected);
+      expect([...file.matchAll(/"text": "field-(\d+)"/g)].map(match => Number(match[1]))).toEqual(expected);
+      expect(file).not.toContain('bs_' + handle.slice(0, -1));
+      expect(file.match(/bs_redacted_/g) ?? []).toHaveLength(expected.length);
+    }), { examples: [[[{ tab: 0, update: false, flush: true }, { tab: 1, update: false, flush: true }, { tab: 0, update: true, flush: false }], '00000000-0000-4000-8000-000000000001']] });
   });
 
   it('replaces a flushed action and its arguments with a late update', async () => {
@@ -351,6 +387,62 @@ describe('session log folders', () => {
 
     afterEach(() => {
       vi.useRealTimers();
+    });
+
+    it('flushes every batch and all entries arriving during shutdown in original order', async () => {
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 105 }), fc.integer({ min: 1, max: 70 }), async (before, during) => {
+        const files = new Map<string, string>();
+        let injected = false;
+        const log = new SessionLog('/unused', {
+          readFile: async file => files.get(file) ?? '',
+          writeFile: async (file, value) => { files.set(file, value); },
+          appendFile: async (file, value) => {
+            if (!injected) {
+              injected = true;
+              for (let i = 0; i < during; i++)
+                log.logResponse(response(before + i));
+            }
+            files.set(file, (files.get(file) ?? '') + value);
+          },
+        });
+        for (let i = 0; i < before; i++)
+          log.logResponse(response(i));
+        await SessionLog.flushAll();
+        const markdown = files.get('/unused/session.md')!;
+        const ids = Array.from({ length: before + during }, (_, i) => i);
+        expect([...markdown.matchAll(/^result (\d+)$/gm)].map(match => Number(match[1]))).toEqual(ids);
+        for (const id of ids)
+          expect(files.get('/unused/' + String(id + 1).padStart(3, '0') + '.snapshot.yml')).toBe('- text: page ' + id);
+      }), { numRuns: 20, examples: [[1, 1], [50, 51]] });
+    });
+
+    it('continues appending later batches after a storage failure instead of poisoning the queue', async () => {
+      const batch = fc.record({ fails: fc.boolean(), size: fc.integer({ min: 1, max: 5 }) });
+      await fc.assert(fc.asyncProperty(fc.array(batch, { minLength: 1, maxLength: 10 }), async batches => {
+        const stored: string[] = [];
+        let failWrite = false;
+        const log = new SessionLog('/unused', {
+          appendFile: async (_file, text) => {
+            if (failWrite)
+              throw new Error('temporary write failure');
+            stored.push(text);
+          },
+          readFile: async () => '', writeFile: async () => {},
+        });
+        let id = 0;
+        const expected: number[] = [];
+        for (const { fails, size } of [...batches, { fails: false, size: 1 }]) {
+          failWrite = fails;
+          for (let i = 0; i < size; i++) {
+            log.logResponse(response(id));
+            if (!fails)
+              expected.push(id);
+            id++;
+          }
+          await log.flush();
+        }
+        expect([...stored.join('').matchAll(/^result (\d+)$/gm)].map(match => Number(match[1]))).toEqual(expected);
+      }), { numRuns: 20, examples: [[[{ fails: true, size: 1 }]]] });
     });
 
     it('writes a batch within the maximum age under continuous traffic', async () => {

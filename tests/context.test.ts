@@ -14,12 +14,14 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveConfig } from '../src/config.js';
 import { Context } from '../src/context.js';
 import { Response } from '../src/response.js';
+import { allTools } from '../src/tools.js';
 import tabsTools from '../src/tools/tabs.js';
 import type { BrowserContextFactory, ContextHandle } from '../src/browserContextFactory.js';
 import { EventEmitter } from 'events';
@@ -35,7 +37,7 @@ describe('closePage', () => {
     createContext: async () => { throw new Error('Not used by closeTab tests.'); },
   };
 
-  const contextFor = async (page: CloseablePage) => {
+  const contextFor = async (page: CloseablePage, timeout = 5000) => {
     const context = new Context({
       tools: [],
       config: await resolveConfig({}),
@@ -43,7 +45,7 @@ describe('closePage', () => {
       sessionLog: undefined,
       clientInfo: {},
     });
-    const tab = { page, operationTimeout: () => 5000 };
+    const tab = { page, operationTimeout: () => timeout };
     Object.assign(context, { _tabs: [tab], _currentTab: tab });
     return context;
   };
@@ -64,6 +66,40 @@ describe('closePage', () => {
       expect(page.close).toHaveBeenCalledTimes(2);
     } finally {
       await context.dispose();
+    }
+  });
+
+  it('waits the configured close budget and shares a still-pending close when the caller retries', async () => {
+    vi.useFakeTimers();
+    try {
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 12000 }), fc.boolean(), async (budget, timesOut) => {
+        const gate = Promise.withResolvers<void>();
+        let closed = false;
+        const page = { url: () => 'about:blank', close: vi.fn(async () => { await gate.promise; closed = true; }), isClosed: () => closed };
+        const context = await contextFor(page, budget);
+        try {
+          const close = context.closeTab(undefined).catch((error: Error) => error.message);
+          let finished = false;
+          void close.then(() => { finished = true; });
+          await vi.advanceTimersByTimeAsync(budget - 1);
+          expect(finished).toBe(false);
+          let last = close;
+          if (timesOut) {
+            await vi.advanceTimersByTimeAsync(1);
+            expect(finished).toBe(true);
+            expect(await close).toContain('Timed out after ' + budget + 'ms');
+            last = context.closeTab(undefined);
+          }
+          gate.resolve();
+          expect(await last).toBe('about:blank');
+          expect(page.close).toHaveBeenCalledOnce();
+        } finally {
+          gate.resolve();
+          await context.dispose();
+        }
+      }), { numRuns: 24, examples: [[5000, true], [8000, false]] });
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -278,31 +314,39 @@ describe('Context', () => {
       expect(mockBrowserContext.tracing.stop).not.toHaveBeenCalled();
     });
 
-    it('keeps a shared trace running until the final session closes', async () => {
-      const first = new Context({
-        tools: [],
-        config: { ...defaultConfig, saveTrace: true },
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-      const second = new Context({
-        tools: [],
-        config: { ...defaultConfig, saveTrace: true },
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      await first.newTab();
-      await second.newTab();
-      expect(mockBrowserContext.tracing.start).toHaveBeenCalledTimes(1);
-
-      await first.closeBrowserContext();
-      expect(mockBrowserContext.tracing.stop).not.toHaveBeenCalled();
-
-      await second.closeBrowserContext();
-      expect(mockBrowserContext.tracing.stop).toHaveBeenCalledTimes(1);
+    it('keeps each shared trace until the final owner closes, then recovers from a failed save', async () => {
+      const group = fc.array(fc.nat(10), { minLength: 1, maxLength: 4 });
+      await fc.assert(fc.asyncProperty(group, fc.boolean(), async (priorities, failSave) => {
+        const { start, stop } = mockBrowserContext.tracing;
+        start.mockClear();
+        stop.mockClear();
+        const open = () => new Context({
+          tools: [], config: { ...defaultConfig, saveTrace: true }, browserContextFactory: mockBrowserContextFactory,
+          sessionLog: undefined, clientInfo: {},
+        });
+        const sessions = priorities.map(open);
+        try {
+          await Promise.all(sessions.map(session => session.newTab()));
+          expect(start).toHaveBeenCalledTimes(1);
+          if (failSave)
+            stop.mockRejectedValueOnce(new Error('failed trace export'));
+          const order = sessions.map((session, i) => ({ session, priority: priorities[i] })).sort((a, b) => a.priority - b.priority);
+          for (const { session } of order) {
+            expect(stop).not.toHaveBeenCalled();
+            await session.closeBrowserContext();
+          }
+          expect(stop).toHaveBeenCalledTimes(failSave ? 2 : 1);
+          const next = open();
+          sessions.push(next);
+          await next.newTab();
+          expect(start).toHaveBeenCalledTimes(2);
+          expect(start.mock.calls[1][0].name).not.toBe(start.mock.calls[0][0].name);
+          await next.closeBrowserContext();
+          expect(stop).toHaveBeenCalledTimes(failSave ? 3 : 2);
+        } finally {
+          await Promise.all(sessions.map(session => session.closeBrowserContext()));
+        }
+      }), { examples: [[[1, 0], true]], numRuns: 24 });
     });
 
     it('gives each context its own trace name so traces in a shared tracesDir never collide', async () => {
@@ -389,6 +433,34 @@ describe('Context', () => {
   });
 
   describe('browser_tabs on a fresh shared context', () => {
+    it('mutates precisely the listed page at a requested index on first attach, even for identical URLs', async () => {
+      const browserTabs = allTools.find(tool => tool.schema.name === 'browser_tabs')!;
+      const pageIndex = fc.integer({ min: 2, max: 7 }).chain(count => fc.tuple(fc.constant(count), fc.integer({ min: 0, max: count - 1 })));
+      await fc.assert(fc.asyncProperty(pageIndex, fc.constantFrom('select', 'close'), async ([count, index], action) => {
+        const pages = Array.from({ length: count }, () => {
+          const page = createMockPage();
+          let closed = false;
+          page.bringToFront = vi.fn(async () => {});
+          page.isClosed = () => closed;
+          page.close = vi.fn(async () => { closed = true; page.emit('close', page); });
+          return page;
+        });
+        mockBrowserContext.pages.mockReturnValue(pages);
+        const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+        try {
+          await browserTabs.handle(context, { action, index }, new Response(context, 'browser_tabs', {}));
+          if (action === 'select')
+            expect(context.currentTab()?.page).toBe(pages[index]);
+          expect(context.tabs().map(tab => tab.page)).toEqual(pages.filter((_, i) => action === 'select' || i !== index));
+          for (const [i, page] of pages.entries())
+            expect(page.close).toHaveBeenCalledTimes(action === 'close' && i === index ? 1 : 0);
+          expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
+        } finally {
+          await context.dispose();
+        }
+      }), { numRuns: 24, examples: [[[2, 1], 'close']] });
+    });
+
     it('selects and closes pages that existed before any other tool attached', async () => {
       const browserTabs = tabsTools.find(tool => tool.schema.name === 'browser_tabs')!;
       const second = createMockPage();
@@ -1002,6 +1074,67 @@ describe('Context', () => {
       );
     });
 
+    it('applies late recorder edits and signals only to the last eligible action on the originating page', async () => {
+      vi.useFakeTimers();
+      const op = fc.record({ page: fc.integer({ min: 0, max: 2 }), kind: fc.constantFrom('manual', 'sibling', 'update', 'signal', 'emptySignal') });
+      try {
+        await fc.assert(fc.asyncProperty(fc.array(op, { minLength: 1, maxLength: 35 }), async operations => {
+          const recording = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          const sibling = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
+          try {
+            const starting = recording.startRecordingOnCurrentTab();
+            await vi.advanceTimersByTimeAsync(501);
+            await starting;
+            await expect(recording.startRecordingOnCurrentTab()).rejects.toThrow('already in progress');
+            await sibling.newTab();
+            const pages = Array.from({ length: 3 }, () => createMockPage());
+            for (const page of pages)
+              mockBrowserContext.emit('page', page);
+            const sink = mockBrowserContext._startRecording.mock.calls[0][1];
+            const expected: string[] = [];
+            const editable = new Map<number, number>();
+            for (const [i, { page, kind }] of operations.entries()) {
+              const code = 'action-' + i;
+              const action = { name: 'fill', selector: 'input', text: code };
+              const prior = editable.get(page);
+              if (kind === 'manual' || kind === 'sibling') {
+                const release = kind === 'sibling' ? sibling.beginToolCall('browser_fill_form') : undefined;
+                sink.actionAdded(pages[page], action, code);
+                if (release) {
+                  release();
+                  editable.delete(page);
+                  await vi.advanceTimersByTimeAsync(501);
+                } else {
+                  editable.set(page, expected.length);
+                  expected.push(code);
+                }
+              } else {
+                if (kind === 'update')
+                  sink.actionUpdated(pages[page], action, code);
+                else
+                  sink.signalAdded(pages[page], { name: 'popup', popupAlias: '1' }, kind === 'signal' ? code : '');
+                if (prior !== undefined && kind !== 'emptySignal')
+                  expected[prior] = code;
+              }
+            }
+            const stopped = recording.stopRecording();
+            await vi.advanceTimersByTimeAsync(501);
+            expect(await stopped).toEqual(expected);
+            expect(await recording.stopRecording()).toBeUndefined();
+          } finally {
+            await recording.dispose();
+            await sibling.dispose();
+          }
+        }), { numRuns: 20, examples: [[[
+          { page: 0, kind: 'manual' }, { page: 1, kind: 'manual' }, { page: 0, kind: 'signal' },
+          { page: 0, kind: 'sibling' }, { page: 1, kind: 'update' }, { page: 0, kind: 'update' },
+        ]]] });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('ignores signals whose initial action was suppressed', async () => {
       vi.useFakeTimers();
       try {
@@ -1236,6 +1369,47 @@ describe('Context', () => {
         mockBrowserContext._stopRecording.mockResolvedValue(undefined);
         await vi.advanceTimersByTimeAsync(500);
         await secondStop;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('declares recorded aliases from their original page indices and replays wrapped assertions after an earlier tab closes', async () => {
+      vi.useFakeTimers();
+      try {
+        await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 20 }), fc.string({ maxLength: 12 }), async (index, suffix, title) => {
+          const pages = Array.from({ length: index + 1 }, () => {
+            const page = createMockPage();
+            page.bringToFront = async () => {};
+            return page;
+          });
+          mockBrowserContext.pages.mockReturnValue(pages);
+          mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
+          const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          try {
+            const starting = context.startRecordingOnCurrentTab();
+            await vi.advanceTimersByTimeAsync(501);
+            await starting;
+            const sink = mockBrowserContext._startRecording.mock.calls[0][1];
+            const alias = 'page' + suffix;
+            sink.actionAdded(pages[0], { name: 'fill' }, 'await page.fill(' + JSON.stringify('const ' + alias + ' =') + ');');
+            sink.actionAdded(pages[0], { name: 'closePage' }, 'await page.close();');
+            mockBrowserContext.pages.mockReturnValue(pages.slice(1));
+            sink.actionAdded(pages[index], { name: 'assertTitle' }, '// await expect(' + alias + ').toHaveTitle(' + JSON.stringify(title) + ');');
+            const stop = context.stopRecording();
+            await vi.advanceTimersByTimeAsync(500);
+            const replay = (await stop)!.join('\n');
+            const replayPages = [...pages];
+            const check = vi.fn();
+            const require = () => ({ expect: (page: object) => ({ toHaveTitle: (text: string) => check(page, text) }) });
+            await new Function('page', 'context', 'require', 'return (async () => {\n' + replay + '\n})();')({
+              fill: () => {}, close: () => replayPages.shift(),
+            }, { pages: () => replayPages }, require);
+            expect(check).toHaveBeenCalledExactlyOnceWith(pages[index], title);
+          } finally {
+            await context.dispose();
+          }
+        }), { numRuns: 16 });
       } finally {
         vi.useRealTimers();
       }
@@ -1525,27 +1699,64 @@ describe('Context', () => {
       await expect(context.startRecordingOnCurrentTab()).resolves.toBeUndefined();
     });
 
-    it('waits for Playwright to deliver its last buffered action', async () => {
+    it('flushes only buffered clicks, closes and navigations during the final recorder window', async () => {
       vi.useFakeTimers();
+      const event = fc.constantFrom('click', 'right-click', 'press', 'navigate', 'closePage');
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
-        await context.startRecordingOnCurrentTab();
-        const sink = mockBrowserContext._startRecording.mock.calls[0][1];
+        await fc.assert(fc.asyncProperty(fc.array(event, { minLength: 1, maxLength: 12 }), fc.integer({ min: 0, max: 499 }), async (events, elapsed) => {
+          mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
+          const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          try {
+            const start = context.startRecordingOnCurrentTab();
+            await vi.advanceTimersByTimeAsync(501);
+            await start;
+            const sink = mockBrowserContext._startRecording.mock.calls[0][1];
+            const stopping = context.stopRecording();
+            await vi.advanceTimersByTimeAsync(elapsed);
+            for (const [i, kind] of events.entries()) {
+              const action = kind === 'right-click' ? { name: 'click', button: 'right' } : { name: kind, button: 'left' };
+              sink.actionAdded({}, { action }, kind + i);
+            }
+            await vi.advanceTimersByTimeAsync(500 - elapsed);
+            sink.actionAdded({}, { name: 'click', button: 'left' }, 'after flush');
+            const accepted = events.flatMap((kind, i) => ['click', 'closePage', 'navigate'].includes(kind) ? [kind + i] : []);
+            expect(await stopping).toEqual(accepted);
+          } finally {
+            await context.dispose();
+          }
+        }), { numRuns: 16, examples: [[['press', 'click'], 499]] });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
-        const stopping = context.stopRecording();
-        sink.actionAdded({} as any, { action: { name: 'press' } }, 'after stop');
-        await vi.advanceTimersByTimeAsync(499);
-        sink.actionAdded({} as any, { action: { name: 'click', button: 'left' } }, 'last action');
-        await vi.advanceTimersByTimeAsync(1);
-
-        await expect(stopping).resolves.toEqual(['last action']);
+    it('delivers each generation of a restarting recorder its own actions while previous stops flush', async () => {
+      vi.useFakeTimers();
+      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
+      try {
+        await fc.assert(fc.asyncProperty(fc.array(fc.stringMatching(/^[a-z]{1,12}$/), { minLength: 2, maxLength: 5 }), async labels => {
+          const context = new Context({
+            tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {},
+          });
+          try {
+            const started = context.startRecordingOnCurrentTab();
+            await vi.advanceTimersByTimeAsync(500);
+            await started;
+            for (const [index, label] of labels.entries()) {
+              const sink = mockBrowserContext._startRecording.mock.lastCall[1];
+              sink.actionAdded({}, { action: { name: 'click' } }, `action-${index}-${label}`);
+              const stopping = context.stopRecording();
+              const restarting = index + 1 < labels.length ? context.startRecordingOnCurrentTab() : undefined;
+              await vi.advanceTimersByTimeAsync(500);
+              expect(await stopping).toEqual([`action-${index}-${label}`]);
+              await restarting;
+            }
+          } finally {
+            const disposed = context.dispose();
+            await vi.advanceTimersByTimeAsync(500);
+            await disposed;
+          }
+        }), { numRuns: 12 });
       } finally {
         vi.useRealTimers();
       }
@@ -1681,6 +1892,26 @@ describe('Context', () => {
 
       expect(tabs.map(tab => tab.page)).toEqual(pages);
       expect(context.currentTab()).toBe(tabs[1]);
+    });
+
+    it('closes one shared attachment without creating pages for any open call interrupted by disposal', async () => {
+      const requests = fc.array(fc.constantFrom('ensureTab', 'newTab'), { minLength: 1, maxLength: 7 });
+      await fc.assert(fc.asyncProperty(requests, async methods => {
+        const attached = Promise.withResolvers<Awaited<ReturnType<typeof mockBrowserContextFactory.createContext>>>();
+        const close = vi.fn(async () => {});
+        vi.mocked(mockBrowserContextFactory.createContext).mockClear().mockReturnValue(attached.promise);
+        mockBrowserContext.newPage.mockClear();
+        const context = createContext();
+        const results = Promise.allSettled(methods.map(method => context[method]()));
+        const disposed = context.dispose();
+        attached.resolve({ browserContext: mockBrowserContext, close });
+        for (const result of await results)
+          expect(result).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('closed while a tab was being opened') }) });
+        await disposed;
+        expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(1);
+        expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
+        expect(close).toHaveBeenCalledTimes(1);
+      }), { numRuns: 16, examples: [[['ensureTab', 'newTab']]] });
     });
 
     it('does not open a page for a caller cancelled during attachment', async () => {
@@ -1891,6 +2122,31 @@ describe('Context', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(close).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('starts one idle window only after all overlapping work on the shared browser is released', async () => {
+      const priorities = fc.uniqueArray(fc.integer({ min: 1, max: 7 }), { minLength: 2, maxLength: 6 });
+      await fc.assert(fc.asyncProperty(priorities, fc.integer({ min: 2, max: 2000 }), async (order, timeout) => {
+        close.mockClear();
+        const contexts = await Promise.all(order.map(() => createContext(timeout)));
+        try {
+          await Promise.all(contexts.map(context => context.ensureTab()));
+          const calls = contexts.map(context => context.beginToolCall('browser_click'));
+          for (const i of order.map((_, i) => i).sort((a, b) => order[a] - order[b])) {
+            await vi.advanceTimersByTimeAsync(2 * timeout);
+            expect(close).not.toHaveBeenCalled();
+            calls[i]();
+            calls[i]();
+          }
+          await vi.advanceTimersByTimeAsync(timeout - 1);
+          expect(close).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          expect(close).toHaveBeenCalledTimes(contexts.length);
+          expect(mockBrowserContext.listenerCount('page')).toBe(0);
+        } finally {
+          await Promise.all(contexts.map(context => context.dispose()));
+        }
+      }), { numRuns: 12, examples: [[[2, 1], 1000]] });
     });
 
     it('keeps shared clients alive through overlapping tools and waits one idle window after the final completion', async () => {
@@ -2271,6 +2527,40 @@ describe('Context', () => {
       claim.release();
     });
 
+    it('never partially changes timeouts across shared tabs, regardless of which tab a sibling claimed', async () => {
+      const pageIndex = fc.integer({ min: 2, max: 6 }).chain(count => fc.tuple(fc.constant(count), fc.integer({ min: 0, max: count - 1 })));
+      await fc.assert(fc.asyncProperty(pageIndex, fc.integer({ min: 0, max: 90000 }), fc.boolean(), async ([count, index], timeout, nav) => {
+        const name = nav ? 'browser_navigation_timeout' : 'browser_default_timeout';
+        const setter = nav ? 'setDefaultNavigationTimeout' : 'setDefaultTimeout';
+        const tool = allTools.find(candidate => candidate.schema.name === name)!;
+        const pages = Array.from({ length: count }, createMockPage);
+        mockBrowserContext.pages.mockReturnValue(pages);
+        const create = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+        const owner = create();
+        const other = create();
+        try {
+          await owner.ensureTab();
+          await other.ensureTab();
+          for (const page of pages)
+            page[setter].mockClear();
+          const claim = owner.claimPage('scan_page_matrix', pages[index]);
+          const update = () => {
+            const release = other.beginToolCall(name);
+            return other.runToolCall(release, () => tool.handle(other, { timeout }, new Response(other, name, { timeout }))).finally(release);
+          };
+          await expect(update()).rejects.toThrow('requires exclusive access to this page');
+          for (const page of pages)
+            expect(page[setter]).not.toHaveBeenCalled();
+          claim.release();
+          await update();
+          for (const page of pages)
+            expect(page[setter]).toHaveBeenCalledWith(timeout);
+        } finally {
+          await Promise.all([owner.dispose(), other.dispose()]);
+        }
+      }), { numRuns: 16, examples: [[[2, 1], 65000, true]] });
+    });
+
     it('rejects timeout updates when any shared tab is claimed without mutating earlier tabs', async () => {
       const [{ default: tabsTools }, { Response }] = await Promise.all([
         import('../src/tools/tabs.js'),
@@ -2417,16 +2707,18 @@ describe('Context', () => {
         clientInfo: {},
       });
 
-      const endList = context.beginSessionHold();
-      const endOtherList = context.beginSessionHold();
-      expect(context.isRunningTool()).toBe(true);
-      expect(context.isRunningToolForRecording(true)).toBe(false);
-      endList();
-      endList();
-      expect(context.isRunningTool()).toBe(true);
-      endOtherList();
-      expect(context.isRunningTool()).toBe(false);
-      expect(context.isRunningToolForRecording(true)).toBe(false);
+      fc.assert(fc.property(fc.uniqueArray(fc.integer({ min: 0, max: 10 }), { minLength: 1, maxLength: 8 }), priorities => {
+        const holds = priorities.map(() => context.beginSessionHold());
+        const byPriority = priorities.map((_, i) => i).sort((a, b) => priorities[a] - priorities[b]);
+        for (const index of byPriority) {
+          expect(context.isRunningTool()).toBe(true);
+          expect(context.isRunningToolForRecording(true)).toBe(false);
+          holds[index]();
+          holds[index]();
+        }
+        expect(context.isRunningTool()).toBe(false);
+        expect(context.isRunningToolForRecording(true)).toBe(false);
+      }), { numRuns: 16, examples: [[[0, 1]]] });
     });
   });
 });

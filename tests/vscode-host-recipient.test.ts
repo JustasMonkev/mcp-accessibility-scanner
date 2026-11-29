@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { forwardTransport } from './transportFixture.js';
 import { describe, it, vi } from 'vitest';
@@ -37,12 +38,7 @@ vi.mock('@modelcontextprotocol/client/stdio', () => ({
 }));
 
 describe('host-session discovery recipient survives provider generation changes', () => {
-  it.each([
-    { listDefault: false, duringReturn: false },
-    { listDefault: true, duringReturn: false },
-    { listDefault: false, duringReturn: true },
-    { listDefault: true, duringReturn: true },
-  ])('does not restore a host-session recipient after returning to default (new listing: $listDefault, during return: $duringReturn)', async ({ listDefault, duringReturn }) => {
+  async function checkRecipient(listDefault: boolean, duringReturn: boolean, events: boolean[]) {
     let notifications = 0;
     let defaults = 0;
     let holdSessionListing = false;
@@ -110,10 +106,9 @@ describe('host-session discovery recipient survives provider generation changes'
       await pendingListing;
       await new Promise<void>(resolve => setImmediate(resolve));
       assert.equal(notifications, 0, 'the buffered obsolete host-session change is suppressed');
-      await contexts[1].notifyToolListChanged();
-      assert.equal(notifications, 0, 'the obsolete host-session client cannot publish catalog changes');
-      await contexts[2].notifyToolListChanged();
-      assert.equal(notifications, listDefault ? 1 : 0, 'only a listed current default provider can publish catalog changes');
+      for (const current of events)
+        await contexts[current ? 2 : 1].notifyToolListChanged();
+      assert.equal(notifications, listDefault ? events.filter(Boolean).length : 0, 'only a listed current default provider can publish catalog changes');
     } finally {
       releaseListing();
       releaseReconnect();
@@ -122,6 +117,14 @@ describe('host-session discovery recipient survives provider generation changes'
       backend.serverClosed();
       stdio.transport = undefined;
     }
+  }
+
+  it('only delivers catalog changes from a listed current provider after returning to default', async () => {
+    const ordering = fc.array(fc.boolean(), { minLength: 1, maxLength: 6 });
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), ordering, checkRecipient), { numRuns: 12, examples: [
+      [false, false, [false, true]], [true, false, [false, true]],
+      [false, true, [false, true]], [true, true, [false, true]],
+    ] });
   });
 
   it('publishes the first host-session recipient after a concurrent child-provider switch', async () => {

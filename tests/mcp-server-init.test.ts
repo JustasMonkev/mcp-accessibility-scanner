@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { createServer } from '../src/mcp/server.js';
@@ -197,4 +198,38 @@ describe('mcp server lazy initialization', () => {
       await client.close();
     }
   });
+});
+
+it('shares each lazy-init attempt across a mixed burst and retries only failed attempts', async () => {
+  const burst = fc.array(fc.constantFrom('tools/list', 'tools/call'), { minLength: 1, maxLength: 7 });
+  await fc.assert(fc.asyncProperty(burst, fc.integer({ min: 0, max: 3 }), async (methods, failures) => {
+    const backend = createBackend();
+    const { transport, sendRequest } = await startRawClient(backend);
+    let id = 0;
+    try {
+      for (let attempt = 0; attempt <= failures; attempt++) {
+        const gate = Promise.withResolvers<undefined>();
+        backend.initialize.mockImplementationOnce(() => gate.promise);
+        const responses = methods.map(method => sendRequest(++id, method, method === 'tools/call' ? { name: 'some_tool', arguments: {} } : undefined));
+        await new Promise(resolve => setImmediate(resolve));
+        expect(backend.initialize).toHaveBeenCalledTimes(attempt + 1);
+        if (attempt < failures)
+          gate.reject(new Error('backend offline'));
+        else
+          gate.resolve(undefined);
+        const results = await Promise.all(responses);
+        for (const [index, result] of results.entries()) {
+          if (attempt < failures)
+            expect(result).toMatchObject({ error: { message: expect.stringContaining('backend offline') } });
+          else
+            expect(result.result).toHaveProperty(methods[index] === 'tools/list' ? 'tools' : 'content');
+        }
+      }
+      await sendRequest(++id, 'tools/list');
+      expect(backend.initialize).toHaveBeenCalledTimes(failures + 1);
+      expect(backend.callTool).toHaveBeenCalledTimes(methods.filter(method => method === 'tools/call').length);
+    } finally {
+      await transport.close();
+    }
+  }), { numRuns: 24, examples: [[['tools/list', 'tools/call'], 1]] });
 });

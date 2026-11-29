@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -27,6 +28,7 @@ import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveCLIConfig, resolveConfig } from '../src/config.js';
 import { wrapInProcess } from '../src/mcp/server.js';
 
+let nextDarkReload: ((proceed: () => void) => void) | undefined;
 const resizeWaiters: (() => void)[] = [];
 const darkWaiters: (() => void)[] = [];
 const evaluateWaiters: (() => void)[] = [];
@@ -66,11 +68,19 @@ const server = http.createServer((request, response) => {
   // The image without alt text is only rendered in dark mode, so a dark
   // variant scanned in light mode loses the finding.
   if (request.url === '/dark-mode') {
-    response.writeHead(200, { 'content-type': 'text/html' });
-    response.end(`<!doctype html><html lang="en"><title>Dark</title>
-      <style>img { display: none } @media (prefers-color-scheme: dark) { img { display: block } }</style>
-      <main><h1>Dark</h1><img src="/missing.png" width="10" height="10"></main>
-      <script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => { if (event.matches) fetch('/dark-applied'); });</script></html>`);
+    const respond = () => {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.end(`<!doctype html><html lang="en"><title>Dark</title>
+        <style>img { display: none } @media (prefers-color-scheme: dark) { img { display: block } }</style>
+        <main><h1>Dark</h1><img src="/missing.png" width="10" height="10"></main>
+        <script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => { if (event.matches) fetch('/dark-applied'); });</script></html>`);
+    };
+    const held = nextDarkReload;
+    nextDarkReload = undefined;
+    if (held)
+      held(respond);
+    else
+      respond();
     return;
   }
   if (request.url === '/checkout') {
@@ -246,7 +256,7 @@ it('reports a dialog opened by a variant and restores the original state once it
   await client.callTool({ name: 'browser_resize', arguments: { width: 1280, height: 720 } });
 });
 
-it('rejects page changes from another client sharing the browser context while a matrix scan holds the page', async () => {
+it('property: another client sharing the page cannot change it while a matrix scan is active', async () => {
   await withSharedBrowser(async connect => {
     const first = await connect('matrix-client-a');
     const second = await connect('matrix-client-b');
@@ -255,27 +265,33 @@ it('rejects page changes from another client sharing the browser context while a
     const attached = await second.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
     expect(text(attached)).toContain(`${origin}/dark-mode`);
 
-    const darkApplied = new Promise<void>(resolve => darkWaiters.push(resolve));
+    const held = Promise.withResolvers<() => void>();
+    nextDarkReload = held.resolve;
     const firstScan = first.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile: 'shared-first.json', waitAfterApplyMs: 2000, withRules: ['image-alt'],
+      reportFile: 'shared-first.json', waitAfterApplyMs: 0, withRules: ['image-alt'], reloadBetweenVariants: true,
       variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
     } });
-    await darkApplied;
-
-    // Admitted, this would switch the page back to light mode while the first
-    // client's report still records the variant as dark.
-    const lightened = await second.callTool({ name: 'browser_emulate_media', arguments: { colorScheme: 'light' } });
-    expect(lightened.isError).toBe(true);
-    expect(text(lightened)).toContain('busy because "scan_page_matrix"');
-
-    // Admitted, this scan would record dark mode as the original state and
-    // restore it after the first scan had already put the page back.
-    const overlapping = await second.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile: 'shared-second.json', waitAfterApplyMs: 3000, withRules: ['image-alt'],
-      variants: [{ name: 'zoom-200', zoomPercent: 200 }],
-    } });
-    expect(overlapping.isError).toBe(true);
-    expect(text(overlapping)).toContain('busy because "scan_page_matrix"');
+    // Hold the variant's reload, not a wall-clock timer, while the other client tries different calls.
+    const resume = await withinMs(held.promise, 5000, 'matrix variant reload').finally(() => { nextDarkReload = undefined; });
+    try {
+      const competitors = [
+        { name: 'browser_emulate_media', arguments: { colorScheme: 'light' } },
+        { name: 'browser_resize', arguments: { width: 700, height: 500 } },
+        { name: 'browser_navigate', arguments: { url: origin + '/checkout' } },
+        { name: 'scan_page_matrix', arguments: { reportFile: 'shared-second.json', variants: [{ name: 'zoom-200', zoomPercent: 200 }] } },
+      ];
+      await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 0, max: competitors.length - 1 }), { minLength: 1, maxLength: 4 }),
+          async order => {
+            for (const i of order) {
+              const result = await second.callTool(competitors[i]);
+              expect(result.isError).toBe(true);
+              expect(text(result)).toContain('busy because "scan_page_matrix"');
+            }
+          }), { numRuns: 8, examples: [[[0, 3]], [[2, 1]]] });
+    } finally {
+      resume();
+      await firstScan;
+    }
 
     const firstResult = await firstScan;
     expect(firstResult.isError, text(firstResult)).not.toBe(true);

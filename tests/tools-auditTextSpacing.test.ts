@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import fc from 'fast-check';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -137,6 +138,84 @@ describe('audit_text_spacing screenshot failure handling', () => {
     expect(active).toEqual({ current: 0, max: 1, calls: 3 });
   });
 
+  it('property: concurrent spacing audits serialize and only publish screenshots actually captured with overrides', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 2, maxLength: 5 }), fc.boolean(), fc.boolean(),
+        async (requested, applied, captured) => {
+          vi.useFakeTimers();
+          try {
+            const { context, page } = harness({ apply: applied ? 'ok' : 'hang', screenshot: captured ? 'ok' : 'reject' });
+            const frame = page.mainFrame();
+            const evaluate = frame.evaluate.getMockImplementation();
+            const measurementGate = Promise.withResolvers<void>();
+            const capture = Promise.withResolvers<void>();
+            const cleanup = Promise.withResolvers<void>();
+            const events: string[] = [];
+            frame.evaluate.mockImplementation(async (fn: unknown, args: unknown) => {
+              if (fn === measureTextSpacing) {
+                events.push('measure');
+                await measurementGate.promise;
+              }
+              if (fn === applyTextSpacing)
+                events.push('apply');
+              if (fn === removeTextSpacing) {
+                events.push('remove-start');
+                await cleanup.promise;
+                const result = await evaluate(fn, args);
+                events.push('remove-end');
+                return result;
+              }
+              return evaluate(fn, args);
+            });
+            const screenshot = page.screenshot.getMockImplementation()!;
+            page.screenshot.mockImplementation(async () => {
+              events.push('capture-start');
+              await capture.promise;
+              try {
+                await screenshot();
+              } finally {
+                events.push('capture-end');
+              }
+            });
+            const responses = requested.map(() => new Response(context, 'audit_text_spacing', {}));
+            const runs = requested.map((screenshot, i) => tool.handle(context, tool.schema.inputSchema.parse({ screenshot }), responses[i]));
+            const firstScreenshot = requested.indexOf(true);
+            try {
+              await vi.advanceTimersByTimeAsync(0);
+              expect(events).toEqual(['measure']);
+              measurementGate.resolve();
+              if (applied && firstScreenshot !== -1) {
+                const firstWave = [...Array<string>(firstScreenshot + 1).fill('measure'), 'apply', 'capture-start'];
+                await vi.advanceTimersByTimeAsync(0);
+                expect(events).toEqual(firstWave);
+                capture.resolve();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(events).toEqual([...firstWave, 'capture-end', 'remove-start']);
+              }
+            } finally {
+              measurementGate.resolve();
+              capture.resolve();
+              cleanup.resolve();
+              await vi.runAllTimersAsync();
+              await Promise.all(runs);
+            }
+            const expected = requested.flatMap(takeScreenshot => {
+              if (!takeScreenshot)
+                return ['measure'];
+              const captureEvents = applied ? ['capture-start', 'capture-end'] : [];
+              return ['measure', 'apply', ...captureEvents, 'remove-start', 'remove-end'];
+            });
+            expect(events).toEqual(expected);
+            for (const [i, response] of responses.entries()) {
+              expect(!!response.structuredContent()?.screenshot).toBe(requested[i] && applied && captured);
+              expect(response.result().includes('Screenshot (overrides applied)')).toBe(requested[i] && applied && captured);
+            }
+          } finally {
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+          }
+        }), { numRuns: 12, examples: [[[true, true], false, true], [[false, true], true, false], [[true, true], true, true]] });
+  });
+
   it('bounds re-applying the overrides so a stalled frame cannot block cleanup or the report', async () => {
     vi.useFakeTimers();
     const { context, page, removals, written } = harness({ apply: 'hang', screenshot: 'ok' });
@@ -218,6 +297,32 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
     expect(response.result()).toContain('WARNING: the spacing overrides could not be removed from https://child.example/; reload the page before further testing.');
   });
 
+  it('property: late frame cleanup is reported truthfully in both partial reports and no-result errors', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 5001, max: 6999 }), fc.boolean(), fc.boolean(),
+        async (arrival, tooLate, empty) => {
+          vi.useFakeTimers();
+          try {
+            const delay = arrival + (tooLate ? 2000 : 0);
+            const setup = harness(() => new Promise(resolve => setTimeout(() => {
+              setup.events.push('child-measure-ended');
+              resolve(measurement);
+            }, delay)),
+                { ...measurement, measured: empty ? 0 : measurement.measured, stoppedEarly: empty ? 'node-limit' : null });
+            const response = new Response(setup.context, 'audit_text_spacing', {});
+            const outcome = tool.handle(setup.context, tool.schema.inputSchema.parse({}), response)
+                .then(() => ({ ok: true, message: response.result() }), error => ({ ok: false, message: String(error) }));
+            await vi.runAllTimersAsync();
+            const result = await outcome;
+            expect(result.ok).toBe(!empty);
+            expect(result.message.includes('reload')).toBe(tooLate);
+            expect(setup.events).toEqual(tooLate ? ['child-remove', 'child-measure-ended'] : ['child-measure-ended', 'child-remove']);
+          } finally {
+            vi.useRealTimers();
+            vi.restoreAllMocks();
+          }
+        }), { numRuns: 14, examples: [[5001, true, true], [6999, false, true], [6000, false, false]] });
+  });
+
   it('passes the in-page budgets and surfaces partial coverage', async () => {
     vi.useFakeTimers();
     const setup = harness(async () => measurement, { ...measurement, truncated: 5, stoppedEarly: 'time-limit', paragraphsTruncated: 2 });
@@ -295,6 +400,23 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     expect(result).toMatchObject({ stoppedEarly: 'node-limit', candidates: 0, measured: 0 });
   });
 
+  it('property: skipped elements consume discovery budget without consuming the text budget or leaking styles', async () => {
+    await fc.assert(fc.asyncProperty(fc.nat(18), fc.integer({ min: 1, max: 12 }), fc.integer({ min: 3, max: 24 }),
+        async (skipped, paragraphs, budget) => {
+          // html, head and body precede the script and paragraph elements.
+          const html = '<script></script>'.repeat(skipped) + '<p>Word</p>'.repeat(paragraphs);
+          const result = await measure(html, 500, { maxNodes: budget });
+          try {
+            const measured = Math.min(paragraphs, Math.max(0, budget - 3 - skipped));
+            expect(result.measured).toBe(measured);
+            expect(result.stoppedEarly).toBe(3 + skipped + paragraphs > budget ? 'node-limit' : null);
+            expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
+          } finally {
+            await page.close();
+          }
+        }), { numRuns: 12, examples: [[20, 1, 10], [0, 3, 6], [4, 2, 3]] });
+  });
+
   it('stops at the in-page time budget, compares nothing unmeasured, and still removes the overrides', async () => {
     const result = await measure('<p id="p">Some text</p>', 500, { timeBudgetMs: 0 });
     expect(result).toMatchObject({ stoppedEarly: 'time-limit', measured: 0, clipped: [], overlaps: [] });
@@ -336,6 +458,22 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     const [finding] = buildTextSpacingFindings([{ frameUrl: null, measurement: result }]);
     expect(finding.problem).not.toContain('height:');
     expect(finding.fix).toBe('On #cta: allow the text to wrap instead of truncating it on one line; or stop hiding the overflow (overflow: visible, or auto if a scrollbar is acceptable).');
+  });
+
+  it('property: fix advice distinguishes author-set height constraints from the used height of an auto-sized box', async () => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom('auto', 'height', 'max-height'), fc.integer({ min: 25, max: 55 }),
+        async (kind, pixels) => {
+          const size = kind === 'auto' ? '' : kind + ':' + pixels + 'px;';
+          const result = await measure('<button id="cta" style="' + size +
+            'font:16px sans-serif;width:165px;padding:0;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Subscribe to updates</button>');
+          try {
+            const [finding] = buildTextSpacingFindings([{ frameUrl: null, measurement: result }]);
+            expect(finding).toMatchObject({ check: 'text-clipped', selector: '#cta' });
+            expect(finding.fix.includes('fixed height/max-height')).toBe(kind !== 'auto');
+          } finally {
+            await page.close();
+          }
+        }), { numRuns: 7, examples: [['auto', 24], ['max-height', 40], ['height', 30]] });
   });
 
   it('flags text that newly overlaps other text, but not text that already overlapped', async () => {
@@ -394,6 +532,24 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     expect(result.overlapLinesTruncated).toBe(1);
     const uncapped = await page.evaluate(measureTextSpacing, { layerName: textSpacingLayerPrefix + 'control', maxElements: 500, maxOverlapLines: 201, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
     expect(uncapped).toMatchObject({ candidates: 2, measured: 2, stoppedEarly: null, overlaps: [], overlapLinesTruncated: 0 });
+  });
+
+  it('property: an existing intersection suppresses a spacing overlap only if its line was within the comparison budget', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 9 }), fc.integer({ min: 1, max: 10 }), async (last, limit) => {
+      const lines = Array<string>(last + 1).fill('wide label').join('<br>');
+      // The peer moves from the last line (20px baseline line height) to the first (30px with spacing).
+      const html = '<style>span { position:absolute;left:0;font:20px/1 monospace;white-space:pre }</style>' +
+          '<span id="lines" style="top:0">' + lines + '</span>' +
+          '<span id="peer" style="top:calc(' + 60 * last + 'px - ' + 2 * last + 'lh)">peer</span>';
+      const result = await measure(html, 500, { maxOverlapLines: limit });
+      try {
+        expect(result.overlaps.map(({ selector, otherSelector }) => [selector, otherSelector]))
+            .toEqual(last < limit ? [] : [['#lines', '#peer']]);
+        expect(result.overlapLinesTruncated).toBe(last < limit ? 0 : 1);
+      } finally {
+        await page.close();
+      }
+    }), { numRuns: 10, examples: [[200, 200], [200, 201]] });
   });
 
   it('flags paragraph spacing that pushes text out of a fixed-height box', async () => {

@@ -17,16 +17,27 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import fc from 'fast-check';
 import { expect, it } from 'vitest';
-import { chromium, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext } from 'playwright';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveConfig } from '../src/config.js';
 import { Context } from '../src/context.js';
 
-it.each(['allow', 'only'] as const)('reopens an idle owned context and reports recovery once with image responses %s', async imageResponses => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-idle-owned-'));
+it('reopens an idle owned context and reports recovery exactly once under each screenshot output policy', async () => {
   const browser = await chromium.launch();
+  try {
+    await fc.assert(fc.asyncProperty(fc.constantFrom('allow', 'only', 'omit'), fc.constantFrom('png', 'webp', 'jpeg'), async (policy, format) => {
+      await checkIdleRecovery(browser, policy, format);
+    }), { numRuns: 5, examples: [['allow', 'png'], ['only', 'png'], ['omit', 'webp']] });
+  } finally {
+    await browser.close();
+  }
+});
+
+async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'only' | 'omit', format: string) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-idle-owned-'));
   const contexts: BrowserContext[] = [];
   const closed = Promise.withResolvers<void>();
   const config = await resolveConfig({ outputDir: directory, imageResponses, timeouts: { idle: 50, settle: 0 } });
@@ -45,11 +56,14 @@ it.each(['allow', 'only'] as const)('reopens an idle owned context and reports r
     expect(initial.isError).not.toBe(true);
     await closed.promise;
     expect(contexts).toHaveLength(1);
-    const resumed = await backend.callTool('browser_take_screenshot', {});
+    const resumed = await backend.callTool('browser_take_screenshot', { type: format });
     expect(resumed.isError, JSON.stringify(resumed.content)).not.toBe(true);
     expect(contexts).toHaveLength(2);
     expect(resumed.content).toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('Use browser_navigate') }));
-    expect(resumed.content.some(item => item.type === 'image')).toBe(true);
+    if (imageResponses === 'omit')
+      expect(resumed.content).not.toContainEqual(expect.objectContaining({ type: 'image' }));
+    else
+      expect(resumed.content).toContainEqual(expect.objectContaining({ type: 'image', mimeType: 'image/' + format }));
     if (imageResponses === 'only')
       expect(resumed.content).not.toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('Took the') }));
     const next = await backend.callTool('browser_snapshot', {});
@@ -64,10 +78,9 @@ it.each(['allow', 'only'] as const)('reopens an idle owned context and reports r
     expect(contexts).toHaveLength(2);
   } finally {
     await Context.disposeAll();
-    await browser.close();
     await fs.rm(directory, { recursive: true, force: true });
   }
-});
+}
 
 it('disconnects an idle CDP client while preserving the external page and reconnects on demand', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-idle-cdp-'));

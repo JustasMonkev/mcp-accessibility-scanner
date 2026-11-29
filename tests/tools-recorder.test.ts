@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import vm from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InputRecorder } from '../src/inputRecorder.js';
@@ -107,6 +108,22 @@ describe('Recorder tools', () => {
 });
 
 describe('InputRecorder navigation logging', () => {
+  it('logs navigation signals as executable goto calls with the original URL', async () => {
+    const path = fc.string({ unit: fc.constantFrom("'", '\n', '\\', '"', '/', 'å', ' ') });
+    await fc.assert(fc.asyncProperty(path, async value => {
+      const url = 'https://example.com/' + value;
+      const logUserAction = vi.fn();
+      const page = {};
+      const tab = {};
+      const recorder = { _context: { tabForPage: () => tab, sessionLog: { logUserAction } }, _lastActions: new WeakMap() };
+      InputRecorder.prototype.logSignalAdded.call(recorder as unknown as InputRecorder, page as any, { name: 'navigation', url }, '');
+      const goto = vi.fn();
+      const code = logUserAction.mock.calls[0][2] as string;
+      await vm.runInNewContext('(async () => { ' + code + ' })()', { page: { goto } });
+      expect(goto).toHaveBeenCalledExactlyOnceWith(url);
+    }), { numRuns: 24 });
+  });
+
   it.each([
     "https://example.com/o'brien",
     'https://example.com/back\\slash',
