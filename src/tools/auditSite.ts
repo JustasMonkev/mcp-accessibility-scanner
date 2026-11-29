@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { rejectOnAbort } from '../utils/timeout.js';
 import RE2 from 're2';
 import type { Page, Request, Response } from 'playwright';
@@ -158,15 +159,6 @@ function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function fastFingerprint(value: string): string {
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index++) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16);
-}
-
 function isAllowedByOrigin(candidate: URL, startUrl: URL, sameOriginOnly: boolean, includeSubdomains: boolean): boolean {
   if (!sameOriginOnly)
     return true;
@@ -309,7 +301,7 @@ function aggregateIntoSummary(
 
     for (const node of violation.nodes) {
       const normalizedHtml = normalizeWhitespace(node.html ?? '');
-      const fingerprint = fastFingerprint(normalizedHtml);
+      const fingerprint = createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64');
       if (summary.fingerprints.has(fingerprint))
         continue;
       summary.fingerprints.add(fingerprint);

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
@@ -246,4 +247,25 @@ it('clears a finite startup deadline after a successful connection', async () =>
   const session = await browser.newBrowserCDPSession();
   expect((await session.send('Browser.getVersion')).product).toBe(version.product);
   expect(await rejectedHandshake(relayEndpoint(connect.mock.calls))).toBe(401);
+});
+
+it('preserves target selection for all but shared workers on root auto-attach', () => {
+  const targetType = fc.constantFrom('browser', 'tab', 'page', 'iframe', 'worker', 'shared_worker', 'service_worker');
+  const filters = fc.option(fc.array(fc.record({ type: targetType, exclude: fc.boolean() }), { maxLength: 8 }), { nil: undefined });
+  fc.assert(fc.property(filters, fc.boolean(), fc.boolean(), fc.boolean(), (filter, child, enabled, flatten) => {
+    const params = { autoAttach: enabled, flatten, filter };
+    const command = { method: 'Target.setAutoAttach', sessionId: child ? 'cdp-child' : undefined, params };
+    const rewritten = filterAutoAttach(command);
+    if (child || !enabled) {
+      expect(rewritten).toEqual(command);
+      return;
+    }
+    const actual = (rewritten.params as { filter: { type?: string, exclude?: boolean }[] }).filter;
+    for (const type of ['browser', 'tab', 'page', 'iframe', 'worker', 'shared_worker', 'service_worker']) {
+      const match = actual.find(entry => entry.type === undefined || entry.type === type);
+      const previouslyIncluded = filter ? filter.find(entry => entry.type === type)?.exclude === false : !['browser', 'tab'].includes(type);
+      expect(match !== undefined && !match.exclude).toBe(type !== 'shared_worker' && previouslyIncluded);
+    }
+    expect(rewritten.params).toMatchObject({ autoAttach: true, flatten });
+  }), { examples: [[undefined, false, true, true], [[], false, true, false]] });
 });

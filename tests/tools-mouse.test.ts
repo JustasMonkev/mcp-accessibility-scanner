@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import mouseTools from '../src/tools/mouse.js';
 import { Response } from '../src/response.js';
@@ -42,6 +43,25 @@ describe('Mouse Tools', () => {
     } as unknown as Context;
 
     response = new Response(mockContext, 'browser_mouse_click_xy', {});
+  });
+
+  it('rejects invalid click counts and delays while replaying every supported combination of mouse options', async () => {
+    const bounded = fc.option(fc.integer({ min: -3, max: 15 }), { nil: undefined });
+    await fc.assert(fc.asyncProperty(bounded, bounded, fc.integer(), fc.integer(), fc.option(fc.constantFrom('left', 'middle', 'right'), { nil: undefined }),
+        async (clickCount, delay, x, y, button) => {
+          const params = clickTool.schema.inputSchema.safeParse({ element: 'target', x, y, clickCount, delay, button });
+          expect(params.success).toBe((clickCount ?? 1) >= 1 && (delay ?? 0) >= 0);
+          if (!params.success)
+            return;
+          const fresh = new Response(mockContext, 'browser_mouse_click_xy', {});
+          mockClick.mockClear();
+          await clickTool.handle(mockContext, params.data, fresh);
+          const click = vi.fn();
+          await new Function('page', 'return (async () => {\n' + fresh.code() + '\n})();')({ mouse: { click } });
+          const options = Object.fromEntries(Object.entries({ button, clickCount, delay }).filter(([, value]) => value !== undefined));
+          expect(click.mock.calls[0]).toEqual(Object.keys(options).length ? [x, y, options] : [x, y]);
+          expect(mockClick).toHaveBeenCalledExactlyOnceWith(x, y, { button, clickCount, delay });
+        }));
   });
 
   it('exposes button, clickCount and delay options', () => {

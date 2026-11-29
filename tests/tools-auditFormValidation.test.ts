@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -60,12 +61,97 @@ async function fixture(body: string) {
 }
 
 describe('audit_form_validation public tool', () => {
+  it('property: status feedback requires changed exposed text in a retained live owner, not just a live attribute at submission', async () => {
+    await fixture('');
+    const stage = fc.constantFrom('polite', 'assertive', 'off');
+    await fc.assert(fc.asyncProperty(stage, stage, fc.boolean(), fc.boolean(), fc.boolean(),
+        async (before, after, replace, changed, hidden) => {
+          await page.setContent('<form novalidate><input id="email" aria-invalid="true" aria-describedby="error">' +
+            '<button id="submit">Submit</button><p id="error">Error</p></form><div id="owner"><p id="status">Ready</p></div>');
+          await page.evaluate(({ before, after, replace, changed, hidden }) => {
+            const owner = document.querySelector('#owner')!;
+            owner.setAttribute('aria-live', before);
+            document.querySelector('form')!.onsubmit = event => {
+              event.preventDefault();
+              const current = replace ? owner.cloneNode(true) as Element : owner;
+              if (replace)
+                owner.replaceWith(current);
+              current.setAttribute('aria-live', after);
+              if (hidden)
+                current.setAttribute('aria-hidden', 'true');
+              if (changed)
+                current.querySelector('#status')!.textContent = 'Rejected';
+            };
+          }, { before, after, replace, changed, hidden });
+          const { report } = await run({ ...scenario, expectedFeedback: [
+            ...scenario.expectedFeedback, { selector: '#status', kind: 'status' },
+          ] });
+          expect(report.outcome).toBe('completed');
+          const statusIssue = report.findings.some((finding: { check: string }) => finding.check === 'status-not-programmatic');
+          expect(statusIssue).toBe(replace || !changed || hidden || before === 'off' || after === 'off');
+        }), { numRuns: 12, examples: [
+          ['polite', 'polite', true, true, false], ['off', 'polite', false, true, false],
+          ['assertive', 'polite', false, true, false], ['polite', 'assertive', false, false, false],
+        ] });
+  });
+
+  it('property: a native validation route requires a validating submit control belonging to the same form', async () => {
+    await fixture('');
+    await fc.assert(fc.asyncProperty(fc.constantFrom('image', 'submit', 'button'), fc.boolean(), fc.boolean(), fc.boolean(),
+        async (type, otherForm, noValidate, submitNoValidate) => {
+          await page.setContent('<form id="first" onsubmit="return false"><input id="email" required type="email"><p id="error"></p></form>' +
+              '<form id="second" onsubmit="return false"></form><input id="submit" width="60" height="30" type="' + type + '">');
+          await page.evaluate(({ otherForm, noValidate, submitNoValidate }) => {
+            document.querySelector('form')!.noValidate = noValidate;
+            const submit = document.querySelector<HTMLInputElement>('#submit')!;
+            submit.setAttribute('form', otherForm ? 'second' : 'first');
+            submit.formNoValidate = submitNoValidate;
+            document.body.dataset.invalidEvents = '0';
+            document.querySelector('#email')!.addEventListener('invalid', () => {
+              document.body.dataset.invalidEvents = String(Number(document.body.dataset.invalidEvents) + 1);
+            });
+          }, { otherForm, noValidate, submitNoValidate });
+          const { report } = await run();
+          const native = type !== 'button' && !otherForm && !noValidate && !submitNoValidate;
+          expect(report.observed.fields[0]).toMatchObject({ nativeInvalid: true, nativeValidationPossible: native });
+          expect(await page.locator('body').getAttribute('data-invalid-events')).toBe(native ? '1' : '0');
+        }), { numRuns: 10, examples: [['image', false, false, false], ['submit', true, false, false]] });
+  });
+
   it('does not submit a direct fill that synchronously normalizes a requested value', async () => {
     await fixture(`<form novalidate><input id=email oninput="this.value=this.value.toUpperCase()"><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p></form>`);
     const { report } = await run({ ...scenario, interactionMode: 'direct' });
     expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false, incomplete: ['field-value-mismatch'] });
     expect(await page.locator('#email').inputValue()).toBe(scenario.fields[0].value.toUpperCase());
     expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
+  });
+
+  it('property: direct submission is allowed exactly once only when every requested value still matches after the last fill', async () => {
+    await fixture('');
+    const text = fc.string({ unit: fc.constantFrom('a', 'Z', '8', 'é'), minLength: 1, maxLength: 6 });
+    await fc.assert(fc.asyncProperty(fc.array(text, { minLength: 2, maxLength: 5 }), fc.option(fc.nat(5), { nil: null }), async (values, rewrite) => {
+      const fields = values.map((value, i) => ({ selector: '#field' + i, value: 'entered-' + value }));
+      const index = rewrite === null ? null : rewrite % fields.length;
+      await page.setContent('<form onsubmit="return false">' + fields.map((_, i) => '<input id="field' + i + '">').join('') +
+          '<button id="submit">Submit</button><p id="error">Error</p></form>');
+      await page.evaluate(index => {
+        const inputs = document.querySelectorAll('input');
+        inputs[inputs.length - 1].oninput = () => {
+          if (index !== null)
+            inputs[index].value = 'normalized';
+        };
+        document.body.dataset.submissions = '0';
+        document.querySelector('form')!.addEventListener('submit', () => {
+          document.body.dataset.submissions = String(Number(document.body.dataset.submissions) + 1);
+        });
+      }, index);
+      const { report } = await run({ ...scenario, fields });
+      expect(report.submitAttempted).toBe(index === null);
+      expect(await page.locator('body').getAttribute('data-submissions')).toBe(index === null ? '1' : '0');
+      if (index !== null)
+        expect(report.incomplete).toContain('field-value-mismatch');
+      expect(JSON.stringify(report)).not.toContain('entered-');
+    }), { numRuns: 9, examples: [[['old', 'last'], 0], [['a', 'normalized'], 1], [['a', 'b'], null]] });
   });
 
   it('rechecks earlier direct fields after later fills can change them', async () => {

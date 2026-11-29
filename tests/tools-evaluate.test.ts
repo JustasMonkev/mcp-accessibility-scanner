@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { chromium } from 'playwright';
 import evaluateTools, { toFunctionSource } from '../src/tools/evaluate.js';
@@ -65,6 +66,21 @@ describe('browser_evaluate tool', () => {
     expect(pageEvaluate).toHaveBeenCalledTimes(1);
     expect(response.result()).toContain('4');
     expect(response.isError()).toBeFalsy();
+  });
+
+  it('renders acyclic shared values as JSON and distinguishes them from cycles', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.oneof(fc.string(), fc.integer())), fc.boolean(), async (values, circular) => {
+      const graph: unknown[] = [{ values }, { values }];
+      if (circular)
+        graph.push({ parent: graph });
+      const fresh = new Response(mockContext, 'browser_evaluate', {});
+      pageEvaluate.mockResolvedValueOnce(graph);
+      await evaluateTool.handle(mockContext, { function: '() => []' }, fresh);
+      if (circular)
+        expect(fresh.result()).toContain('[Circular *1]');
+      else
+        expect(fresh.result()).toBe(JSON.stringify(graph, null, 2));
+    }));
   });
 
   it('keeps JSON-compatible results as pretty JSON', async () => {
@@ -250,6 +266,25 @@ describe('browser_evaluate tool', () => {
         const replayed = await new AsyncFunction('page', `return ${code.replace(/;$/, '')}`)(page);
         expect(replayed, `${params.function}\n${code}`).toEqual(expected);
       }
+
+      await fc.assert(fc.asyncProperty(fc.string(), fc.boolean(), fc.integer({ min: 0, max: 4 }),
+          fc.constantFrom('expression', 'bound', 'arrow', 'comma'), async (literal, element, nesting, kind) => {
+            const base = JSON.stringify(literal);
+            const value = element ? 'element.id' : 'document.title';
+            const read = base + ' + ' + value;
+            const readThis = base + ' + this.title + arguments.length';
+            const templates = {
+              expression: read, bound: 'function () { return ' + readThis + '; }.bind(document)',
+              arrow: '(element /* ) */ = /[)]/) => ' + read,
+              comma: '() => 0, (element) => ' + read,
+            };
+            const source = '('.repeat(nesting) + templates[kind] + ')'.repeat(nesting) + ' // note';
+            const expected = kind === 'bound' ? literal + 'Replay' + (element ? '2' : '1') : literal + (element ? 'target' : 'Replay');
+            const result = new Response(mockContext, 'browser_evaluate', {});
+            await evaluateTool.handle(mockContext, element ? { function: source, ...onButton } : { function: source }, result);
+            expect(result.result()).toBe(JSON.stringify(expected));
+            expect(await new AsyncFunction('page', 'return ' + result.code())(page)).toBe(expected);
+          }), { numRuns: 24 });
 
       // Replay must not route the source through the page's eval more often
       // than the tool does: an extra globalThis.eval was visible to page hooks.

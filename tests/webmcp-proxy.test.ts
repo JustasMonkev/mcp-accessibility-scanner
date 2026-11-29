@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { forwardTransport } from './transportFixture.js';
 import { Client } from '@modelcontextprotocol/client';
@@ -67,6 +68,24 @@ describe('WebMCP proxy routing', () => {
           { destination: 'host', _meta },
           { destination: 'host', name: 'webmcp_page_tool', args, _meta },
         ]);
+      } finally {
+        await close();
+      }
+    });
+
+    it(`${kind}: preserves the upstream progress token and page-owned arguments for every routed call`, async () => {
+      const { backend, calls, close } = await routingHarness(kind);
+      try {
+        const token = fc.oneof(fc.integer(), fc.string({ maxLength: 20 }));
+        await fc.assert(fc.asyncProperty(token, fc.string(), fc.boolean(), async (progressToken, metadata, routed) => {
+          const args = { browserSessionId: 'page-owned session', _meta: metadata };
+          const notifications: unknown[] = [];
+          const _meta = routed ? { progressToken, browserSessionId: 'bs_host' } : { progressToken };
+          await backend.callTool('webmcp_page_tool', args, { signal: new AbortController().signal, requestId: 1,
+            sendNotification: async notification => { notifications.push(notification); }, _meta });
+          assert.deepEqual(calls.at(-1)?.args, args);
+          assert.deepEqual(notifications, [{ method: 'notifications/progress', params: { progressToken, progress: 2, total: 3, message: 'Preparing audit' } }]);
+        }), { numRuns: 24, examples: [[0, '', true], ['', 'page', false]] });
       } finally {
         await close();
       }
@@ -307,6 +326,48 @@ describe('WebMCP proxy notification races', () => {
 });
 
 describe('downstream tool relay lifetime', () => {
+  it('coalesces changes through every overlapping listing and suppresses pending deliveries on close', async () => {
+    const order = fc.uniqueArray(fc.integer({ min: 1, max: 6 }), { minLength: 2, maxLength: 6 });
+    await fc.assert(fc.asyncProperty(order, fc.boolean(), async (priorities, closeBeforeDelivery) => {
+      const gates = priorities.map(() => Promise.withResolvers<void>());
+      const entered = Promise.withResolvers<void>();
+      let requests = 0;
+      let downstream!: ServerBackendContext;
+      let notifications = 0;
+      const relay = new ToolRelay(async () => { ++notifications; }, error => { throw error; });
+      const client = new Client({ name: 'property-relay', version: '1' });
+      relay.observe(client);
+      await client.connect(await wrapInProcess({
+        initialize: async context => { downstream = context; },
+        listTools: async () => {
+          const gate = gates[requests++];
+          if (requests === gates.length)
+            entered.resolve();
+          await gate.promise;
+          return [];
+        },
+        callTool: async () => ({ content: [] }),
+      }));
+      try {
+        const listings = gates.map(() => relay.listTools(client));
+        await entered.promise;
+        for (const { index } of priorities.map((priority, index) => ({ priority, index })).sort((a, b) => a.priority - b.priority)) {
+          await downstream.notifyToolListChanged();
+          assert.equal(notifications, 0);
+          gates[index].resolve();
+          await listings[index];
+        }
+        if (closeBeforeDelivery)
+          relay.close();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(notifications, closeBeforeDelivery ? 0 : 1);
+      } finally {
+        relay.close();
+        await client.close();
+      }
+    }), { numRuns: 12 });
+  });
+
   it('ignores obsolete-client changes and clears buffered notifications on shutdown', async () => {
     const clients: Client[] = [];
     const contexts: ServerBackendContext[] = [];

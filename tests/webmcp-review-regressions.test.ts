@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -121,6 +122,16 @@ describe('WebMCP follow-up review regressions', () => {
     await assert.rejects(backend.listTools({ _meta: { browserSessionId: 'bs_uninitialized' } }), /Initialize the browser backend/);
   });
 
+  it('keeps the pre-init built-in catalog and declines session-specific discovery without attaching', async () => {
+    const name = fc.stringMatching(/^tool_[a-z]{1,12}$/);
+    await fc.assert(fc.asyncProperty(fc.uniqueArray(name, { maxLength: 8 }), fc.uuid(), async (names, id) => {
+      const staticTools = names.map(name => ({ name, inputSchema: { type: 'object' } }));
+      const backend = Object.assign(Object.create(BrowserServerBackend.prototype), { _mcpTools: staticTools }) as BrowserServerBackend;
+      assert.deepEqual(await backend.listTools(), staticTools);
+      await assert.rejects(backend.listTools({ _meta: { browserSessionId: `bs_${id}` } }), /Initialize the browser backend/);
+    }), { numRuns: 16 });
+  });
+
   it('advertises bounded top-level titles alongside legacy annotations', async () => {
     const { tab } = modalHarness();
     const [tool] = await listWebMCPTools(tab);
@@ -128,30 +139,33 @@ describe('WebMCP follow-up review regressions', () => {
     assert.equal(tool.schema.title, tool.schema.annotations?.title);
   });
 
-  for (const [event, resolver] of [['dialog', 'browser_handle_dialog'], ['filechooser', 'browser_file_upload']]) {
-    it(`reports a new ${event}, names its resolving tool, and removes listeners`, async () => {
-      const h = modalHarness(event);
+  it('a modal interrupts the action, identifies its handler, and removes both modal listeners', async () => {
+    const event = fc.constantFrom('dialog', 'filechooser');
+    await fc.assert(fc.asyncProperty(event, fc.array(event, { maxLength: 6 }), async (opener, existingListeners) => {
+      const h = modalHarness(opener);
+      for (const name of existingListeners)
+        h.page.on(name, () => {});
       const [tool] = await listWebMCPTools(h.tab);
-      const before = h.page.listenerCount(event);
+      const before = [h.page.listeners('dialog'), h.page.listeners('filechooser')];
       await tool.handle({}, h.response);
       assert.equal(h.results.length, 0);
-      assert.match(h.errors.join(''), new RegExp(resolver));
-      assert.equal(h.page.listenerCount(event), before);
-    });
-  }
+      assert.match(h.errors.join(''), opener === 'dialog' ? /browser_handle_dialog/ : /browser_file_upload/);
+      assert.deepEqual([h.page.listeners('dialog'), h.page.listeners('filechooser')], before);
+    }), { numRuns: 12, examples: [['dialog', []], ['filechooser', ['dialog', 'filechooser']]] });
+  });
 });
 
 
 describe('WebMCP aggregate discovery budget', () => {
-  for (const frameCount of [3, 32]) {
-    it(`caps registrations before transport across ${frameCount} populated frames`, async () => {
+  it('caps each frame catalog before transfer and preserves entries within its share', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 0, max: 140 }), { minLength: 1, maxLength: 35 }), async sizes => {
       let transferred = 0;
       const budgets: number[] = [];
       const page = Object.assign(new EventEmitter(), { frames: () => frames, isClosed: () => false });
-      const frames = Array.from({ length: frameCount }, (_, index) => {
+      const frames = sizes.map((size, index) => {
         const sandbox = vm.createContext({
           window: {}, navigator: {}, performance: { timeOrigin: index + 1 }, TextEncoder,
-          document: { modelContext: { getTools: async () => Array.from({ length: 128 }, (_, tool) => ({
+          document: { modelContext: { getTools: async () => Array.from({ length: size }, (_, tool) => ({
             name: `tool${tool}`, description: '', inputSchema: { type: 'object' },
           })) } },
         });
@@ -168,10 +182,16 @@ describe('WebMCP aggregate discovery budget', () => {
       // SAFETY: exercises the production in-page collector and concurrency path with serializing frame fixtures.
       const tab = { page, context: {}, modalStates: () => [], isCurrentTab: () => true } as unknown as Tab;
       const tools = await listWebMCPTools(tab);
-      assert.equal(transferred, 128);
-      assert.equal(tools.length, 128);
+      const inspected = sizes.slice(0, 32);
+      const expected = inspected.reduce((sum, count, index) => {
+        const share = Math.floor(128 / inspected.length) + Number(index < 128 % inspected.length);
+        return sum + Math.min(count, share);
+      }, 0);
+      assert.equal(transferred, expected);
+      assert.equal(tools.length, expected);
+      assert.equal(budgets.length, inspected.length);
       assert.equal(budgets.reduce((sum, count) => sum + count, 0), 128);
       assert.ok(Math.max(...budgets) - Math.min(...budgets) <= 1);
-    });
-  }
+    }), { numRuns: 8, examples: [[[128, 128, 128]], [Array(32).fill(128)], [[0, 1, 140]]] });
+  });
 });

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -68,6 +69,110 @@ describe('Response', () => {
         imageResponses: 'allow',
       },
     } as any;
+  });
+
+  it('keeps lifecycle notices, late download errors, links and evidence under each image response policy', async () => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom('only', 'allow', 'omit'), fc.array(fc.uint8Array({ minLength: 1 }), { maxLength: 5 }),
+        fc.boolean(), fc.boolean(), async (mode, captures, notice, lateFailure) => {
+          const response = new Response(mockContext, 'browser_take_screenshot', {});
+          mockContext.config.imageResponses = mode;
+          response.addResult('capture result');
+          response.addFileResourceLink('/tmp/report.json');
+          response.setStructuredContent({ count: captures.length });
+          if (notice)
+            response.addNotice('browser reopened');
+          for (const capture of captures)
+            response.addImage({ contentType: 'image/png', data: Buffer.from(capture) });
+          vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce([]);
+          await response.finish();
+          vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce(lateFailure ? ['failed to download'] : []);
+          const serialized = response.serialize();
+          const text = serialized.content.filter(item => item.type === 'text').map(item => item.text).join('');
+          expect(text.includes('capture result')).toBe(mode !== 'only' || !captures.length || lateFailure);
+          expect(text.includes('browser reopened')).toBe(notice);
+          expect(text.includes('failed to download')).toBe(lateFailure);
+          expect(Boolean(serialized.isError)).toBe(lateFailure);
+          expect(serialized.structuredContent).toEqual({ count: captures.length });
+          expect(serialized.content.filter(item => item.type !== 'text').map(item => item.type)).toEqual([
+            'resource_link', ...(mode === 'omit' ? [] : captures.map(() => 'image')),
+          ]);
+          expect(serialized.content.filter(item => item.type === 'image').map(item => item.data))
+              .toEqual(mode === 'omit' ? [] : captures.map(capture => Buffer.from(capture).toString('base64')));
+        }));
+  });
+
+  it('adds filechooser setup only to the action that opened it, not intervening waits or uploads', async () => {
+    const opened = { type: 'fileChooser', description: 'upload', fileChooser: {} } as TabSnapshot['modalStates'][number];
+    await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('wait', 'open', 'upload'), { minLength: 1 }), async actions => {
+      let current: TabSnapshot['modalStates'] = [];
+      mockTab.modalStates = () => current;
+      for (const action of actions) {
+        const response = new Response(mockContext, action, {}, undefined, current);
+        const wasOpen = current.length > 0;
+        if (action === 'open' && !wasOpen)
+          current = [opened];
+        if (action === 'upload')
+          current = [];
+        response.addCode(action === 'open' ? 'await page.click();' : action === 'wait' ? 'await page.wait();' : 'await fileChooser.setFiles([]);');
+        await response.finish();
+        expect(response.code().includes("page.waitForEvent('filechooser')")).toBe(action === 'open' && !wasOpen);
+      }
+    }), { examples: [[['open', 'wait', 'upload', 'open', 'upload']]] });
+  });
+
+  it('refreshes only titles not already captured and preserves the raw snapshot used by the session log', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.nat(7), fc.boolean(), fc.uint8Array({ minLength: 3 }), async (size, slot, tabsRequested, bytes) => {
+      const payload = Buffer.from(bytes).toString('base64');
+      const uri = 'data:image/png;base64,' + payload;
+      const tabs = Array.from({ length: size }, (_, i) => ({
+        ...mockTab, lastTitle: () => uri, updateTitle: vi.fn(i % 2 ? async () => {} : async () => { throw new Error('busy'); }),
+        captureSnapshot: vi.fn(async () => ({ title: uri, url: 'https://example.com/', modalStates: [], ariaSnapshot: '- img "' + uri + '" [ref=e1]', downloads: [], consoleMessages: [] })),
+      }));
+      const current = slot % size;
+      const context = { ...mockContext, tabs: () => tabs, currentTab: () => tabs[current] } as unknown as Context;
+      const response = new Response(context, 'browser_snapshot', {});
+      response.setIncludeSnapshot();
+      if (tabsRequested)
+        response.setIncludeTabs();
+      await response.finish();
+      for (const [i, tab] of tabs.entries())
+        expect(tab.updateTitle).toHaveBeenCalledTimes(tabsRequested && i !== current ? 1 : 0);
+      const text = response.serialize().content[0];
+      expect(text).toMatchObject({ type: 'text', text: expect.stringContaining('- img "data:image/png;base64,..." [ref=e1]') });
+      expect(response.tabSnapshot()?.ariaSnapshot).toBe('- img "' + uri + '" [ref=e1]');
+    }), { numRuns: 32 });
+  });
+
+  it('retrying artifact cleanup removes only failed paths and never drops unrelated resource links', async () => {
+    const disposition = fc.constantFrom('delete', 'fail once', 'retain');
+    await fc.assert(fc.asyncProperty(fc.array(disposition, { minLength: 1, maxLength: 16 }), async dispositions => {
+      const result = new Response(mockContext, 'test', {});
+      const files = dispositions.map((_, i) => 'file #' + i + '.txt');
+      for (const [i, file] of files.entries()) {
+        result.addFileResourceLink(file);
+        if (dispositions[i] !== 'retain')
+          result.deleteFileOnError(file);
+      }
+      const failed = new Set(files.filter((_, i) => dispositions[i] === 'fail once'));
+      const remove = vi.spyOn(fs.promises, 'rm').mockImplementation(async file => {
+        if (failed.delete(String(file)))
+          throw new Error('busy');
+      });
+      try {
+        const cleanup = result.cleanupFilesOnError();
+        if (dispositions.includes('fail once'))
+          await expect(cleanup).rejects.toThrow('busy');
+        else
+          await cleanup;
+        expect(result.resourceLinks().map(link => link.name)).toEqual(files.filter((_, i) => dispositions[i] !== 'delete'));
+        remove.mockClear();
+        await result.cleanupFilesOnError();
+        expect(remove.mock.calls.map(([file]) => file)).toEqual(files.filter((_, i) => dispositions[i] === 'fail once'));
+        expect(result.resourceLinks().map(link => link.name)).toEqual(files.filter((_, i) => dispositions[i] === 'retain'));
+      } finally {
+        remove.mockRestore();
+      }
+    }));
   });
 
   it('removes only successfully deleted resource links and can retry failed deletions', async () => {
@@ -357,6 +462,21 @@ describe('Response', () => {
           message: 'Working',
         },
       });
+    });
+
+    it('preserves falsy progress tokens, skips absent tokens and tolerates transport failures', async () => {
+      await fc.assert(fc.asyncProperty(fc.oneof(fc.string(), fc.integer(), fc.constant(undefined)), fc.nat(80), fc.boolean(), async (progressToken, progress, fails) => {
+        const sendNotification = vi.fn(async () => {
+          if (fails)
+            throw new Error('disconnected');
+        });
+        const update = { progress, total: progress + 1, message: 'work' };
+        const result = new Response(mockContext, 'test', {}, {
+          _meta: { progressToken }, sendNotification, requestId: 1, signal: new AbortController().signal,
+        });
+        await result.reportProgress(update);
+        expect(sendNotification.mock.calls).toEqual(progressToken === undefined ? [] : [[{ method: 'notifications/progress', params: { progressToken, ...update } }]]);
+      }), { examples: [[0, 1, false], ['', 0, true]] });
     });
 
     it('should no-op when request context has no progress token', async () => {

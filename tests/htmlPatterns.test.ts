@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { HtmlPatternGroups, htmlTokens, semanticSignature, withinEditDistance } from '../src/utils/htmlPatterns.js';
 
 function editDistance(a: string[], b: string[]): number {
@@ -24,19 +25,10 @@ describe('htmlTokens', () => {
 
 describe('withinEditDistance', () => {
   it('agrees with the full dynamic program', () => {
-    const alphabet = ['a', 'b', 'c'];
-    let seed = 11;
-    const next = () => {
-      seed = (seed * 1103515245 + 12345) % 2147483648;
-      return seed / 2147483648;
-    };
-    const word = () => Array.from({ length: Math.floor(next() * 8) }, () => alphabet[Math.floor(next() * alphabet.length)]);
-    for (let round = 0; round < 500; round++) {
-      const a = word();
-      const b = word();
-      const limit = Math.floor(next() * 5);
+    const word = fc.array(fc.constantFrom('a', 'b', 'c'), { maxLength: 12 });
+    fc.assert(fc.property(word, word, fc.nat(7), (a, b, limit) => {
       expect(withinEditDistance(a, b, limit), `${a.join('')} vs ${b.join('')} within ${limit}`).toBe(editDistance(a, b) <= limit);
-    }
+    }), { numRuns: 500 });
   });
 });
 
@@ -79,6 +71,22 @@ describe('semanticSignature', () => {
 });
 
 describe('HtmlPatternGroups', () => {
+  it('keeps root type and role distinct even when their values resemble adjacent attributes', () => {
+    const token = fc.string({ unit: fc.constantFrom('a', 'b', '=', '>', '|', ':', '\u001f'), minLength: 1, maxLength: 8 });
+    fc.assert(fc.property(token, token, token, fc.boolean(), (type, role, middle, typeFirst) => {
+      const render = (t: string, r: string) => {
+        const attrs = [`type="${t}"`, `role="${r}"`];
+        if (!typeFirst)
+          attrs.reverse();
+        return `<input title="ignored > type=radio role=link" ${attrs.join(' ')}>`;
+      };
+      const first = render(`${type} role=${middle}`, role);
+      const second = render(type, `${middle} role=${role}`);
+      expect(group([first, second])).toMatchObject({ count: 2, capped: false });
+      expect(group([second, first])).toEqual(group([first, second]));
+    }), { examples: [['text', 'link', 'button', true]] });
+  });
+
   it('groups nodes that differ in an id, a source or a label', () => {
     const result = group([
       '<img src="/a.png" class="card-image">',

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,6 +61,35 @@ async function createHarness(allowedUploadDirs?: string[], setFilesImpl: (files:
 
 describe('browser_file_upload completion', () => {
   afterEach(() => vi.useRealTimers());
+
+  it('keeps a chooser through any failed uploads and clears only the successful retry or cancellation', async () => {
+    vi.useFakeTimers();
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.array(fc.string({ minLength: 1 }), { maxLength: 4 }), async (attempts, names) => {
+      const { context, tab: harness, modalState, setFiles } = await createHarness();
+      const tab = new Tab(context as Context, harness.page as Page, () => {});
+      context.currentTabOrDie.mockReturnValue(tab);
+      harness.page.emit('filechooser', modalState.fileChooser);
+      const [chooser] = tab.modalStates();
+      const paths = names.map(name => '/fixtures/' + name);
+      const upload = () => uploadFile.handle(context as Context, { paths }, new Response(context as Context, 'browser_file_upload', {}));
+      try {
+        for (let i = 0; i < attempts; i++) {
+          setFiles.mockRejectedValueOnce(new Error('no file'));
+          await expect(upload()).rejects.toThrow('no file');
+          expect(tab.modalStates()).toEqual([chooser]);
+          expect(harness.page.listenerCount('requestfinished')).toBe(0);
+        }
+        const retry = upload();
+        await vi.runAllTimersAsync();
+        await retry;
+        expect(setFiles.mock.calls).toEqual(Array.from({ length: attempts + 1 }, () => [paths]));
+        expect(tab.modalStates()).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        tab.dispose();
+      }
+    }), { numRuns: 16, examples: [[2, []]] });
+  });
 
   it.each([{ paths: ['/retry.txt'] }, { paths: [] }])('retains a failed chooser for retry or cancellation: $paths', async ({ paths }) => {
     vi.useFakeTimers();
@@ -149,6 +179,27 @@ describe('browser_file_upload allowedUploadDirs', () => {
     await uploadFile.handle(context as any, { paths: ['/etc/passwd'] }, response as any);
 
     expect(setFiles).toHaveBeenCalledWith(['/etc/passwd']);
+  });
+
+  it('passes a snapshot of the checked file bytes and a defined MIME type in caller order', async () => {
+    const files = fc.array(fc.record({ content: fc.uint8Array(), suffix: fc.constantFrom('.txt', '.test-fixture', '') }), { minLength: 1, maxLength: 4 });
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-property-upload-'));
+    try {
+      await fc.assert(fc.asyncProperty(files, async entries => {
+        const names = entries.map(({ suffix }, i) => 'file-' + i + suffix);
+        const paths = names.map(name => path.join(dir, name));
+        await Promise.all(entries.map(({ content }, i) => fs.promises.writeFile(paths[i], content)));
+        const { context, response, setFiles } = await createHarness([dir], async () => {
+          await Promise.all(paths.map(file => fs.promises.writeFile(file, 'changed after validation')));
+        });
+        await uploadFile.handle(context as any, { paths }, response as any);
+        const sent = setFiles.mock.calls[0][0] as { name: string, mimeType: string, buffer: Buffer }[];
+        expect(sent.map(file => [file.name, file.mimeType, file.buffer])).toEqual(entries.map(({ content, suffix }, i) =>
+          [names[i], suffix === '.txt' ? 'text/plain' : 'application/octet-stream', Buffer.from(content)]));
+      }), { numRuns: 12 });
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('allows paths inside a configured directory', async () => {

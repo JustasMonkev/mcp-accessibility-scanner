@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -215,6 +216,16 @@ describe('WebMCP discovery and identity', () => {
     assert.deepEqual(await listWebMCPTools(h.tab, h.context, reserved), []);
   });
 
+  it('publishes the same bounded title in both MCP metadata formats regardless of the page title length', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 1024 }), async length => {
+      const title = 'T'.repeat(length);
+      const h = harness([{ ...registration(), title }]);
+      const [tool] = await listWebMCPTools(h.tab);
+      assert.equal(tool.schema.title, title.slice(0, 256));
+      assert.equal(tool.schema.annotations?.title, tool.schema.title);
+    }), { numRuns: 12, examples: [[0], [255], [256], [257]] });
+  });
+
   it('does not promote page claims to machine-readable safety annotations', async () => {
     const h = harness([{ ...registration(), annotations: { readOnly: true, readOnlyHint: true, consequential: false } }]);
     const [tool] = await listWebMCPTools(h.tab);
@@ -249,6 +260,31 @@ describe('WebMCP discovery and identity', () => {
       assert.equal((await listWebMCPTools(h.tab)).length, 1);
     } finally {
       observer.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares slow frame discovery across repeated timeouts and recovers once the original read settles', async () => {
+    vi.useFakeTimers();
+    try {
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), fc.integer({ min: 2, max: 5 }), async (timeouts, callers) => {
+        const h = harness();
+        const gate = Promise.withResolvers<ReturnType<typeof registration>[]>();
+        let reads = 0;
+        h.frames[0].sandbox.document.modelContext.getTools = async () => { ++reads; return gate.promise; };
+        for (let i = 0; i < timeouts; i++) {
+          const listings = Array.from({ length: callers }, () => listWebMCPTools(h.tab));
+          await vi.advanceTimersByTimeAsync(5000);
+          assert.deepEqual(await Promise.all(listings), listings.map(() => []));
+          assert.equal(reads, 1);
+        }
+        const retry = listWebMCPTools(h.tab);
+        gate.resolve([registration()]);
+        await vi.advanceTimersByTimeAsync(1);
+        assert.equal((await retry).length, 1);
+        assert.equal(reads, 1);
+      }), { numRuns: 12 });
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -443,6 +479,24 @@ describe('WebMCP discovery and identity', () => {
     assert.deepEqual(baseNames(await listWebMCPTools(h.tab)), ['webmcp_valid']);
   });
 
+  it('preserves schema-like property names as ordinary data and validates page arguments against their advertised types', async () => {
+    const key = fc.constantFrom('pattern', 'patternProperties', 'required', 'items', '$defs', '_meta', 'browserSessionId');
+    await fc.assert(fc.asyncProperty(key, fc.string(), fc.boolean(), async (name, value, serialized) => {
+      const schema = { type: 'object', required: [name], properties: { [name]: { type: 'string', examples: [value] } } };
+      const h = harness([{ ...registration('typed'), inputSchema: serialized ? JSON.stringify(schema) : schema }]);
+      const [tool] = await listWebMCPTools(h.tab);
+      assert.deepEqual(tool.schema.inputSchema, schema);
+      const accepted = response();
+      await tool.handle({ [name]: value }, accepted.value);
+      assert.deepEqual(h.received(), { [name]: value });
+      assert.equal(accepted.errors.length, 0);
+      const rejected = response();
+      await tool.handle({ [name]: 123 }, rejected.value);
+      assert.ok(rejected.errors.length > 0);
+      assert.equal(h.calls(), 1);
+    }), { numRuns: 16 });
+  });
+
   it('compiles schemas only within the discovery deadline', async () => {
     const unique = randomUUID();
     const h = harness(Array.from({ length: 3 }, (_, index) => ({
@@ -596,7 +650,7 @@ describe('WebMCP execution boundaries', () => {
     assert.match(r.errors.join(''), /timed out.*may still be running/);
   });
 
-  it('does not retry a timed-out invocation until its browser evaluation settles', async () => {
+  async function checkPendingInvocation(retries: number, pageFails: boolean) {
     const h = harness([registration()]);
     const first = Promise.withResolvers<unknown>();
     h.setExecute(() => first.promise);
@@ -606,17 +660,25 @@ describe('WebMCP execution boundaries', () => {
     assert.match(timedOut.errors.join(''), /timed out/);
     const [relisted] = await listWebMCPTools(h.tab);
     assert.equal(relisted.schema.name, tool.schema.name);
-    const blocked = response();
-    await relisted.handle({}, blocked.value);
-    assert.match(blocked.errors.join(''), /previous invocation.*still running/);
+    const blocked = Array.from({ length: retries }, response);
+    await Promise.all(blocked.map(r => relisted.handle({}, r.value)));
+    for (const r of blocked)
+      assert.match(r.errors.join(''), /previous invocation.*still running/);
     assert.equal(h.calls(), 1);
-    first.resolve({ done: true });
+    if (pageFails)
+      first.reject(new Error('page handler failed'));
+    else
+      first.resolve({ done: true });
     await delay(0);
     h.setExecute(() => ({ done: true }));
     const retried = response();
     await relisted.handle({}, retried.value);
     assert.equal(retried.errors.length, 0);
     assert.equal(h.calls(), 2);
+  }
+
+  it('does not retry a timed-out invocation until the browser action settles, even if it fails', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), fc.boolean(), checkPendingInvocation), { numRuns: 8, examples: [[1, false]] });
   });
 
   it('keeps refusing a call whose browser connection dropped while the page action runs', async () => {
@@ -786,6 +848,26 @@ describe('WebMCP execution boundaries', () => {
     assert.ok(fresh.transferred() < 1024, `transferred ${fresh.transferred()} bytes`);
   });
 
+  it('enforces the result budget in UTF-8 bytes without returning a partial success', async () => {
+    const alphabet = fc.constantFrom('x', 'é', '€', '😀');
+    await fc.assert(fc.asyncProperty(alphabet, fc.integer({ min: -5, max: 5 }), async (char, offset) => {
+      const limit = 256 * 1024;
+      const value = char.repeat(Math.floor(limit / Buffer.byteLength(char)) + offset);
+      const h = harness([registration()]);
+      h.setExecute(() => value);
+      const [tool] = await listWebMCPTools(h.tab);
+      const result = response();
+      await tool.handle({}, result.value);
+      if (Buffer.byteLength(value) > limit) {
+        assert.match(result.errors.join(''), /result exceeds/);
+        assert.ok(h.transferred() < 1024);
+      } else {
+        assert.equal(result.errors.length, 0);
+        assert.ok(result.results.join('').includes(value));
+      }
+    }), { numRuns: 12, examples: [['é', 0], ['€', 1]] });
+  });
+
   it('does not pretend a modal-blocked invocation succeeded', async () => {
     const h = harness([registration()]);
     const [tool] = await listWebMCPTools(h.tab);
@@ -858,4 +940,37 @@ describe('WebMCP list-change observation', () => {
       observer.dispose();
     }
   });
+});
+
+it('keeps registration identities through reordering and rejects handles from a removed registration or old document', async () => {
+  const label = fc.stringMatching(/^[a-z]{1,10}$/);
+  await fc.assert(fc.asyncProperty(label, fc.integer({ min: 1, max: 3 }), fc.boolean(), async (prefix, frameCount, notifyNavigation) => {
+    const first = registration(`${prefix}/action`, 'first');
+    const second = registration(`${prefix}?action`, 'second');
+    const h = harness([first, second], frameCount);
+    const listed = await listWebMCPTools(h.tab);
+    const names = listed.map(tool => tool.schema.name);
+    assert.equal(new Set(names).size, frameCount * 2);
+    h.frames.reverse();
+    h.setRegistrations([second, first]);
+    assert.deepEqual((await listWebMCPTools(h.tab)).map(tool => tool.schema.name), names);
+    h.setRegistrations([second]);
+    const surviving = listed.filter(tool => tool.schema.description?.endsWith('second'));
+    assert.deepEqual((await listWebMCPTools(h.tab)).map(tool => tool.schema.name), surviving.map(tool => tool.schema.name));
+    const removed = listed.find(tool => tool.schema.description?.endsWith('first'))!;
+    const removedCall = response();
+    await removed.handle({}, removedCall.value);
+    assert.match(removedCall.errors.join(''), /no longer available/);
+    for (const frame of h.frames) {
+      frame.sandbox.performance.timeOrigin++;
+      if (notifyNavigation)
+        h.page.emit('framenavigated', frame);
+    }
+    for (const tool of surviving) {
+      const staleCall = response();
+      await tool.handle({}, staleCall.value);
+      assert.match(staleCall.errors.join(''), /document changed|frame or active tab changed/);
+    }
+    assert.equal(h.calls(), 0);
+  }), { numRuns: 24, examples: [['submit', 2, false]] });
 });

@@ -76,6 +76,7 @@
 		"@vitest/ui": "5.0.5",
 		"eslint": "10.13.0",
 		"eslint-plugin-notice": "1.0.0",
+		"fast-check": "4.11.0",
 		"knip": "6.41.0",
 		"oxlint": "1.88.0",
 		"oxlint-tsgolint": "7.0.2007",

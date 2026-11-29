@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import scanPageMatrixTools from '../src/tools/scanPageMatrix.js';
@@ -85,6 +86,51 @@ describe('scan_page_matrix tool', () => {
     writeFileSpy = vi.spyOn(fs.promises, 'writeFile').mockResolvedValue(undefined);
   });
 
+  it('property: a rule can be called new or resolved only with comparable documents, coverage, and rule evidence', async () => {
+    const rules = ['label', 'image-alt', 'button-name'];
+    const scan = fc.record({
+      violations: fc.subarray(rules), incomplete: fc.subarray(rules), partial: fc.boolean(), path: fc.constantFrom('/a', '/b'),
+    });
+    const baseline = { violations: ['label'], incomplete: [], partial: false, path: '/a' };
+    const variant = { ...baseline, violations: [] };
+    const run = vi.spyOn(axe, 'runAxeScan');
+    await fc.assert(fc.asyncProperty(scan, scan, fc.boolean(), async (before, after, includeIncomplete) => {
+      for (const s of [before, after]) {
+        run.mockResolvedValueOnce({
+          ...createAxeResult('https://matrix.test' + s.path, s.violations, s.incomplete),
+          unscannedFrames: s.partial ? ['https://frames.test/child'] : [],
+        });
+      }
+      const { response } = createMatrixHarness('/tmp/matrix-evidence.json');
+      await tool.handle(response.context, tool.schema.inputSchema.parse({
+        variants: [{ name: 'baseline' }, { name: 'variant' }], waitAfterApplyMs: 0, includeIncomplete,
+      }), response);
+      const observed = JSON.parse(String(writeFileSpy.mock.lastCall![1])).variants[1];
+      const confirmed = new Set([...before.violations, ...after.violations]);
+      const uncertain = [...before.incomplete, ...after.incomplete].some(id => confirmed.has(id));
+      const comparable = before.path === after.path && !before.partial && !after.partial && !uncertain;
+      const added = comparable ? after.violations.filter(id => !before.violations.includes(id)).sort() : null;
+      const resolved = comparable ? before.violations.filter(id => !after.violations.includes(id)).sort() : null;
+      if (comparable) {
+        expect(observed.diffFromBaseline.newViolationIds.toSorted()).toEqual(added);
+        expect(observed.diffFromBaseline.resolvedViolationIds.toSorted()).toEqual(resolved);
+      } else {
+        expect(observed.diffFromBaseline).toBeNull();
+        expect(observed.targetChangesFromBaseline).toBeNull();
+      }
+      expect(response.structuredContent()).toMatchObject({ variants: [{}, {
+        newViolationIds: observed.diffFromBaseline?.newViolationIds ?? null,
+        resolvedViolationIds: observed.diffFromBaseline?.resolvedViolationIds ?? null,
+        totalIncomplete: includeIncomplete ? after.incomplete.length : null,
+      }] });
+    }), { numRuns: 56, examples: [
+      [baseline, { ...variant, path: '/b' }, false],
+      [{ ...baseline, partial: true }, variant, true],
+      [baseline, { ...variant, incomplete: ['label'] }, false],
+      [baseline, { ...variant, incomplete: ['image-alt'] }, false],
+    ] });
+  });
+
   it('checks cancellation after a completed passive wait before starting Axe', async () => {
     const { context, response } = createMatrixHarness('/tmp/aborted.json');
     const controller = new AbortController();
@@ -119,6 +165,50 @@ describe('scan_page_matrix tool', () => {
     vi.spyOn(axe, 'runAxeScan').mockResolvedValue(createAxeResult('https://example.com/page', []));
     await tool.handle(response.context, tool.schema.inputSchema.parse({ variants: [{ name: 'baseline' }], waitAfterApplyMs: 0 }), response);
     expect(mockPage.setViewportSize).not.toHaveBeenCalled();
+  });
+
+  it('property: every exit from a variant sequence restores the caller’s viewport, media and zoom, including native sizing', async () => {
+    const zooms = fc.array(fc.integer({ min: 50, max: 400 }), { minLength: 1, maxLength: 5 });
+    const scan = vi.spyOn(axe, 'runAxeScan');
+    await fc.assert(fc.asyncProperty(zooms, fc.boolean(), fc.boolean(), fc.constantFrom('complete', 'error', 'cancel'), fc.nat(4),
+        async (zooms, native, reload, exit, failIndex) => {
+          writeFileSpy.mockClear();
+          const { mockPage, response } = createMatrixHarness('/tmp/matrix-restore.json');
+          const originalMedia = { ...defaultMedia, colorScheme: null, forcedColors: 'active', reducedMotion: 'reduce' };
+          mockPage.viewportSize.mockReturnValue(native ? null : { width: 731, height: 511 });
+          mockPage.evaluate.mockReset().mockResolvedValueOnce(pageState('125%', originalMedia)).mockResolvedValue(undefined);
+          const controller = new AbortController();
+          let count = 0;
+          scan.mockImplementation(async () => {
+            if (count++ === failIndex % zooms.length) {
+              if (exit === 'error')
+                throw new Error('scan interrupted');
+              if (exit === 'cancel')
+                controller.abort(new Error('scan interrupted'));
+            }
+            return createAxeResult('https://matrix.test/', []);
+          });
+          const variants = zooms.map((zoomPercent, i) => ({
+            name: 'v' + i, zoomPercent, media: { colorScheme: i % 2 ? 'dark' : 'light' },
+            viewport: native ? undefined : { width: 300 + i, height: 500 },
+          }));
+          const pending = tool.handle(response.context, tool.schema.inputSchema.parse({ variants, waitAfterApplyMs: 0, reloadBetweenVariants: reload }),
+              response, controller.signal);
+          if (exit === 'complete')
+            await pending;
+          else
+            await expect(pending).rejects.toThrow('scan interrupted');
+          expect(count).toBe(exit === 'complete' ? variants.length : failIndex % variants.length + 1);
+          expect(writeFileSpy).toHaveBeenCalledTimes(exit === 'complete' ? 1 : 0);
+          if (native)
+            expect(mockPage.setViewportSize).not.toHaveBeenCalled();
+          else
+            expect(mockPage.setViewportSize).toHaveBeenLastCalledWith({ width: 731, height: 511 });
+          expect(mockPage.emulateMedia).toHaveBeenLastCalledWith(originalMedia);
+          expect(mockPage.evaluate.mock.calls.slice(1).map(call => call[1])).toEqual([...zooms.slice(0, count).map(z => z + '%'), '125%']);
+          for (const [i, reloadOrder] of mockPage.reload.mock.invocationCallOrder.entries())
+            expect(reloadOrder).toBeLessThan(mockPage.evaluate.mock.invocationCallOrder[i + 1]);
+        }), { numRuns: 28, examples: [[[200], true, true, 'cancel', 0], [[50, 125], false, true, 'error', 1]] });
   });
 
   it('rejects viewport variants before changing a native viewport', async () => {
@@ -263,6 +353,50 @@ describe('scan_page_matrix tool', () => {
     // The restore started as soon as the dialog was reported.
     expect(mockPage.setViewportSize).toHaveBeenCalledTimes(2);
     expect(writeFileSpy).not.toHaveBeenCalled();
+  });
+
+  it('property: a dialog during any progress notification preempts the report and owns the page until restore settles', async () => {
+    const scan = vi.spyOn(axe, 'runAxeScan').mockResolvedValue(createAxeResult('https://matrix.test/', []));
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.nat(4), fc.boolean(), fc.boolean(),
+        async (count, at, stuck, contextCloses) => {
+          const { context, mockPage, response } = createMatrixHarness('/tmp/matrix-dialog.json');
+          writeFileSpy.mockClear();
+          scan.mockClear();
+          const tab = context.currentTabOrDie();
+          const release = vi.fn();
+          const canceled = new AbortController();
+          Object.assign(tab.context, { tools: [], modalStateTools: [], config: {} });
+          tab.context.claimPage = () => ({ release, canceled: canceled.signal });
+          Object.assign(tab, { modalStatesMarkdown: () => ['Dialog waiting.'] });
+          let open!: (state: { type: string; description: string }) => void;
+          tab.on.mockImplementation((_event, listener) => { open = listener; });
+          let sent = 0;
+          let blocked = false;
+          const restoreGate = Promise.withResolvers<undefined>();
+          mockPage.setViewportSize.mockImplementation(async () => blocked ? restoreGate.promise : undefined);
+          vi.spyOn(response, 'reportProgress').mockImplementation(async () => {
+            if (sent++ !== at % count)
+              return;
+            blocked = true;
+            open({ type: 'dialog', description: 'Dialog waiting.' });
+            if (stuck)
+              await new Promise<void>(() => {});
+          });
+          const variants = Array.from({ length: count }, (_, i) => ({ name: 'v' + i }));
+          const pending = tool.handle(response.context, tool.schema.inputSchema.parse({ variants, waitAfterApplyMs: 0 }), response);
+          await expect(pending).rejects.toThrow(/opened a dialog.*will attempt to restore the original viewport, media and zoom/s);
+          expect(scan).toHaveBeenCalledTimes(at % count + 1);
+          expect(writeFileSpy).not.toHaveBeenCalled();
+          expect(release).not.toHaveBeenCalled();
+          const restoring = tab.context.holdExclusiveUntil.mock.calls[0][1] as Promise<void>;
+          if (contextCloses)
+            canceled.abort();
+          restoreGate.resolve(undefined);
+          await restoring.catch(() => {});
+          await Promise.resolve();
+          expect(release).toHaveBeenCalledTimes(1);
+          expect(mockPage.emulateMedia).toHaveBeenCalledTimes(at % count + 1 + Number(!contextCloses));
+        }), { numRuns: 14, examples: [[1, 0, true, false], [3, 2, false, true]] });
   });
 
   it('waits for active Axe before restoring the caller tab on cancellation', async () => {
@@ -487,6 +621,35 @@ describe('scan_page_matrix tool', () => {
       { changedTargetRuleIds: [] }, { changedRuleIds: [], changedTargetRuleIds: ['image-alt'] }, { changedTargetRuleIds: [] },
     ] });
     expect(response.result()).toContain('mobile | 1 | 4 | 0 | - | 1');
+  });
+
+  it('property: target deltas count distinct frame/shadow paths across the entire scan, not HTML changes or detail samples', async () => {
+    const paths: axe.AxeNode['target'][] = [['#frame', ['#host', 'img']], ['#frame', '#host', 'img'], ['#item'], ['#before'], ['#after']];
+    const sequence = fc.array(fc.integer({ min: 0, max: paths.length - 1 }), { maxLength: 16 });
+    const scan = vi.spyOn(axe, 'runAxeScan');
+    await fc.assert(fc.asyncProperty(sequence, sequence, fc.integer({ min: 1, max: 3 }), async (before, after, cap) => {
+      for (const [variant, indexes] of [before, after].entries()) {
+        const result = createAxeResult('https://matrix.test/', indexes.length ? ['image-alt'] : []);
+        if (indexes.length) {
+          result.violations[0].nodes = indexes.map((i, position) => ({
+            target: paths[i], html: '<img data-state="' + variant + '-' + position + '">', failureSummary: null,
+          }));
+        }
+        scan.mockResolvedValueOnce(result);
+      }
+      const { response } = createMatrixHarness('/tmp/matrix-paths.json');
+      await tool.handle(response.context, tool.schema.inputSchema.parse({
+        variants: [{ name: 'before' }, { name: 'after' }], maxNodesPerViolation: cap, waitAfterApplyMs: 0,
+      }), response);
+      const difference = (source: number[], other: number[]) => {
+        const changed = [...new Set(source)].filter(id => !other.includes(id));
+        return { count: changed.length, samples: changed.slice(0, cap).map(id => paths[id]) };
+      };
+      const added = difference(after, before);
+      const removed = difference(before, after);
+      const observed = JSON.parse(String(writeFileSpy.mock.lastCall![1])).variants[1];
+      expect(observed.targetChangesFromBaseline).toEqual(added.count || removed.count ? { 'image-alt': { added, removed } } : {});
+    }), { numRuns: 30, examples: [[[2, 0, 3, 3], [2, 1, 4, 4], 1], [[0, 1, 2], [2, 1, 0], 1]] });
   });
 
   it.each([

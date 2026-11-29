@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { describe, it } from 'vitest';
@@ -141,6 +142,17 @@ browserTests('Native WebMCP over MCP', () => {
       const repeated = await client.callTool({ name: child.name, arguments: { browserSessionId: 43, _meta: 'second call' } });
       assert.notEqual(repeated.isError, true);
       assert.match(JSON.stringify(repeated.content), /calls=2;type=object;/);
+      const byFrame = [tools.find(tool => tool.description?.endsWith('native-frame-0'))!, child];
+      const callCounts = [0, 2];
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 1 }), fc.integer(), fc.stringMatching(/^[a-z]{1,15}$/), async (frame, value, label) => {
+        const args = { browserSessionId: value, _meta: `marker-${label}` };
+        const called = await client.callTool({ name: byFrame[frame].name, arguments: args });
+        assert.notEqual(called.isError, true);
+        const output = JSON.stringify(called.content);
+        assert.ok(output.includes(`frame=${frame};calls=${++callCounts[frame]};type=object;`));
+        assert.ok(output.includes(args._meta));
+        assert.ok(output.includes(String(value)));
+      }), { numRuns: 8 });
       await page.goto('http://localhost/next');
       const stale = await client.callTool({ name: child.name, arguments: { browserSessionId: 42, _meta: 'page input' } });
       assert.equal(stale.isError, true);

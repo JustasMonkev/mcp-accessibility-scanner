@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { EventEmitter } from 'events';
 import crypto from 'crypto';
 import dns from 'dns';
@@ -71,6 +72,46 @@ describe('mcp http transport hardening', () => {
       throw new Error('Expected TCP server address');
 
     expect(['127.0.0.1', '::1']).toContain(address.address);
+  });
+
+  it('accepts small sequential pings on the advertised loopback address regardless of body chunk boundaries', async () => {
+    const request = fc.record({ id: fc.oneof(fc.string({ maxLength: 12 }), fc.integer()), width: fc.integer({ min: 1, max: 12 }), length: fc.boolean() });
+    await fc.assert(fc.asyncProperty(fc.constantFrom(undefined, 'localhost', '127.0.0.1'), fc.array(request, { minLength: 2, maxLength: 4 }), async (host, pings) => {
+      const server = await startHttpServer({ host, port: 0 });
+      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+      let connected = 0;
+      server.on('connection', () => { connected++; });
+      try {
+        await installHttpTransport(server, testBackendFactory);
+        const endpoint = new URL('/mcp', httpAddressToString(server.address()));
+        expect(['127.0.0.1', '[::1]']).toContain(endpoint.hostname);
+        for (const { id, width, length } of pings) {
+          const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }));
+          const headers: http.OutgoingHttpHeaders = { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' };
+          if (length)
+            headers['content-length'] = body.byteLength;
+          const result = await new Promise<{ status: number | undefined, data: string }>((resolve, reject) => {
+            const req = http.request(endpoint, { method: 'POST', agent, headers }, res => {
+              const chunks: Buffer[] = [];
+              res.on('data', chunk => chunks.push(chunk));
+              res.on('error', reject);
+              res.on('end', () => resolve({ status: res.statusCode, data: Buffer.concat(chunks).toString('utf8') }));
+            });
+            req.on('error', reject);
+            for (let start = 0; start < body.length; start += width)
+              req.write(body.subarray(start, start + width));
+            req.end();
+          });
+          expect(result.status).toBe(200);
+          const message = result.data.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? result.data;
+          expect(JSON.parse(message)).toMatchObject({ jsonrpc: '2.0', id, result: {} });
+        }
+        expect(connected).toBe(1);
+      } finally {
+        agent.destroy();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    }), { numRuns: 10, examples: [[undefined, [{ id: 'café', width: 1, length: false }, { id: 0, width: 5, length: true }]]] });
   });
 
   it('rejects immediately when startHttpServer receives an aborted signal and cleans up the abort listener after listen', async () => {
@@ -222,6 +263,33 @@ describe('mcp http transport hardening', () => {
 
     expect(failed.statusCode).toBe(500);
     expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id });
+  });
+
+  it('returns setup errors only for request IDs in mixed JSON-RPC batches, preserving type and order', async () => {
+    const { port } = await startServer(failingFactory);
+    const id = fc.oneof(fc.integer(), fc.string({ maxLength: 20 }));
+    const message = fc.oneof(
+        id.map(id => ({ jsonrpc: '2.0', id, method: 'tools/list' })),
+        id.map(id => ({ jsonrpc: '2.0', id, result: {} })),
+        fc.constant({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    );
+    await fc.assert(fc.asyncProperty(fc.array(message, { minLength: 1, maxLength: 8 }), async batch => {
+      const response = await sendRequest(port, {
+        method: 'POST', accept: 'application/json, text/event-stream', body: JSON.stringify(batch),
+      });
+      const expected = batch.flatMap(item => 'id' in item && 'method' in item ? [{
+        id: item.id, jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' },
+      }] : []);
+      expect(response.statusCode).toBe(500);
+      if (expected.length)
+        expect(JSON.parse(response.body)).toEqual(expected);
+      else
+        expect(response.body).toBe('');
+    }), { numRuns: 24, examples: [[[
+      { jsonrpc: '2.0', id: 0, method: 'tools/list' },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: '', method: 'tools/list' },
+    ]]] });
   });
 
   it('correlates mixed batch setup errors without responding to notifications', async () => {
@@ -510,6 +578,20 @@ describe('mcp http transport hardening', () => {
       }
       const otherListener = await startServer();
       expect((await sendRequest(otherListener.port, { hostHeader: `mcp.example.test:${otherListener.port}` })).statusCode).toBe(403);
+    });
+
+    it('recognizes the configured internationalized listener across equivalent origin spellings', async () => {
+      const { port } = await startNamedServer(undefined, 'MÜNCHEN.example');
+      const label = fc.array(fc.boolean(), { minLength: 21, maxLength: 21 });
+      await fc.assert(fc.asyncProperty(label, fc.boolean(), async (uppercase, withOrigin) => {
+        const ascii = 'xn--mnchen-3ya.example';
+        const hostName = Array.from(ascii, (char, i) => uppercase[i] ? char.toUpperCase() : char).join('');
+        const allowed = await sendRequest(port, {
+          hostHeader: `${hostName}:${port}`, origin: withOrigin ? `http://${ascii}:${port}` : undefined,
+        });
+        expect(allowed.statusCode).toBe(405);
+        expect(JSON.parse(allowed.body)).toEqual(methodNotAllowedBody);
+      }), { numRuns: 12 });
     });
 
     it('serves a configured Unicode hostname as its browser-serialized ASCII authority', async () => {
@@ -930,6 +1012,27 @@ describe('mcp http transport hardening', () => {
 
       afterEach(() => {
         vi.useRealTimers();
+      });
+
+      it('extends each legacy session from its own last request, without keeping idle siblings alive', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const { port, backends } = await startTrackedServer();
+        const request = { jsonrpc: '2.0', id: 0, method: 'tools/list' };
+        await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: legacySessionIdleTimeoutMs - 1 }), async elapsed => {
+          const active = await initializeAndList(port);
+          const idle = await initializeAndList(port);
+          const before = backends.closed;
+          await vi.advanceTimersByTimeAsync(elapsed);
+          expect((await post(port, active, request)).statusCode).toBe(200);
+          await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs - elapsed);
+          await settle();
+          expect(backends.closed).toBe(before + 1);
+          expect((await post(port, idle, request)).statusCode).toBe(404);
+          await vi.advanceTimersByTimeAsync(elapsed);
+          await settle();
+          expect(backends.closed).toBe(before + 2);
+          expect((await post(port, active, request)).statusCode).toBe(404);
+        }), { numRuns: 8, examples: [[1], [legacySessionIdleTimeoutMs - 1]] });
       });
 
       it('expires a session that initialized and listed tools, then disappeared without DELETE', async () => {
@@ -1586,16 +1689,23 @@ describe('mcp http transport hardening', () => {
       await client.connect(transport);
       if (!transport.sessionId)
         throw new Error('Expected initialized session');
-      const invalidGet = await sendRequest(port, { sessionId: transport.sessionId, accept: 'application/json' });
-      expect(invalidGet.statusCode).toBe(406);
-
-      await client.callTool({ name: 'probe', arguments: {} });
-      await new Promise(resolve => setTimeout(resolve, 50));
-      await client.callTool({ name: 'probe', arguments: {} });
-
-      expect(listRoots).not.toHaveBeenCalled();
-      expect(initialize).toHaveBeenCalledTimes(1);
-      expect(callTool).toHaveBeenCalledTimes(2);
+      const request = fc.constantFrom('list', 'call', 'no-stream GET');
+      await fc.assert(fc.asyncProperty(fc.array(request, { minLength: 1, maxLength: 5 }), async actions => {
+        const before = callTool.mock.calls.length;
+        for (const action of actions) {
+          if (action === 'call')
+            await client.callTool({ name: 'probe', arguments: {} });
+          else if (action === 'list')
+            await client.listTools();
+          else
+            expect((await sendRequest(port, { sessionId: transport.sessionId, accept: 'application/json' })).statusCode).toBe(406);
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+        await client.callTool({ name: 'probe', arguments: {} });
+        expect(callTool).toHaveBeenCalledTimes(before + actions.filter(action => action === 'call').length + 1);
+        expect(listRoots).not.toHaveBeenCalled();
+        expect(initialize).toHaveBeenCalledTimes(1);
+      }), { numRuns: 5, examples: [[['no-stream GET', 'call']]] });
     } finally {
       if (previousPingTimeout === undefined)
         delete process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;

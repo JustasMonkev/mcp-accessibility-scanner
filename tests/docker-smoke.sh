@@ -45,7 +45,10 @@ echo "[docker-smoke] Reading the HTTP healthcheck from docker-compose.yaml"
 health_cmd_script="$(cat <<'NODE'
 let input = '';
 process.stdin.on('data', chunk => input += chunk).on('end', () => {
-  const [form, ...args] = JSON.parse(input).services['mcp-accessibility-scanner'].healthcheck.test;
+  const service = JSON.parse(input).services['mcp-accessibility-scanner'];
+  if (!service.ports?.length || service.ports.some(port => !['127.0.0.1', '::1'].includes(port.host_ip)))
+    throw new Error('Every published MCP service port must bind only to loopback');
+  const [form, ...args] = service.healthcheck.test;
   if (form !== 'CMD')
     throw new Error(`Expected an exec-form CMD healthcheck, got ${form}`);
   console.log(args.map(arg => `'${arg.replaceAll("'", "'\\''")}'`).join(' '));
@@ -55,7 +58,7 @@ NODE
 health_cmd="$(docker compose -f docker-compose.yaml config --format json | node -e "$health_cmd_script")"
 
 echo "[docker-smoke] Starting MCP server container on localhost:${PORT}"
-docker run -d --name "${CONTAINER_NAME}" -p "${PORT}:8931" \
+docker run -d --name "${CONTAINER_NAME}" -p "127.0.0.1:${PORT}:8931" \
   --health-cmd "$health_cmd" --health-interval 2s --health-timeout 5s --health-retries 3 --health-start-period 10s \
   "${IMAGE_TAG}" --host 0.0.0.0 --port 8931 --browser chromium --no-sandbox --isolated --output-dir /app/output >/dev/null
 

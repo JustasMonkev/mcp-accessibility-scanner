@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
@@ -38,17 +39,14 @@ if (!['chromium', 'firefox', 'webkit'].includes(browser))
 const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
 const require = createRequire(import.meta.url);
 const versions = { playwright: require('playwright/package.json').version, playwrightCore: require('playwright-core/package.json').version };
-const fixture = `<title>Nested details</title>
-<details>
-  <summary>Outer section</summary>
-  <details open>
-    <summary>Inner section</summary>
-    <button>Hidden action</button>
-  </details>
-</details>`;
+const summary = (index: number) => ['Outer section', 'Inner section'][index] ?? `Section ${index}`;
 const server = http.createServer((request, response) => {
+  const states = /^\/([01]{1,6})$/.exec(request.url ?? '')?.[1] ?? '01';
+  const details = [...states].reduceRight((content, bit, index) =>
+    `<details${bit === '1' ? ' open' : ''}><summary>${summary(index)}</summary>${content}</details>`,
+  '<button>Hidden action</button>');
   response.writeHead(200, { 'content-type': 'text/html' });
-  response.end(fixture);
+  response.end('<title>Nested details</title>' + details);
 });
 let directory: string | undefined;
 let client: Client | undefined;
@@ -120,4 +118,14 @@ it.skipIf(!canRun)(`hides an open details nested in a closed details from snapsh
   const opened = await ok('browser_click', { element: 'Outer section', ref: outerRef });
   expect(opened).toContain('Outer section');
   await expectDiscoverable(opened);
+
+  await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }), async states => {
+    const snapshot = await ok('browser_navigate', { url: `${origin}/${states.map(Number).join('')}` });
+    for (const [depth] of states.entries())
+      expect(snapshot.includes(summary(depth))).toBe(states.slice(0, depth).every(Boolean));
+    const exposed = states.every(Boolean);
+    expect(snapshot.includes('button "Hidden action"')).toBe(exposed);
+    expect((await ok('browser_find', { text: 'Hidden action' })).includes('button "Hidden action"')).toBe(exposed);
+    expect((await call('browser_verify_element_visible', { role: 'button', accessibleName: 'Hidden action' })).isError).toBe(!exposed);
+  }), { examples: [[[true, false, true]], [[true, true]]], numRuns: 6 });
 });

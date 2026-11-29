@@ -14,8 +14,9 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { beforeAll, describe, it, expect } from 'vitest';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,6 +79,15 @@ describe('numeric CLI options', () => {
     expect(stderr).toContain(message);
   });
 
+  it('rejects partially numeric CLI values in list-tools rather than truncating them', async () => {
+    const option = fc.constantFrom('--port', '--cdp-timeout', '--navigation-timeout', '--timeout-settle', '--cdp-launch-startup-timeout');
+    await fc.assert(fc.asyncProperty(option, fc.integer({ min: 0, max: 9999 }), fc.constantFrom('s', 'ms', 'px'), async (flag, value, unit) => {
+      const { stderr } = await collectFailure(['--cdp-launch-command', 'unused', flag, `${value}${unit}`, 'list-tools']);
+      expect(stderr).toContain(flag);
+      expect(stderr).toContain('got NaN');
+    }), { numRuns: 6, examples: [['--cdp-launch-startup-timeout', 30, 's']] });
+  });
+
   it('rejects a mistyped environment startup timeout before launching the application', async () => {
     const { stderr } = await collectFailure([], { PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND: 'app', PLAYWRIGHT_MCP_CDP_LAUNCH_STARTUP_TIMEOUT: 'thirty' });
     expect(stderr).toContain('browser.cdpLaunch.startupTimeoutMs');
@@ -110,6 +120,27 @@ describe('missing CDP launch application', () => {
 });
 
 describe('interactive session recording', () => {
+  it('flushes every completed session open to the log before exiting on piped EOF', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (count, trailingNewline) => {
+      const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-repl-eof-'));
+      try {
+        const child = execFile(process.execPath, [...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { timeout: 15_000 });
+        const exit = new Promise<void>((resolve, reject) => {
+          child.on('error', reject);
+          child.on('close', code => code === 0 ? resolve() : reject(new Error(`interactive CLI exited with ${code}`)));
+        });
+        child.stdin!.end(Array.from({ length: count }, () => 'browser_session_open {}').join('\n') + (trailingNewline ? '\n' : ''));
+        await exit;
+        const dirs = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
+        expect(dirs).toHaveLength(1);
+        const log = fs.readFileSync(path.join(outputDir, dirs[0], 'session.md'), 'utf8');
+        expect(log.match(/### Tool call: browser_session_open/g)).toHaveLength(count);
+      } finally {
+        fs.rmSync(outputDir, { recursive: true, force: true });
+      }
+    }), { numRuns: 4, examples: [[1, true], [3, false]] });
+  });
+
   it('persists a call that is still running when stdin ends', async () => {
     // Ctrl+D (or piped input ending) exited before the in-flight call was
     // logged and before the debounced batch reached disk.
@@ -249,10 +280,10 @@ describe('exit output flushing', () => {
 });
 
 describe('direct MCP harness install coverage', () => {
-  it.each([
-    { args: ['--only', 'browser_install'], summary: 'Skipped: 1' },
-    { args: ['--include-install', '--only', 'browser_session_close'], summary: 'Passed: 1' },
-  ])('matches exposed tools for $args', ({ args, summary }) => {
+  it.each([false, true].flatMap(optional => [false, true].map(install => ({ optional, install }))))(
+      'matches exposed tools with optional=$optional and install=$install', ({ optional, install }) => {
+    const tool = install ? 'browser_session_close' : 'browser_install';
+    const args = [...(optional ? ['--include-optional'] : []), ...(install ? ['--include-install'] : []), '--only', tool];
     const resultsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-install-harness-'));
     try {
       const output = execFileSync(process.execPath, [path.join(rootDir, '.codex/run-mcp-direct-harness.mjs'), ...args], {
@@ -261,7 +292,7 @@ describe('direct MCP harness install coverage', () => {
         encoding: 'utf-8',
         timeout: 15_000,
       });
-      expect(output).toContain(summary);
+      expect(output).toContain(install ? 'Passed: 1' : 'Skipped: 1');
       expect(output).toContain('Failed: 0');
     } finally {
       fs.rmSync(resultsDir, { recursive: true, force: true });
@@ -458,21 +489,29 @@ describe('CLI command dispatch contract', () => {
     });
   });
 
-  it.each(['cli', 'environment', 'config'])('rejects image-only interactive output from %s before starting the REPL', async source => {
+  it('starts the text REPL exactly when the effective output policy permits text', () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-image-only-'));
     const configFile = path.join(configDir, 'config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ imageResponses: 'only' }));
-    const args = source === 'cli' ? ['--image-responses', 'only'] : source === 'config' ? ['--config', configFile] : [];
+    const policy = fc.option(fc.constantFrom('allow', 'auto', 'omit', 'only'), { nil: undefined });
     try {
-      const { stdout, stderr } = await collectFailure([...args, 'interactive'],
-          { PLAYWRIGHT_MCP_IMAGE_RESPONSES: source === 'environment' ? 'only' : '' });
-      expect(stderr).toContain('Interactive mode prints text only');
-      expect(stderr).toContain('--image-responses allow or omit');
-      expect(stdout).not.toContain('Interactive mode. Type');
+      fc.assert(fc.property(policy, policy, policy, (file, env, cli) => {
+        fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
+        const args = [...cliArgs, '--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'];
+        const run = spawnSync(process.execPath, args, { encoding: 'utf8', input: '', timeout: 10_000,
+          env: { ...process.env, PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' },
+        });
+        const rejected = (cli ?? env ?? file) === 'only';
+        expect(run.status, run.error?.message ?? run.stderr).toBe(rejected ? 1 : 0);
+        expect(run.stdout.includes('Interactive mode. Type')).toBe(!rejected);
+        if (rejected) {
+          expect(run.stderr).toContain('Interactive mode prints text only');
+          expect(run.stderr).toContain('--image-responses allow or omit');
+        }
+      }), { numRuns: 4, examples: [['only', undefined, undefined], [undefined, 'only', undefined], ['omit', 'auto', 'only'], ['only', 'only', 'allow']] });
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it('prints usable auth setup without exposing the configured token', async () => {
     const secret = 'startup-secret-do-not-print';

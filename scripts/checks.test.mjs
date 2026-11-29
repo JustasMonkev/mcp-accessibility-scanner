@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import fc from 'fast-check';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const fixtures = [];
@@ -58,6 +59,24 @@ describe('check-deps-list', () => {
     assert.match(result.output, /src\/tools\/c\.ts:1 imports src\/tab\.ts/);
   });
 
+  test('checks generated sibling directory names against directory, subtree and single-file exceptions', () => {
+    fc.assert(fc.property(fc.stringMatching(/^[a-z]{1,8}$/), fc.stringMatching(/^[a-z]{1,5}$/), (name, extra) => {
+      const base = './' + name;
+      const child = 'src/' + name;
+      const sibling = child + '-' + extra;
+      const files = {
+        'src/DEPS.list': '[*]\n' + base + '/**\n[b.ts]\n' + base + '-' + extra + '/secret.js\n',
+        [child + '/nested/ok.ts']: 'export const ok = 1;',
+        [sibling + '/secret.ts']: 'export const secret = 2;',
+      };
+      const source = "export { ok } from '" + base + "/nested/ok.js';\nexport { secret } from '" + base + '-' + extra + "/secret.js';\n";
+      const result = run('check-deps-list.mjs', project({ ...files, 'src/a.ts': source, 'src/b.ts': source }));
+      assert.equal(result.status, 1, result.output);
+      assert.match(result.output, /src\/a\.ts:2 imports/);
+      assert.doesNotMatch(result.output, /src\/a\.ts:1 imports|src\/b\.ts:\d+ imports/);
+    }), { numRuns: 3 });
+  });
+
   test('a dir/** entry allows that subtree, not a sibling directory sharing its prefix', () => {
     const files = {
       ...layout,
@@ -101,6 +120,26 @@ describe('check-runtime-deps', () => {
     assert.equal(erased.status, 0, erased.output);
   });
 
+  test('reports exactly the import forms emitted at runtime in both compiler modes', () => {
+    const forms = [
+      ["import type { Mock } from 'vitest';", 'never'],
+      ["export type { Mock } from 'vitest';", 'never'],
+      ["import { type Mock as A } from 'vitest';", 'verbatim'],
+      ["export { type Mock as B } from 'vitest';", 'verbatim'],
+      ["import 'vitest';", 'always'],
+      ["export * from 'vitest';", 'always'],
+      ["const p = import('vitest');", 'always'],
+      ["const r = require('vitest');", 'always'],
+    ];
+    for (const verbatim of [true, false]) {
+      const files = { 'src/a.ts': forms.map(([source]) => source).join('\n'), 'tsconfig.json': verbatim ? tsconfig : tsconfigWithoutVerbatim };
+      const result = run('check-runtime-deps.mjs', project(files));
+      const expected = forms.flatMap(([, kind], i) => kind === 'always' || (kind === 'verbatim' && verbatim) ? [i + 1] : []);
+      assert.equal(result.status, 1, result.output);
+      assert.deepEqual([...result.output.matchAll(/src\/a\.ts:(\d+): vitest is only a devDependency/g)].map(match => Number(match[1])), expected);
+    }
+  });
+
   test('rejects an undeclared package reached through a subpath', () => {
     const result = run('check-runtime-deps.mjs', project({ 'src/a.ts': "import x from 'playwright-core/lib/coreBundle';\nexport const a = x;\n" }));
     assert.equal(result.status, 1);
@@ -109,6 +148,28 @@ describe('check-runtime-deps', () => {
 });
 
 describe('check-pinned-deps', () => {
+  test('checks aliased and ordinary registry versions alike in every dependency section', () => {
+    const entry = fc.record({
+      section: fc.constantFrom('dependencies', 'optionalDependencies', 'devDependencies'),
+      alias: fc.boolean(), range: fc.constantFrom('', '^', '~'), patch: fc.nat(100),
+    });
+    fc.assert(fc.property(fc.array(entry, { minLength: 1, maxLength: 8 }), entries => {
+      const deps = { dependencies: {}, optionalDependencies: {}, devDependencies: {} };
+      const expected = [];
+      for (const [i, { section, alias, range, patch }] of entries.entries()) {
+        const name = `dep-${i}`;
+        const spec = `${alias ? 'npm:@fixture/pkg@' : ''}${range}1.0.${patch}`;
+        deps[section][name] = spec;
+        if (range)
+          expected.push(`${section}.${name} must be pinned, found ${spec}`);
+      }
+      const result = run('check-pinned-deps.mjs', project({}, { ...manifest, ...deps }));
+      assert.equal(result.status, expected.length ? 1 : 0, result.output);
+      const actual = [...result.output.matchAll(/package\.json: (.*)/g)].map(match => match[1]);
+      assert.deepEqual(actual.sort(), expected.sort());
+    }), { numRuns: 12 });
+  });
+
   test('passes exact versions and non-registry specifiers', () => {
     const result = run('check-pinned-deps.mjs', project({}, { ...manifest, devDependencies: { local: 'file:../local', aliased: 'npm:zod@4.6.7' } }));
     assert.equal(result.status, 0, result.output);
@@ -149,6 +210,47 @@ describe('check-lockfile-commit', () => {
     assert.match(result.output, /binding-linux-x64-gnu lost "libc"/);
   });
 
+  test('accepts a platform-specific package update exactly when none of its platform fields are dropped', () => {
+    const fields = { os: ['linux'], cpu: ['x64'], libc: ['musl'] };
+    const packagePath = 'node_modules/@fixture/native';
+    const cwd = repository(lock({ [packagePath]: { version: '1.0.0', ...fields } }));
+    // There are only eight possible field subsets; run every one.
+    for (let mask = 0; mask < 8; mask++) {
+      const retained = Object.keys(fields).filter((_, index) => (mask & (1 << index)) !== 0);
+      const entry = Object.fromEntries(retained.map(field => [field, fields[field]]));
+      stage(cwd, 'package-lock.json', lock({ [packagePath]: { version: '1.1.0', ...entry } }));
+      const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' });
+      assert.equal(result.status, retained.length === 3 ? 0 : 1, result.output);
+      for (const field of Object.keys(fields))
+        assert.equal(result.output.includes(`${packagePath} lost "${field}"`), !retained.includes(field), result.output);
+    }
+  });
+
+  test('distinguishes absent, malformed and unreadable committed locks from a valid base before allowing a staged replacement', () => {
+    for (const state of ['no HEAD', 'no committed lock', 'malformed', 'missing blob', 'valid']) {
+      const cwd = ['no HEAD', 'no committed lock'].includes(state) ? project({}) : repository(state === 'malformed' ? '{"bad":' : lock(native));
+      if (state === 'no HEAD' || state === 'no committed lock') {
+        execFileSync('git', ['init', '-q'], { cwd });
+        if (state === 'no committed lock')
+          execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-verify', '--no-gpg-sign', '-qm', 'base'], { cwd });
+      } else if (state === 'missing blob') {
+        const blob = execFileSync('git', ['rev-parse', 'HEAD:package-lock.json'], { cwd, encoding: 'utf8' }).trim();
+        rmSync(join(cwd, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+      }
+      for (const malformed of [true, false]) {
+        const staged = malformed ? '{' : lock({ ...native, 'node_modules/new': { version: '2.0.0' } });
+        stage(cwd, 'package-lock.json', staged);
+        // The working copy is not the candidate being committed.
+        writeFileSync(join(cwd, 'package-lock.json'), malformed ? lock(native) : '{');
+        const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: 'yes' });
+        const badHead = state === 'malformed' || state === 'missing blob';
+        assert.equal(result.status, badHead || malformed ? 1 : 0, state + ': ' + result.output);
+        if (badHead || malformed)
+          assert.match(result.output, badHead ? /at HEAD cannot be read/ : /staged package-lock.json cannot be read/);
+      }
+    }
+  });
+
   test('rejects a staged or committed lockfile that is not JSON, and allows deleting the lockfile', () => {
     const malformed = repository(lock(native));
     stage(malformed, 'package-lock.json', '{ "packages": ');
@@ -177,6 +279,67 @@ describe('check-lockfile-commit', () => {
     execFileSync('git', ['rm', '-q', 'package-lock.json'], { cwd: removed });
     assert.equal(run('check-lockfile-commit.mjs', removed, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
   });
+});
+
+test('every locked re2 and fsevents version has its own npm install approval', () => {
+  const { allowScripts } = JSON.parse(readFileSync(join(scripts, '../package.json'), 'utf8'));
+  const { packages } = JSON.parse(readFileSync(join(scripts, '../package-lock.json'), 'utf8'));
+  for (const [path, entry] of Object.entries(packages)) {
+    const name = entry.name ?? path.split('node_modules/').at(-1);
+    if (name === 're2' || name === 'fsevents') {
+      const key = name + '@' + entry.version;
+      assert.equal(allowScripts[key], true, key);
+    }
+  }
+});
+
+test('history replay distinguishes silent failures on either revision from reported violations', () => {
+  const runner = readFileSync(join(scripts, '../bench/checks-history.mjs'), 'utf8');
+  const checks = {
+    'pinned-deps': { output: '', status: 1 },
+    'runtime-deps': { output: '  \n', status: 2 },
+    'deps-list': { output: '  src/a.ts:1 reports a finding\n', status: 1 },
+  };
+  const files = { 'src/phase': 'ok', 'bench/checks-history.mjs': runner };
+  for (const [name, { output, status }] of Object.entries(checks)) {
+    files['scripts/check-' + name + '.mjs'] = `
+      import { readFileSync } from 'node:fs';
+      if (readFileSync('src/phase', 'utf8') === 'failed') {
+        process.stderr.write(${JSON.stringify(output)});
+        process.exitCode = ${status};
+      }`;
+  }
+  const cwd = project(files);
+  execFileSync('git', ['init', '-q'], { cwd });
+  for (const phase of ['ok', 'failed', 'recovered']) {
+    writeFileSync(join(cwd, 'src/phase'), phase);
+    execFileSync('git', ['add', '.'], { cwd });
+    execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '--no-gpg-sign', '-m', phase], { cwd });
+  }
+  const output = execFileSync(process.execPath, ['bench/checks-history.mjs', '--range', 'HEAD~2..HEAD'], { cwd, encoding: 'utf8' });
+  const [failure, recovery] = output.trim().split('\n').map(line => JSON.parse(line).checks);
+  for (const [name, status] of [['pinned-deps', 1], ['runtime-deps', 2]]) {
+    const error = `exited ${status} with no output`;
+    assert.deepEqual(failure[name], { skipped: 'check failed to run', error });
+    assert.deepEqual(recovery[name], { skipped: 'check failed to run on the base', error });
+  }
+  assert.deepEqual(failure['deps-list'].introduced, ['src/a.ts reports a finding']);
+  assert.deepEqual(recovery['deps-list'].removed, ['src/a.ts reports a finding']);
+});
+
+test('coverage rejects passing tests that miss any of the four documented thresholds', () => {
+  const cwd = project({
+    'src/covered.ts': 'export const covered = () => true;\nexport function untested(value) {\n  return value ? 1 : 2;\n}\n',
+    'covered.test.ts': "import { covered } from './src/covered.ts';\nit('passes', () => expect(covered()).toBe(true));",
+  });
+  const result = spawnSync(process.execPath, [
+    join(scripts, '../node_modules/vitest/vitest.mjs'), 'run', '--root', cwd,
+    '--config', join(scripts, '../vitest.config.ts'), '--coverage', '--coverage.reporter=text',
+  ], { cwd: dirname(scripts), encoding: 'utf8' });
+  const output = result.stderr + result.stdout;
+  assert.equal(result.status, 1, output);
+  for (const metric of ['lines', 'functions', 'branches', 'statements'])
+    assert.match(output, new RegExp(String.raw`Coverage for ${metric} .* does not meet global threshold \(90%\)`), output);
 });
 
 function repository(lockfile) {

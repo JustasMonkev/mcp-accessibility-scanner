@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs, { existsSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -61,13 +62,17 @@ const server = http.createServer((request, response) => {
   }
   if (url.pathname === '/shadow-obscuration') {
     const covered = url.searchParams.has('covered');
+    const depth = Math.min(6, Math.max(1, Number(url.searchParams.get('depth')) || 2));
     response.end(`<style>body { margin: 0 } #target, #cover { position: absolute; left: 20px; top: 20px; width: 120px; height: 60px } #cover { background: black }</style>
       ${covered ? '<button id="target">Target</button><div id="cover"></div>' : '<div id="target" tabindex="0">Target</div>'}
       <script>
-        document.getElementById('${covered ? 'cover' : 'target'}').attachShadow({ mode: 'open' }).innerHTML =
-          '<div style="width:100%;height:100%;${covered ? '' : 'background:white'}"><div id="nested" style="width:100%;height:100%"></div></div>';
-        document.querySelector('${covered ? '#cover' : '#target'}').shadowRoot.getElementById('nested')
-          .attachShadow({ mode: 'open' }).innerHTML = '<span style="display:block;width:100%;height:100%;${covered ? '' : 'background:white'}"></span>';
+        let host = document.getElementById('${covered ? 'cover' : 'target'}');
+        for (let i = 0; i < ${depth}; i++) {
+          const child = document.createElement('div');
+          child.style.cssText = 'width:100%;height:100%;${covered ? '' : 'background:white'}';
+          host.attachShadow({ mode: 'open' }).append(child);
+          host = child;
+        }
       </script>`);
     return;
   }
@@ -155,52 +160,66 @@ async function ok(name: string, args = {}) {
 }
 
 it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'location-replace', 'document-forward'])(
-  'continues auditing the original document after %s skip-link activation', async kind => {
+  'property: continues auditing the original document across history shapes after %s skip-link activation', async kind => {
     directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-navigation-'));
-    const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory });
+    const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
     client = new Client({ name: 'keyboard-navigation-test', version: '1' });
     await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
-    await ok('browser_navigate', { url: `${origin}/prior` });
-    const startUrl = `${origin}/start?kind=${kind}`;
-    await ok('browser_navigate', { url: startUrl });
-    if (kind === 'document-forward') {
-      await ok('browser_navigate', { url: `${origin}/forward` });
-      await ok('browser_navigate_back');
-    }
-    await ok('browser_evaluate', { function: '() => sessionStorage.setItem("keyboard-history-length", String(history.length))' });
-    await ok('audit_keyboard', {
-      maxTabs: 2,
-      activateSkipLink: true,
-      checkFocusTrap: false,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-      reportFile: 'keyboard.json',
-    });
-    const report = JSON.parse(await fs.promises.readFile(path.join(directory, 'keyboard.json'), 'utf8'));
-    const replacedDocument = ['document', 'reload', 'location-replace', 'document-forward'].includes(kind);
-    expect(report.skipLink.activation.navigationOccurred).toBe(replacedDocument);
-    expect(report.skipLink.activation.hashChanged).toBe(kind !== 'reload');
-    if (replacedDocument)
-      expect(['skip', 'audited-action']).toContain(report.stops[1].id);
-    else
-      expect(report.stops[1].id).toBe('audited-action');
-    expect(report.metadata.url).toBe(replacedDocument ? startUrl : kind === 'fragment' ? `${startUrl}#main` : `${origin}/rewritten?view=main#main`);
-    expect(await ok('browser_evaluate', { function: '() => !!document.getElementById("audited-action")' })).toContain('true');
-    const historyDelta = ['push', 'fragment', 'document'].includes(kind) ? 1 : 0;
-    expect(await ok('browser_evaluate', {
-      function: `() => history.length === Number(sessionStorage.getItem("keyboard-history-length")) + ${historyDelta}`,
-    })).toContain('true');
-    if (kind === 'location-replace' || kind === 'document-forward') {
-      await ok('browser_navigate_back');
-      const expectedUrl = kind === 'location-replace' ? `${origin}/prior` : startUrl;
-      expect(await ok('browser_evaluate', { function: '() => location.href' })).toContain(expectedUrl);
-    }
-    if (kind === 'document') {
-      await ok('browser_evaluate', { function: '() => history.forward()' });
-      expect(await ok('browser_evaluate', { function: '() => location.pathname === "/target"' })).toContain('true');
-    }
+    // Keep the context alive when a generated history's tab is closed.
+    await ok('browser_navigate', { url: origin + '/prior' });
+    let sample = 0;
+    await fc.assert(fc.asyncProperty(fc.nat(2), fc.integer({ min: 1, max: 3 }), async (priorEntries, forwardEntries) => {
+      const reportFile = 'history-' + sample++ + '.json';
+      await ok('browser_tabs', { action: 'new' });
+      try {
+        for (let i = 0; i <= priorEntries; i++)
+          await ok('browser_navigate', { url: `${origin}/prior?entry=${i}` });
+        const startUrl = `${origin}/start?kind=${kind}`;
+        await ok('browser_navigate', { url: startUrl });
+        if (kind === 'document-forward') {
+          for (let i = 0; i < forwardEntries; i++)
+            await ok('browser_navigate', { url: `${origin}/forward?entry=${i}` });
+          for (let i = 0; i < forwardEntries; i++)
+            await ok('browser_navigate_back');
+        }
+        await ok('browser_evaluate', { function: '() => sessionStorage.setItem("keyboard-history-length", String(history.length))' });
+        await ok('audit_keyboard', {
+          maxTabs: 2,
+          activateSkipLink: true,
+          checkFocusTrap: false,
+          checkFocusVisibility: false,
+          checkFocusJumps: false,
+          checkTargetSize: false,
+          checkFocusObscured: false,
+          reportFile,
+        });
+        const report = JSON.parse(await fs.promises.readFile(path.join(directory!, reportFile), 'utf8'));
+        const replacedDocument = ['document', 'reload', 'location-replace', 'document-forward'].includes(kind);
+        expect(report.skipLink.activation.navigationOccurred).toBe(replacedDocument);
+        expect(report.skipLink.activation.hashChanged).toBe(kind !== 'reload');
+        if (replacedDocument)
+          expect(['skip', 'audited-action']).toContain(report.stops[1].id);
+        else
+          expect(report.stops[1].id).toBe('audited-action');
+        expect(report.metadata.url).toBe(replacedDocument ? startUrl : kind === 'fragment' ? `${startUrl}#main` : `${origin}/rewritten?view=main#main`);
+        expect(await ok('browser_evaluate', { function: '() => !!document.getElementById("audited-action")' })).toContain('true');
+        const historyDelta = kind === 'document-forward' ? 1 - forwardEntries : Number(['push', 'fragment', 'document'].includes(kind));
+        expect(await ok('browser_evaluate', {
+          function: `() => history.length === Number(sessionStorage.getItem("keyboard-history-length")) + ${historyDelta}`,
+        })).toContain('true');
+        if (kind === 'location-replace' || kind === 'document-forward') {
+          await ok('browser_navigate_back');
+          const expectedUrl = kind === 'location-replace' ? `${origin}/prior?entry=${priorEntries}` : startUrl;
+          expect(await ok('browser_evaluate', { function: '() => location.href' })).toContain(expectedUrl);
+        }
+        if (kind === 'document') {
+          await ok('browser_evaluate', { function: '() => history.forward()' });
+          expect(await ok('browser_evaluate', { function: '() => location.pathname === "/target"' })).toContain('true');
+        }
+      } finally {
+        await ok('browser_tabs', { action: 'close' });
+      }
+    }), { numRuns: 2, examples: [[0, 1]] });
   }
 );
 
@@ -306,25 +325,29 @@ it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'tra
   }
 );
 
-it.skipIf(!canRun).each([false, true])('checks shadow-tree paint ownership when covered=%s', async covered => {
+it.skipIf(!canRun).each([false, true])('property: painted descendants belong to their focus target across nested shadow roots when covered=%s', async covered => {
   directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-obscuration-'));
   const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
   client = new Client({ name: 'keyboard-obscuration-test', version: '1' });
   await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
-  await ok('browser_navigate', { url: `${origin}/shadow-obscuration${covered ? '?covered' : ''}` });
-  await ok('audit_keyboard', {
-    maxTabs: 1,
-    checkSkipLink: false,
-    checkFocusTrap: false,
-    checkFocusVisibility: false,
-    checkFocusJumps: false,
-    checkTargetSize: false,
-    checkFocusObscured: true,
-    reportFile: 'keyboard.json',
-  });
-  const report = JSON.parse(await fs.promises.readFile(path.join(directory, 'keyboard.json'), 'utf8'));
-  expect(report.stops.map((stop: { id: string }) => stop.id)).toEqual(['target']);
-  expect(report.focusObscuredIssues.map((stop: { id: string }) => stop.id)).toEqual(covered ? ['target'] : []);
+  let sample = 0;
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async depth => {
+    const reportFile = 'shadow-' + sample++ + '.json';
+    await ok('browser_navigate', { url: `${origin}/shadow-obscuration?depth=${depth}${covered ? '&covered' : ''}` });
+    await ok('audit_keyboard', {
+      maxTabs: 1,
+      checkSkipLink: false,
+      checkFocusTrap: false,
+      checkFocusVisibility: false,
+      checkFocusJumps: false,
+      checkTargetSize: false,
+      checkFocusObscured: true,
+      reportFile,
+    });
+    const report = JSON.parse(await fs.promises.readFile(path.join(directory!, reportFile), 'utf8'));
+    expect(report.stops.map((stop: { id: string }) => stop.id)).toEqual(['target']);
+    expect(report.focusObscuredIssues.map((stop: { id: string }) => stop.id)).toEqual(covered ? ['target'] : []);
+  }), { numRuns: 4, examples: [[2]] });
 });
 
 it.skipIf(!canRun)('keeps the target-spacing verdict and witness independent of neighbor order', async () => {

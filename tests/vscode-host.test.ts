@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -360,6 +361,33 @@ describe('VSCodeProxyBackend', () => {
     const after = await backend.callTool('tool_default', {});
     expect((after.content?.[0] as any).text).toBe('tool_default');
     backend.serverClosed?.();
+  });
+
+  it('keeps the current provider for every non-empty incomplete connect request', async () => {
+    const defaultInner = makeInnerBackend('tool_default');
+    const connectDefault = vi.fn(async () => wrapInProcess(defaultInner));
+    const backend = new VSCodeProxyBackend(await resolveConfig({}), connectDefault);
+    const host = { notifyToolListChanged: vi.fn(async () => {}) };
+    await backend.initialize(host, { name: 'test', version: '1' });
+    const blank = fc.array(fc.constantFrom(' ', '\t', '\n'), { maxLength: 8 }).map(chars => chars.join(''));
+    const args = fc.oneof(
+        blank.map(lib => ({ connectionString: 'ws://localhost:9222', lib })),
+        blank.map(connectionString => ({ lib: 'playwright', connectionString })),
+        fc.stringMatching(/^extra[a-z]{1,12}$/).map(key => ({ [key]: 'extension' })),
+    );
+    try {
+      await fc.assert(fc.asyncProperty(args, async fields => {
+        const result = await backend.callTool('browser_connect', fields);
+        expect(result.isError).toBe(true);
+        const live = await backend.callTool('tool_default', {});
+        expect(live.content?.[0]).toMatchObject({ text: 'tool_default' });
+        expect(connectDefault).toHaveBeenCalledTimes(1);
+        expect(defaultInner.closed).toBe(0);
+        expect(host.notifyToolListChanged).not.toHaveBeenCalled();
+      }), { numRuns: 24, examples: [[{ name: 'extension' }], [{ lib: 'playwright' }]] });
+    } finally {
+      backend.serverClosed?.();
+    }
   });
 
   it('treats an empty browser_connect request as an intentional disconnect', async () => {
@@ -873,32 +901,57 @@ describe('VSCodeProxyBackend', () => {
         expect(defaults.at(-1)!.started).toBe(false);
       });
 
-      it('skips a switch queued behind another request\'s switch when its request closes', async () => {
-        // The closed check ran only before the switch joined the process-wide
-        // queue, so a request closed while queued there still created its
-        // child transport and published the child.
-        const { slot, children, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
+      it('only runs queued switches whose requests survive and preserves the outgoing observer lease', async () => {
+        await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), fc.boolean(), async (closed, closeConnecting) => {
+          const { slot, children, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
+          const observer = makeRequestBackend();
+          await observer.initialize(backendContext, clientVersion);
+          await observer.callTool('browser_connect', connectArgs);
+          const first = makeRequestBackend();
+          await first.initialize(backendContext, clientVersion);
+          const waiting = closed.map(() => makeRequestBackend());
+          await Promise.all(waiting.map(request => request.initialize(backendContext, clientVersion)));
 
-        const request0 = makeRequestBackend();
-        await request0.initialize(backendContext, clientVersion);
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = hold('childGate');
-        const first = request0.callTool('browser_connect', connectArgs);
-        await vi.waitFor(() => expect(handshake.childEntered).toBe(1));
-        const queued = request1.callTool('browser_connect', connectArgs);
-        await new Promise(resolve => setTimeout(resolve, 0));
-        request1.serverClosed?.();
-        releaseHandshake();
+          const resume = hold('childGate');
+          const connecting = first.callTool('browser_connect', connectArgs);
+          await vi.waitFor(() => expect(handshake.childEntered).toBe(2), { interval: 1 });
+          const queued = waiting.map(request => request.callTool('browser_connect', connectArgs));
+          await new Promise<void>(resolve => setImmediate(resolve));
+          waiting.forEach((request, index) => {
+            if (closed[index])
+              request.serverClosed?.();
+          });
+          if (closeConnecting)
+            first.serverClosed?.();
+          resume();
+          expect((await connecting).isError).not.toBe(true);
+          const actual = await Promise.allSettled(queued);
+          for (const [index, result] of actual.entries()) {
+            if (closed[index])
+              expect(result).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('closed before the switch could run') }) });
+            else if (result.status === 'fulfilled')
+              expect(result.value.isError).not.toBe(true);
+            else
+              throw result.reason;
+          }
+          expect(children).toHaveLength(2 + closed.filter(isClosed => !isClosed).length);
 
-        expect((await first).isError).not.toBe(true);
-        await expect(queued).rejects.toThrow('closed before the switch could run');
-        expect(handshake.childEntered).toBe(1);
-        expect(children).toHaveLength(1);
+          // No other request's close can release the observer's outgoing client.
+          expect((await observer.callTool('tool_child', {})).isError).not.toBe(true);
+          expect(children[0].calls).toEqual(['tool_child']);
+          expect(children[0].closed).toBe(0);
+          observer.serverClosed?.();
+          first.serverClosed?.();
+          waiting.forEach(request => request.serverClosed?.());
 
-        request0.serverClosed?.();
-        await slot.dispose();
-        expect(children.map(inner => inner.closed)).toEqual([1]);
+          // Retire the final selection *before disposal* to detect orphaned leases.
+          const reset = makeRequestBackend();
+          await reset.initialize(backendContext, clientVersion);
+          expect((await reset.callTool('browser_connect', {})).isError).not.toBe(true);
+          await vi.waitFor(() => expect(children.map(inner => inner.closed)).toEqual(children.map(() => 1)), { interval: 1 });
+          reset.serverClosed?.();
+          await slot.dispose();
+        }), { numRuns: 10, examples: [[[true], false], [[true, false, true], true], [[false, false], false]] });
       });
 
       it('skips a switch still queued when its request closes', async () => {

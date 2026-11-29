@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { allTools } from '../src/tools.js';
 
 const runner = path.resolve('.codex/run-mcp-tool-loop.mjs');
@@ -117,10 +118,17 @@ if (args[0] === 'login' && args[1] === 'status') {
     } else if (mode.startsWith('parallel')) {
       const dir = mcpArgs[mcpArgs.indexOf('--output-dir') + 1];
       fs.appendFileSync(process.env.LUNA_EVENTS_FILE, JSON.stringify({type: 'start', dir}) + '\n');
-      setTimeout(() => {
+      // Hold the first wave until every admitted process has reported its start.
+      const expected = Number(process.env.LUNA_FIRST_WAVE);
+      const deadline = Date.now() + 5000;
+      const timer = setInterval(() => {
+        const events = fs.readFileSync(process.env.LUNA_EVENTS_FILE, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        if (events.filter(event => event.type === 'start').length < expected && Date.now() < deadline)
+          return;
+        clearInterval(timer);
         fs.appendFileSync(process.env.LUNA_EVENTS_FILE, JSON.stringify({type: 'end', dir}) + '\n');
         finish();
-      }, 300);
+      }, 10);
     } else {
       finish();
     }
@@ -184,23 +192,41 @@ describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
     expect(result.code).toBe(0);
   });
 
-  it.each([false, true])('runs bounded parallel prompts and respects fail-fast: %s', async failFast => {
+  it('bounds concurrent prompts, isolates their outputs, and drains the admitted wave on fail-fast', async () => {
     const promptsPath = path.join(fixtureDir, 'parallel.tsv');
-    const eventsPath = path.join(fixtureDir, `parallel-${failFast}-events.jsonl`);
-    fs.writeFileSync(promptsPath, Array.from({ length: 5 }, () => 'browser_navigate\trequired\tNavigate.').join('\n'));
-    const result = await run(failFast ? 'parallel-fail' : 'parallel', ['--prompts', promptsPath, '--concurrency', '2', ...(failFast ? ['--fail-fast'] : [])], false, { LUNA_EVENTS_FILE: eventsPath });
-    expect(result.code).toBe(failFast ? 1 : 0);
-    expect(result.output).toContain(failFast ? 'Failed: 2' : 'Passed: 5');
-    const events = fs.readFileSync(eventsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    let active = 0;
-    let peak = 0;
-    for (const event of events) {
-      active += event.type === 'start' ? 1 : -1;
-      peak = Math.max(peak, active);
-    }
-    expect(peak).toBe(2);
-    expect(active).toBe(0);
-    expect(new Set(events.filter(event => event.type === 'start').map(event => event.dir)).size).toBe(failFast ? 2 : 5);
+    const eventsPath = path.join(fixtureDir, 'parallel-events.jsonl');
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 4 }), fc.boolean(),
+        async (tasks, concurrency, failFast) => {
+          fs.writeFileSync(promptsPath, Array.from({ length: tasks }, () => 'browser_navigate\trequired\tNavigate.').join('\n'));
+          fs.writeFileSync(eventsPath, '');
+          const firstWave = Math.min(concurrency, tasks);
+          const completed = failFast ? firstWave : tasks;
+          const args = ['--prompts', promptsPath, '--concurrency', String(concurrency)];
+          if (failFast)
+            args.push('--fail-fast');
+          const result = await run(failFast ? 'parallel-fail' : 'parallel', args, false,
+              { LUNA_EVENTS_FILE: eventsPath, LUNA_FIRST_WAVE: String(firstWave) });
+          expect(result.code).toBe(failFast ? 1 : 0);
+          expect(result.output).toContain(failFast ? `Failed: ${completed}` : `Passed: ${completed}`);
+
+          const active = new Set<string>();
+          const started = new Set<string>();
+          let peak = 0;
+          for (const line of fs.readFileSync(eventsPath, 'utf8').trim().split('\n')) {
+            const event = JSON.parse(line);
+            if (event.type === 'start') {
+              expect(started.has(event.dir)).toBe(false);
+              started.add(event.dir);
+              active.add(event.dir);
+              peak = Math.max(peak, active.size);
+            } else {
+              expect(active.delete(event.dir)).toBe(true);
+            }
+          }
+          expect(peak).toBe(firstWave);
+          expect(started.size).toBe(completed);
+          expect(active.size).toBe(0);
+        }), { numRuns: 8, examples: [[5, 2, true], [5, 2, false], [1, 4, true]] });
   });
 
   it('enables the install capability only for the install prompt', async () => {
@@ -294,11 +320,13 @@ fs.createWriteStream = (file, ...args) => String(file).endsWith('.stderr') ? new
     expect(result.pid).toBeUndefined();
   });
 
-  it.each(['cli', 'env'])('enforces the Node timer boundary for %s timeouts', async source => {
-    for (const value of ['2147483.647', '2147483.648']) {
+  it('enforces the same Node timer range for CLI and environment timeouts', async () => {
+    const limit = 2 ** 31 - 1;
+    await fc.assert(fc.asyncProperty(fc.constantFrom('cli', 'env'), fc.integer({ min: -1000, max: 1000 }), async (source, offset) => {
+      const value = String((limit + offset) / 1000);
       const result = await run('success', source === 'cli' ? ['--timeout', value] : [], false,
           source === 'env' ? { EXEC_TIMEOUT_SECONDS: value } : {});
-      if (value === '2147483.647') {
+      if (offset <= 0) {
         expect(result.code).toBe(0);
         expect(result.output).toContain('Passed: 1');
       } else {
@@ -307,6 +335,6 @@ fs.createWriteStream = (file, ...args) => String(file).endsWith('.stderr') ? new
         expect(result.pid).toBeUndefined();
       }
       expect(result.output).not.toContain('TimeoutOverflowWarning');
-    }
+    }), { examples: [['cli', 0], ['cli', 1], ['env', 0], ['env', 1]], numRuns: 8 });
   });
 });

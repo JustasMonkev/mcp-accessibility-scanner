@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import networkTools from '../src/tools/network.js';
 import { Response } from '../src/response.js';
@@ -240,6 +241,25 @@ describe('Network Tools', () => {
       expect(detailTool.schema.type).toBe('readOnly');
     });
 
+    it('summarizes request and response bytes without publishing bodies or credential header values', async () => {
+      const name = fc.constantFrom('authorization', 'cookie', 'proxy-authorization', 'set-cookie', 'x-api-key', 'x-auth-token');
+      await fc.assert(fc.asyncProperty(name, fc.array(fc.boolean(), { minLength: 1 }), fc.uint8Array(), fc.string(), async (header, upper, bytes, text) => {
+        const key = Array.from(header, (letter, i) => upper[i % upper.length] ? letter.toUpperCase() : letter).join('');
+        const credential = 'private-header-' + text;
+        const headers = async () => ({ [key]: credential, 'content-type': 'application/octet-stream' });
+        const body = Buffer.concat([Buffer.from('private-body-'), bytes]);
+        const result = await detail({
+          request: { allHeaders: headers, postDataBuffer: () => body },
+          response: { allHeaders: headers, body: async () => body },
+        });
+        const rendered = result.result();
+        expect(rendered).not.toContain('private-header-');
+        expect(rendered).not.toContain('private-body-');
+        expect(rendered.split(key + ': <redacted, ' + credential.length + ' characters>')).toHaveLength(3);
+        expect(rendered.split('<redacted, ' + body.byteLength + ' bytes, application/octet-stream>')).toHaveLength(3);
+      }));
+    });
+
     it('should report request headers, response headers and the response body', async () => {
       response = await detail();
 
@@ -401,6 +421,28 @@ describe('Network Tools', () => {
     });
 
     const missingContent = 'response.body: Protocol error (Network.getResponseBody): Missing content of resource for given requestId';
+
+    it('marks a missing WebKit body empty only when framing, completion and transferred bytes all prove it', async () => {
+      const state = fc.record({
+        method: fc.constantFrom('GET', 'HEAD'), status: fc.constantFrom(200, 204, 205, 302, 404),
+        framing: fc.constantFrom('zero', 'positive', 'chunked', 'compressed', 'absent'),
+        finished: fc.boolean(), failed: fc.boolean(), size: fc.constantFrom(-1, 0, 1),
+      });
+      await fc.assert(fc.asyncProperty(state, async ({ method, status, framing, finished, failed, size }) => {
+        const headers: Record<string, string> = framing === 'absent' ? {} : { 'content-length': framing === 'positive' ? '50' : '0' };
+        if (framing === 'chunked')
+          headers['transfer-encoding'] = 'chunked';
+        if (framing === 'compressed')
+          headers['content-encoding'] = 'gzip';
+        const result = await detail({
+          request: { method: () => method, failure: () => failed ? { errorText: 'failed' } : null, sizes: async () => ({ responseBodySize: size }) },
+          response: { status: () => status, allHeaders: async () => headers, finished: async () => finished ? null : new Error('failed'), body: async () => { throw new Error(missingContent); } },
+        });
+        const canBeEmpty = method === 'HEAD' || [204, 205].includes(status) || framing === 'zero';
+        const empty = canBeEmpty && status !== 302 && finished && !failed && size === 0;
+        expect(result.result()).toContain('#### Response body\n' + (empty ? '<empty>' : '<body unavailable: ' + missingContent + '>'));
+      }), { examples: [[{ method: 'GET', status: 200, framing: 'zero', finished: true, failed: false, size: 0 }]] });
+    });
 
     it.each([
       { method: 'GET', status: 200, headers: { 'content-length': '0' } },

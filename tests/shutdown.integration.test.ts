@@ -21,9 +21,10 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import fc from 'fast-check';
 
 const rootDir = path.resolve(__dirname, '..');
-const triggers = ['stdin', 'SIGINT', 'SIGTERM', 'SIGHUP', 'repeated-signals'] as const;
+const triggers = ['stdin', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const fixtureResponseSchema = z.object({
   id: z.number().optional(),
   error: z.unknown().optional(),
@@ -73,6 +74,17 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
     ...triggers.map(trigger => ({ trigger, isolated: true })),
     ...triggers.map(trigger => ({ trigger, isolated: false })),
   ])('cleans owned browser processes on $trigger with isolated=$isolated', async ({ trigger, isolated }) => {
+    await checkShutdown(isolated, trigger);
+  });
+
+  it('handles a burst of graceful shutdown signals once without losing caller data or orphaning browsers', async () => {
+    const signals = fc.array(fc.constantFrom('SIGTERM', 'SIGHUP', 'SIGINT'), { minLength: 2, maxLength: 4 });
+    await fc.assert(fc.asyncProperty(fc.boolean(), signals, checkShutdown), {
+      numRuns: 3, examples: [[true, ['SIGTERM', 'SIGINT']], [false, ['SIGTERM', 'SIGINT']]],
+    });
+  }, 30000);
+
+  async function checkShutdown(isolated: boolean, trigger: typeof triggers[number] | NodeJS.Signals[]) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-shutdown-'));
     const temporary = path.join(directory, 'temporary');
     const profile = path.join(directory, 'profile');
@@ -118,9 +130,9 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       const browserDirectories = (await fs.readdir(temporary)).filter(name => name.startsWith('playwright')).map(name => path.join(temporary, name));
       if (trigger === 'stdin') {
         child.stdin.end();
-      } else if (trigger === 'repeated-signals') {
-        child.kill('SIGTERM');
-        child.kill('SIGINT');
+      } else if (Array.isArray(trigger)) {
+        for (const signal of trigger)
+          child.kill(signal);
       } else {
         child.kill(trigger);
       }
@@ -147,5 +159,5 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       await exited;
       await fs.rm(directory, { recursive: true, force: true });
     }
-  });
+  }
 });

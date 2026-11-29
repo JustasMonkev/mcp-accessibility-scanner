@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import commonTools from '../src/tools/common.js';
 import { Response } from '../src/response.js';
@@ -62,6 +63,30 @@ describe('Common Tools', () => {
       await closeTool.handle(mockContext, {}, response);
 
       expect(mockContext.closeBrowserContext).toHaveBeenCalled();
+    });
+
+    it('replaying browser_close closes every tab of the owning context but leaves other contexts open', async () => {
+      const { chromium } = await import('playwright');
+      const browser = await chromium.launch();
+      try {
+        const other = await browser.newPage();
+        const indices = fc.integer({ min: 1, max: 4 }).chain(count => fc.tuple(fc.constant(count), fc.integer({ min: 0, max: count - 1 })));
+        await fc.assert(fc.asyncProperty(indices, async ([count, index]) => {
+          const owned = await browser.newContext();
+          try {
+            const pages = await Promise.all(Array.from({ length: count }, () => owned.newPage()));
+            const fresh = new Response(mockContext, 'browser_close', {});
+            await closeTool.handle(mockContext, {}, fresh);
+            await new Function('page', 'return (async () => { ' + fresh.code() + ' })();')(pages[index]);
+            expect(pages.every(page => page.isClosed())).toBe(true);
+            expect(other.isClosed()).toBe(false);
+          } finally {
+            await owned.close();
+          }
+        }), { numRuns: 5, examples: [[[3, 1]]] });
+      } finally {
+        await browser.close();
+      }
     });
 
     it('should generate close code that replays with only the page binding', async () => {

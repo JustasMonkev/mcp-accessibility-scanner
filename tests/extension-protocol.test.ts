@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
@@ -170,6 +171,35 @@ describe('extension protocol v2', () => {
     expect(sendCommand).toHaveBeenCalledWith('chrome.tabs.remove', [7]);
     expect(sendCommand).not.toHaveBeenCalledWith('chrome.tabs.remove', [9]);
     expect(sendCommand).not.toHaveBeenCalledWith('chrome.tabs.remove', [10]);
+  });
+
+  it('cleans only this connection’s seed tabs that have not navigated away', async () => {
+    const status = fc.constantFrom('seed', 'other relay', 'navigated', 'ordinary');
+    await fc.assert(fc.asyncProperty(fc.array(status, { minLength: 1, maxLength: 7 }), async statuses => {
+      const connectPage = new URL(`chrome-extension://${EXTENSION_ID}/connect.html`);
+      connectPage.searchParams.set('mcpRelayUrl', 'ws://127.0.0.1/current');
+      const prefix = connectPage.toString();
+      const seed = `${prefix}&client=current`;
+      const url = 'https://example.test';
+      const removed: number[] = [];
+      const handler = new ExtensionProtocolV2(async (method: string, params) => {
+        if (method === 'chrome.tabs.create')
+          return { id: 100, url };
+        if (method === 'chrome.tabs.remove')
+          removed.push(params[0]);
+        if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
+          const id = params[0].tabId;
+          return { targetInfo: { targetId: `target-${id}`, type: 'page', url: statuses[id] === 'seed' ? seed : url } };
+        }
+        return {};
+      }, prefix);
+      for (const [id, status] of statuses.entries()) {
+        const original = status === 'seed' || status === 'navigated' ? seed : status === 'ordinary' ? url : prefix.replace('current', 'other');
+        handler.handleExtensionEvent('chrome.tabs.onCreated', [{ id, url: original }]);
+      }
+      await handler.handleCDPCommand('Target.createTarget', { url }, undefined);
+      expect(removed.sort()).toEqual(statuses.flatMap((state, id) => state === 'seed' ? [id] : []));
+    }), { numRuns: 24, examples: [[['seed', 'navigated', 'other relay']]] });
   });
 
   it('serializes concurrent auto-attach state changes', async () => {
@@ -338,10 +368,12 @@ describe('extension protocol v2', () => {
     expect(messages[0]).toMatchObject({ method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } });
   });
 
-  it('keeps the retry failure as the cause and both failures in the message when the auto-attach retry also fails', async () => {
+  async function checkAttachFailure(create: boolean, first: string, second: string) {
     let chromeAttached = false;
     let targetInfoCalls = 0;
     const sendCommand = vi.fn(async (method: string, params: any[]) => {
+      if (method === 'chrome.tabs.create')
+        return { id: 7 };
       if (method === 'chrome.debugger.attach') {
         if (chromeAttached)
           throw new Error('Another debugger is already attached');
@@ -355,7 +387,7 @@ describe('extension protocol v2', () => {
         return {};
       }
       if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo')
-        throw new Error(`Target.getTargetInfo timed out (call ${++targetInfoCalls})`);
+        throw new Error(++targetInfoCalls === 1 ? `first:${first}` : `second:${second}`);
       return {};
     });
     const handler = new ExtensionProtocolV2(sendCommand);
@@ -365,22 +397,28 @@ describe('extension protocol v2', () => {
 
     // Both failures are the command's own — the debugger stays attached until
     // the undo detaches it, which is what lets the retry attach at all.
-    const failure = await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined)
+    const failure = await (create ? handler.handleCDPCommand('Target.createTarget', { url: 'about:blank' }, undefined)
+      : handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
         .then(() => undefined, (error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     // SAFETY: asserted to be an Error on the line above.
     const error = failure as Error;
     // The relay forwards only Error.message, so both failures have to be in it
     // for Playwright to see why the attach started failing.
-    expect(error.message).toContain('Target.getTargetInfo timed out (call 2)');
-    expect(error.message).toContain('Target.getTargetInfo timed out (call 1)');
-    expect(`${error.cause}`).toContain('Target.getTargetInfo timed out (call 2)');
-    expect(`${error.cause}`).not.toContain('call 1');
+    expect(error.message).toContain(`second:${second}`);
+    expect(error.message).toContain(`first:${first}`);
+    expect(`${error.cause}`).toContain(`second:${second}`);
+    expect(`${error.cause}`).not.toContain(`first:${first}`);
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toHaveLength(2);
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(2);
+  }
+
+  it('undoes failed attachments and reports both causes through auto-attach and createTarget', async () => {
+    const detail = fc.stringMatching(/^[a-z]{1,12}$/);
+    await fc.assert(fc.asyncProperty(fc.boolean(), detail, detail, checkAttachFailure), { numRuns: 12, examples: [[false, 'timedout', 'busy'], [true, 'closed', 'gone']] });
   });
 
-  it('does not owe a detach that was consumed during the undo round trip', async () => {
+  async function checkDetachDuringUndo(early: boolean, replayCount: number) {
     const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
     let chromeAttached = false;
     let releaseUndo!: () => void;
@@ -418,14 +456,15 @@ describe('extension protocol v2', () => {
     const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
     await vi.waitFor(() => expect(detachCalls).toBe(1));
 
-    // The extension emitted the onDetach before the undo could reach it, so
-    // the event lands during the undo's round trip: it is consumed as real
-    // and cancels the attempt, and the undo's failure must not owe it again.
-    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
+    const detach = () => handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
+    if (early)
+      detach();
     releaseUndo();
     await expect(autoAttach).resolves.toEqual({ result: {} });
-
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+    if (!early)
+      detach();
+    for (let replay = 0; replay < replayCount; replay++)
+      handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
     await vi.waitFor(() => expect(messages).toMatchObject([
       { method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } },
     ]));
@@ -436,6 +475,10 @@ describe('extension protocol v2', () => {
       method: 'Target.detachedFromTarget',
       params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
     });
+  }
+
+  it('consumes a stale detach exactly once, whether it arrives during undo or after retry', async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.integer({ min: 1, max: 4 }), checkDetachDuringUndo), { numRuns: 8, examples: [[true, 1], [false, 1]] });
   });
 
   it('treats the tab closing during the undo as a cancellation, not a failure', async () => {
@@ -472,6 +515,54 @@ describe('extension protocol v2', () => {
     releaseUndo();
     await expect(autoAttach).resolves.toEqual({ result: {} });
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toHaveLength(1);
+  });
+
+  it('never publishes the obsolete generation when an attachment loses its tab before target discovery returns', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 10000 }), fc.boolean(), fc.boolean(), async (id, createTarget, rejects) => {
+      const entered = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const tab = { id, index: 0, windowId: 1, active: true, pinned: false };
+      let discoveries = 0;
+      const send = vi.fn(async (method: string, params: unknown[]) => {
+        if (method === 'chrome.tabs.create')
+          return tab;
+        if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
+          const generation = ++discoveries;
+          if (generation === 1) {
+            entered.resolve();
+            await answer.promise;
+          }
+          return { targetInfo: { targetId: `target-${generation}`, type: 'page' } };
+        }
+        return {};
+      });
+      const handler = new ExtensionProtocolV2(send);
+      const messages: CDPMessage[] = [];
+      handler.connectOverCDP(message => messages.push(message));
+      if (!createTarget)
+        handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+      const attaching = createTarget ? handler.handleCDPCommand('Target.createTarget', { url: 'about:blank' }, undefined)
+        : handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+      await entered.promise;
+      handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: id }, 'target_closed']);
+      if (rejects)
+        answer.reject(new Error('target already closed'));
+      else
+        answer.resolve();
+      await attaching;
+      if (!createTarget) {
+        expect(messages).toEqual([]);
+        handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+        await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+      }
+      expect(discoveries).toBe(2);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ method: 'Target.attachedToTarget', params: { targetInfo: { targetId: 'target-2' } } });
+      await handler.forwardToExtension('Page.enable', undefined, messages[0].params.sessionId);
+      expect(send).toHaveBeenLastCalledWith('chrome.debugger.sendCommand', [{ tabId: id, sessionId: undefined }, 'Page.enable']);
+      await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined);
+      await expect(handler.forwardToExtension('Page.enable', undefined, messages[0].params.sessionId)).rejects.toThrow('No tab found');
+    }), { numRuns: 24, examples: [[7, false, true], [8, true, false]] });
   });
 
   it('retries an attachment that a detach cancelled while creating a target', async () => {
@@ -583,11 +674,10 @@ describe('extension protocol v2', () => {
     });
   });
 
-  it('does not let a stale attempt detach the replacement that took the tab over', async () => {
+  async function checkReplacementTakesOver(rejectReply: boolean, replays: number) {
     const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
     let chromeAttached = false;
-    let releaseFirstTargetInfo!: (error: Error) => void;
-    const firstTargetInfo = new Promise<never>((_, reject) => releaseFirstTargetInfo = reject);
+    const firstTargetInfo = Promise.withResolvers<unknown>();
     let targetInfoCalls = 0;
     const sendCommand = vi.fn(async (method: string, params: any[]) => {
       if (method === 'chrome.debugger.attach') {
@@ -604,7 +694,7 @@ describe('extension protocol v2', () => {
       }
       if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
         if (++targetInfoCalls === 1)
-          return await firstTargetInfo;
+          return await firstTargetInfo.promise;
         return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
       }
       return {};
@@ -621,14 +711,18 @@ describe('extension protocol v2', () => {
     // replay attaches a replacement that installs a session.
     chromeAttached = false;
     handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+    for (let replay = 0; replay < replays; replay++)
+      handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
     await vi.waitFor(() => expect(messages).toMatchObject([
       { method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } },
     ]));
 
     // The first attempt's reply settles only now. Its undo names the tab, not
     // the attempt, so issuing it would end the replacement's attachment.
-    releaseFirstTargetInfo(new Error('Detached while handling command.'));
+    if (rejectReply)
+      firstTargetInfo.reject(new Error('Detached while handling command.'));
+    else
+      firstTargetInfo.resolve({ targetInfo: { targetId: 'obsolete', type: 'page' } });
     await expect(autoAttach).resolves.toEqual({ result: {} });
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(0);
     expect(messages.filter(message => message.method === 'Target.detachedFromTarget')).toHaveLength(0);
@@ -637,6 +731,10 @@ describe('extension protocol v2', () => {
       { tabId: 7, sessionId: undefined },
       'Page.enable',
     ]);
+  }
+
+  it('does not undo a successor when the late target-info reply succeeds or fails', async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.integer({ min: 1, max: 5 }), checkReplacementTakesOver), { numRuns: 8, examples: [[true, 1], [false, 2]] });
   });
 
   it('consumes the owed detach while the retry is still attaching', async () => {
@@ -687,7 +785,7 @@ describe('extension protocol v2', () => {
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(1);
   });
 
-  it('holds Target.setAutoAttach(false) until an abandoned undo settles', async () => {
+  async function checkAbandonedUndo(count: number, refused: boolean) {
     const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
     let releaseFirstTargetInfo!: () => void;
     const firstTargetInfo = new Promise<void>(resolve => releaseFirstTargetInfo = resolve);
@@ -697,6 +795,8 @@ describe('extension protocol v2', () => {
     const sendCommand = vi.fn(async (method: string, params: any[]) => {
       if (method === 'chrome.debugger.detach') {
         await undoGate;
+        if (refused)
+          throw new Error('debugger already detached');
         return {};
       }
       if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
@@ -718,16 +818,23 @@ describe('extension protocol v2', () => {
     releaseFirstTargetInfo();
     await expect(autoAttach).resolves.toEqual({ result: {} });
 
-    const disabling = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined);
-    let disabled = false;
-    void disabling.then(() => disabled = true);
+    let disabled = 0;
+    const disabling = Promise.all(Array.from({ length: count }, async () => {
+      await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined);
+      disabled++;
+    }));
     await new Promise(resolve => setImmediate(resolve));
     // Disable's contract is that nothing is in flight when it resolves, and
     // the undo is in flight.
-    expect(disabled).toBe(false);
+    expect(disabled).toBe(0);
 
     releaseUndo();
-    await expect(disabling).resolves.toEqual({ result: {} });
+    await disabling;
+    expect(disabled).toBe(count);
+  }
+
+  it('holds all queued disable operations until even an abandoned undo settles', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.boolean(), checkAbandonedUndo), { numRuns: 8, examples: [[1, false], [2, true]] });
   });
 
   it('holds Target.setAutoAttach(false) until a replacement attachment is torn down', async () => {
@@ -819,21 +926,28 @@ describe('extension protocol v2', () => {
       first.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
       await relay.ensureExtensionConnectionForMCPContext(clientInfo, new AbortController().signal);
 
-      first.close();
-      await once(first, 'close');
-      await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
+      let launches = 0;
+      let connection = first;
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 3 }), async reconnects => {
+        for (let i = 0; i < reconnects; i++) {
+          connection.close();
+          await once(connection, 'close');
+          await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
 
-      const reconnecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, new AbortController().signal);
-      let reconnected = false;
-      void reconnecting.then(() => reconnected = true);
-      expect(spawn).toHaveBeenCalledTimes(1);
-      second = new WebSocket(relay.extensionEndpoint());
-      await once(second, 'open');
-      await Promise.resolve();
-      expect(reconnected).toBe(false);
-      second.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
-      await expect(reconnecting).resolves.toBeUndefined();
-      expect(second.readyState).toBe(WebSocket.OPEN);
+          const reconnecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, new AbortController().signal);
+          let reconnected = false;
+          void reconnecting.then(() => reconnected = true);
+          expect(spawn).toHaveBeenCalledTimes(++launches);
+          second = new WebSocket(relay.extensionEndpoint());
+          await once(second, 'open');
+          await Promise.resolve();
+          expect(reconnected).toBe(false);
+          second.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
+          await expect(reconnecting).resolves.toBeUndefined();
+          expect(second.readyState).toBe(WebSocket.OPEN);
+          connection = second!;
+        }
+      }), { numRuns: 4, examples: [[1]] });
     } finally {
       second?.close();
       relay.stop();
@@ -875,7 +989,7 @@ describe('extension protocol v2', () => {
     expect(ensure.mock.instances[1]).not.toBe(ensure.mock.instances[0]);
   });
 
-  it.each(['no connection', 'no initialization', 'success', 'manual approval', 'cancel'])('bounds token approval and clears timers: %s', async phase => {
+  async function checkExtensionDeadline(phase: string, before: number) {
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', phase === 'manual approval' ? '' : 'test-token');
     const server = http.createServer();
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -897,6 +1011,8 @@ describe('extension protocol v2', () => {
       let settled = false;
       void connecting.then(() => settled = true, () => settled = true);
       await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(before);
+      expect(settled).toBe(false);
       if (phase === 'no initialization' || phase === 'success')
         relayState._extensionConnectionPromise.resolve();
       if (phase === 'success') {
@@ -911,7 +1027,7 @@ describe('extension protocol v2', () => {
         controller.abort(new Error('cancelled'));
         await expect(connecting).rejects.toThrow('cancelled');
       } else {
-        await vi.advanceTimersByTimeAsync(29_999);
+        await vi.advanceTimersByTimeAsync(29_999 - before);
         expect(settled).toBe(false);
         const failure = expect(connecting).rejects.toThrow('did not connect within 30s');
         await vi.advanceTimersByTimeAsync(1);
@@ -929,6 +1045,13 @@ describe('extension protocol v2', () => {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
     }
+  }
+
+  it('bounds token approval and cleans its timer and abort listeners across connection and initialization delays', async () => {
+    const phase = fc.constantFrom('no connection', 'no initialization', 'success', 'manual approval', 'cancel');
+    await fc.assert(fc.asyncProperty(phase, fc.integer({ min: 0, max: 29999 }), checkExtensionDeadline), {
+      numRuns: 8, examples: [['no connection', 0], ['no initialization', 29999], ['success', 29999], ['manual approval', 0], ['cancel', 29999]],
+    });
   });
 
   it.each([undefined, true, false])('waits for extension approval and forwards token with tabGroup=%s', async tabGroup => {
@@ -1095,6 +1218,46 @@ describe('extension protocol v2', () => {
       relay.stop();
       await new Promise<void>(resolve => server.close(() => resolve()));
       await fs.rm(userDataDir, { recursive: true });
+    }
+  });
+
+  it('selects a last-used profile only when its packed or unpacked registration is still enabled and installed', async () => {
+    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-catalog-'));
+    onTestFinished(() => fs.rm(userDataDir, { recursive: true, force: true }));
+    const profile = path.join(userDataDir, 'Profile 2');
+    const packed = path.join(profile, 'Extensions', EXTENSION_ID);
+    const unpacked = path.join(userDataDir, 'unpacked');
+    await fs.mkdir(profile);
+    await fs.mkdir(unpacked);
+    const prefs = (record: object) => JSON.stringify({ extensions: { settings: { [EXTENSION_ID]: record } } });
+    await fs.mkdir(path.join(userDataDir, 'Default', 'Extensions', EXTENSION_ID), { recursive: true });
+    await fs.writeFile(path.join(userDataDir, 'Default', 'Preferences'), prefs({ state: 1 }));
+    await fs.writeFile(path.join(userDataDir, 'Local State'), JSON.stringify({ profile: { last_used: 'Profile 2' } }));
+    const server = http.createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
+    try {
+      const state = fc.constantFrom(undefined, 0, 1, 2);
+      await fc.assert(fc.asyncProperty(state, state, fc.boolean(), fc.boolean(), async (pref, secure, directory, manifest) => {
+        if (directory)
+          await fs.mkdir(packed, { recursive: true });
+        else
+          await fs.rm(packed, { recursive: true, force: true });
+        if (manifest)
+          await fs.writeFile(path.join(unpacked, 'manifest.json'), '{}');
+        else
+          await fs.rm(path.join(unpacked, 'manifest.json'), { force: true });
+        await fs.writeFile(path.join(profile, 'Preferences'), prefs({ state: pref, path: unpacked }));
+        await fs.writeFile(path.join(profile, 'Secure Preferences'), prefs({ state: secure }));
+        vi.mocked(spawn).mockImplementationOnce(() => { throw new Error('launch intercepted'); });
+        await expect(relay.ensureExtensionConnectionForMCPContext({}, new AbortController().signal)).rejects.toThrow('launch intercepted');
+        const states = [pref, secure];
+        const eligible = states.every(value => value === undefined || value === 1) && (manifest || directory && states.includes(1));
+        expect(vi.mocked(spawn).mock.lastCall?.[1]).toContain(`--profile-directory=${eligible ? 'Profile 2' : 'Default'}`);
+      }), { numRuns: 24, examples: [[1, 0, true, true], [undefined, undefined, true, false], [undefined, undefined, false, true]] });
+    } finally {
+      relay.stop();
     }
   });
 

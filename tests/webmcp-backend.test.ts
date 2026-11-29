@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import vm from 'node:vm';
@@ -122,6 +123,28 @@ function text(result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) {
 }
 
 describe('WebMCP backend scope and argument contracts', () => {
+  it('repeatedly lists shared-browser tools without prompting for a browser that needs approval', async () => {
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.boolean(), fc.integer({ min: 1, max: 5 }), async (stateless, needsUser, calls) => {
+      const h = backendHarness(undefined, stateless);
+      let attached = false;
+      const ensureTab = vi.fn(async () => { attached = true; return h.defaultContext.tab; });
+      Object.assign(h.defaultContext.context, { currentTab: () => attached ? h.defaultContext.tab : undefined, ensureTab });
+      Object.assign(h.backend, { _browserContextFactory: { sharedContext: true, attachNeedsUser: needsUser } });
+      try {
+        for (let i = 0; i < calls; i++) {
+          const tools = await h.backend.listTools();
+          assert.equal(tools.some(tool => tool.name.startsWith('webmcp_')), !needsUser);
+        }
+        if (needsUser)
+          assert.equal(ensureTab.mock.calls.length, 0);
+        else
+          assert.ok(attached);
+      } finally {
+        h.backend.serverClosed();
+      }
+    }), { numRuns: 12, examples: [[false, false, 1], [true, true, 3]] });
+  });
+
   it('attaches a shared default context before stateful listing', async () => {
     const h = backendHarness(undefined, false);
     let attached = false;
@@ -240,7 +263,7 @@ describe('WebMCP backend scope and argument contracts', () => {
     h.backend.serverClosed();
   });
 
-  it('rejects a call whose tab changed during discovery instead of recording the new tab\'s page', async () => {
+  async function checkDiscoveredTab(selections: boolean[]) {
     const h = backendHarness();
     const [tool] = await h.backend.listTools();
     const discovered = h.defaultContext.tab;
@@ -254,17 +277,28 @@ describe('WebMCP backend scope and argument contracts', () => {
     });
     // A non-exclusive browser_tabs select lands while the call's discovery is pending.
     h.defaultContext.setRead(async () => {
-      current = other;
+      for (const selectOther of selections)
+        current = selectOther ? other : discovered;
       return [{ name: 'echo', description: 'default', inputSchema: { type: 'object', properties: {
         browserSessionId: { type: 'number' }, _meta: { type: 'string' },
       }, required: ['browserSessionId', '_meta'] } }];
     });
     const result = await h.backend.callTool(tool.name, input, request());
-    assert.equal(result.isError, true);
-    assert.match(text(result), /active tab changed/);
-    assert.equal(h.defaultContext.calls(), 0);
-    assert.deepEqual(recorded, [], 'the call must not record a page its handler does not use');
+    if (current === discovered) {
+      assert.notEqual(result.isError, true);
+      assert.equal(h.defaultContext.calls(), 1);
+      assert.deepEqual(recorded, [discovered.page]);
+    } else {
+      assert.equal(result.isError, true);
+      assert.match(text(result), /tab changed/);
+      assert.equal(h.defaultContext.calls(), 0);
+      assert.deepEqual(recorded, []);
+    }
     h.backend.serverClosed();
+  }
+
+  it('records exactly the discovered page or rejects when selection changes during discovery', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { maxLength: 8 }), checkDiscoveredTab), { numRuns: 12, examples: [[[true]], [[true, false]]] });
   });
 
   it('rejects arguments that do not match the advertised schema before page invocation', async () => {
@@ -279,16 +313,25 @@ describe('WebMCP backend scope and argument contracts', () => {
     h.backend.serverClosed();
   });
 
-  it('bounds page-thrown errors before they cross the browser protocol', async () => {
-    const h = backendHarness();
-    const [tool] = await h.backend.listTools();
-    h.defaultContext.setExecute(() => { throw new Error('€'.repeat(10_000)); });
-    const result = await h.backend.callTool(tool.name, input, request());
-    assert.equal(result.isError, true);
-    // The bounded message plus its status marker and JSON string quotes.
-    assert.ok(h.defaultContext.transferredBytes() <= 2048 + 3, `transferred ${h.defaultContext.transferredBytes()} bytes`);
-    assert.match(text(result), /€/);
-    h.backend.serverClosed();
+  it('bounds page-thrown errors at whole UTF-8 characters before transfer', async () => {
+    const char = fc.constantFrom('x', 'é', '€', '😀');
+    await fc.assert(fc.asyncProperty(char, fc.integer({ min: -12, max: 5 }), async (unit, offset) => {
+      const h = backendHarness();
+      const [tool] = await h.backend.listTools();
+      const message = unit.repeat(Math.floor(2048 / Buffer.byteLength(unit)) + offset);
+      h.defaultContext.setExecute(() => { throw new Error(message); });
+      const result = await h.backend.callTool(tool.name, input, request());
+      assert.equal(result.isError, true);
+      // The Error object originates in the fixture's host realm. The page
+      // stringifies it as "Error: <message>" before enforcing its byte budget.
+      const prefix = 'Error: ';
+      const fits = Math.min(message.length / unit.length, Math.floor((2048 - Buffer.byteLength(prefix)) / Buffer.byteLength(unit)));
+      const bounded = prefix + unit.repeat(fits);
+      assert.ok(text(result).includes(bounded));
+      // One protocol status marker and the two quotes added by JSON transfer.
+      assert.equal(h.defaultContext.transferredBytes(), Buffer.byteLength(bounded) + 3);
+      h.backend.serverClosed();
+    }), { numRuns: 12, examples: [['€', 9318], ['😀', 0], ['x', -12]] });
   });
 
   it('omits every registration whose page name is ambiguous', async () => {
@@ -527,4 +570,32 @@ describe('WebMCP backend scope and argument contracts', () => {
     assert.equal((h.backend as unknown as { _webmcpObserver?: unknown })._webmcpObserver, undefined);
     h.backend.serverClosed();
   });
+});
+
+it('routes a listed session across stateless backends independently of page-owned arguments', async () => {
+  await fc.assert(fc.asyncProperty(fc.uuid(), fc.integer(), fc.string(), fc.boolean(), async (uuid, value, metadata, cancelled) => {
+    const id = `bs_${uuid}`;
+    const a = contextHarness('selected');
+    const b = contextHarness('sibling');
+    const sessions = new Map([[id, a.context], ['bs_other', b.context]]);
+    const first = backendHarness(sessions);
+    const [tool] = await first.backend.listTools(request(id));
+    first.backend.serverClosed();
+    const second = backendHarness(sessions);
+    try {
+      const args = { browserSessionId: value, _meta: metadata };
+      const wrongScope = await second.backend.callTool(tool.name, args, request('bs_other'));
+      assert.equal(wrongScope.isError, true);
+      const signal = cancelled ? AbortSignal.abort() : new AbortController().signal;
+      const result = await second.backend.callTool(tool.name, args, request(id, signal));
+      assert.equal(result.isError === true, cancelled);
+      assert.equal(a.calls(), cancelled ? 0 : 1);
+      if (!cancelled)
+        assert.deepEqual(a.received(), args);
+      assert.equal(a.busy(), 0);
+      assert.equal(b.calls() + second.defaultContext.calls(), 0);
+    } finally {
+      second.backend.serverClosed();
+    }
+  }), { numRuns: 24 });
 });

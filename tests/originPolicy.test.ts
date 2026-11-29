@@ -15,9 +15,26 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import { isUrlAllowedByOriginPolicy } from '../src/utils/originPolicy.js';
 
 describe('isUrlAllowedByOriginPolicy', () => {
+  it('compares the policy port to the effective port, independently of URL serialization', () => {
+    const protocol = fc.constantFrom('http', 'https', 'ws', 'wss');
+    fc.assert(fc.property(protocol, fc.nat(999), fc.integer({ min: 1024, max: 65535 }),
+        fc.boolean(), fc.boolean(), (scheme, label, alternate, terminalDot, useDefault) => {
+          const defaultPort = ['http', 'ws'].includes(scheme) ? 80 : 443;
+          const port = useDefault ? defaultPort : alternate;
+          const host = `site-${label}.example`;
+          const url = new URL(`${scheme}://${host}${terminalDot ? '.' : ''}:${port}/path`).href;
+          const entry = `${host}:0${port}`;
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(true);
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [host] }, url)).toBe(useDefault);
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry], blockedOrigins: [host] }, url)).toBe(false);
+          expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [`${host}:${useDefault ? alternate : defaultPort}`] }, url)).toBe(true);
+        }), { examples: [['https', 0, 8443, false, true], ['ws', 1, 8080, true, false]] });
+  });
+
   it.each([
     'http://evil.com/',
     'https://evil.com/path?q=1',

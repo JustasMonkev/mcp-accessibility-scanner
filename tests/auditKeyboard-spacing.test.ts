@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import fc from 'fast-check';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { collectFocusPoint, type FocusPoint } from '../src/tools/auditKeyboard.js';
@@ -102,6 +103,47 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
     expect(point.targetSpacing).toBe('clear');
   });
 
+  it('property: keyboard labels resolve each IDREF in token order in the focused control’s own tree', async () => {
+    const ids = fc.shuffledSubarray(['noun', 'verb', 'missing', 'object'], { minLength: 1 });
+    await fc.assert(fc.asyncProperty(ids, fc.constantFrom(' ', '\t', '\n', '\r', '\f', '  '), fc.boolean(),
+        async (tokens, separator, inShadow) => {
+          const focused = box(0, 0, 24, 24);
+          const tree = inShadow ? { shadows: [{ focused }] } : { focused };
+          const point = await measureTree(tree, 2000, 50_000, () => page.locator('#focused').evaluate((button, { tokens, separator }) => {
+            const root = button.getRootNode();
+            const addLabels = (parent: ParentNode, prefix: string) => {
+              for (const id of ['noun', 'verb', 'object']) {
+                const label = document.createElement('span');
+                label.id = id;
+                label.textContent = prefix + id;
+                parent.append(label);
+              }
+            };
+            addLabels(root instanceof ShadowRoot ? root : document.body, 'own-');
+            if (root instanceof ShadowRoot)
+              addLabels(document.body, 'other-');
+            button.title = 'Fallback';
+            button.setAttribute('aria-labelledby', separator + tokens.join(separator) + separator);
+          }, { tokens, separator }));
+          const known = tokens.filter(token => token !== 'missing');
+          expect(point.name).toBe(known.length ? known.map(id => 'own-' + id).join(' ') : 'Fallback');
+        }), { numRuns: 14, examples: [[['verb', 'noun', 'missing'], '\t', false], [['noun', 'verb'], '\f', true]] });
+  });
+
+  it('property: exhausting either spacing budget before a potential witness is inconclusive, never a pass', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 6, max: 35 }), fc.boolean(), fc.boolean(),
+        async (limit, crowded, visitBound) => {
+          const focused = box(0, 0, 16, 16);
+          const candidate = box(crowded ? 16 : 100, 0, 16, 16);
+          const far = Array.from({ length: limit + 2 }, (_, i) => box(100 + i, 0, 16, 16));
+          const tree = visitBound ? { focused, spans: limit + 2, shadows: [{ buttons: [candidate] }] }
+            : { focused, buttons: [...far, candidate] };
+          const limited = await measureTree(tree, visitBound ? 2000 : limit, visitBound ? limit : 50_000);
+          expect(limited.targetSpacing).toBe('inconclusive');
+          expect((await measureTree(tree)).targetSpacing).toBe(crowded ? 'crowded' : 'clear');
+        }), { numRuns: 12, examples: [[10, true, true], [10, false, false]] });
+  });
+
   it('does not measure spacing for a target that meets the minimum size', async () => {
     const point = await measure(box(0, 0, 24, 24), [box(24, 0, 24, 24)]);
     expect(point.targetSpacing).toBeNull();
@@ -114,6 +156,48 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
     expect(first.targetSpacing).toBe('crowded');
     expect(last.targetSpacing).toBe('crowded');
     expect(last.neighborTargets).toEqual(first.neighborTargets);
+  });
+
+  it('property: target spacing depends on clickable geometry, not candidate order, hidden boxes, or shadow depth', async () => {
+    const blocker = fc.constantFrom('auto', 'none', 'inert', 'hidden', 'transparent');
+    await fc.assert(fc.asyncProperty(fc.nat(45), fc.nat(3), blocker, fc.integer({ min: 8, max: 32 }), fc.boolean(),
+        async (decoys, depth, mode, distance, early) => {
+          const neighbor = { ...box(distance, 0, 16, 16), inert: mode === 'inert', css: {
+            auto: '', none: 'pointer-events:none', inert: '', hidden: 'visibility:hidden', transparent: 'opacity:0',
+          }[mode] };
+          const focused = box(0, 0, 16, 16);
+          // Inside the old diagnostic sample radius, but outside the spacing circle.
+          const clear = Array.from({ length: decoys }, (_, i) => box(36 + i % 5, i % 8, 16, 16));
+          let tree: Tree = { focused, buttons: early ? [neighbor, ...clear] : [...clear, neighbor] };
+          if (depth) {
+            let nested: Tree = { buttons: [neighbor] };
+            for (let i = 1; i < depth; i++)
+              nested = { shadows: [nested] };
+            tree = { focused, buttons: clear, shadows: [nested] };
+          }
+          const measurement = await measureTree(tree);
+          const crowded = (mode === 'auto' || mode === 'transparent') && distance < 24;
+          expect(measurement.targetSpacing).toBe(crowded ? 'crowded' : 'clear');
+          expect(measurement.neighborTargets).toEqual(crowded ? [{ x: distance, y: 0, width: 16, height: 16 }] : []);
+        }), { numRuns: 18, examples: [
+          [40, 0, 'auto', 20, false], [40, 0, 'auto', 20, true], [40, 2, 'auto', 20, false],
+          [40, 1, 'hidden', 12, false], [0, 1, 'transparent', 12, false], [40, 0, 'auto', 24, false],
+        ] });
+  });
+
+  it('property: only the clipped, pointer-accepting descendant contributes to a control’s target region', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 4, max: 40 }), fc.integer({ min: 4, max: 40 }),
+        fc.integer({ min: 0, max: 12 }), async (extent, iconWidth, offset) => {
+          const start = Math.min(offset, extent - 1);
+          const focused = {
+            ...styled(box(0, 0, extent, 40), 'pointer-events:none;overflow:hidden'),
+            html: '<span style="position:absolute;pointer-events:auto;left:' + start + 'px;top:0;width:' + iconWidth +
+              'px;height:12px"></span><span style="position:absolute;pointer-events:auto;left:100px;top:100px;width:30px;height:30px"></span>',
+          };
+          const measured = await measure(focused, []);
+          expect(measured.targetBox).toEqual({ x: start, y: 0, width: Math.min(iconWidth, extent - start), height: 12 });
+          expect(measured.targetSpacing).toBe('clear');
+        }), { numRuns: 16, examples: [[40, 10, 0], [10, 40, 3]] });
   });
 
   it('reports a search cut short by the candidate limit as inconclusive', async () => {

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { SaxesParser } from '@rubensworks/saxes';
+
 import type { ConsoleMessage } from '../tab.js';
 
 const maxDataUrlMetadataLength = 120;
@@ -130,6 +132,49 @@ const base64Alphabet = /[A-Za-z0-9+/=]*/y;
 const quotedPayloadBoundary = /["'\r\n]/g;
 const rawPayloadBoundary = /[\r\n:&)\]}]|[^\S\r\n]+|%(?:22|27|29|5d|7d|60)/gi;
 
+// A delimiter after a child tag is still part of the payload. Let XML decide
+// where a literal SVG ends, stopping before the rest of the console/snapshot line.
+const svgStart = /<svg(?=[\s/>])/iy;
+const svgScanBoundary = /<svg(?=[\s/>])|[>\r\n]/gi;
+
+function afterSvgRoot(text: string, start: number): number {
+  svgStart.lastIndex = start;
+  if (!svgStart.test(text))
+    return start;
+  const parser = new SaxesParser({});
+  let depth = 0;
+  let completed = false;
+  parser.on('opentag', () => { depth++; });
+  parser.on('closetag', () => { completed = --depth === 0; });
+  svgScanBoundary.lastIndex = start + 4;
+  let offset = start;
+  try {
+    for (let end = svgScanBoundary.exec(text); end; end = svgScanBoundary.exec(text)) {
+      if (end[0].length > 1) {
+        // Another raw SVG URL starts a separate candidate, not an invitation
+        // to rescan the rest of this line for each unfinished root.
+        const preceding = text.slice(offset, end.index);
+        if (/(?:,|%2c)$/i.test(preceding) && /data(?::|%3a)/i.test(preceding))
+          return start;
+        parser.write(text.slice(offset, end.index));
+        offset = end.index;
+        continue;
+      }
+      if (end[0] !== '>')
+        return start;
+      const next = end.index + 1;
+      parser.write(text.slice(offset, next));
+      offset = next;
+      if (completed)
+        return offset;
+    }
+  } catch {
+    // Non-XML markup retains the ordinary URL boundary rules.
+    return start;
+  }
+  return start;
+}
+
 function findDataUrlEnd(text: string, match: DataUrlMatch): number {
   if (match.isBase64) {
     base64Alphabet.lastIndex = match.payloadStart;
@@ -139,7 +184,7 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
   }
 
   const boundary = match.quote ? quotedPayloadBoundary : rawPayloadBoundary;
-  boundary.lastIndex = match.payloadStart;
+  boundary.lastIndex = afterSvgRoot(text, match.payloadStart);
   const markup = text[match.payloadStart] === '<' || text.slice(match.payloadStart, match.payloadStart + 3).toLowerCase() === '%3c';
   for (let candidate = boundary.exec(text); candidate; candidate = boundary.exec(text)) {
     const position = candidate.index;

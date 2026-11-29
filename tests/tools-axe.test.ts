@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -113,6 +114,59 @@ function violation(id: string, nodes: any[]) {
 }
 
 describe('axe helpers', () => {
+  it('property: each missed in-scope frame is reported once, including descendants and same-URL siblings', async () => {
+    const frame = fc.record({
+      parent: fc.nat(8), outcome: fc.constantFrom('ready', 'failed', 'lost', 'unreachable'),
+      included: fc.boolean(), excluded: fc.boolean(), hidden: fc.boolean(), path: fc.constantFrom('/a', '/b'),
+    });
+    const failed = { parent: 0, outcome: 'failed', included: true, excluded: false, hidden: false, path: '/a' };
+    await fc.assert(fc.asyncProperty(fc.array(frame, { maxLength: 9 }), async specs => {
+      resetScan();
+      const frames = specs.map(s => makeFrame({}, 'https://frames.test' + s.path, s.outcome !== 'failed', '', s.outcome !== 'lost', {
+        ...s, reachable: s.outcome !== 'unreachable',
+      }));
+      const expected: string[] = [];
+      const inScope: boolean[] = [];
+      const covered: boolean[] = [];
+      for (const [index, s] of specs.entries()) {
+        // A zero chooses the main document; all other indices choose an earlier child.
+        const parent = s.parent % (index + 1) - 1;
+        if (parent >= 0)
+          frames[index].parentFrame = () => frames[parent];
+        inScope[index] = !s.hidden && (parent < 0 ? s.included && !s.excluded : inScope[parent]);
+        covered[index] = s.outcome === 'ready' && (parent < 0 || covered[parent]);
+        if (inScope[index] && !covered[index])
+          expected.push(frames[index].url());
+      }
+      const result = await runAxeScan(pageWithSelectorCounts({ '#in': 1 }, frames), { include: ['#in'], exclude: ['#out'] });
+      expect(result.unscannedFrames).toEqual(expected);
+    }), { numRuns: 50, examples: [[[failed, failed, { ...failed, parent: 1, outcome: 'ready', excluded: true }]]] });
+  });
+
+  it('property: disabling rules cannot widen an explicit rule set, even when none survive', () => {
+    const ids = ['image-alt', 'label', 'button-name', 'document-title', 'region'];
+    fc.assert(fc.property(fc.subarray(ids), fc.subarray(ids), (rules, disableRules) => {
+      const allowed = rules.filter(rule => !disableRules.includes(rule));
+      if (allowed.length)
+        expect(assertRuleOptionsValid({ rules, disableRules })).toEqual(allowed);
+      else
+        expect(() => assertRuleOptionsValid({ rules, disableRules })).toThrow(rules.length ? /disabled every rule/ : /empty list/);
+    }), { examples: [[[], []], [['label'], ['label']]] });
+  });
+
+  it('property: summaries count unique structured target/HTML pairs before the evidence cap', () => {
+    const paths = [['#frame', ['#host', 'img']], ['#frame', '#host', 'img'], ['#host,img'], ['#host', 'img']];
+    const occurrence = fc.tuple(fc.integer({ min: 0, max: paths.length - 1 }), fc.constantFrom('<img>', '<img alt="">'));
+    fc.assert(fc.property(fc.array(occurrence, { maxLength: 24 }), fc.integer({ min: 1, max: 5 }), (items, cap) => {
+      const nodes = items.map(([index, html], i) => ({ target: paths[index], html, failureSummary: 'first witness ' + i }));
+      const unique = nodes.filter((_, i) => !items.slice(0, i).some(([index, html]) => index === items[i][0] && html === items[i][1]));
+      const { deduped, trimmed } = prepareAxeResults([violation('image-alt', nodes)], cap);
+      expect(deduped[0].nodes).toEqual(unique);
+      expect(summarizeAxeViolations(deduped).totalNodes).toBe(unique.length);
+      expect(trimmed[0].nodes).toEqual(unique.slice(0, cap));
+    }), { examples: [[[[0, '<img>'], [1, '<img>'], [0, '<img>']], 1]] });
+  });
+
   it('keeps best-practice and experimental opt-in without removing them from the tag list', () => {
     expect(axeTagValues).toContain('best-practice');
     expect(axeTagValues).toContain('experimental');
@@ -589,6 +643,72 @@ describe('axe helpers', () => {
     await expect(runAxeScan(page)).rejects.toThrow(/frame tree kept changing/);
   });
 
+  it('property: replacing frame identities during probes reports only final occupants or fails explicit instability', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }),
+        fc.constantFrom('stable', 'replace-once', 'churn'), fc.boolean(), async (initial, next, mode, sameUrl) => {
+          resetScan();
+          const page = pageWithSelectorCounts();
+          const groups = [initial, next].map((size, generation) => Array.from({ length: size }, (_, i) =>
+            makeFrame({}, 'https://frame.test/' + (sameUrl ? 'same' : generation + '-' + i), false)));
+          let generation = 0;
+          let replacements = mode === 'churn' ? 12 : Number(mode === 'replace-once');
+          page.frames = () => [page.mainFrame(), ...groups[generation]];
+          for (const [g, frames] of groups.entries()) {
+            for (const frame of frames) {
+              frame.parentFrame = () => page.mainFrame();
+              const frameElement = frame.frameElement;
+              frame.frameElement = () => {
+                if (replacements && g === generation) {
+                  replacements--;
+                  generation = 1 - g;
+                }
+                return frameElement();
+              };
+            }
+          }
+          const scan = runAxeScan(page);
+          if (mode === 'churn')
+            await expect(scan).rejects.toThrow(/frame tree kept changing/);
+          else
+            expect((await scan).unscannedFrames).toEqual(groups[Number(mode === 'replace-once')].map(frame => frame.url()));
+        }), { numRuns: 24, examples: [[1, 1, 'churn', true], [1, 3, 'replace-once', false]] });
+  });
+
+  it('property: late frame-element lookups never evaluate abandoned handles and every handle is released exactly once', async () => {
+    const timing = fc.record({ injectable: fc.boolean(), delay: fc.constantFrom(1, 999, 1001, 1800) });
+    await fc.assert(fc.asyncProperty(fc.array(timing, { minLength: 1, maxLength: 7 }), async frames => {
+      resetScan();
+      vi.useFakeTimers();
+      try {
+        const handles: { late: boolean; evaluate: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }[] = [];
+        const children = frames.map(({ injectable, delay }, i) => {
+          const frame = makeFrame({}, 'https://frame.test/' + i, injectable);
+          const frameElement = frame.frameElement;
+          frame.frameElement = async () => {
+            const original = await frameElement();
+            const handle = { late: delay > 1000, evaluate: vi.fn(original.evaluate), dispose: vi.fn(original.dispose) };
+            handles.push(handle);
+            await new Promise(resolve => setTimeout(resolve, delay));
+            return handle;
+          };
+          return frame;
+        });
+        const scan = runAxeScan(pageWithSelectorCounts({}, children));
+        await vi.runAllTimersAsync();
+        const expected = frames.flatMap((f, i) => !f.injectable || f.delay > 1000 ? [children[i].url()] : []);
+        expect((await scan).unscannedFrames).toEqual(expected);
+        expect(handles.length).toBeGreaterThanOrEqual(frames.length);
+        for (const handle of handles) {
+          expect(handle.evaluate).toHaveBeenCalledTimes(handle.late ? 0 : 1);
+          expect(handle.dispose).toHaveBeenCalledTimes(1);
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    }), { numRuns: 16, examples: [[[{ injectable: true, delay: 1001 }, { injectable: false, delay: 999 }]]] });
+  });
+
   it('limits concurrent coverage and scope probes', async () => {
     resetScan();
     let activeCoverage = 0;
@@ -742,6 +862,40 @@ describe('axe helpers', () => {
     expect(winner.install).toHaveBeenCalledTimes(1);
   });
 
+  it('property: concurrent installations release every losing handle, regardless of completion order or intervening navigation', async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.nat(20), { minLength: 2, maxLength: 6 }), fc.boolean(), async (priorities, navigate) => {
+      resetScan();
+      const page = pageWithSelectorCounts();
+      const frame = page.mainFrame();
+      const handles = priorities.map(() => makeInstallerHandle());
+      const compiles = handles.map(() => Promise.withResolvers<ReturnType<typeof makeInstallerHandle>>());
+      const started = Promise.withResolvers<void>();
+      let index = 0;
+      const next = makeInstallerHandle();
+      const compile = vi.spyOn(frame, 'evaluateHandle').mockImplementation(async () => {
+        const pending = compiles[index++];
+        if (index === compiles.length)
+          started.resolve();
+        return pending ? pending.promise : next;
+      });
+      frame.evaluate = async (callback: (arg: unknown) => unknown, arg: unknown) => callback(arg);
+      const scans = handles.map(() => runAxeScan(page));
+      await started.promise;
+      if (navigate)
+        page.emit('framenavigated', frame);
+      for (const i of priorities.keys().toArray().sort((a, b) => priorities[a] - priorities[b])) {
+        compiles[i].resolve(handles[i]);
+        await scans[i];
+      }
+      await runAxeScan(page);
+      expect(compile).toHaveBeenCalledTimes(handles.length + Number(navigate));
+      for (const [i, handle] of handles.entries())
+        expect(handle.dispose).toHaveBeenCalledTimes(navigate || i < handles.length - 1 ? 1 : 0);
+      expect(page.listenerCount('framenavigated')).toBe(1);
+      expect(page.listenerCount('framedetached')).toBe(1);
+    }), { numRuns: 24, examples: [[[1, 0], false], [[0, 1, 2], true]] });
+  });
+
   it('does not accept a readiness marker left by an earlier scan', async () => {
     resetScan();
     const stale = makeFrame({}, 'https://example.com/widget');
@@ -755,6 +909,50 @@ describe('axe helpers', () => {
 
     expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
     expect((await runAxeScan(page)).unscannedFrames).toEqual(['https://example.com/widget']);
+  });
+
+  it('property: an independently started scanner cannot accept the other scanner’s same-sequence readiness token', async () => {
+    vi.resetModules();
+    const first = await import('../src/tools/axe.js');
+    vi.resetModules();
+    const second = await import('../src/tools/axe.js');
+    await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }), async blocked => {
+      resetScan();
+      const children = blocked.map((_, i) => makeFrame({}, 'https://frame.test/' + i));
+      const page = pageWithSelectorCounts({}, children);
+      expect((await first.runAxeScan(page)).unscannedFrames).toEqual([]);
+      for (const [i, child] of children.entries()) {
+        if (blocked[i])
+          vi.spyOn(child, 'evaluateHandle').mockRejectedValue(new Error('install unavailable'));
+      }
+      expect((await second.runAxeScan(page)).unscannedFrames).toEqual(children.filter((_, i) => blocked[i]).map(c => c.url()));
+    }), { numRuns: 16, examples: [[[true, false, true]]] });
+  });
+
+  it('property: healthy frames queued on one renderer receive their own install budget after admission', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 5, max: 16 }), fc.integer({ min: 100, max: 230 }), async (count, delay) => {
+      resetScan();
+      vi.useFakeTimers();
+      try {
+        // One renderer serializes the work, even when many protocol evaluations are submitted together.
+        let tail = Promise.resolve();
+        const children = Array.from({ length: count }, (_, i) => {
+          const frame = makeFrame({}, 'https://frame.test/' + i);
+          const compile = frame.evaluateHandle;
+          frame.evaluateHandle = source => {
+            const slot = tail.then(() => new Promise<void>(resolve => setTimeout(resolve, delay)));
+            tail = slot;
+            return slot.then(() => compile(source));
+          };
+          return frame;
+        });
+        const scan = runAxeScan(pageWithSelectorCounts({}, children));
+        await vi.runAllTimersAsync();
+        expect((await scan).unscannedFrames).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }), { numRuns: 12, examples: [[16, 220]] });
   });
 
   it('reports a frame carrying only the page own Axe, not this injection', async () => {
@@ -817,6 +1015,19 @@ describe('axe helpers', () => {
 
     expect(url).toHaveLength(2048);
     expect(url).toMatch(/^https:\/\/example\.com\/frame\?value=A+\.\.\.$/);
+  });
+
+  it('property: frame descriptions bound the URL and normalized name independently without merging identical failures', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2010, max: 2100 }), fc.integer({ min: 0, max: 90 }),
+        fc.constantFrom(' ', '\t\n'), async (length, nameSize, gap) => {
+          resetScan();
+          const url = 'https://frame.test/'.padEnd(length, 'x');
+          const name = ('f' + gap + 'n').repeat(nameSize);
+          const normalized = name.replace(/\s+/g, ' ').slice(0, 80);
+          const description = (length > 2048 ? url.slice(0, 2045) + '...' : url) + (normalized ? ' (name="' + normalized + '")' : '');
+          const frames = Array.from({ length: 2 }, () => makeFrame({}, url, false, name));
+          expect((await runAxeScan(pageWithSelectorCounts({}, frames))).unscannedFrames).toEqual([description, description]);
+        }), { numRuns: 18, examples: [[2048, 0, ' '], [2049, 84, '\t\n']] });
   });
 
   it('does not warn about a failed frame hidden from the accessibility tree', async () => {
@@ -964,6 +1175,50 @@ describe('axe helpers', () => {
 });
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage in a real browser', () => {
+  it('property: coverage of an unreachable slotted frame follows rendered details, hidden overrides, and modal state', async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await fc.assert(fc.asyncProperty(fc.boolean(), fc.constantFrom('first', 'second', 'body'), fc.boolean(),
+          fc.constantFrom('no-modal', 'visible-modal', 'transparent-modal'), async (open, location, display, modal) => {
+            await page.setContent('<div id="host"></div>');
+            const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
+            await page.evaluate(({ open, location, display, modal }) => {
+              const host = document.querySelector('#host')!;
+              const details = document.createElement('details');
+              details.open = open;
+              details.append(document.createElement('slot'));
+              host.attachShadow({ mode: 'open' }).append(details);
+              const first = document.createElement('summary');
+              const second = document.createElement('summary');
+              const body = document.createElement('div');
+              host.append(first, second, body);
+              const inner = document.createElement('span');
+              ({ first, second, body })[location].append(inner);
+              const frame = document.createElement('iframe');
+              frame.hidden = true;
+              if (display)
+                frame.style.display = 'block';
+              frame.srcdoc = '<button>Label</button>';
+              inner.attachShadow({ mode: 'closed' }).append(frame);
+              if (modal !== 'no-modal') {
+                const dialog = document.createElement('dialog');
+                dialog.style.cssText = 'width:80px;height:40px';
+                if (modal === 'transparent-modal')
+                  dialog.style.opacity = '0';
+                document.body.append(dialog);
+                dialog.showModal();
+              }
+            }, { open, location, display, modal });
+            await loaded;
+            const result = await runAxeScan(page, { rules: ['button-name'] });
+            expect(result.unscannedFrames).toEqual((open || location === 'first') && display && modal !== 'visible-modal' ? ['about:srcdoc'] : []);
+          }), { numRuns: 8, examples: [[false, 'first', true, 'transparent-modal'], [false, 'second', true, 'no-modal'], [true, 'body', true, 'visible-modal']] });
+    } finally {
+      await browser.close();
+    }
+  });
+
   it('uses fresh Axe instances and reports the current DOM after repeat scans and same-URL navigation', async () => {
     const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
     try {

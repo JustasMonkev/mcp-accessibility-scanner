@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import fs from 'fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { chromium, type Browser } from 'playwright';
@@ -254,6 +255,38 @@ describe('Tool Utils', () => {
       expect(order).toEqual(['finished', 'returned']);
       expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
     });
+  });
+
+  it('settles all finished and failed requests, cleans listeners and distinguishes child navigation from main-frame load', async () => {
+    vi.useFakeTimers();
+    try {
+      await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 12 }), fc.boolean(), fc.nat(60), async (failed, main, settle) => {
+        const requests = failed.map(() => ({}));
+        vi.mocked(mockTab.waitForLoadState).mockClear();
+        const pending = waitForCompletion(mockTab, async () => {
+          for (const request of requests)
+            mockPage.emit('request', request);
+          mockPage.emit('framenavigated', { parentFrame: () => main ? null : {} });
+          return 12;
+        }, settle);
+        let complete = false;
+        void pending.then(() => { complete = true; });
+        if (!main) {
+          await vi.advanceTimersByTimeAsync(5);
+          expect(complete).toBe(false);
+        }
+        for (const [i, request] of requests.entries())
+          mockPage.emit(failed[i] ? 'requestfailed' : 'requestfinished', request);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await pending).toBe(12);
+        expect(mockTab.waitForLoadState).toHaveBeenCalledTimes(main ? 1 : 0);
+        for (const event of ['framenavigated', 'request', 'requestfinished', 'requestfailed'])
+          expect(mockPage.listenerCount(event)).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      }), { numRuns: 15, examples: [[[true], false, 0]] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   describe('generateLocator', () => {

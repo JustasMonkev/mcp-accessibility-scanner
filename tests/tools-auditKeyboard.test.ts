@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { runKeyboardFocusAudit, type FocusPoint, type KeyboardAuditOptions } from '../src/tools/auditKeyboard.js';
 
@@ -51,6 +52,33 @@ function auditSingleStop(point: FocusPoint, options: Partial<KeyboardAuditOption
 }
 
 describe('runKeyboardFocusAudit', () => {
+  it('property: identical labels are not a trap until focus identity repeats in the same direction', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 10 }), fc.boolean(), fc.boolean(), async (count, reverse, stuck) => {
+      const points = Array.from({ length: count }, (_, i) =>
+        focusPoint({ focusIdentity: String(i + 1), role: 'button', tagName: 'BUTTON', name: 'Save' }));
+      // When the page consumes Tab, a focus-preserving re-render can change the label.
+      points.push({ ...points[stuck ? count - 1 : 0], name: 'Saved' });
+      points.unshift(focusPoint({ tagName: 'BODY' }));
+      let next = 0;
+      const result = await runKeyboardFocusAudit({
+        ...baseOptions, maxTabs: count + 1, cycleWindow: count + 1, includeShiftTab: reverse, checkFocusTrap: true,
+      }, { pressKey: async () => {}, getActiveElementInfo: async () => points[next++] });
+      expect(result.stops).toHaveLength(count + 1);
+      expect(result.focusTrap.step).toBe(!reverse || stuck ? count + 1 : null);
+    }), { examples: [[2, true, false], [3, false, true], [2, false, false]] });
+  });
+
+  it('property: only a document fallback is exempt from focus-indicator checks; neither root is exempt from jumps', async () => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom('HTML', 'BODY', 'svg'), fc.boolean(), fc.boolean(), fc.boolean(),
+        fc.integer({ min: -1000, max: 1000 }), async (tagName, fallback, ring, inViewport, scrollY) => {
+          const point = { ...focusPoint({ tagName, hasVisibleIndicator: ring, inViewport, scrollY }), documentFallback: fallback };
+          const result = await auditSingleStop(point, { checkFocusVisibility: true, checkFocusJumps: true });
+          expect(result.focusVisibilityIssues).toHaveLength(!fallback && !ring ? 1 : 0);
+          expect(result.focusJumpIssues).toHaveLength(!inViewport || Math.abs(scrollY) > 800 ? 1 : 0);
+          expect(result.stops[0]).not.toHaveProperty('documentFallback');
+        }), { examples: [['BODY', true, false, false, 800], ['HTML', false, false, true, -801]] });
+  });
+
   it('detects skip links, focus cycles, visibility issues, and scroll jumps', async () => {
     const sequence: FocusPoint[] = [
       focusPoint({ role: 'document', tagName: 'BODY' }),
@@ -193,6 +221,27 @@ describe('runKeyboardFocusAudit', () => {
 
     expect(result.skipLink.activation?.attempted).toBe(true);
     expect(result.skipLink.activation?.hashChanged).toBe(false);
+  });
+
+  it('property: implicit skip links restore only changed documents, not same-document URL edits', async () => {
+    const source = 'https://keyboard.test/start#prior';
+    const target = fc.constantFrom(source, 'https://keyboard.test/rewritten#main', 'https://keyboard.test/next#prior', 'bad url');
+    await fc.assert(fc.asyncProperty(target, fc.boolean(), fc.constantFrom('a', 'link', null), async (after, navigated, role) => {
+      const points = [focusPoint({ tagName: 'BODY' }),
+        focusPoint({ tagName: 'A', role, name: 'Skip to main content', href: after }), focusPoint({ tagName: 'MAIN' })];
+      let index = 0;
+      const restorePage = vi.fn(async () => {});
+      const result = await runKeyboardFocusAudit({ ...baseOptions, checkSkipLink: true, activateSkipLink: true }, {
+        getActiveElementInfo: async () => points[index++], pressKey: async () => {},
+        getCurrentUrl: vi.fn().mockResolvedValueOnce(source).mockResolvedValueOnce(after),
+        activateSkipLink: async () => navigated, restorePage,
+      });
+      const parsed = URL.parse(after);
+      expect(result.skipLink.activation).toMatchObject({
+        navigationOccurred: navigated, hashChanged: !!parsed && parsed.hash !== '#prior',
+      });
+      expect(restorePage.mock.calls).toEqual(navigated && after !== source ? [[source]] : []);
+    }), { examples: [['https://keyboard.test/rewritten#main', false, 'a'], ['bad url', false, null], [source, true, 'link']] });
   });
 
   it('detects skip links for anchors with implicit role metadata', async () => {

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import auditSiteTools from '../src/tools/auditSite.js';
 import { Response } from '../src/response.js';
 import * as axe from '../src/tools/axe.js';
@@ -283,19 +284,31 @@ describe('audit_site tool', () => {
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
-  it('cancels pending navigation, closes the crawl tab and does not write a report', async () => {
-    const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
-    const controller = new AbortController();
-    crawlTab.navigate.mockImplementation(async () => {
-      controller.abort(new Error('cancel crawl'));
-      await new Promise(() => {});
-    });
-    const scan = vi.spyOn(axe, 'runAxeScan');
-    await expect(auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal)).rejects.toThrow('cancel crawl');
-    expect(context.closeTab).toHaveBeenCalled();
-    expect(context.tabs()).toHaveLength(1);
-    expect(scan).not.toHaveBeenCalled();
-    expect(writeFileSpy).not.toHaveBeenCalled();
+  it('cancels pending work at any crawl step without closing caller tabs or publishing a report', async () => {
+    const step = fc.constantFrom('init', 'cookie', 'navigate', 'settle', 'read', 'axe');
+    await fc.assert(fc.asyncProperty(step, fc.nat(4), async (stage, siblings) => {
+      const { context, response, crawlTab, cookiesMock } = createHarness({});
+      const tabs = context.tabs();
+      const caller = context.currentTabOrDie();
+      tabs.unshift(...Array.from({ length: siblings }, () => ({ page: { url: () => 'about:blank' } })));
+      const original = [...tabs];
+      const controller = new AbortController();
+      const stop = async () => {
+        controller.abort(new Error('cancel crawl'));
+        return new Promise<never>(() => {});
+      };
+      const scan = vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      scan.mockClear();
+      const stages = { init: crawlTab.page.addInitScript, cookie: cookiesMock, navigate: crawlTab.navigate,
+        settle: crawlTab.waitForTimeout, read: crawlTab.page.evaluate, axe: scan };
+      stages[stage].mockImplementationOnce(stop);
+      await expect(auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal))
+          .rejects.toThrow('cancel crawl');
+      expect(scan).toHaveBeenCalledTimes(stage === 'axe' ? 1 : 0);
+      expect(context.tabs()).toEqual(original);
+      expect(context.selectTab).toHaveBeenLastCalledWith(original.indexOf(caller));
+      expect(writeFileSpy).not.toHaveBeenCalled();
+    }), { examples: [['navigate', 0], ['cookie', 2], ['read', 1], ['axe', 3]], numRuns: 24 });
   });
 
   it('reserves an explicit report before opening the crawl tab', async () => {
@@ -309,51 +322,54 @@ describe('audit_site tool', () => {
   });
 
   it('keeps crawling and restores the caller tab when a dialog-frozen crawl tab refuses to close', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/': ['https://example.com/dialog', 'https://example.com/after'],
-      'https://example.com/dialog': [],
-      'https://example.com/after': [],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
-    // /dialog leaves a dialog open on the first crawl tab, which then cannot be closed.
-    let frozen = false;
-    crawlTab.modalStates.mockImplementation(() => frozen ? [{ type: 'dialog', description: '["alert" dialog with message "Hi"]' }] : []);
-    const navigateImpl = crawlTab.navigate.getMockImplementation()!;
-    crawlTab.navigate.mockImplementation(async (url: string) => {
-      await navigateImpl(url);
-      if (url.endsWith('/dialog'))
-        frozen = true;
-    });
-    const replacement: any = { ...crawlTab, modalStates: vi.fn(() => []), navigate: vi.fn(navigateImpl) };
-    const tabs = context.tabs();
-    context.newTab.mockImplementationOnce(async () => {
-      tabs.push(crawlTab);
-      return crawlTab;
-    }).mockImplementationOnce(async () => {
-      tabs.push(replacement);
-      return replacement;
-    });
-    context.closeTab.mockImplementation(async (index: number) => {
-      if (tabs[index] === crawlTab)
-        throw new Error('page.close: Timeout 5000ms exceeded');
-      tabs.splice(index, 1);
-      return '';
-    });
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 2 }), fc.integer({ min: 1, max: 4 }), async (closeFailures, afterCount) => {
+      writeFileSpy.mockClear();
+      const following = Array.from({ length: afterCount }, (_, i) => 'https://example.com/after-' + i);
+      const { context, response, crawlTab } = createHarness({
+        'https://example.com/': ['https://example.com/dialog', ...following],
+        'https://example.com/dialog': [],
+        ...Object.fromEntries(following.map(url => [url, []])),
+      });
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
+      // /dialog leaves a dialog open on the first crawl tab, which then cannot be closed.
+      let frozen = false;
+      crawlTab.modalStates.mockImplementation(() => frozen ? [{ type: 'dialog', description: '["alert" dialog with message "Hi"]' }] : []);
+      const navigateImpl = crawlTab.navigate.getMockImplementation()!;
+      crawlTab.navigate.mockImplementation(async (url: string) => {
+        await navigateImpl(url);
+        if (url.endsWith('/dialog'))
+          frozen = true;
+      });
+      const replacement: any = { ...crawlTab, modalStates: vi.fn(() => []), navigate: vi.fn(navigateImpl) };
+      const tabs = context.tabs();
+      context.newTab.mockImplementationOnce(async () => {
+        tabs.push(crawlTab);
+        return crawlTab;
+      }).mockImplementationOnce(async () => {
+        tabs.push(replacement);
+        return replacement;
+      });
+      let attempts = 0;
+      context.closeTab.mockImplementation(async (index: number) => {
+        if (tabs[index] === crawlTab && attempts++ < closeFailures)
+          throw new Error('page.close: Timeout 5000ms exceeded');
+        tabs.splice(index, 1);
+        return '';
+      });
 
-    await tool.handle(context as any, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 3, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
+      await tool.handle(context as any, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 2 + afterCount, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
-    expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after');
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.pages.map((page: any) => [page.url, page.status])).toEqual([
-      ['https://example.com/', 'scanned'],
-      ['https://example.com/dialog', 'scanned'],
-      ['https://example.com/after', 'scanned'],
-    ]);
-    // Retired, then retried by the final sweep; the replacement still closes and
-    // the caller's tab is selected again.
-    expect(context.closeTab).toHaveBeenCalledTimes(3);
-    expect(tabs).toEqual([expect.anything(), crawlTab]);
-    expect(context.selectTab).toHaveBeenCalledWith(0);
+      expect(replacement.navigate.mock.calls.map(([url]: [string]) => url)).toEqual(following);
+      const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
+      expect(report.pages.map((page: any) => [page.url, page.status])).toEqual([
+        ['https://example.com/', 'scanned'],
+        ['https://example.com/dialog', 'scanned'],
+        ...following.map(url => [url, 'scanned']),
+      ]);
+      expect(context.closeTab).toHaveBeenCalledTimes(closeFailures ? 3 : 2);
+      expect(tabs).toEqual(closeFailures >= 2 ? [expect.anything(), crawlTab] : [expect.anything()]);
+      expect(context.selectTab).toHaveBeenCalledWith(0);
+    }), { numRuns: 12, examples: [[2, 1], [1, 3], [0, 2]] });
   });
 
   it('retires a crawl tab whose dialog was answered elsewhere before the next page', async () => {
@@ -737,6 +753,50 @@ describe('audit_site tool', () => {
     expect(report.pages[1].error).toContain('"alert" dialog with message "Landing"');
   });
 
+  it('retries a dialog-interrupted navigation only when the requested document has not committed', async () => {
+    const scenario = fc.record({
+      requestedChain: fc.boolean(), terminalResponse: fc.boolean(), sameDocument: fc.boolean(),
+      matchingUrl: fc.boolean(), fragment: fc.stringMatching(/^[a-z]{0,8}$/),
+      historyUpdates: fc.nat(4),
+    });
+    await fc.assert(fc.asyncProperty(scenario, async s => {
+      writeFileSpy.mockClear();
+      const old = 'https://example.com/old';
+      const next = 'https://example.com/next';
+      const landing = 'https://example.com/landing';
+      const { context, response, crawlTab, mainFrame, setCurrentUrl, emitPageEvent, emitNewDocument, navigationResponse } = createHarness({});
+      const navigate = crawlTab.navigate.getMockImplementation();
+      let notifyDialog: (event: { type: string, description: string }) => void;
+      crawlTab.on.mockImplementation((_event: string, listener: typeof notifyDialog) => { notifyDialog = listener; });
+      crawlTab.navigate.mockImplementation(async (url: string) => {
+        if (url === old)
+          return navigate(url);
+        const response = navigationResponse(landing, s.requestedChain ? next : old);
+        const request = { ...response.request(), redirectedTo: () => s.terminalResponse ? null : { url: () => next } };
+        emitPageEvent('response', { ...response, status: () => s.terminalResponse ? 200 : 302, request: () => request });
+        setCurrentUrl((s.matchingUrl ? landing : old) + (s.fragment && '#' + s.fragment));
+        for (let i = 0; i < s.historyUpdates; i++)
+          emitPageEvent('framenavigated', mainFrame);
+        if (!s.sameDocument)
+          emitNewDocument();
+        notifyDialog({ type: 'dialog', description: 'Fixture dialog' });
+        return new Promise<never>(() => {});
+      });
+      const replacement = { ...crawlTab, navigate: vi.fn(navigate), on: vi.fn(), off: vi.fn() };
+      context.newTab.mockImplementationOnce(async () => { context.tabs().push(crawlTab); return crawlTab; })
+          .mockImplementationOnce(async () => { context.tabs().push(replacement); return replacement; });
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'provided', urls: [old, next], waitAfterNavigationMs: 0 }), response);
+
+      const ownDialog = s.requestedChain && s.terminalResponse && !s.sameDocument && s.matchingUrl;
+      expect(replacement.navigate.mock.calls).toEqual(ownDialog ? [] : [[next]]);
+      expect(JSON.parse(String(writeFileSpy.mock.calls[0][1])).pages).toMatchObject([
+        { url: old, status: 'scanned' }, { url: next, status: ownDialog ? 'error' : 'scanned' },
+      ]);
+      expect(context.tabs()).toEqual([context.currentTabOrDie()]);
+    }), { examples: [[{ requestedChain: true, terminalResponse: true, sameDocument: false, matchingUrl: true, fragment: 'section', historyUpdates: 1 }]] });
+  });
+
   it('warns about pages whose frames the scan could not reach', async () => {
     // A page scanned with a frame missing reports fewer violations, so a reader
     // counting them has to know which pages those numbers are incomplete for.
@@ -1030,6 +1090,50 @@ describe('audit_site tool', () => {
     expect(crawledUrls).not.toContain('https://external.example.org/path');
   });
 
+  it('deduplicates tracking and fragment variants without conflating distinct listed routes', async () => {
+    const route = fc.record({
+      path: fc.constantFrom('/shop', '/shop/', '/shop//item', '/shop/item', '/shop/%2F'),
+      query: fc.constantFrom('a=b%3Dc', 'a%3Db=c', 'id=', 'id=0', 'id=0&id=1', 'id=1&id=0'),
+      tracking: fc.stringMatching(/^[a-z]{0,6}$/),
+    });
+    await fc.assert(fc.asyncProperty(fc.array(route, { minLength: 1, maxLength: 15 }), fc.integer({ min: 1, max: 12 }), async (listed, maxPages) => {
+      writeFileSpy.mockClear();
+      const base = 'https://example.com';
+      const urls = listed.flatMap(({ path, query, tracking }) => [
+        `${base}${path}?UTM_Source=${tracking}&${query}#view`, `${base}${path}?${query}`,
+      ]);
+      const expected = [...new Set(listed.map(({ path, query }) => `${base}${path}?${query}`))].slice(0, maxPages);
+      const { response, crawlTab } = createHarness({}, { startUrl: 'about:blank' });
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'provided', urls, maxPages, waitAfterNavigationMs: 0 }), response);
+      const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
+      expect(crawlTab.navigate.mock.calls.map(([url]: [string]) => url)).toEqual(expected);
+      expect(report.pages.map((p: { url: string }) => p.url)).toEqual(expected);
+    }), { numRuns: 30 });
+  });
+
+  it('counts distinct normalized HTML across pages before trimming node details', async () => {
+    const html = fc.oneof(fc.string({ maxLength: 16 }).map(text => `<p>${text}</p>`),
+        fc.constantFrom('<div data-x="ptf94o9axe7"></div>', '<div data-x="it56vl3te8"></div>'));
+    await fc.assert(fc.asyncProperty(fc.array(html, { minLength: 1, maxLength: 16 }), fc.integer({ min: 1, max: 4 }), async (nodes, cap) => {
+      writeFileSpy.mockClear();
+      const urls = ['https://example.com/a', 'https://example.com/b'];
+      const { response } = createHarness({});
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
+        const entries = nodes.map((content, i) => createViolation('label', page.url() === urls[0] ? content : '  ' + content, ['#node-' + i]).nodes[0]);
+        return createAxeResult(page.url(), [{ ...createViolation('label', ''), nodes: entries }]);
+      });
+      await tool.handle(response.context, tool.schema.inputSchema.parse({
+        strategy: 'provided', urls, maxNodesPerViolation: cap, waitAfterNavigationMs: 0,
+      }), response);
+      const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
+      const distinct = new Set(nodes.map(content => content.replace(/\s+/g, ' ').trim()));
+      expect(report.summary.violations).toMatchObject([{ uniqueOccurrences: distinct.size, totalOccurrences: nodes.length * 2 }]);
+      for (const page of report.pages)
+        expect(page.violations[0].nodes).toHaveLength(Math.min(nodes.length, cap));
+    }), { examples: [[['<div data-x="ptf94o9axe7"></div>', '<div data-x="it56vl3te8"></div>'], 1]] });
+  });
+
   it('aggregates violations and fingerprints unique occurrences across pages', async () => {
     const { context, response } = createHarness({
       'https://example.com/': ['https://example.com/a'],
@@ -1197,6 +1301,53 @@ describe('audit_site tool', () => {
       path: ['pageSelection'],
       message: 'pageSelection="representative" requires strategy="sitemap" or strategy="provided"',
     })]);
+  });
+
+  it('attributes only measured rules to witnesses, including crawls with redirects, downloads and navigation errors', async () => {
+    const page = fc.record({
+      outcome: fc.constantFrom('scanned', 'error', 'skipped'),
+      rules: fc.subarray(['label', 'image-alt', 'link-name', 'document-title']),
+      redirect: fc.boolean(),
+    });
+    await fc.assert(fc.asyncProperty(fc.array(page, { minLength: 1, maxLength: 10 }), async pages => {
+      writeFileSpy.mockClear();
+      const urls = pages.map((_, i) => `https://example.com/page-${i}/`);
+      const reached = urls.map((url, i) => pages[i].redirect ? url + 'landing' : url);
+      const { context, response, crawlTab } = createHarness({}, {
+        redirectMap: Object.fromEntries(urls.map((url, i) => [url, reached[i]])),
+        navigationFailsFor: url => pages[reached.indexOf(url)].outcome === 'error',
+      });
+      const navigate = crawlTab.navigate.getMockImplementation();
+      crawlTab.navigate.mockImplementation(async (url: string) => pages[urls.indexOf(url)].outcome === 'skipped' ? 'download' : navigate(url));
+      const scanned: string[] = [];
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async tab => {
+        const url = tab.url();
+        scanned.push(url);
+        return createAxeResult(url, pages[reached.indexOf(url)].rules.map(id => createViolation(id, '<div>')));
+      });
+      await tool.handle(context, tool.schema.inputSchema.parse({
+        strategy: 'provided', urls, maxPages: urls.length, waitAfterNavigationMs: 0,
+      }), response);
+
+      const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
+      expect(report.pages).toMatchObject(pages.map(({ outcome }, i) => ({
+        url: urls[i], auditedUrl: outcome === 'scanned' ? reached[i] : null, status: outcome,
+      })));
+      expect(scanned).toEqual(reached.filter((_, i) => pages[i].outcome === 'scanned'));
+      const witnessed = new Set<string>();
+      for (const { url, newRuleIds } of report.summary.violationWitnessPages) {
+        const source = pages[urls.indexOf(url)];
+        expect(source.outcome).toBe('scanned');
+        expect(newRuleIds).not.toHaveLength(0);
+        for (const id of newRuleIds) {
+          expect(source.rules).toContain(id);
+          expect(witnessed.has(id)).toBe(false);
+          witnessed.add(id);
+        }
+      }
+      expect(witnessed).toEqual(new Set(pages.filter(p => p.outcome === 'scanned').flatMap(p => p.rules)));
+      expect(response.structuredContent()).toMatchObject({ violationWitnessPages: report.summary.violationWitnessPages });
+    }), { numRuns: 40 });
   });
 
   it('reports page witnesses for distinct observed violation rules, not just the busiest pages', async () => {
@@ -1436,6 +1587,20 @@ describe('audit_site tool', () => {
       maxNodesPerViolation: 10,
       waitAfterNavigationMs: 0,
     } as any, response)).rejects.toThrow('Invalid regex in excludePathPatterns[0]');
+  });
+
+  it('rejects an invalid exclusion at its original index before creating a crawl tab', async () => {
+    const valid = fc.stringMatching(/^[a-z]{1,12}$/);
+    await fc.assert(fc.asyncProperty(fc.array(valid, { maxLength: 5 }), fc.array(valid, { maxLength: 5 }), fc.boolean(), async (before, after, tooLong) => {
+      const { context, response } = createHarness({});
+      const invalid = tooLong ? 'x'.repeat(201) : '(';
+      const params = tool.schema.inputSchema.parse({ strategy: 'links', excludePathPatterns: [...before, invalid, ...after] });
+      const attempt = tool.handle(response.context, params, response);
+      await expect(attempt).rejects.toThrow(`excludePathPatterns[${before.length}]`);
+      await expect(attempt).rejects.toThrow(tooLong ? 'too long' : 'Invalid regex');
+      expect(context.newTab).not.toHaveBeenCalled();
+      expect(writeFileSpy).not.toHaveBeenCalled();
+    }), { numRuns: 16 });
   });
 
   it('rejects excludePathPatterns that exceed maximum length', async () => {
@@ -2006,6 +2171,23 @@ describe('audit_site tool', () => {
     expect(context.newTab).not.toHaveBeenCalled();
   });
 
+  it('refuses host-side sitemap fetching whenever any incompatible browser setting is present', async () => {
+    const settings = ['proxy', 'remote', 'cdp', 'shared', 'switched'] as const;
+    await fc.assert(fc.asyncProperty(fc.subarray([...settings], { minLength: 1 }), fc.boolean(), async (enabled, sameOriginOnly) => {
+      const { context, response, fetchMock } = createHarness({}, {
+        browserProxy: enabled.includes('proxy'),
+        remoteEndpoint: enabled.includes('remote') ? 'wss://browser.example.test' : undefined,
+        cdpEndpoint: enabled.includes('cdp') ? 'http://127.0.0.1:9222' : undefined,
+        browserContextFactory: { sharedContext: enabled.includes('shared'), name: enabled.includes('switched') ? 'vscode' : undefined },
+      });
+      const params = tool.schema.inputSchema.parse({ strategy: 'sitemap', sameOriginOnly, sitemapUrl: 'https://example.com/sitemap.xml' });
+      await expect(tool.handle(response.context, params, response)).rejects.toThrow(/Use the provided URL strategy/);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(context.newTab).not.toHaveBeenCalled();
+      expect(writeFileSpy).not.toHaveBeenCalled();
+    }), { numRuns: 20, examples: settings.map(setting => [[setting], false]) });
+  });
+
   it('rejects sitemap strategy for shared-context extension providers', async () => {
     const sitemapUrl = 'https://example.com/sitemap.xml';
     const { context, response, fetchMock } = createHarness({}, {
@@ -2513,6 +2695,35 @@ describe('audit_site tool', () => {
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/account/close', cookies: ['sid'] }]);
     expect(response.result()).toContain('WARNING: cookie(s) sid present when the crawl started disappeared while loading https://example.com/account/close.');
+  });
+
+  it('reports each unexpired baseline cookie loss once at the reached route, including after a failed navigation', async () => {
+    const cookie = fc.record({ loss: fc.integer({ min: 0, max: 4 }), expired: fc.boolean(), pathScoped: fc.boolean() });
+    await fc.assert(fc.asyncProperty(fc.array(cookie, { minLength: 1, maxLength: 8 }), fc.nat(3), async (cookies, failingPage) => {
+      writeFileSpy.mockClear();
+      const urls = Array.from({ length: 4 }, (_, i) => `https://example.com/app/${i}/`);
+      const reached = urls.map(url => url + 'landing');
+      const { response } = createHarness({}, {
+        redirectMap: Object.fromEntries(urls.map((url, i) => [url, reached[i]])),
+        navigationFailsFor: url => url === reached[failingPage],
+        cookiesForUrl: url => {
+          const step = reached.indexOf(url);
+          const current = cookies.flatMap(({ loss, expired, pathScoped }, i) => step < loss ? [{
+            name: 'sid' + i, path: pathScoped ? '/app/' : '/', expires: expired ? 1 : -1,
+          }] : []);
+          // Cookies minted later, including replacements with the same name, are not the original cookie.
+          return step === -1 ? current : [...current, { name: 'sid0', domain: 'cdn.example.com' }, { name: 'new-' + step }];
+        },
+      });
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'provided', urls, waitAfterNavigationMs: 0 }), response);
+      const expected = reached.flatMap((url, step) => {
+        const missing = cookies.flatMap((c, i) => !c.expired && c.loss === step ? ['sid' + i] : []);
+        return missing.length ? [{ url, cookies: missing }] : [];
+      });
+      expect(JSON.parse(String(writeFileSpy.mock.calls[0][1])).sessionLosses).toEqual(expected);
+      expect(response.structuredContent()).toMatchObject({ sessionLosses: expected });
+    }), { examples: [[[{ loss: 1, expired: false, pathScoped: true }, { loss: 2, expired: false, pathScoped: false }], 1]], numRuns: 32 });
   });
 
   it('scopes the cookie baseline to the crawled URLs', async () => {
@@ -3035,6 +3246,42 @@ describe('audit_site concurrent crawl', () => {
     expect(concurrent.harness.maxNavigating()).toBeLessThanOrEqual(4);
   });
 
+  it('keeps breadth-first order, budgets and tab ownership under different worker schedules', async () => {
+    const links = fc.array(fc.array(fc.nat(7), { maxLength: 6 }), { minLength: 2, maxLength: 8 });
+    await fc.assert(fc.asyncProperty(links, fc.integer({ min: 1, max: 8 }), fc.nat(4), fc.integer({ min: 1, max: 5 }),
+        async (rows, maxPages, maxDepth, concurrency) => {
+          writeFileSpy.mockClear();
+          const urls = rows.map((_, i) => `https://example.com/page-${i}/`);
+          const graph = rows.map(row => row.map(id => id % rows.length));
+          const site = Object.fromEntries(graph.map((row, i) => [urls[i], row.map(id => urls[id])]));
+          const harness = createConcurrentHarness(site, { delayFor: url => (urls.length - urls.indexOf(url)) % 3 });
+          await auditSiteTool.handle(harness.context, auditSiteTool.schema.inputSchema.parse({
+            startUrl: urls[0], maxPages, maxDepth, waitAfterNavigationMs: 0, concurrency,
+          }), harness.response);
+
+          const queue = [{ id: 0, depth: 0, from: null as string | null }];
+          const seen = new Set([0]);
+          for (const { id, depth } of queue) {
+            if (depth >= maxDepth)
+              continue;
+            for (const next of graph[id]) {
+              if (seen.has(next) || queue.length >= maxPages)
+                continue;
+              seen.add(next);
+              queue.push({ id: next, depth: depth + 1, from: urls[id] });
+            }
+          }
+          const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
+          expect(report.pages).toMatchObject(queue.map(({ id, depth, from }) => ({
+            url: urls[id], discoveredFrom: from, depth, status: 'scanned',
+          })));
+          expect(harness.maxNavigating()).toBeLessThanOrEqual(concurrency);
+          expect(harness.context.newTab.mock.calls.length).toBeLessThanOrEqual(Math.min(concurrency, queue.length));
+          expect(harness.tabs).toEqual([harness.originalTab]);
+          expect(harness.context.selectTab).toHaveBeenLastCalledWith(0);
+        }), { examples: [[[[1, 2], [3], [0, 1, 4], [], []], 4, 2, 3]], numRuns: 28 });
+  });
+
   it('opens at most one tab per worker, closes them all and reselects the caller tab', async () => {
     const { harness } = await crawl(3);
 
@@ -3117,46 +3364,42 @@ describe('audit_site concurrent crawl', () => {
     }]);
   });
 
-  it('includes a culprit that starts while the cookie read is pending', async () => {
-    const root = 'https://example.com/';
-    const branch = 'https://example.com/branch';
-    const culprit = 'https://example.com/close-account';
+  it.each([3, 4, 5, 6])('includes every later navigation while a cookie read is pending across %i pages', async count => {
+    writeFileSpy.mockClear();
+    const urls = Array.from({ length: count }, (_, i) => `https://example.com/branch-${i}`);
+    const graph = Object.fromEntries(urls.slice(0, -1).map((url, i) => [url, [urls[i + 1]]]));
     const checkStarted = Promise.withResolvers<void>();
     const cookieRemoved = Promise.withResolvers<void>();
     let rootNavigated = false;
     let delayed = false;
     let signedIn = true;
-    const harness = createConcurrentHarness({ [root]: [branch], [branch]: [culprit] }, {
+    const harness = createConcurrentHarness(graph, {
       cookies: () => signedIn ? [{ name: 'sid' }] : [],
-      beforeCookieRead: async urls => {
-        if (rootNavigated && urls?.includes(root) && !delayed) {
+      beforeCookieRead: async scope => {
+        if (rootNavigated && scope?.includes(urls[0]) && !delayed) {
           delayed = true;
           checkStarted.resolve();
           await cookieRemoved.promise;
         }
       },
       onNavigate: async url => {
-        if (url === root)
+        if (url === urls[0])
           rootNavigated = true;
-        if (url === branch)
+        if (url === urls[1])
           await checkStarted.promise;
-        if (url === culprit) {
+        if (url === urls.at(-1)) {
           signedIn = false;
           cookieRemoved.resolve();
         }
       },
     });
-
     await auditSiteTool.handle(harness.context, auditSiteTool.schema.inputSchema.parse({
-      startUrl: root, maxPages: 3, maxDepth: 2, waitAfterNavigationMs: 0, concurrency: 3,
+      startUrl: urls[0], maxPages: count, maxDepth: count - 1, waitAfterNavigationMs: 0, concurrency: count,
     }), harness.response);
-
     const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
-    expect(report.summary.totals.scannedPages).toBe(3);
-    expect(report.sessionLosses).toEqual([{
-      url: root, cookies: ['sid'], concurrentUrls: [branch, culprit],
-    }]);
-    expect(harness.response.result()).toContain(`pages loading at the same time: ${branch}, ${culprit}.`);
+    expect(report.summary.totals.scannedPages).toBe(count);
+    expect(report.sessionLosses).toEqual([{ url: urls[0], cookies: ['sid'], concurrentUrls: urls.slice(1) }]);
+    expect(harness.response.result()).toContain(`pages loading at the same time: ${urls.slice(1).join(', ')}.`);
   });
 
   it.each([false, true])('keeps discovered cookies tracked across a pending read (later loss: %s)', async removeCookie => {

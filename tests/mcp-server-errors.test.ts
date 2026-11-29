@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { Client, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/client';
 import { createServer, wrapInProcess, type ServerBackend } from '../src/mcp/server.js';
@@ -174,10 +175,21 @@ describe('mcp server error mapping', () => {
         expect(pingHandler).toHaveBeenCalledTimes(1);
         expect(backend.serverClosed).not.toHaveBeenCalled();
 
-        // The connection stays healthy, and further calls don't resurrect the heartbeat.
-        await client.callTool({ name: 'some_tool', arguments: {} });
+        // The connection stays healthy; neither more calls nor catalog reads
+        // should re-arm a heartbeat which the client does not support.
+        await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }), async calls => {
+          const before = backend.callTool.mock.calls.length;
+          for (const invoke of calls) {
+            if (invoke)
+              await client.callTool({ name: 'some_tool', arguments: {} });
+            else
+              await client.listTools();
+          }
+          expect(backend.callTool.mock.calls.length - before).toBe(calls.filter(Boolean).length);
+          expect(pingHandler).toHaveBeenCalledTimes(1);
+          expect(backend.serverClosed).not.toHaveBeenCalled();
+        }), { numRuns: 6, examples: [[[true, false, true]]] });
         await new Promise(resolve => setTimeout(resolve, 100));
-        expect(backend.callTool).toHaveBeenCalledTimes(2);
         expect(pingHandler).toHaveBeenCalledTimes(1);
         expect(backend.serverClosed).not.toHaveBeenCalled();
       } finally {
@@ -256,4 +268,25 @@ describe('mcp server error mapping', () => {
       }
     });
   });
+});
+
+it('keeps disabled heartbeats off and passes only a valid positive timeout to a ping', async () => {
+  const blank = fc.constantFrom('', ' ', '\t');
+  await fc.assert(fc.asyncProperty(fc.oneof(fc.integer({ min: -10, max: 90000 }).map(String), blank, fc.constant('not-a-timeout')), async configured => {
+    await withPingTimeout(configured, async () => {
+      const backend = { initialize: async () => {}, listTools: async () => [], callTool: async () => ({ content: [] }) };
+      const { client, server } = await connectHeartbeatClient(backend, () => ({}));
+      const request = vi.spyOn(server, 'request');
+      try {
+        await client.callTool({ name: 'some_tool', arguments: {} });
+        const timeout = configured.trim() && Number.isFinite(Number(configured)) ? Number(configured) : 5000;
+        if (timeout <= 0)
+          expect(request).not.toHaveBeenCalled();
+        else
+          expect(request).toHaveBeenCalledWith({ method: 'ping' }, expect.objectContaining({ timeout }));
+      } finally {
+        await client.close();
+      }
+    });
+  }), { numRuns: 24, examples: [['0'], ['  '], ['120000']] });
 });
