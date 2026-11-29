@@ -321,7 +321,7 @@ describe('analyzeScreenReader reading order', () => {
     ]);
     expect(result.findings.map(finding => finding.check)).toEqual(['reading-order-mismatch']);
     expect(result.findings[0].problem).toContain('First in DOM');
-    expect(result.findings[0].fix).toContain('Reorder the source');
+    expect(result.findings[0].fix).toContain('Verify the intended sequence with assistive technology');
   });
 
   it('flags a column whose visual order is reversed by absolute positioning', () => {
@@ -390,7 +390,7 @@ describe('analyzeScreenReader reading order', () => {
     ]);
 
     expect(result.countByCheck['reading-order-mismatch']).toBe(1);
-    expect(result.findings[0].problem).toContain('DOM order [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
+    expect(result.findings[0].problem).toContain('Playwright ARIA snapshot order is [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
     expect(result.findings[0].problem).toContain('visual order is [paragraph showing "Last in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "First in DOM" (div)]');
   });
 
@@ -1275,6 +1275,7 @@ describe('audit_screen_reader tool measurement', () => {
     expect(result).toContain('WARNING: accessible names could not be measured for 2 of these');
     expect(result).toContain('missing-accessible-name | 0');
     expect(result).toContain('Missing name inconclusive (no snapshot name, accessible name not measured; not counted as missing-accessible-name): 2');
+    expect(result).toContain('coverage was partial (see warnings above)');
     expect(result).not.toContain('No screen-reader-level issues detected');
   });
 
@@ -1481,6 +1482,27 @@ describe('audit_screen_reader tool measurement', () => {
     expect(result).toContain('missing-accessible-name | 2');
     expect(harness.ownerFrames.calls).toBe(2);
     expect(harness.disposals.count).toBe(3);
+  });
+
+  it('labels clean summaries as heuristic browser evidence, not screen-reader output', async () => {
+    const harness = createToolHarness({
+      snapshot: '- generic:\n  - button "Save changes" [ref=e1]',
+      factsFor: () => ({ selector: 'button#save', visibleText: 'Save changes', rect: rect(10, 10) }),
+    });
+    const text = await run(harness, 10);
+    expect(text).toContain('Findings: 0');
+    expect(text).toContain('No heuristic issues flagged in the analyzed elements.');
+    expect(text).toContain('Browser evidence only:');
+    expect(text).toContain('does not test actual screen-reader speech');
+  });
+
+  it('does not claim checks passed when no checks ran or no elements were analyzed', async () => {
+    const harness = createToolHarness({
+      snapshot: '- button "Save" [ref=e1]',
+      factsFor: () => ({ selector: 'button#save', visibleText: 'Save', rect: rect(10, 10) }),
+    });
+    expect(await run(harness, 10, false, false)).toContain('No checks were enabled; nothing was evaluated.');
+    expect(await run(createToolHarness({ snapshot: '- generic:' }), 10)).toContain('No accessibility-tree elements were analyzed; nothing was evaluated.');
   });
 });
 

@@ -424,4 +424,24 @@ describe('audit_keyboard tool', () => {
       }),
     }));
   });
+
+  it('labels keyboard focus cycles as possible focus traps', async () => {
+    const args = (extra = {}) => tool.schema.inputSchema.parse({ maxTabs: 3, checkSkipLink: false, checkTargetSize: false, checkFocusObscured: false, ...extra });
+    const button = (name: string, id: string) => focusPoint({ role: 'button', name, tagName: 'BUTTON', id });
+    const body = focusPoint({ role: 'document', tagName: 'BODY' });
+
+    const clean = createHarness([body, button('One', 'one'), button('Two', 'two'), button('Three', 'three')]);
+    await tool.handle(clean.context, args(), clean.response);
+    expect(clean.response.result()).toContain('Possible focus trap (heuristic focus cycle): no (within tested stops)');
+    expect(clean.response.result()).toContain('Browser evidence only:');
+
+    const flagged = createHarness([body, button('Trapped', 'trapped'), button('Trapped', 'trapped')]);
+    await tool.handle(flagged.context, args(), flagged.response);
+    expect(flagged.response.result()).toContain('Possible focus trap (heuristic focus cycle): yes (step 2; verify keyboard escape manually)');
+    expect((flagged.response.structuredContent() as any).summary).toMatchObject({ focusTrapDetected: true, focusTrapStep: 2 });
+
+    const unchecked = createHarness([body, button('One', 'one')]);
+    await tool.handle(unchecked.context, args({ maxTabs: 1, checkFocusTrap: false }), unchecked.response);
+    expect(unchecked.response.result()).toContain('Possible focus trap (heuristic focus cycle): not checked');
+  });
 });

@@ -90,10 +90,10 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless --browser chrome
 
 ### scan_page
 
-Scan the current page for accessibility violations using Axe.
+Scan the current page for accessibility violations using Axe. For a WCAG 2.2 AA target, include both Level A and Level AA tags:
 
 ```json
-{"violationsTag": ["wcag2aa", "wcag21aa", "wcag22aa"]}
+{"violationsTag": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22a", "wcag22aa"]}
 ```
 
 The scan injects Axe into the frames that are already open and runs it there; it no longer opens a helper page, which is what used to fail on Electron CDP targets with `Target.createTarget: Not supported`. If a scan still fails on such a target, keep using the CLI session, select the live app tab with `browser_tabs`, and run Axe through `browser_evaluate` by injecting the local `node_modules/axe-core/axe.min.js` bundle.
@@ -167,7 +167,7 @@ Run accessibility scans across viewport, media, and zoom variants. Compares each
 
 ### audit_keyboard
 
-Audit keyboard tab order, focus visibility, skip links, and focus traps. Writes a JSON report.
+Heuristic audit of keyboard tab order, focus visibility, skip links, and possible focus traps (repeated focus cycles). Writes a JSON report.
 
 ```json
 {
@@ -183,7 +183,7 @@ Audit keyboard tab order, focus visibility, skip links, and focus traps. Writes 
 **Key options:**
 - `includeShiftTab` - Alternate Tab/Shift+Tab
 - `activateSkipLink` - Press Enter when skip link found
-- `stopOnCycle` (default true) - Stop on focus trap detection
+- `stopOnCycle` (default true) - Stop once a possible focus cycle/trap is detected
 - `jumpScrollThresholdPx` (default 800) - Scroll delta for jump detection
 
 ### audit_text_spacing
@@ -202,6 +202,8 @@ Apply the WCAG 1.4.12 text spacing overrides (line-height 1.5, letter-spacing 0.
 
 **WCAG standards:**
 `wcag2a`, `wcag2aa`, `wcag2aaa`, `wcag21a`, `wcag21aa`, `wcag21aaa`, `wcag22a`, `wcag22aa`, `wcag22aaa`, `section508`
+
+Note: Level AA conformance includes Level A criteria. When targeting WCAG 2.2 AA, pass all applicable Level A and Level AA tags (`["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]`); AA-only tags omit Level A rules such as `image-alt`, `label`, and `button-name`.
 
 **Categories:**
 `cat.aria`, `cat.color`, `cat.forms`, `cat.keyboard`, `cat.language`, `cat.name-role-value`, `cat.parsing`, `cat.semantics`, `cat.sensory-and-visual-cues`, `cat.structure`, `cat.tables`, `cat.text-alternatives`, `cat.time-and-media`
@@ -277,7 +279,9 @@ Local persistent Firefox with client certificates and a configured proxy is reje
 
 ## Common Recipes
 
-### Full WCAG 2.2 AA audit of a site
+### Automated WCAG 2.2 AA site scan
+
+This crawl is an automated scan and only one input to a full accessibility review — it does not cover interactive UI states, keyboard/focus/screen-reader/text-spacing heuristics, `incomplete` checks requiring human review, or WCAG criteria automation cannot test. Pass all applicable Level A and Level AA tags for the WCAG 2.2 AA target (AA-only tags omit Level A rules such as `image-alt`, `label`, and `button-name`):
 
 ```bash
 npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
@@ -285,7 +289,7 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
 
 ```
 > browser_navigate {"url":"https://example.com"}
-> audit_site {"strategy":"links","maxPages":50,"maxDepth":3,"violationsTag":["wcag2aa","wcag21aa","wcag22aa"]}
+> audit_site {"strategy":"links","maxPages":50,"maxDepth":3,"violationsTag":["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]}
 ```
 
 ### Quick single-page scan

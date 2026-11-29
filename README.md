@@ -295,6 +295,25 @@ Page-provided WebMCP tools remain discoverable by default and are **outside this
 
 This controls dispatch by tool name, not equivalent actions through other tools: for example, blocking `browser_click` does not prevent a page click through `browser_evaluate`. See the [adoption decision](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/decisions/002-tool-filtering.md).
 
+##### Compact audit-focused MCP setup
+
+Use the [compact audit configuration](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/configs/compact-audit.json) for directly navigable pages on a stateful connection. Save that JSON locally and pass its absolute path to the server:
+
+```sh
+mcp-accessibility-scanner --headless --isolated --config /path/to/compact-audit.json
+```
+
+With no extra capabilities, the profile keeps ten tools: navigation, snapshot and screenshot; Axe and retained findings; site and matrix scans; keyboard, screen-reader and text-spacing audits. It uses `blockedTools` because `allowedTools` adds to the defaults rather than replacing them.
+
+Use the default configuration for sign-in, clicks, typing, dialogs, uploads, scripted keyboard or form scenarios, tab/viewport management, console/network inspection, or session tools over stateless HTTP. This profile is not a security boundary: page-provided WebMCP tools may still appear after navigation.
+
+| Built-in catalog | Tools | Serialized `tools/list` result |
+| --- | ---: | ---: |
+| Default | 37 | 54,049 bytes |
+| Compact | 10 | 24,747 bytes |
+
+Measured over stdio with scanner 5.0.1, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 54.2% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
+
 #### Configuration Options
 
 Relative filesystem paths in a JSON config file resolve from the directory containing that file, not the server's working directory. This applies only to these fields:
@@ -545,7 +564,7 @@ The server also publishes [Agent Skills](https://agentskills.io/specification) a
 
 | Skill | What it covers |
 |-------|----------------|
-| `accessibility-audit` | How to scope, run and report a WCAG audit with this server's tools: single pages, interactive flows and whole sites. Includes a reference list of the success criteria automation cannot check, for the report's "not covered" section. |
+| `accessibility-audit` | How to scope, run and report a WCAG audit with this server's tools: single pages, interactive flows and whole sites. Bundles a copyable Markdown evidence report template (`references/evidence-report-template.md`), a worked local-demo example with real JSON and annotated screenshot artifacts (`references/worked-example/evidence-report.md`), and a reference list of the success criteria automation cannot check (`references/manual-checks.md`). |
 
 The skills are served in every server mode (stdio and HTTP, standalone, `--extension`, `--connect-tool` and `--vscode`) and by `createConnection`. The server declares the extension, with `directoryRead`, next to `tools` and `resources`, and answers:
 
@@ -709,7 +728,7 @@ Runs Axe scans on the same page across viewport/media/zoom variants and compares
 
 #### `audit_keyboard`
 Audits real keyboard focus behavior by pressing Tab (and optional Shift+Tab) with practical heuristics.
-- Checks skip links, focus visibility, focus jumps, and possible focus traps
+- Checks skip links, focus visibility, focus jumps, and possible focus traps (repeated focus cycles reported as `Possible focus trap (heuristic focus cycle)`; verify Escape or other keyboard exits and assistive-technology behavior manually)
 - Tabbing past the last control can return focus to the document. The report keeps that stop in the trace but does not flag a missing ring when no element has focus. This also applies to XHTML and standalone SVG. An explicitly focused `<body>` or `<html>` still gets checked.
 - On pages with synchronous focus changes, pass `settleAfterKeyMs: 0` to sample each stop immediately after the keypress and observed page activity. The default uses the server settle timeout (500 ms). Keep it for focus handlers, timers or animations that update the UI after a keypress.
 - Focus stops distinguish individual DOM elements, including controls in open shadow roots. Alternating Tab/Shift+Tab does not count an intentional return as a cycle; a keypress that cannot move focus can still indicate a trap.
@@ -796,7 +815,7 @@ Exercises one caller-defined invalid-input case: reaches the named text inputs/t
 
 Text input follows browser key/input event sequences without randomized timing. It does not reproduce human cadence, an operating-system keyboard layout, IME composition, or a screen reader. Some Unicode characters are inserted by the browser without physical-key-equivalent events.
 
-Supply selectors for the fields and feedback in the main document; expected feedback may appear after validation. The audit examines native/ARIA invalid state, same-root error associations, feedback visibility, focus and changes to live-region content. Unfocused status feedback needs a change within the same live region, with polite or assertive semantics in both the pre-submit and post-submit samples. The JSON report records the current region’s pre-submit value as `baselineLive` when the region was exposed. A message inserted into a pre-existing, exposed live region counts when that same container survives submission. Changes between samples can still be missed. It reports programmatic feedback evidence, **not actual NVDA/VoiceOver announcements**. An associated error does not also have to be a live region; native browser validation and focus-managed feedback must be considered. Human review is still needed to judge whether an error explains the problem and suggests an appropriate correction (WCAG 3.3.1/3.3.3), and whether status feedback is announced usefully (4.1.3).
+Supply selectors for the fields and feedback in the main document; expected feedback may appear after validation. The audit examines native/ARIA invalid state, same-root error associations, feedback visibility, focus and changes to live-region content. Unfocused status feedback needs a change within the same live region, with polite or assertive semantics in both the pre-submit and post-submit samples. The JSON report records the current region’s pre-submit value as `baselineLive` when the region was exposed. A message inserted into a pre-existing, exposed live region counts when that same container survives submission. Changes between samples can still be missed. It reports DOM/live-region and programmatic feedback signals, **not actual NVDA/VoiceOver announcements**. An associated error does not also have to be a live region; native browser validation and focus-managed feedback must be considered. Human review is still needed to judge whether an error explains the problem and suggests an appropriate correction (WCAG 3.3.1/3.3.3), and whether status feedback is announced usefully (4.1.3).
 
 **Parameters and bounds:** `fields` and `expectedFeedback` each accept 1–20 entries. Field `value` is a string (up to 10,000 characters); supported fields are editable text/email/url/tel/password/search inputs and textareas. CSS selectors are limited to 500 characters and must be unambiguous. Feedback `kind` is `error` or `status`. `timeoutMs` sets the post-activation observation window (100–10,000 ms, default 3000); feedback is read once at its end. Keyboard actions have a 30-second budget; very long inputs may be incomplete. Direct mode retains its observation window plus 5-second overall budget and 1-second individual action bounds. Feedback text follows rendered descendants through open shadow roots and slots, excludes hidden or collapsed disclosure content and slot fallback replaced by assigned content, and retains visually clipped screen-reader-only text. Each target is bounded to 10,000 visited nodes and 10,000 exposed characters; exceeding either limit sets `textTruncated` and makes the audit incomplete. Native validation is reported as a possible browser-managed feedback route, not a verified announcement. Findings describe observed gaps; `completed` means the scenario was measured, not that the form conforms to WCAG. Other frames, transient feedback and message quality need separate review.
 
@@ -811,27 +830,27 @@ Inspects the browser's accessibility tree (`page.ariaSnapshot`), accessible name
 - `missing-accessible-name`: controls and images exposed with no accessible name (WCAG 4.1.2)
 - `uninformative-accessible-name`: names such as "click here", "read more", "image" that mean nothing out of context (WCAG 2.4.4)
 - `filename-as-accessible-name`: image alt text that is a file name, e.g. `IMG_1234.jpg`, `DSC00123` (WCAG 1.1.1). Only images are checked: a link or button legitimately named after the file it downloads (`logo.png`) is not a defect.
-- `label-in-name-mismatch`: the accessible name does not contain the visible label, which breaks voice control (WCAG 2.5.3). The visible label of `<input type="submit|button|reset">` is read from its `value`, and a web component's label is read from its open shadow root.
-- `duplicate-accessible-name`: sibling links with the same name that lead to different URLs (WCAG 2.4.4)
+- `label-in-name-mismatch`: the browser accessibility-tree name does not contain the visible label, which can prevent voice-control activation by the visible label (WCAG 2.5.3). The visible label of `<input type="submit|button|reset">` is read from its `value`, and a web component's label is read from its open shadow root.
+- `duplicate-accessible-name`: sibling links with the same browser accessible name that lead to different URLs (WCAG 2.4.4)
 
 Name comparisons normalize canonically equivalent Unicode text, so composed and
 decomposed spellings such as `Café` are treated consistently.
 
 **Check (`checkReadingOrder`)**
-- `reading-order-mismatch`: accessibility tree order (what is read) versus visual position (WCAG 1.3.2), i.e. `order`, `flex-direction: row-reverse`, absolute positioning
+- `reading-order-mismatch`: Playwright ARIA snapshot order versus visual position (WCAG 1.3.2), i.e. `order`, `flex-direction: row-reverse`, absolute positioning
 
 **What it deliberately does not detect**
 - Reading order is only compared between siblings that form a single row or a single column. Genuine two-dimensional layouts (grid, CSS multi-column, wrapped flex) have no single correct linear order and are skipped rather than guessed.
 - Elements are excluded from the reading-order comparison when they render no text, are `aria-hidden`, floated, `position: fixed`, off-canvas, or clipped to 1px, because their visual position is decoupled from source order by design. Tolerance: two boxes count as swapped only when they are fully separated along the compared axis (1px), and right-to-left containers are compared right-to-left.
 - Duplicate names are only reported when the destinations differ *and* are observable, which today means resolved link URLs (`/help` and `https://site/help` are the same destination). Two `Save` submit buttons in one form are never called ambiguous, because nothing in the exposed tree says whether they do different things.
-- Only elements the AI snapshot gives a `ref` are analyzed, and Playwright refs the elements that are visible and receive pointer events. A control that is announced but not interactable (`pointer-events: none`, some off-canvas widgets) is therefore skipped: without a ref it cannot be measured, so neither its `aria-hidden` state nor a selector to fix it can be established, and reporting it would mostly surface decorative `aria-hidden` icons.
+- Only elements the AI snapshot gives a `ref` are analyzed, and Playwright refs the elements that are visible and receive pointer events. A control exposed in the accessibility tree that is not interactable (`pointer-events: none`, some off-canvas widgets) is therefore skipped: without a ref it cannot be measured, so neither its `aria-hidden` state nor a selector to fix it can be established, and reporting it would mostly surface decorative `aria-hidden` icons.
 - Heading levels and landmark structure are not checked; axe already reports those (`heading-order`, `region`, `landmark-one-main`), so use `scan_page` for them.
 - Findings for names overlap with axe rules such as `link-name`, `button-name` and `image-alt`; this tool adds the quality checks (generic names, file names, label-in-name, duplicates) that axe cannot make.
 - It reports the page as currently rendered. Content behind a collapsed panel or another viewport is judged in that state.
 
 **How names are measured:** the AI snapshot can omit a name carried by rendered children (`<a><strong>Docs</strong></a>`, a button whose label sits in a `<span>`), so the audit installs its own copy of axe-core in the element's current frame when it needs a name the snapshot does not supply. When both checks are on, those names also label reading-order findings, including headings. The page's own `window.axe`, if any, is left as it was. Installing is bounded (10 s for the main frame, 1 s per child frame). A frame that refuses the copy (a blocking CSP, a page that removes it) is measured without names. The result says so: a `WARNING: accessible names could not be measured for N of these` line, `elementsWithoutMeasuredName` in the structured summary, and `elements.unmeasuredNames` in the JSON report. In those frames the snapshot's own names stand, including literal slash-delimited names such as `/` and `/docs/`, A control there with no snapshot name is not counted as `missing-accessible-name`, because a name carried by its children cannot be ruled out: it is listed as inconclusive instead (a `Missing name inconclusive` line and `inconclusiveNames` with the full `count` and up to `maxFindingsPerCheck` refs in the structured result and JSON report). Treat the name findings of a run with a non-zero count as partial and check those refs by hand. A frame that times out or stops answering is not evaluated by any check: its elements are counted as `unresolved` (with their own warning), and if that leaves nothing evaluated the audit fails rather than report a clean page. Every read of a frame is bounded by the same budgets (10 s main frame, 1 s child frame; the lookup that tells which frame owns an element gets the larger one), so a frame that stops answering cannot hold the audit open. Each ref lookup gets 1 s. Missing refs are not retried. Overlapping audits share two per-page limits: 200 ref lookups and four frame operations. A timed-out operation still occupies its slot until it settles. If timed-out work fills either pool and prevents new work from starting, the result says where measurement stopped.
 
-**Bounds:** `maxElements` (default 400) caps how many *screen-reader-reachable* accessibility tree elements are analyzed. The snapshot also refs `aria-hidden` subtrees, which no check reports, so measuring continues past them until the budget is filled with reachable elements (up to a hard ceiling of twice `maxElements` measured, so a page built mostly of hidden refs stays bounded). `maxFindingsPerCheck` (default 20) caps the findings listed per check. Both truncations are stated in the summary and the JSON report, and the full counts are always reported. Always writes a JSON report (default filename: `audit-screen-reader-{timestamp}-{token}.json`).
+**Bounds:** `maxElements` (default 400) caps how many *screen-reader-reachable* accessibility tree elements are analyzed. The snapshot also refs `aria-hidden` subtrees, which no check reports, so measuring continues past them until the budget is filled with reachable elements (up to a hard ceiling of twice `maxElements` measured, so a page built mostly of hidden refs stays bounded). `maxFindingsPerCheck` (default 20) caps the findings listed per check. Both truncations are stated in the summary and the JSON report, and the full counts are always reported. Every summary states that results are browser accessibility-tree heuristics, not real screen-reader output. Always writes a JSON report (default filename: `audit-screen-reader-{timestamp}-{token}.json`).
 
 **Example flow:**
 ```text

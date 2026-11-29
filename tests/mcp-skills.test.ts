@@ -29,7 +29,8 @@ import { loadBundledSkills } from '../src/skills.js';
 
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 
-const bundledSkillsRoot = path.join(import.meta.dirname, '..', 'skills');
+const repoRoot = path.join(import.meta.dirname, '..');
+const bundledSkillsRoot = path.join(repoRoot, 'skills');
 const skillUri = 'skill://accessibility-audit/SKILL.md';
 const anyResult = z.looseObject({});
 
@@ -63,13 +64,45 @@ describe('bundled skills', () => {
       expect(Array.isArray(skill.resources)).toBe(true);
       const published = new Set((skill.resources as { uri: string }[]).map(resource => resource.uri));
       const skillDir = path.join(bundledSkillsRoot, String(skill.frontmatter.name));
-      const markdown = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
-      for (const [, target] of markdown.matchAll(/\]\(([^)#]+)\)/g)) {
-        if (/^[a-z]+:/i.test(target))
-          continue;
-        expect(published, `${skill.uri} links to ${target}`).toContain(new URL(target, skill.uri).href);
+      const markdownFiles = fs.readdirSync(skillDir, { recursive: true, encoding: 'utf8' })
+        .filter(file => file.endsWith('.md'));
+      for (const relativeFile of markdownFiles) {
+        const posixPath = relativeFile.split(path.sep).join('/');
+        const baseUri = new URL(posixPath, skill.uri).href;
+        const markdown = fs.readFileSync(path.join(skillDir, relativeFile), 'utf8').replace(/^```[\s\S]*?^```/gm, '');
+        for (const [, target] of markdown.matchAll(/\]\(([^)#]+)\)/g)) {
+          if (/^[a-z]+:/i.test(target))
+            continue;
+          expect(published, `${baseUri} links to ${target}`).toContain(new URL(target, baseUri).href);
+        }
       }
     }
+  });
+
+  it('ships valid, self-contained worked-example evidence matching the checked-in demo fixture', () => {
+    const exampleDir = path.join(bundledSkillsRoot, 'accessibility-audit', 'references', 'worked-example');
+    const demoFixture = fs.readFileSync(path.join(exampleDir, 'accessibility-demo.html'), 'utf8');
+    const docsFixture = fs.readFileSync(path.join(repoRoot, 'docs', 'assets', 'accessibility-demo.html'), 'utf8');
+    expect(demoFixture).toBe(docsFixture);
+
+    const pngHeader = fs.readFileSync(path.join(exampleDir, 'scan-page-annotated.png')).subarray(0, 8);
+    expect([...pngHeader]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    const siteReport = JSON.parse(fs.readFileSync(path.join(exampleDir, 'audit-site.json'), 'utf8')) as {
+      version: string;
+      summary: { violations: { id: string }[]; incomplete: { id: string }[] };
+    };
+    expect(siteReport.version).toBe('v2');
+    expect(siteReport.summary.violations.map(v => v.id).sort()).toEqual(['button-name', 'color-contrast', 'image-alt', 'label']);
+    expect(siteReport.summary.incomplete.map(i => i.id)).toEqual(['color-contrast']);
+  });
+
+  it('keeps the CLI site recipe scoped as an automated WCAG 2.2 A+AA scan', () => {
+    const cliSkill = fs.readFileSync(path.join(repoRoot, 'SKILL.md'), 'utf8');
+    expect(cliSkill).not.toMatch(/###\s+Full WCAG 2\.2 AA audit of a site/i);
+    expect(cliSkill).toMatch(/###\s+Automated WCAG 2\.2 AA site scan/);
+    expect(cliSkill).toContain('"violationsTag":["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]');
+    expect(cliSkill).toMatch(/only one input to a full accessibility review/i);
   });
 
   it('names only tools the server defines', async () => {
@@ -104,6 +137,18 @@ describe('skills over MCP', () => {
 
       const reference = await client.readResource({ uri: 'skill://accessibility-audit/references/manual-checks.md' });
       expect((reference.contents[0] as { text: string }).text).toContain('# Checks automation cannot make');
+
+      const references = {
+        'evidence-report-template.md': 'text/markdown',
+        'worked-example/evidence-report.md': 'text/markdown',
+        'worked-example/accessibility-demo.html': 'text/html',
+        'worked-example/audit-site.json': 'application/json',
+        'worked-example/scan-page-annotated.png': 'image/png',
+      };
+      for (const [file, mimeType] of Object.entries(references)) {
+        const { contents } = await client.readResource({ uri: `skill://accessibility-audit/references/${file}` });
+        expect(contents[0], file).toMatchObject({ mimeType });
+      }
 
       const resources = await client.listResources();
       expect(resources.resources.map(resource => resource.uri)).toContain(skillUri);
