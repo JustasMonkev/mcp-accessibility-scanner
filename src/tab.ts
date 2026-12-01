@@ -511,10 +511,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private async _refsMatchSnapshot(params: { ref: string }[], snapshot: string): Promise<boolean> {
     const pageGeneration = this._pageGeneration;
-    const lines = snapshot.split('\n');
     const timeout = Math.min(this.operationTimeout(), 1000);
     const matches = await Promise.all(params.map(async param => {
-      const cached = lines.find(line => line.includes(`[ref=${param.ref}]`));
+      const cached = lineWithRef(snapshot, param.ref);
       if (!cached)
         return false;
       const current = await this.page.locator(`aria-ref=${param.ref}`)
@@ -551,6 +550,17 @@ function retainRecent<T>(list: T[], item: T, limit: number): number {
     return 0;
   list.shift();
   return 1;
+}
+
+function lineWithRef(snapshot: string, ref: string): string | undefined {
+  if (ref.includes('\n'))
+    return undefined;
+  const index = snapshot.indexOf(`[ref=${ref}]`);
+  if (index === -1)
+    return undefined;
+  const start = snapshot.lastIndexOf('\n', index) + 1;
+  const end = snapshot.indexOf('\n', index);
+  return snapshot.slice(start, end === -1 ? snapshot.length : end);
 }
 
 function withoutSnapshotBox(line: string): string {

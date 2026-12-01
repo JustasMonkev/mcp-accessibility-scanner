@@ -26,6 +26,17 @@ export type ToolSchema<Input extends z.Schema> = {
   idempotent?: boolean;
 };
 
+const cachedJsonSchemas = new WeakMap<z.Schema, mcpServer.Tool['inputSchema']>();
+
+function toJsonSchema(schema: z.Schema): mcpServer.Tool['inputSchema'] {
+  let cached = cachedJsonSchemas.get(schema);
+  if (!cached) {
+    cached = z.toJSONSchema(schema) as mcpServer.Tool['inputSchema'];
+    cachedJsonSchemas.set(schema, cached);
+  }
+  return { ...cached };
+}
+
 export function toMcpTool(tool: ToolSchema<z.Schema>): mcpServer.Tool {
   const annotations: NonNullable<mcpServer.Tool['annotations']> = {
     title: tool.title,
@@ -41,7 +52,7 @@ export function toMcpTool(tool: ToolSchema<z.Schema>): mcpServer.Tool {
     name: tool.name,
     title: tool.title,
     description: tool.description,
-    inputSchema: z.toJSONSchema(tool.inputSchema) as mcpServer.Tool['inputSchema'],
+    inputSchema: toJsonSchema(tool.inputSchema),
     annotations,
   };
 }

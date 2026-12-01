@@ -64,6 +64,7 @@ export class BrowserServerBackend implements ServerBackend {
   readonly dynamicToolList = true;
   private _tools: Tool[];
   private _toolsByName: Map<string, Tool>;
+  private _toolNames: Set<string>;
   private _mcpTools: mcpServer.Tool[] | undefined;
   private _context: Context | undefined;
   private _sessionRegistry: BrowserSessionRegistry | undefined;
@@ -85,6 +86,7 @@ export class BrowserServerBackend implements ServerBackend {
     this._ephemeralDefaultContext = options?.ephemeralDefaultContext ?? false;
     this._tools = filteredTools(config);
     this._toolsByName = new Map(this._tools.map(tool => [tool.schema.name, tool]));
+    this._toolNames = new Set(this._toolsByName.keys());
   }
 
   async initialize(serverContext: mcpServer.ServerBackendContext, clientVersion: mcpServer.ClientVersion): Promise<void> {
@@ -143,7 +145,7 @@ export class BrowserServerBackend implements ServerBackend {
             () => this._notifyToolListChanged?.() ?? Promise.resolve(), logUnhandledError,
         );
       }
-      return [...this._mcpTools, ...dynamic.map(tool => tool.schema)];
+      return dynamic.length ? [...this._mcpTools, ...dynamic.map(tool => tool.schema)] : this._mcpTools;
     } finally {
       endSessionHold();
       if (id !== undefined)
@@ -178,7 +180,7 @@ export class BrowserServerBackend implements ServerBackend {
     const sharedDefault = this._ephemeralDefaultContext && context === this._context && this._browserContextFactory.sharedContext;
     const attach = sharedDefault && !(listing && this._browserContextFactory.attachNeedsUser);
     const tab = context.currentTab() ?? (attach ? await rejectOnAbort(() => context.ensureTab(signal), signal) : undefined);
-    const tools = tab ? await listWebMCPTools(tab, sharedDefault ? this._browserContextFactory : context, new Set(this._toolsByName.keys()), signal) : [];
+    const tools = tab ? await listWebMCPTools(tab, sharedDefault ? this._browserContextFactory : context, this._toolNames, signal) : [];
     return { tab, tools };
   }
 

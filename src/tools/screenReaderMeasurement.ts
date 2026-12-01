@@ -49,15 +49,18 @@ const measureChunkSize = 200;
 
 const refResolutionTimeoutMs = 1000;
 
+type AxeTreeMode = 'once' | 'open' | 'reuse' | 'close';
+
 type ElementFactsInput<T> = T[] | {
   elements: T[];
   measureNames: boolean;
   measureNameMask?: boolean[];
+  axeTreeMode?: AxeTreeMode;
 };
 
-function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>): ElementFacts[] {
-  const { elements, measureNames, measureNameMask } = Array.isArray(input)
-    ? { elements: input, measureNames: true, measureNameMask: undefined }
+function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>): string {
+  const { elements, measureNames, measureNameMask, axeTreeMode } = Array.isArray(input)
+    ? { elements: input, measureNames: true, measureNameMask: undefined, axeTreeMode: undefined }
     : input;
   const memoize = <V>(compute: (element: Element) => V) => {
     const cache = new Map<Element, V>();
@@ -312,7 +315,9 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
   let ownsAxeTree = false;
   if (typeof axe?.setup === 'function' && typeof axe?.commons?.text?.accessibleText === 'function') {
     try {
-      axe.setup(document);
+      const reusing = axeTreeMode === 'reuse' || axeTreeMode === 'close';
+      if (!reusing || !('_tree' in axe && axe._tree))
+        axe.setup(document);
       ownsAxeTree = true;
       measureName = element => {
         try {
@@ -324,36 +329,47 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
     } catch {}
   }
 
-  const collect = (element: SVGElement | HTMLElement, index: number): ElementFacts => {
+  const scrollX = window.scrollX;
+  const scrollY = window.scrollY;
+  const escapeControl = (char: string): string => {
+    switch (char) {
+      case '"': return '\\"';
+      case '\\': return '\\\\';
+      case '\b': return '\\b';
+      case '\t': return '\\t';
+      case '\n': return '\\n';
+      case '\f': return '\\f';
+      case '\r': return '\\r';
+      default: return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
+  };
+  const encodeString = (value: string | null): string =>
+    value === null ? 'null' : `"${value.replace(/[\\"\u0000-\u001f]/g, escapeControl)}"`;
+  const encodeNumber = (value: number): string => Number.isFinite(value) ? String(value) : 'null';
+
+  const encodeFact = (element: SVGElement | HTMLElement, index: number): string => {
     const rect = getRect(element);
     const style = getStyle(element);
     const text = visibleTextOf(element);
     const nameResult = measureNames && (!measureNameMask || measureNameMask[index])
       ? measureName(element)
       : { accessibleName: null, nameMeasured: false };
-    return {
-      tagName: element.tagName.toLowerCase(),
-      selector: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.classList[0] ? `.${element.classList[0]}` : ''}`,
-      visibleText: text ? text.slice(0, 200) : null,
-      href: element instanceof HTMLAnchorElement && element.hasAttribute('href') ? element.href : null,
-      ...nameResult,
-      rect: {
-        x: rect.x + window.scrollX,
-        y: rect.y + window.scrollY,
-        width: rect.width,
-        height: rect.height,
-      },
-      direction: style.direction === 'rtl' ? 'rtl' : 'ltr',
-      positionFixed: style.position === 'fixed',
-      floating: style.float !== 'none',
-      ariaHidden: isAriaHiddenInComposedTree(element),
-    };
+    const tagName = element.tagName.toLowerCase();
+    const selector = `${tagName}${element.id ? `#${element.id}` : ''}${element.classList[0] ? `.${element.classList[0]}` : ''}`;
+    const visibleText = text ? text.slice(0, 200) : null;
+    const href = element instanceof HTMLAnchorElement && element.hasAttribute('href') ? element.href : null;
+    const direction = style.direction === 'rtl' ? 'rtl' : 'ltr';
+    return `{"tagName":${encodeString(tagName)},"selector":${encodeString(selector)},"visibleText":${encodeString(visibleText)},"href":${encodeString(href)},"accessibleName":${encodeString(nameResult.accessibleName)},"nameMeasured":${nameResult.nameMeasured},"rect":{"x":${encodeNumber(rect.x + scrollX)},"y":${encodeNumber(rect.y + scrollY)},"width":${encodeNumber(rect.width)},"height":${encodeNumber(rect.height)}},"direction":"${direction}","positionFixed":${style.position === 'fixed'},"floating":${style.float !== 'none'},"ariaHidden":${isAriaHiddenInComposedTree(element)}}`;
   };
 
+  let completed = false;
   try {
-    return elements.map(collect);
+    const encoded = `[${elements.map(encodeFact).join(',')}]`;
+    completed = true;
+    return encoded;
   } finally {
-    if (ownsAxeTree)
+    const keepOpen = completed && (axeTreeMode === 'open' || axeTreeMode === 'reuse');
+    if (ownsAxeTree && !keepOpen)
       axe?.teardown();
   }
 }
@@ -363,7 +379,8 @@ export async function readElementFacts(
   target: Pick<playwright.Frame, 'evaluate'>,
   input: ElementFactsInput<playwright.ElementHandle<SVGElement | HTMLElement>>,
 ): Promise<ElementFacts[]> {
-  return target.evaluate(collectElementFacts, input);
+  const raw = await target.evaluate(collectElementFacts, input) as string | ElementFacts[];
+  return typeof raw === 'string' ? JSON.parse(raw) as ElementFacts[] : raw;
 }
 
 type WorkPool = {
@@ -526,6 +543,18 @@ export async function measureScreenReaderElements(
     return installation.value;
   };
 
+  const openedAxeTreeFrames = new Set<playwright.Frame>();
+  let hasMoreChunks = false;
+
+  const axeTreeModeFor = (frame: playwright.Frame, measureNames: boolean): AxeTreeMode | undefined => {
+    if (!measureNames || typeof frame.evaluateHandle !== 'function')
+      return undefined;
+    const isOpen = openedAxeTreeFrames.has(frame);
+    if (hasMoreChunks)
+      return isOpen ? 'reuse' : 'open';
+    return isOpen ? 'close' : undefined;
+  };
+
   const measureFrameBatch = async ([frame, batch]: [playwright.Frame, Measured[]]) => {
     const batchHandles = batch.map(entry => entry.handle);
     if (frameWorkSaturated || unavailableFrames.has(frame)) {
@@ -541,15 +570,20 @@ export async function measureScreenReaderElements(
       disposeHandles(batchHandles);
       return;
     }
-    const input = measureNames && nameMask
+    const axeTreeMode = axeTreeModeFor(frame, measureNames);
+    const input: ElementFactsInput<playwright.ElementHandle<SVGElement | HTMLElement>> = measureNames && nameMask
       ? { elements: batchHandles, measureNames, measureNameMask: nameMask }
       : { elements: batchHandles, measureNames };
+    if (axeTreeMode)
+      input.axeTreeMode = axeTreeMode;
     const collected = await runFrameWork(() => readElementFacts(frame, input), null, frame);
     if (collected.state === 'timedOut') {
       unavailableFrames.add(frame);
       void collected.pending.then(facts => {
         if (facts)
           unavailableFrames.delete(frame);
+        if (axeTreeMode === 'open' || axeTreeMode === 'reuse')
+          void frame.evaluate(() => { try { window.__mcpAccessibilityScannerAxe?.teardown?.(); } catch {} }).catch(() => {});
         disposeHandles(batchHandles);
       });
       return;
@@ -558,6 +592,10 @@ export async function measureScreenReaderElements(
     const facts = collected.state === 'complete' ? collected.value : null;
     if (!facts)
       return;
+    if (axeTreeMode === 'open')
+      openedAxeTreeFrames.add(frame);
+    else if (axeTreeMode === 'close')
+      openedAxeTreeFrames.delete(frame);
     if (batchNeedsNames && nameMask)
       unmeasuredNames += facts.filter((fact, position) => nameMask[position] && !fact.nameMeasured).length;
     batch.forEach((entry, position) => factsByIndex.set(entry.index, facts[position]));
@@ -565,20 +603,34 @@ export async function measureScreenReaderElements(
   };
 
   const measureCeiling = Math.min(refIndexes.length, options.maxElements * 2);
-  for (let start = 0; start < measureCeiling && reachable < options.maxElements;) {
-    const size = Math.min(measureChunkSize, options.maxElements - reachable, measureCeiling - start);
-    const chunk = refIndexes.slice(start, start + size);
-    start += size;
-    const handles = await resolveRefHandles(chunk);
-    const owners = await ownerFramesOf(handles);
-    await withConcurrency([...groupByFrame(chunk, handles, owners)], measureFrameBatch);
-    await options.reportProgress?.({
-      progress: analyzedElements,
-      total: measureCeiling,
-      message: `Measured ${analyzedElements} accessibility tree elements (${Math.min(reachable, options.maxElements)}/${options.maxElements} screen-reader-reachable)`,
-    });
-    if (frameWorkSaturated || refWorkSaturated)
-      break;
+  try {
+    for (let start = 0; start < measureCeiling && reachable < options.maxElements;) {
+      const remainingBudget = options.maxElements - reachable;
+      const size = Math.min(measureChunkSize, remainingBudget, measureCeiling - start);
+      const chunk = refIndexes.slice(start, start + size);
+      start += size;
+      hasMoreChunks = remainingBudget > measureChunkSize && start < measureCeiling;
+      const handles = await resolveRefHandles(chunk);
+      const owners = await ownerFramesOf(handles);
+      await withConcurrency([...groupByFrame(chunk, handles, owners)], measureFrameBatch);
+      await options.reportProgress?.({
+        progress: analyzedElements,
+        total: measureCeiling,
+        message: `Measured ${analyzedElements} accessibility tree elements (${Math.min(reachable, options.maxElements)}/${options.maxElements} screen-reader-reachable)`,
+      });
+      if (frameWorkSaturated || refWorkSaturated)
+        break;
+    }
+  } finally {
+    if (openedAxeTreeFrames.size) {
+      await Promise.all([...openedAxeTreeFrames].map(frame =>
+        withFrameTimeout(frame.evaluate(() => {
+          try {
+            window.__mcpAccessibilityScannerAxe?.teardown?.();
+          } catch {}
+        }), undefined, 500)
+      ));
+    }
   }
 
   const resolvedCount = factsByIndex.size;

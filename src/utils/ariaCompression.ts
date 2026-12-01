@@ -147,9 +147,8 @@ function hasCrowdedParent(yaml: string): boolean {
   for (let start = 0; start < yaml.length;) {
     const newline = yaml.indexOf('\n', start);
     const end = newline < 0 ? yaml.length : newline;
-    const text = yaml.slice(start, end);
-    const indent = indentOf(text);
-    if (indent !== text.length) {
+    const indent = indentInSlice(yaml, start, end);
+    if (indent !== end - start) {
       while (stack[stack.length - 1].indent >= indent)
         stack.pop();
       if (++stack[stack.length - 1].children > FIRE_THRESHOLD)
@@ -222,13 +221,33 @@ function isCandidate(line: SnapshotLine): boolean {
 }
 
 function signature(line: string): string {
-  let result = line.trimEnd().replace(KEEP_REF_ALL, '[ref=?]');
-  result = result.replace(/"[^"]*"/g, '""');
-  result = result.replace(/'[^']*'/g, "''");
+  let result = line.trimEnd();
+  if (result.includes('[ref='))
+    result = result.replace(KEEP_REF_ALL, '[ref=?]');
+  if (result.includes('"'))
+    result = result.replace(/"[^"]*"/g, '""');
+  if (result.includes("'"))
+    result = result.replace(/'[^']*'/g, "''");
   result = result.replace(/\b\d+\b/g, 'N');
   return result.trimStart().slice(0, 80);
 }
 
+function indentInSlice(text: string, start: number, end: number): number {
+  let index = start;
+  while (index < end) {
+    const code = text.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 13 || code === 11 || code === 12) {
+      index++;
+      continue;
+    }
+    if (code < 128)
+      return index - start;
+    const slice = text.slice(start, end);
+    return slice.length - slice.trimStart().length;
+  }
+  return end - start;
+}
+
 function indentOf(line: string): number {
-  return line.length - line.trimStart().length;
+  return indentInSlice(line, 0, line.length);
 }

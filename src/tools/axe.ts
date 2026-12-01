@@ -154,23 +154,29 @@ const axeReadyNonce = randomUUID();
 const axeConfigureSource = `;axe.configure({ allowedOrigins: ['<unsafe_all_origins>'], branding: { application: 'playwright' } });`;
 
 type AxeInstaller = { install: (token: string) => void };
+type AxeNameInstaller = { restore: () => void };
 
 const cachedInstallers = new WeakMap<Frame, JSHandle<AxeInstaller>>();
 const installerVersions = new WeakMap<Frame, number>();
+const cachedNameInstallers = new WeakMap<Frame, JSHandle<AxeNameInstaller>>();
+const nameInstallerVersions = new WeakMap<Frame, number>();
 const watchedPages = new WeakSet<Page>();
 
 // Return `{ install }` instead of bare `install` so Playwright's remote-object
-// description stays tiny instead of serializing the full axe source.
-const installerSource = [
-  '(function install(token) {',
+// description stays tiny instead of serializing the full axe source. Passing
+// `token` as an argument keeps the 650 KB function text constant so V8's
+// isolate compilation cache hits across navigations and frames.
+const installerFunction = new Function('token', [
+  'function install(token) {',
   axe.source,
   axeConfigureSource,
   `window[${JSON.stringify(axeReadyMarker)}] = token;`,
   'return { install };',
-  '})',
-].join('\n');
+  '}',
+  'return install(token);',
+].join('\n')) as (token: string) => AxeInstaller;
 
-function disposeHandle(handle: JSHandle<AxeInstaller> | undefined): void {
+function disposeHandle(handle: JSHandle<unknown> | undefined): void {
   void handle?.dispose().catch(() => {});
 }
 
@@ -179,6 +185,11 @@ function invalidateInstaller(frame: Frame): void {
   const existing = cachedInstallers.get(frame);
   cachedInstallers.delete(frame);
   disposeHandle(existing);
+
+  nameInstallerVersions.set(frame, (nameInstallerVersions.get(frame) ?? 0) + 1);
+  const existingName = cachedNameInstallers.get(frame);
+  cachedNameInstallers.delete(frame);
+  disposeHandle(existingName);
 }
 
 function watchPageFrames(page: Page): void {
@@ -214,7 +225,7 @@ async function installAxe(frame: Frame, token: string): Promise<void> {
 
   const version = (installerVersions.get(frame) ?? 0) + 1;
   installerVersions.set(frame, version);
-  const handle = await frame.evaluateHandle<AxeInstaller>(`${installerSource}(${JSON.stringify(token)})`);
+  const handle = await frame.evaluateHandle<AxeInstaller, string>(installerFunction, token);
   if (installerVersions.get(frame) !== version || frame.isDetached()) {
     disposeHandle(handle);
     return;
@@ -225,8 +236,7 @@ async function installAxe(frame: Frame, token: string): Promise<void> {
 }
 
 const axeForNamesGlobal = '__mcpAccessibilityScannerAxe';
-const axeForNamesSource = [
-  '(() => {',
+const axeForNamesBody = [
   'const hadAxe = \'axe\' in window;',
   'const pageAxe = window.axe;',
   'let installed;',
@@ -238,7 +248,14 @@ const axeForNamesSource = [
   '}',
   `if (!installed || installed === pageAxe) throw new Error('axe-core was not installed');`,
   `window[${JSON.stringify(axeForNamesGlobal)}] = installed;`,
-  '})();',
+  `if (window[${JSON.stringify(axeForNamesGlobal)}] !== installed) throw new Error('axe-core global could not be written');`,
+];
+const axeForNamesSource = ['(() => {', ...axeForNamesBody, '})();'].join('\n');
+const axeForNamesHandleSource = [
+  '(() => {',
+  ...axeForNamesBody,
+  `return { restore() { window[${JSON.stringify(axeForNamesGlobal)}] = installed; if (window[${JSON.stringify(axeForNamesGlobal)}] !== installed) throw new Error('axe-core global could not be written'); } };`,
+  '})()',
 ].join('\n');
 
 const mainFrameInjectionTimeoutMs = 10_000;
@@ -252,7 +269,39 @@ export function frameReadTimeoutMs(frame: Frame): number {
 }
 
 export async function injectAxeForNames(frame: Frame): Promise<boolean> {
-  return frame.evaluate(axeForNamesSource).then(() => true, () => false);
+  if (typeof frame.evaluateHandle !== 'function')
+    return frame.evaluate(axeForNamesSource).then(() => true, () => false);
+  const page = typeof frame.page === 'function' ? frame.page() : undefined;
+  if (page && typeof page.on === 'function')
+    watchPageFrames(page);
+  const cached = cachedNameInstallers.get(frame);
+  if (cached) {
+    try {
+      await frame.evaluate(entry => { entry.restore(); }, cached);
+      return true;
+    } catch {
+      if (cachedNameInstallers.get(frame) === cached) {
+        nameInstallerVersions.set(frame, (nameInstallerVersions.get(frame) ?? 0) + 1);
+        cachedNameInstallers.delete(frame);
+        disposeHandle(cached);
+      }
+    }
+  }
+  const version = (nameInstallerVersions.get(frame) ?? 0) + 1;
+  nameInstallerVersions.set(frame, version);
+  try {
+    const handle = await frame.evaluateHandle<AxeNameInstaller>(axeForNamesHandleSource);
+    if (nameInstallerVersions.get(frame) !== version || (typeof frame.isDetached === 'function' && frame.isDetached())) {
+      disposeHandle(handle);
+      return true;
+    }
+    const previous = cachedNameInstallers.get(frame);
+    cachedNameInstallers.set(frame, handle);
+    disposeHandle(previous);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function withFrameTimeout<T>(work: Promise<T>, fallback: T, timeoutMs = childFrameInjectionTimeoutMs): Promise<T> {
@@ -449,11 +498,17 @@ async function injectAxeIntoFrames(
   watchPageFrames(page);
   const token = `${axe.version}:${axeReadyNonce}:${++axeReadySequence}`;
   const mainFrame = page.mainFrame();
-  await installAxe(mainFrame, token);
-  await withConcurrency(
-      childFramesOf(page),
-      frame => withFrameTimeout(installAxe(frame, token), undefined),
-  );
+  const initialChildFrames = childFramesOf(page);
+  const mainInstall = installAxe(mainFrame, token);
+  if (initialChildFrames.length) {
+    const childInstalls = withConcurrency(
+        initialChildFrames,
+        frame => withFrameTimeout(installAxe(frame, token), undefined),
+    );
+    await Promise.all([mainInstall, childInstalls]);
+  } else {
+    await mainInstall;
+  }
 
   let previous: { frames: Frame[], covered: boolean[], inScope: Frame[] } | undefined;
   for (let round = 0; round < maxCoverageCheckRounds; round++) {
@@ -498,30 +553,41 @@ async function hasReachableAxe(frame: Frame, token: string): Promise<boolean> {
   return reachable && await hasAxe(frame, token);
 }
 
-async function runAxeInPage({ context, options }: { context: axe.ElementContext | null, options: axe.RunOptions }) {
+async function runAxeInPage({ context, options }: { context: axe.ElementContext | null, options: axe.RunOptions }): Promise<string> {
   if (!window.axe)
     throw new Error('axe-core is not loaded in this frame.');
   const results = await window.axe.run(context ?? document, options);
-  const findings = (rules: axe.Result[]) => rules.map(rule => ({
-    id: rule.id,
-    impact: rule.impact,
-    tags: rule.tags,
-    help: rule.help,
-    helpUrl: rule.helpUrl,
-    description: rule.description,
-    nodes: rule.nodes.map(node => ({
-      target: node.target,
-      html: node.html,
-      failureSummary: node.failureSummary ?? null,
-    })),
-  }));
-  return {
-    url: results.url,
-    violations: findings(results.violations),
-    incomplete: findings(results.incomplete),
-    passes: results.passes.map(rule => ({ id: rule.id })),
-    inapplicable: results.inapplicable.map(rule => ({ id: rule.id })),
+  const escapeControl = (char: string): string => {
+    switch (char) {
+      case '"': return '\\"';
+      case '\\': return '\\\\';
+      case '\b': return '\\b';
+      case '\t': return '\\t';
+      case '\n': return '\\n';
+      case '\f': return '\\f';
+      case '\r': return '\\r';
+      default: return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }
   };
+  const encodeString = (value: string): string => `"${value.replace(/[\\"\u0000-\u001f]/g, escapeControl)}"`;
+  const encodeNullableString = (value: string | null | undefined): string => value === null || value === undefined ? 'null' : encodeString(value);
+  const encodeTarget = (value: unknown): string => {
+    if (typeof value === 'string')
+      return encodeString(value);
+    if (Array.isArray(value))
+      return `[${value.map(encodeTarget).join(',')}]`;
+    return 'null';
+  };
+  const encodeRules = (rules: axe.Result[]): string => `[${rules.map(rule => {
+    const impact = rule.impact === undefined ? '' : `,"impact":${encodeNullableString(rule.impact)}`;
+    const tags = `[${rule.tags.map(encodeString).join(',')}]`;
+    const nodes = `[${rule.nodes.map(node =>
+      `{"target":${encodeTarget(node.target)},"html":${encodeString(node.html)},"failureSummary":${encodeNullableString(node.failureSummary ?? null)}}`
+    ).join(',')}]`;
+    return `{"id":${encodeString(rule.id)}${impact},"tags":${tags},"help":${encodeString(rule.help)},"helpUrl":${encodeString(rule.helpUrl)},"description":${encodeString(rule.description)},"nodes":${nodes}}`;
+  }).join(',')}]`;
+  const encodeIds = (rules: axe.Result[]): string => `[${rules.map(rule => `{"id":${encodeString(rule.id)}}`).join(',')}]`;
+  return `{"url":${encodeString(results.url)},"violations":${encodeRules(results.violations)},"incomplete":${encodeRules(results.incomplete)},"passes":${encodeIds(results.passes)},"inapplicable":${encodeIds(results.inapplicable)}}`;
 }
 
 export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Promise<AxeScanResult> {
@@ -540,7 +606,8 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
   const context = include.length || exclude.length ? { include: [...include], exclude: [...exclude] } : null;
 
   const unscannedFrames = await injectAxeIntoFrames(page, include, exclude);
-  const results = await page.evaluate(runAxeInPage, { context, options: axeOptions });
+  const raw = await page.evaluate(runAxeInPage, { context, options: axeOptions }) as string | Omit<AxeScanResult, 'unscannedFrames'>;
+  const results = typeof raw === 'string' ? JSON.parse(raw) as Omit<AxeScanResult, 'unscannedFrames'> : raw;
   return { ...results, unscannedFrames };
 }
 

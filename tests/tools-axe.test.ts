@@ -46,10 +46,10 @@ function makeFrame(
         },
       dispose: async () => undefined,
     }),
-    evaluateHandle: async (source: string) => {
+    evaluateHandle: async (source: string | ((token: string) => unknown), token?: string) => {
       if (!injectable)
         throw new Error('Execution context was destroyed');
-      readyToken = /\}\)\("([^"]+)"\);?\s*$/.exec(source)?.[1];
+      readyToken = typeof token === 'string' ? token : /\}\)\("([^"]+)"\);?\s*$/.exec(String(source))?.[1];
       return { dispose: async () => undefined };
     },
     evaluate: async (_script: unknown, arg?: unknown) => {
@@ -944,10 +944,10 @@ describe('axe helpers', () => {
         const children = Array.from({ length: count }, (_, i) => {
           const frame = makeFrame({}, 'https://frame.test/' + i);
           const compile = frame.evaluateHandle;
-          frame.evaluateHandle = source => {
+          frame.evaluateHandle = (source, token) => {
             const slot = tail.then(() => new Promise<void>(resolve => setTimeout(resolve, delay)));
             tail = slot;
-            return slot.then(() => compile(source));
+            return slot.then(() => compile(source, token));
           };
           return frame;
         });

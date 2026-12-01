@@ -86,28 +86,58 @@ function coveredCount(part: Part): number {
 function partCosts(part: Part, k: number, depth: number, scale: number, wide: boolean): Row {
   const length = Math.min(k, part.size) + 1;
   const best = part.kind === 'child' ? part.child.best : undefined;
-  const missed = (count: number) => part.kind === 'singles' || !count ? part.size - count : 0;
+  const isSingles = part.kind === 'singles';
   if (!wide) {
     const unit = 2 ** (scale - depth);
     const lift = best ? 2 ** (scale - best.scale) : 0;
-    return Float64Array.from({ length }, (_, count) => best && count ? Number(best.values[count]) * lift : missed(count) * unit);
+    const row = new Float64Array(length);
+    row[0] = part.size * unit;
+    if (best) {
+      const bestValues = best.values;
+      for (let count = 1; count < length; count++)
+        row[count] = Number(bestValues[count]) * lift;
+    } else if (isSingles) {
+      for (let count = 1; count < length; count++)
+        row[count] = (part.size - count) * unit;
+    }
+    return row;
   }
   const unit = BigInt(scale - depth);
   const lift = BigInt(best ? scale - best.scale : 0);
-  return Array.from({ length }, (_, count) => best && count ? BigInt(best.values[count]) << lift : BigInt(missed(count)) << unit);
+  const row = new Array<bigint>(length);
+  row[0] = BigInt(part.size) << unit;
+  if (best) {
+    const bestValues = best.values;
+    for (let count = 1; count < length; count++)
+      row[count] = BigInt(bestValues[count]) << lift;
+  } else if (isSingles) {
+    for (let count = 1; count < length; count++)
+      row[count] = BigInt(part.size - count) << unit;
+  } else {
+    row.fill(0n, 1);
+  }
+  return row;
 }
 
 // Totals the previous parts cannot reach cost Infinity.
 function mergeDoubles(previous: Float64Array, costs: Float64Array, minimum: number, k: number): { row: Float64Array, choice: Uint16Array } {
   const last = previous.length - 1;
-  const limit = Math.min(k, last + costs.length - 1);
+  const maxCostCount = costs.length - 1;
+  const limit = Math.min(k, last + maxCostCount);
   const row = new Float64Array(limit + 1);
   const choice = new Uint16Array(limit + 1);
-  for (let total = 0; total <= limit; total++) {
+  let firstFinite = 0;
+  while (firstFinite <= last && previous[firstFinite] === Infinity)
+    firstFinite++;
+  const startTotal = firstFinite + minimum;
+  for (let total = 0; total < startTotal && total <= limit; total++)
+    row[total] = Infinity;
+  for (let total = startTotal; total <= limit; total++) {
     let best = Infinity;
     let chosen = 0;
-    const end = Math.min(total, costs.length - 1);
-    for (let count = Math.max(minimum, total - last); count <= end; count++) {
+    const start = Math.max(minimum, total - last);
+    const end = Math.min(total - firstFinite, maxCostCount);
+    for (let count = start; count <= end; count++) {
       const cost = previous[total - count] + costs[count];
       if (cost < best) {
         best = cost;
@@ -166,8 +196,12 @@ function mergeParts(nodeParts: Part[], costs: Row[], k: number, cover: boolean, 
 
 // The free row's costs below `from` URLs, then the covered row's.
 function joinRows(free: Row, covered: Row, from: number): Row {
-  if (free instanceof Float64Array && covered instanceof Float64Array)
-    return free.map((cost, count) => count < from ? cost : covered[count]);
+  if (free instanceof Float64Array && covered instanceof Float64Array) {
+    const joined = new Float64Array(free);
+    if (from < joined.length)
+      joined.set(covered.subarray(from, joined.length), from);
+    return joined;
+  }
   return Array.from<number | bigint, bigint>(free, (cost, count) => BigInt(count < from ? cost : covered[count]));
 }
 

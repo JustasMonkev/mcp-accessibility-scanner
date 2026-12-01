@@ -147,6 +147,8 @@ const svgStart = /<svg(?=[\s/>])/iy;
 const svgScanBoundary = /<svg(?=[\s/>])|[>\r\n]/gi;
 
 function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefined): number | undefined {
+  if (text.charCodeAt(start) !== 60)
+    return undefined;
   svgStart.lastIndex = start;
   if (!svgStart.test(text))
     return undefined;

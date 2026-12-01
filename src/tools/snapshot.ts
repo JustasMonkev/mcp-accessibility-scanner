@@ -362,13 +362,17 @@ function findMatcher(params: { text?: string, regex?: string }): { query: string
 }
 
 function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
-  const indents = lines.map(indentOf);
-  const parents = parentIndices(lines, indents);
+  const windows = mergedContextWindows(shownMatches, lines.length);
+  const lastNeeded = windows[windows.length - 1].end;
+  const indents = new Array<number>(lastNeeded + 1);
+  for (let i = 0; i <= lastNeeded; i++)
+    indents[i] = indentOf(lines[i]);
+  const parents = parentIndices(lines, indents, lastNeeded);
   const pathToMatches = new Set<number>();
   for (const match of shownMatches)
     addPath(pathToMatches, parents, match);
 
-  return mergedContextWindows(shownMatches, lines.length).map(window => {
+  return windows.map(window => {
     const indices = [...ancestorIndices(parents, window.start), ...range(window.start, window.end)];
     const out: string[] = [];
     indices.forEach((index, position) => {
@@ -432,17 +436,29 @@ function isValidRegex(source: string): boolean {
 }
 
 function indentOf(line: string): number {
-  return line.length - line.trimStart().length;
+  let index = 0;
+  const length = line.length;
+  while (index < length) {
+    const code = line.charCodeAt(index);
+    if (code === 32 || code === 9 || code === 13 || code === 11 || code === 12) {
+      index++;
+      continue;
+    }
+    if (code < 128)
+      return index;
+    return length - line.trimStart().length;
+  }
+  return length;
 }
 
-function parentIndices(lines: string[], indents: number[]): number[] {
-  const parents = new Array<number>(lines.length).fill(-1);
+function parentIndices(lines: string[], indents: number[], lastIndex: number): number[] {
+  const parents = new Array<number>(lastIndex + 1).fill(-1);
   const stack: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; i <= lastIndex; i++) {
     while (stack.length && indents[stack[stack.length - 1]] >= indents[i])
       stack.pop();
     parents[i] = stack[stack.length - 1] ?? -1;
-    if (lines[i].trim())
+    if (indents[i] < lines[i].length)
       stack.push(i);
   }
   return parents;

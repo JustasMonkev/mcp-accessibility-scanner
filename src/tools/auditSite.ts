@@ -301,7 +301,9 @@ function aggregateIntoSummary(
 
     for (const node of violation.nodes) {
       const normalizedHtml = normalizeWhitespace(node.html ?? '');
-      const fingerprint = createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64');
+      const fingerprint = normalizedHtml.length <= 256
+        ? `=${normalizedHtml}`
+        : `#${createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64')}`;
       if (summary.fingerprints.has(fingerprint))
         continue;
       summary.fingerprints.add(fingerprint);
@@ -720,7 +722,8 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
     report.skipReason = downloadSkipReason;
     return null;
   }
-  await rejectOnAbort(() => dialogWatch.guard(tab.waitForTimeout(params.waitAfterNavigationMs)), signal);
+  if (params.waitAfterNavigationMs > 0)
+    await rejectOnAbort(() => dialogWatch.guard(tab.waitForTimeout(params.waitAfterNavigationMs)), signal);
 
   const reachedUrl = tab.page.url();
   if (!scope.admit(reachedUrl))

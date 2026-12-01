@@ -297,7 +297,8 @@ async function scanVariant(tab: Tab, variant: Variant, original: PageState, para
     await tab.page.reload({ waitUntil: 'domcontentloaded' });
   signal?.throwIfAborted();
   await setZoom(tab.page, variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom);
-  await rejectOnAbort(() => tab.waitForTimeout(params.waitAfterApplyMs), signal);
+  if (params.waitAfterApplyMs > 0)
+    await rejectOnAbort(() => tab.waitForTimeout(params.waitAfterApplyMs), signal);
 
   signal?.throwIfAborted();
   const axeResult = await runAxeScan(tab.page, axeScanOptions(params));

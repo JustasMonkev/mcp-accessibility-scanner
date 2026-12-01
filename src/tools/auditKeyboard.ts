@@ -541,9 +541,13 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
 
   function sitsInsideSentence(element: Element): boolean {
     for (let scope: Element = element; scope.parentElement; scope = scope.parentElement) {
-      const hasSiblingText = Array.from(scope.parentElement.childNodes).some(node => (
-        node.nodeType === Node.TEXT_NODE && (node.textContent ?? '').trim().length > 0
-      ));
+      let hasSiblingText = false;
+      for (let child = scope.parentElement.firstChild; child; child = child.nextSibling) {
+        if (child.nodeType === Node.TEXT_NODE && (child.textContent ?? '').trim().length > 0) {
+          hasSiblingText = true;
+          break;
+        }
+      }
       if (hasSiblingText)
         return true;
       if (!window.getComputedStyle(scope.parentElement).display.startsWith('inline'))
@@ -557,13 +561,16 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   function crowds(center: { x: number; y: number }, neighbor: DOMRect): boolean {
     const nearestX = Math.min(Math.max(center.x, neighbor.left), neighbor.right);
     const nearestY = Math.min(Math.max(center.y, neighbor.top), neighbor.bottom);
-    if (Math.hypot(center.x - nearestX, center.y - nearestY) < minTargetSize / 2)
+    const dx = center.x - nearestX;
+    const dy = center.y - nearestY;
+    const radius = minTargetSize / 2;
+    if (dx * dx + dy * dy < radius * radius)
       return true;
     if (neighbor.width >= minTargetSize && neighbor.height >= minTargetSize)
       return false;
-    const neighborX = neighbor.left + neighbor.width / 2;
-    const neighborY = neighbor.top + neighbor.height / 2;
-    return Math.hypot(center.x - neighborX, center.y - neighborY) < minTargetSize;
+    const ndx = center.x - (neighbor.left + neighbor.width / 2);
+    const ndy = center.y - (neighbor.top + neighbor.height / 2);
+    return ndx * ndx + ndy * ndy < minTargetSize * minTargetSize;
   }
 
   // Checks every candidate as it is examined and stops at the first crowding neighbour,
