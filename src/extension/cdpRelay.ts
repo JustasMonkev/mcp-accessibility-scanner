@@ -52,6 +52,9 @@ type CDPResponse = CDPMessage;
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '::1', '127.0.0.1']);
 const EXTENSION_CONNECT_TIMEOUT_MESSAGE = 'Playwright extension did not connect within 30s after opening the connect page. Make sure the extension is installed in the selected Chrome profile and PLAYWRIGHT_MCP_EXTENSION_TOKEN matches its token.';
+// Manual approval gets more time, but a missed approval must not hang the call forever; the next call retries.
+const EXTENSION_APPROVAL_TIMEOUT_MS = 300_000;
+const EXTENSION_APPROVAL_TIMEOUT_MESSAGE = 'Playwright extension connection was not approved within 5 minutes after opening the connect page. Retry the tool call and approve the connection in the browser, or set PLAYWRIGHT_MCP_EXTENSION_TOKEN to skip approval.';
 
 function validateUpgradeRequest(request: http.IncomingMessage): { statusCode: number, message: string } | undefined {
   const hostHeader = request.headers.host;
@@ -150,7 +153,9 @@ export class CDPRelayServer {
       await rejectOnAbort(() => this._connectBrowser(clientInfo, abortSignal), abortSignal);
     debugLogger('Waiting for incoming extension connection');
     const ready = rejectOnAbort(() => Promise.all([this._extensionConnectionPromise, this._handler.ready()]), abortSignal);
-    await (this._token ? rejectAfterTimeout(ready, 30_000, EXTENSION_CONNECT_TIMEOUT_MESSAGE) : ready);
+    await (this._token
+      ? rejectAfterTimeout(ready, 30_000, EXTENSION_CONNECT_TIMEOUT_MESSAGE)
+      : rejectAfterTimeout(ready, EXTENSION_APPROVAL_TIMEOUT_MS, EXTENSION_APPROVAL_TIMEOUT_MESSAGE));
     debugLogger('Extension connection established');
   }
 

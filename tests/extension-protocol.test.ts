@@ -990,7 +990,7 @@ describe('extension protocol v2', () => {
   });
 
   async function checkExtensionDeadline(phase: string, before: number) {
-    vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', phase === 'manual approval' ? '' : 'test-token');
+    vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', phase === 'manual approval' || phase === 'approval timeout' ? '' : 'test-token');
     const server = http.createServer();
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
@@ -1022,10 +1022,15 @@ describe('extension protocol v2', () => {
         if (phase === 'manual approval') {
           await vi.advanceTimersByTimeAsync(60_000);
           expect(settled).toBe(false);
-          expect(vi.getTimerCount()).toBe(0);
         }
         controller.abort(new Error('cancelled'));
         await expect(connecting).rejects.toThrow('cancelled');
+      } else if (phase === 'approval timeout') {
+        await vi.advanceTimersByTimeAsync(299_999 - before);
+        expect(settled).toBe(false);
+        const failure = expect(connecting).rejects.toThrow('not approved within 5 minutes');
+        await vi.advanceTimersByTimeAsync(1);
+        await failure;
       } else {
         await vi.advanceTimersByTimeAsync(29_999 - before);
         expect(settled).toBe(false);
@@ -1047,10 +1052,10 @@ describe('extension protocol v2', () => {
     }
   }
 
-  it('bounds token approval and cleans its timer and abort listeners across connection and initialization delays', async () => {
-    const phase = fc.constantFrom('no connection', 'no initialization', 'success', 'manual approval', 'cancel');
+  it('bounds token and manual approval and cleans its timer and abort listeners across connection and initialization delays', async () => {
+    const phase = fc.constantFrom('no connection', 'no initialization', 'success', 'manual approval', 'approval timeout', 'cancel');
     await fc.assert(fc.asyncProperty(phase, fc.integer({ min: 0, max: 29999 }), checkExtensionDeadline), {
-      numRuns: 8, examples: [['no connection', 0], ['no initialization', 29999], ['success', 29999], ['manual approval', 0], ['cancel', 29999]],
+      numRuns: 8, examples: [['no connection', 0], ['no initialization', 29999], ['success', 29999], ['manual approval', 0], ['approval timeout', 29999], ['cancel', 29999]],
     });
   });
 
