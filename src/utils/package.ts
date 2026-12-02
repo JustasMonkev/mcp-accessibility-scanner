@@ -17,4 +17,4 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const packageJSON = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'package.json'), 'utf8'));
+export const packageJSON = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')) as { name: string; version: string };

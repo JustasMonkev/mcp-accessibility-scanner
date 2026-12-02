@@ -91,7 +91,7 @@ export class SharedClientSlot {
   // a provider nobody would close; the process-wide slot is disposed only by
   // exit cleanup, after which a switch fails the same way.
   async replace(connect: (() => Promise<Client>) | undefined, options: { lease?: boolean, publish?: (next: Client | undefined) => void } = {}): Promise<Client | undefined> {
-    return await this._enqueue(async () => {
+    return this._enqueue(async () => {
       if (this._disposed && !connect)
         return undefined;
       if (this._disposed)
@@ -115,7 +115,7 @@ export class SharedClientSlot {
   // without calling `prepare`; a preparation that finishes after dispose()
   // returns its result, as dispose() clears the slot itself.
   async clearAfter<T>(prepare: () => Promise<T>): Promise<T> {
-    return await this._enqueue(async () => {
+    return this._enqueue(async () => {
       if (this._disposed)
         throw disposedError();
       const prepared = await prepare();
@@ -207,7 +207,7 @@ export abstract class ProxyClientOwner {
     const previousShared = this._currentSlot === this._ownedSlot ? undefined : this._currentClient;
     const connectWhileOpen = async () => {
       this._assertOpen();
-      return await connect();
+      return connect();
     };
     // Don't clear the shared selection until the replacement default is ready.
     const defaultClient = toDefault ? await slot.clearAfter(connectWhileOpen) : undefined;

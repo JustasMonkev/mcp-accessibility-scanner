@@ -134,15 +134,10 @@ function byKey<T>(first: Entry<T>, second: Entry<T>): number {
 }
 
 export class HtmlPatternGroups<T> {
-  private readonly _maxPatterns: number;
-  private readonly _maxNodes: number;
   private readonly _entries = new Map<string, Entry<T>>();
   private _truncated = false;
 
-  constructor(maxPatterns: number, maxNodes: number) {
-    this._maxPatterns = maxPatterns;
-    this._maxNodes = maxNodes;
-  }
+  constructor(private readonly _maxPatterns: number, private readonly _maxNodes: number) {}
 
   add(html: string, item: T) {
     const tokens = htmlTokens(html);

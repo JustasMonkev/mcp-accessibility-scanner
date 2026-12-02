@@ -219,7 +219,7 @@ async function resolveUploadDirs(uploadDirs: string[] | undefined): Promise<stri
     throw new Error('allowedUploadDirs must be an array of directory paths. Use [] to deny all uploads.');
   if (uploadDirs.some(dir => typeof dir !== 'string' || !dir.trim()))
     throw new Error('allowedUploadDirs must not contain blank directory entries. Use [] to deny all uploads.');
-  return await Promise.all(uploadDirs.map(dir => fs.promises.realpath(dir)));
+  return Promise.all(uploadDirs.map(dir => fs.promises.realpath(dir)));
 }
 
 function validateProfileDirName(profileDirName: unknown): void {
@@ -500,11 +500,11 @@ async function loadConfig(configFile: string | undefined): Promise<Config> {
     return {};
 
   try {
-    const config: Config = JSON.parse(await fs.promises.readFile(configFile, 'utf8'));
+    const config = JSON.parse(await fs.promises.readFile(configFile, 'utf8')) as Config;
     normalizeConfigPaths(config, path.dirname(path.resolve(configFile)));
     return config;
   } catch (error) {
-    throw new Error(`Failed to load config file: ${configFile}, ${error}`, { cause: error });
+    throw new Error(`Failed to load config file: ${configFile}, ${String(error)}`, { cause: error });
   }
 }
 

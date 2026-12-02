@@ -34,7 +34,6 @@ import { printToStderr } from './utils/terminal.js';
 import type { FullConfig } from './config.js';
 
 const { registryDirectory } = coreBundle.registry;
-const { startTraceViewerServer } = coreBundle.server;
 const defaultCdpTimeoutMs = 30_000;
 
 export function assertStorageStateSupported(config: FullConfig, factory: BrowserContextFactory, remedy: string): void {
@@ -206,18 +205,13 @@ export interface BrowserContextFactory {
 
 abstract class BaseContextFactory implements BrowserContextFactory {
   abstract readonly appliesStorageState: boolean;
-  readonly config: FullConfig;
-  private _logName: string;
   private _browserPromise: Promise<playwright.Browser> | undefined;
 
   private _handoutCounts = new WeakMap<playwright.Browser, number>();
 
   private _pendingAcquisitions = new Map<Promise<playwright.Browser>, number>();
 
-  constructor(name: string, config: FullConfig) {
-    this._logName = name;
-    this.config = config;
-  }
+  constructor(private _logName: string, readonly config: FullConfig) {}
 
   private _obtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser> {
     if (this._browserPromise)
@@ -314,7 +308,7 @@ class IsolatedContextFactory extends BaseContextFactory {
         ...cdpPortOptions,
         handleSIGINT: false,
         handleSIGTERM: false,
-      }).catch(error => {
+      }).catch((error: unknown) => {
         if (errorMessage(error).includes('Executable doesn\'t exist'))
           throw browserNotInstalledError(errorMessage(error));
         throw error;
@@ -365,7 +359,7 @@ class CdpContextFactory extends BaseContextFactory {
       headers: cdpConnectHeaders(clientInfo, this.config.browser),
       timeout: this.config.browser.cdpTimeout,
       noDefaults: true,
-    }).catch(error => {
+    }).catch((error: unknown) => {
       if (isCdpAttachTimeout(error))
         error.message += `\n${cdpAttachTimeoutHint}`;
       throw error;
@@ -374,7 +368,7 @@ class CdpContextFactory extends BaseContextFactory {
 
   protected override async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
     if (this.config.browser.isolated)
-      return await browser.newContext(this.config.browser.contextOptions);
+      return browser.newContext(this.config.browser.contextOptions);
     const existing = browser.contexts()[0];
     if (!existing) {
       let creating = this._fallbackContext.get(browser);
@@ -387,7 +381,7 @@ class CdpContextFactory extends BaseContextFactory {
         this._fallbackContext.set(browser, creating);
         creating.catch(() => this._fallbackContext.delete(browser));
       }
-      return await creating;
+      return creating;
     }
     if (!this._createdContexts.has(existing))
       assertReusedContextStorageStateSupported(this.config);
@@ -420,7 +414,6 @@ class RemoteContextFactory extends BaseContextFactory {
 }
 
 class CdpLaunchContextFactory implements BrowserContextFactory {
-  readonly config: FullConfig;
   readonly appliesStorageState = true;
 
   get createsEmptyContext(): boolean {
@@ -429,9 +422,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
 
   private _pinnedPortLaunch: { closing: boolean, exited: Promise<void> } | undefined;
 
-  constructor(config: FullConfig) {
-    this.config = config;
-  }
+  constructor(readonly config: FullConfig) {}
 
   get sessionsUnsupportedReason(): string | undefined {
     if (!this.config.browser.isolated)
@@ -504,7 +495,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
   private async _contextFor(browser: playwright.Browser): Promise<playwright.BrowserContext> {
     const existing = this.config.browser.isolated ? undefined : browser.contexts()[0];
     if (!existing)
-      return await browser.newContext(this.config.browser.contextOptions);
+      return browser.newContext(this.config.browser.contextOptions);
     assertReusedContextStorageStateSupported(this.config);
     return existing;
   }
@@ -539,9 +530,10 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     const deadline = Date.now() + startupTimeoutMs;
     const headers = cdpConnectHeaders(clientInfo, this.config.browser);
     const cdpTimeout = this.config.browser.cdpTimeout ?? defaultCdpTimeoutMs;
-    const failLaunch = () => {
+    const failLaunch = (): Error => {
       childProcess.kill('SIGTERM');
-      return launchFailure.reason;
+      const reason: unknown = launchFailure.reason;
+      return reason instanceof Error ? reason : new Error(errorMessage(reason));
     };
     let attachTimedOut = false;
     for (;;) {
@@ -851,7 +843,7 @@ async function startTraceServer(config: FullConfig): Promise<string | undefined>
 
 async function doStartTraceServer(config: FullConfig): Promise<string> {
   const tracesDir = await outputFile(config, `traces-${Date.now()}-${createShortGuid()}`);
-  const server = await startTraceViewerServer();
+  const server = await coreBundle.server.startTraceViewerServer();
   const urlPrefix = server.urlPrefix('human-readable');
   const url = urlPrefix + '/trace/index.html?trace=' + tracesDir + '/trace.json';
   printToStderr('\nTrace viewer listening on ' + url);

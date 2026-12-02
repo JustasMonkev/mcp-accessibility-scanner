@@ -17,7 +17,7 @@
 import { z } from 'zod';
 import type * as mcpServer from './server.js';
 
-export type ToolSchema<Input extends z.Schema> = {
+export type ToolSchema<Input extends z.ZodType> = {
   name: string;
   title: string;
   description: string;
@@ -26,7 +26,7 @@ export type ToolSchema<Input extends z.Schema> = {
   idempotent?: boolean;
 };
 
-export function toMcpTool(tool: ToolSchema<z.Schema>): mcpServer.Tool {
+export function toMcpTool(tool: ToolSchema<z.ZodType>): mcpServer.Tool {
   const annotations: NonNullable<mcpServer.Tool['annotations']> = {
     title: tool.title,
     readOnlyHint: tool.type === 'readOnly',

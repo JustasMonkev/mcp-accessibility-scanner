@@ -126,5 +126,5 @@ export async function generateLocator(locator: playwright.Locator): Promise<stri
 
 export async function callOnPageNoTrace<T>(page: playwright.Page, callback: (page: playwright.Page) => Promise<T>): Promise<T> {
   const internalPage = page as playwright.Page & { _wrapApiCall: (callback: () => Promise<T>, options: { internal: boolean }) => Promise<T> };
-  return await internalPage._wrapApiCall(() => callback(page), { internal: true });
+  return internalPage._wrapApiCall(() => callback(page), { internal: true });
 }

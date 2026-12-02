@@ -183,7 +183,7 @@ const startHeartbeat = (server: Server) => {
   const beat = () => {
     server.request({ method: 'ping' }, { timeout }).then(() => {
       setTimeout(beat, heartbeatIntervalMs);
-    }).catch(error => {
+    }).catch((error: unknown) => {
       if (ProtocolError.isInstance(error) && error.code === ProtocolErrorCode.MethodNotFound)
         return;
       void server.close();

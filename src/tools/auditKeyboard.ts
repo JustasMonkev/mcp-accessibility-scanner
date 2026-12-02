@@ -798,7 +798,7 @@ function createFocusReader(tab: Tab, options: Pick<KeyboardAuditOptions, 'checkT
           throw error;
         await focusState?.dispose().catch(() => undefined);
         focusState = undefined;
-        return await evaluateFocusPoint(await ensureFocusState());
+        return evaluateFocusPoint(await ensureFocusState());
       }
     },
     dispose: async () => {

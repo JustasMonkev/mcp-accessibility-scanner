@@ -497,8 +497,7 @@ export class Context {
     this._closeAfterRecording = false;
     const tab = new Tab(this, page, tab => this._onPageClosed(tab));
     this._tabs.push(tab);
-    if (!this._currentTab)
-      this._currentTab = tab;
+    this._currentTab ??= tab;
   }
 
   private _onPageClosed(tab: Tab) {
@@ -522,8 +521,7 @@ export class Context {
       await this._idleClosePromise;
       this._idleClosePromise = undefined;
     }
-    if (!this._closeBrowserContextPromise)
-      this._closeBrowserContextPromise = this._closeBrowserContextImpl().catch(logUnhandledError);
+    this._closeBrowserContextPromise ??= this._closeBrowserContextImpl().catch(logUnhandledError);
     await this._closeBrowserContextPromise;
     this._closeBrowserContextPromise = undefined;
   }
@@ -549,7 +547,7 @@ export class Context {
   }
 
   trackPendingDownload(promise: Promise<unknown>, filename?: string): void {
-    const settled = promise.catch(error => {
+    const settled = promise.catch((error: unknown) => {
       if (this._downloadErrors.length < maxRetainedDownloadErrors) {
         const label = filename ? ` "${filename}"` : '';
         this._downloadErrors.push(truncateWithMarker(truncateDataUrls(`Failed to save download${label}: ${errorMessage(error)}`), maxDownloadErrorBytes));

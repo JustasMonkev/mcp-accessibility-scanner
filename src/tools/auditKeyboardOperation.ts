@@ -158,7 +158,7 @@ const auditKeyboardOperation = defineTabTool({
     const guard = scenarioGuard(tab, signal, 30_000, 2000);
     const { bounded } = guard;
     const steps = params.steps.map((step, index): StepResult => {
-      const action = 'key' in step ? { key: step.key } : { action: 'type' as const, characterCount: [...step.text].length };
+      const action = 'key' in step ? { key: step.key } : { action: 'type' as const, characterCount: Array.from(step.text).length };
       return { step: index + 1, ...action, status: 'not-run', checks: [] };
     });
     let status: 'passed' | 'failed' | 'incomplete' = 'passed';

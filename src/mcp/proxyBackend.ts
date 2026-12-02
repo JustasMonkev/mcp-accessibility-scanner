@@ -71,7 +71,7 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
     if (name === this._contextSwitchTool.name)
       return this._callContextSwitchTool(args);
     const client = this._client();
-    return await this._currentSlot.withLease(client, () => this._relay.callTool(client, name, args, requestContext));
+    return this._currentSlot.withLease(client, () => this._relay.callTool(client, name, args, requestContext));
   }
 
   private _client(): Client {
@@ -104,7 +104,7 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
       };
     } catch (error) {
       return {
-        content: [{ type: 'text', text: `### Result\nError: ${error}\n` }],
+        content: [{ type: 'text', text: `### Result\nError: ${String(error)}\n` }],
         isError: true,
       };
     }

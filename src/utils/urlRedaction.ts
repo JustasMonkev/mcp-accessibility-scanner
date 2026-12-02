@@ -21,7 +21,7 @@ type ToolResult = Pick<CallToolResult, 'content' | 'structuredContent' | 'isErro
 export function createUrlRedactor(names?: readonly string[]) {
   if (!names?.length)
     return;
-  const regex = new RegExp(`([?&#](?:${names.map(RegExp.escape).join('|')})=)[^&#\\s"'<>()\\[\\]\`\\\\]+`, 'gi');
+  const regex = new RegExp(`([?&#](?:${names.map(name => RegExp.escape(name)).join('|')})=)[^&#\\s"'<>()\\[\\]\`\\\\]+`, 'gi');
   return (text: string) => text.replace(regex, '$1REDACTED');
 }
 
@@ -32,7 +32,7 @@ export function redactToolResult(result: ToolResult, redactSecrets?: (text: stri
     ...result,
     content: result.content.map(item => item.type === 'text' ? { ...item, text: redactSecrets(item.text) } : item),
     structuredContent: result.structuredContent
-      ? JSON.parse(JSON.stringify(result.structuredContent, (_key, value: unknown) => typeof value === 'string' ? redactSecrets(value) : value))
+      ? JSON.parse(JSON.stringify(result.structuredContent, (_key, value: unknown) => typeof value === 'string' ? redactSecrets(value) : value)) as CallToolResult['structuredContent']
       : result.structuredContent,
   };
 }

@@ -19,6 +19,7 @@ import * as mcpServer from '../mcp/server.js';
 import { BrowserServerBackend } from '../browserServerBackend.js';
 import { VSCodeBrowserContextFactory } from './browserContextFactory.js';
 import { validateBrowserConnectConnectionString, validateBrowserConnectLib } from './validation.js';
+import type * as playwright from 'playwright';
 import type { FullConfig } from '../config.js';
 import { printToStderr } from '../utils/terminal.js';
 
@@ -33,8 +34,9 @@ async function main(config: FullConfig, connectionString: string, lib: string) {
     printToStderr(`browser_connect: ${connectionError}`);
     process.exit(1);
   }
-  const playwright = await import(lib).then(mod => mod.default ?? mod);
-  const factory = new VSCodeBrowserContextFactory(config, playwright, connectionString);
+  const loaded = await import(lib) as typeof playwright & { default?: typeof playwright };
+  const pw = loaded.default ?? loaded;
+  const factory = new VSCodeBrowserContextFactory(config, pw, connectionString);
   await mcpServer.connect(
       {
         name: 'Playwright MCP',
@@ -49,7 +51,7 @@ async function main(config: FullConfig, connectionString: string, lib: string) {
 }
 
 await main(
-    JSON.parse(process.argv[2]),
+    JSON.parse(process.argv[2]) as FullConfig,
     process.argv[3],
     process.argv[4]
 );

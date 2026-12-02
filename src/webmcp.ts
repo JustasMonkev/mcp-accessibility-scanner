@@ -136,15 +136,18 @@ function isSupportedInputSchema(root: unknown, visit?: (schema: Record<string, u
       if (schema[key] !== undefined)
         pending.push(schema[key]);
     }
-    if (schema.items !== undefined)
-      pending.push(...(Array.isArray(schema.items) ? schema.items : [schema.items]));
+    if (schema.items !== undefined) {
+      const items: unknown[] = Array.isArray(schema.items) ? schema.items : [schema.items];
+      pending.push(...items);
+    }
     for (const key of ['allOf', 'anyOf', 'oneOf', 'prefixItems']) {
       const list = schema[key];
       if (list === undefined)
         continue;
       if (!Array.isArray(list))
         return false;
-      pending.push(...list);
+      const listItems: unknown[] = list;
+      pending.push(...listItems);
     }
     for (const key of ['$defs', 'definitions', 'dependencies', 'dependentRequired', 'dependentSchemas', 'properties']) {
       const map = schema[key];
@@ -204,7 +207,7 @@ function compiledSchema(schema: Tool['inputSchema'], key = JSON.stringify(schema
 }
 
 function withPageHelper<Arg, Result>(run: (arg: Arg, helper: (value: unknown) => boolean) => Result, helper: (value: unknown) => boolean): (arg: Arg) => Result {
-  const source = `(arg) => (${run})(arg, ${helper})`;
+  const source = `(arg) => (${String(run)})(arg, ${String(helper)})`;
   return Object.assign((arg: Arg) => run(arg, helper), { toString: () => source });
 }
 
@@ -218,7 +221,7 @@ async function collectInPage(budget: DiscoveryBudget, isSupportedInputSchema: (s
     const existing = Object.getOwnPropertyDescriptor(document, budget.documentKey);
     if (!existing)
       Object.defineProperty(document, budget.documentKey, { value: budget.documentId });
-    result.documentId = existing?.value ?? budget.documentId;
+    result.documentId = typeof existing?.value === 'string' ? existing.value : budget.documentId;
     const registered = await modelContext.getTools();
     if (!Array.isArray(registered))
       return '';
@@ -355,7 +358,7 @@ async function callInPage(params: { name: string, inputJson: string, timeOrigin:
   };
   const errorText = (error: unknown): string => {
     try {
-      let text = `${error instanceof Error ? error.message : error}`;
+      let text = error instanceof Error ? error.message : String(error);
       const end = utf8Prefix(text, params.errorBytes);
       if (end < text.length)
         text = text.slice(0, end);
@@ -382,11 +385,11 @@ async function callInPage(params: { name: string, inputJson: string, timeOrigin:
     if (matches.length !== 1)
       return 'EThe WebMCP registration is no longer available or is ambiguous. List tools again.';
     const tool = matches[0];
-    let schema = typeof tool.inputSchema === 'string' ? JSON.parse(tool.inputSchema) : tool.inputSchema;
+    let schema: unknown = typeof tool.inputSchema === 'string' ? JSON.parse(tool.inputSchema) : tool.inputSchema;
     if (schema === undefined || schema === null)
       schema = { type: 'object' };
-    else if (typeof schema === 'object' && !Array.isArray(schema) && schema.type === undefined)
-      schema = { ...schema, type: 'object' };
+    else if (typeof schema === 'object' && !Array.isArray(schema) && !('type' in schema && schema.type !== undefined))
+      schema = { ...(schema as Record<string, unknown>), type: 'object' };
     const current = { name: tool.name, title: typeof tool.title === 'string' ? tool.title.slice(0, 256) : tool.name,
       description: typeof tool.description === 'string' ? tool.description.slice(0, 2048) : '', inputSchema: schema };
     if (performance.timeOrigin !== params.timeOrigin || JSON.stringify(current) !== params.expected)

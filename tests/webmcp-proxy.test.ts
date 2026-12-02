@@ -200,7 +200,7 @@ describe('WebMCP proxy notification races', () => {
         ? new ProxyBackend([{ name: 'default', description: 'Default', connect }, { name: 'replacement', description: 'Replacement', connect }])
         : new VSCodeProxyBackend(await resolveConfig({}), connect);
       const listTools = Client.prototype.listTools;
-      let spy: ReturnType<typeof vi.spyOn> | undefined;
+      let spy: ReturnType<typeof vi.spyOn<Client, 'listTools'>> | undefined;
       try {
         await backend.initialize({ notifyToolListChanged: async () => { events.push('list changed'); } }, { name: 'test', version: '1' });
         if (replacement) {

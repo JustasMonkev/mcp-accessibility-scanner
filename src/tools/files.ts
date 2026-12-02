@@ -78,7 +78,7 @@ async function readStableRegularFile(canonical: string, budget: { remainingBytes
     if (!sameInode || !await descriptorStillPointsAt(handle.fd, canonical))
       throw new Error('Upload file changed during validation. Retry with a stable file.');
     const chunks: Buffer[] = [];
-    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+    for await (const chunk of handle.createReadStream({ autoClose: false }) as AsyncIterable<Buffer>) {
       budget.remainingBytes -= chunk.length;
       if (budget.remainingBytes < 0)
         throw new Error('Restricted uploads exceed the 50 MiB total limit.');

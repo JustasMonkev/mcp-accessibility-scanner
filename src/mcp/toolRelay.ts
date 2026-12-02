@@ -69,7 +69,7 @@ export class ToolRelay {
         void this._forwardProgress(requestContext, progressToken, params);
       };
     }
-    return await client.callTool({ name, arguments: args, _meta: requestContext?._meta }, options);
+    return client.callTool({ name, arguments: args, _meta: requestContext?._meta }, options);
   }
 
   close(): void {

@@ -68,9 +68,7 @@ function parseEntry(origin: string): Entry | undefined {
 function parse(url: string): URL | undefined {
   try {
     return new URL(url);
-  } catch {
-    return;
-  }
+  } catch {}
 }
 
 function matches(url: string, origins: string[], side: Side): boolean {

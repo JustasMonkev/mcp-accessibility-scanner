@@ -43,7 +43,7 @@ export class ExtensionProtocolV2 {
       this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
   }
 
-  handleExtensionEvent(method: string, params: any): void {
+  handleExtensionEvent(method: string, params: unknown): void {
     switch (method) {
       case 'chrome.debugger.onEvent': {
         const [source, cdpMethod, cdpParams] = params as ExtensionEventsV2['chrome.debugger.onEvent']['params'];
@@ -72,7 +72,7 @@ export class ExtensionProtocolV2 {
     }
   }
 
-  async handleCDPCommand(method: string, params: any, sessionId: string | undefined): Promise<{ result: any } | undefined> {
+  async handleCDPCommand(method: string, params: Record<string, unknown> | undefined, sessionId: string | undefined): Promise<{ result: unknown } | undefined> {
     switch (method) {
       case 'Target.setAutoAttach': {
         if (sessionId)
@@ -84,18 +84,18 @@ export class ExtensionProtocolV2 {
         return { result: {} };
       }
       case 'Target.createTarget':
-        return { result: await this._model.createTarget(params?.url) };
+        return { result: await this._model.createTarget(typeof params?.url === 'string' ? params.url : undefined) };
       case 'Target.closeTarget':
-        return { result: await this._model.closeTarget(params?.targetId) };
+        return { result: await this._model.closeTarget(typeof params?.targetId === 'string' ? params.targetId : undefined) };
       case 'Target.getTargetInfo':
         return { result: this._model.getTargetInfo(sessionId) };
     }
     return undefined;
   }
 
-  async forwardToExtension(method: string, params: any, sessionId: string | undefined): Promise<any> {
+  async forwardToExtension(method: string, params: Record<string, unknown> | undefined, sessionId: string | undefined): Promise<unknown> {
     if (!sessionId)
-      return await this._model.sendBrowserCommand(method, params);
-    return await this._model.sendCommand(sessionId, method, params);
+      return this._model.sendBrowserCommand(method, params);
+    return this._model.sendCommand(sessionId, method, params);
   }
 }

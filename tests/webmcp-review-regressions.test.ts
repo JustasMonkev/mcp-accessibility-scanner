@@ -28,6 +28,7 @@ import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
 import { wrapInProcess } from '../src/mcp/server.js';
 import { VSCodeBrowserContextFactory } from '../src/vscode/browserContextFactory.js';
 import { listWebMCPTools } from '../src/webmcp.js';
+import type * as playwrightModule from 'playwright';
 import type { BrowserContext } from 'playwright';
 import type { Tab } from '../src/tab.js';
 import type { Response } from '../src/response.js';
@@ -99,7 +100,7 @@ describe('WebMCP follow-up review regressions', () => {
     const browser = { contexts: () => [browserContext], close: async () => {} };
     const config = await resolveConfig({});
     // SAFETY: these fixtures implement only the connected browser surfaces reached by initial listing.
-    const playwright = { chromium: { connect: async () => browser } } as unknown as typeof import('playwright');
+    const playwright = { chromium: { connect: async () => browser } } as unknown as typeof playwrightModule;
     const factory = new VSCodeBrowserContextFactory(config, playwright, 'ws://127.0.0.1:1234/');
     const client = new Client({ name: 'vscode-context-test', version: '1' });
     try {
@@ -171,7 +172,7 @@ describe('WebMCP aggregate discovery budget', () => {
         });
         return {
           url: () => 'https://example.test', isDetached: () => false,
-          evaluate: async (fn: Function, budget: { tools: number }) => {
+          evaluate: async (fn: (...args: never[]) => unknown, budget: { tools: number }) => {
             budgets.push(budget.tools);
             const result: string = await vm.runInContext(`(${fn.toString()})`, sandbox)(budget);
             transferred += JSON.parse(result).tools.length;

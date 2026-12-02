@@ -41,13 +41,7 @@ import type { FullConfig } from './config.js';
 import type { BrowserContextFactory } from './browserContextFactory.js';
 import { printToStderr, printToStdout } from './utils/terminal.js';
 
-type ProgramContext = {
-  config: FullConfig;
-  browserContextFactory: BrowserContextFactory;
-  extensionContextFactory: ExtensionContextFactory;
-};
-
-async function resolveProgramContext(options: Record<string, unknown>, extensionProviderReachable?: boolean): Promise<ProgramContext> {
+async function resolveProgramContext(options: Record<string, unknown>, extensionProviderReachable?: boolean) {
   const config = await resolveCLIConfig(options);
   assertNetworkPolicySupported(config, !options.extension);
   if (config.browser.profileDirName) {
@@ -165,8 +159,8 @@ function configureBaseProgram() {
 }
 
 configureBaseProgram()
-    .action(async options => {
-      const exitCleanups: Array<() => Promise<void>> = [];
+    .action(async (options: Record<string, unknown>) => {
+      const exitCleanups: (() => Promise<void>)[] = [];
       setupExitWatchdog(async () => {
         for (const cleanup of exitCleanups)
           await cleanup().catch(logUnhandledError);

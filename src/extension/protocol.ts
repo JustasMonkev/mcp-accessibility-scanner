@@ -50,7 +50,7 @@ export type ExtensionCommandV2 = {
   };
   'chrome.debugger.sendCommand': {
     params: [target: DebuggerSession, method: string, commandParams?: object];
-    result: any;
+    result: unknown;
   };
   'chrome.tabs.create': {
     params: [createProperties: TabCreateProperties];

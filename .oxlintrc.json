@@ -247,11 +247,18 @@
     "promise/no-new-statics": "error",
     "promise/no-return-in-finally": "error",
     "promise/valid-params": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-duplicate-type-constituents": "error",
+    "typescript/no-empty-object-type": "error",
     "typescript/no-import-type-side-effects": "error",
     "typescript/no-non-null-asserted-nullish-coalescing": "error",
+    "typescript/no-redundant-type-constituents": "error",
     "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-function-type": "error",
     "typescript/no-useless-empty-export": "error",
     "typescript/no-wrapper-object-types": "error",
+    "typescript/only-throw-error": "error",
     "typescript/prefer-ts-expect-error": "error",
     "oxc/no-accumulating-spread": "error",
     "anti-slop/no-array-filter-map": "error",
@@ -319,7 +326,23 @@
       ],
       "rules": {
         "no-nested-ternary": "error",
+        "no-useless-return": "error",
+        "typescript/array-type": "error",
+        "typescript/await-thenable": "error",
+        "typescript/no-base-to-string": "error",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-misused-spread": "error",
         "typescript/no-non-null-assertion": "error",
+        "typescript/no-unnecessary-template-expression": "error",
+        "typescript/no-unsafe-argument": "error",
+        "typescript/no-unsafe-assignment": "error",
+        "typescript/no-unsafe-call": "error",
+        "typescript/no-unsafe-member-access": "error",
+        "typescript/no-unsafe-return": "error",
+        "typescript/restrict-template-expressions": "error",
+        "typescript/return-await": "error",
+        "typescript/unbound-method": "error",
+        "typescript/use-unknown-in-catch-callback-variable": "error",
         "max-params": [
           "error",
           {
@@ -334,16 +357,6 @@
           }
         ],
         "anti-slop/no-chained-type-assertions": "error"
-      }
-    },
-    {
-      "files": [
-        "src/tools/**/*.ts",
-        "src/mcp/**/*.ts",
-        "src/utils/**/*.ts"
-      ],
-      "rules": {
-        "typescript/no-explicit-any": "error"
       }
     },
     {

@@ -82,8 +82,6 @@ function uniqueDownloadFileName(suggestedFilename: string): string {
 }
 
 export class Tab extends EventEmitter<TabEventsInterface> {
-  readonly context: Context;
-  readonly page: playwright.Page;
   private _lastTitle = 'about:blank';
   private _consoleMessages: ConsoleMessage[] = [];
   private _recentConsoleMessages: ConsoleMessage[] = [];
@@ -94,45 +92,36 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _nextRequestId = 0;
   private _navigationRequestId = 0;
   private _mainDocumentStatus: { status: number, statusText: string } | undefined;
-  private _onPageClose: (tab: Tab) => void;
   private _modalStates: ModalState[] = [];
   private _downloads: TabSnapshot['downloads'] = [];
   private _lastAriaSnapshot: string | undefined;
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
+  private _disposePageListeners: (() => void)[] = [];
 
-  private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
-
-  constructor(context: Context, page: playwright.Page, onPageClose: (tab: Tab) => void) {
+  constructor(readonly context: Context, readonly page: playwright.Page, private _onPageClose: (tab: Tab) => void) {
     super();
-    this.context = context;
-    this.page = page;
-    this._onPageClose = onPageClose;
-    const listen = (event: string, listener: (...args: any[]) => void) => {
-      page.on(event as any, listener);
-      this._pageListeners.push({ event, listener });
+    const listen = <T>(attach: (fn: T) => void, detach: (fn: T) => void, fn: T) => {
+      attach(fn);
+      this._disposePageListeners.push(() => detach(fn));
     };
-    listen('framenavigated', (frame: playwright.Frame) => {
+    listen(fn => page.on('framenavigated', fn), fn => page.off('framenavigated', fn), (frame: playwright.Frame) => {
       if (!frame.parentFrame()) {
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
       }
     });
-    listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
-    listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
-    listen('request', request => this._addRequest(request));
-    listen('response', response => this._handleResponse(response));
-    listen('close', () => this._onClose());
-    listen('filechooser', chooser => {
-      this.setModalState({
-        type: 'fileChooser',
-        description: 'File chooser',
-        fileChooser: chooser,
-      });
+    listen(fn => page.on('console', fn), fn => page.off('console', fn), (event: playwright.ConsoleMessage) => this._handleConsoleMessage(messageToConsoleMessage(event)));
+    listen(fn => page.on('pageerror', fn), fn => page.off('pageerror', fn), (error: Error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
+    listen(fn => page.on('request', fn), fn => page.off('request', fn), (request: Request) => this._addRequest(request));
+    listen(fn => page.on('response', fn), fn => page.off('response', fn), (response: Response) => this._handleResponse(response));
+    listen(fn => page.on('close', fn), fn => page.off('close', fn), () => this._onClose());
+    listen(fn => page.on('filechooser', fn), fn => page.off('filechooser', fn), (chooser: playwright.FileChooser) => {
+      this.setModalState({ type: 'fileChooser', description: 'File chooser', fileChooser: chooser });
     });
-    listen('dialog', dialog => this._dialogShown(dialog));
-    listen('dialogclosed', dialog => this._dialogClosed(dialog));
-    listen('download', download => {
+    listen(fn => page.on('dialog', fn), fn => page.off('dialog', fn), (dialog: playwright.Dialog) => this._dialogShown(dialog));
+    listen(fn => page.on('dialogclosed', fn), fn => page.off('dialogclosed', fn), (dialog: playwright.Dialog) => this._dialogClosed(dialog));
+    listen(fn => page.on('download', fn), fn => page.off('download', fn), (download: playwright.Download) => {
       this.context.trackPendingDownload(this._downloadStarted(download), download.suggestedFilename());
     });
     if (!pageDefaultTimeouts.has(page)) {
@@ -144,9 +133,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   dispose() {
-    for (const { event, listener } of this._pageListeners)
-      this.page.off(event as any, listener);
-    this._pageListeners = [];
+    for (const disposeListener of this._disposePageListeners)
+      disposeListener();
+    this._disposePageListeners = [];
     this._requests.clear();
   }
 
@@ -301,7 +290,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._markRequestsNavigation();
     this._clearCollectedArtifacts();
     if (!options?.returnOnDialog)
-      return await this._navigate(url);
+      return this._navigate(url);
     let navigation: Promise<NavigationOutcome> | undefined;
     const modalStates = await this._raceAgainstModalStates(async () => {
       navigation = this._navigate(url);
@@ -314,7 +303,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _reportLateNavigationFailure(navigation: Promise<unknown>) {
     const pageGeneration = this._pageGeneration;
-    void navigation.catch(error => {
+    void navigation.catch((error: unknown) => {
       if (pageGeneration === this._pageGeneration)
         this._handleConsoleMessage(navigationFailureToConsoleMessage(error));
     });
@@ -407,7 +396,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   async withPageStateTimeout<T>(promise: Promise<T>, description: string, timeoutMs = this.operationTimeout()): Promise<T> {
-    return await rejectAfterTimeout(promise, timeoutMs, `Timed out after ${timeoutMs}ms while ${description}.`);
+    return rejectAfterTimeout(promise, timeoutMs, `Timed out after ${timeoutMs}ms while ${description}.`);
   }
 
   async captureSnapshot(boxes?: boolean): Promise<TabSnapshot> {
@@ -419,7 +408,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this.withPageStateTimeout(
             this._captureAriaSnapshot(capture, boxes),
             'capturing page accessibility snapshot',
-        ).catch(error => {
+        ).catch((error: unknown) => {
           if (!(error instanceof StaleAriaSnapshotError)) {
             capture.valid = false;
             logUnhandledError(error);
@@ -431,7 +420,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this.withPageStateTimeout(
             this.page.title(),
             'reading page title',
-        ).catch(error => {
+        ).catch((error: unknown) => {
           logUnhandledError(error);
           return this._lastTitle;
         }),

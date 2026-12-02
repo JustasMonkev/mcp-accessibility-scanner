@@ -65,7 +65,7 @@ export function scenarioGuard(tab: Tab, signal: AbortSignal | undefined, budgetM
     setBudget,
     bounded,
     release: async (...handles: (JSHandle | null)[]) => {
-      await rejectAfterTimeout(Promise.all(handles.map(handle => handle?.dispose())), operationTimeout(), 'Handle cleanup timed out.');
+      await rejectAfterTimeout(Promise.all(handles.flatMap(handle => handle ? [handle.dispose()] : [])), operationTimeout(), 'Handle cleanup timed out.');
     },
     dispose: () => {
       clearTimeout(budgetTimer);

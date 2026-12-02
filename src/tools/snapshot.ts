@@ -72,9 +72,9 @@ const findSchema = z.object({
   filename: z.string().optional().describe('Save results to this filename in the configured output directory instead of returning them inline. Existing files are never overwritten. The same maxResults limit applies.'),
 }).superRefine((params, context) => {
   if (!params.text && !params.regex)
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide either "text" or "regex" to search for.' });
+    context.addIssue({ code: 'custom', message: 'Provide either "text" or "regex" to search for.' });
   if (params.text && params.regex)
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide only one of "text" or "regex", not both.' });
+    context.addIssue({ code: 'custom', message: 'Provide only one of "text" or "regex", not both.' });
 });
 
 const scanPage = defineTool({
@@ -129,7 +129,7 @@ function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, { kind, nod
     '',
     `${kind} rule: ${rule.id} (${rule.impact ?? 'unknown'}) — ${rule.help}`,
     `Help: ${rule.helpUrl}`,
-    ...(showTags ? [`Tags : ${rule.tags}`] : []),
+    ...(showTags ? [`Tags : ${rule.tags.join(',')}`] : []),
     `${nodesLabel}${nodeCountSuffix(rule.nodes.length, rules.deduped[index].nodes.length, retainFindings)}: ${JSON.stringify(rule.nodes, null, 2)}`,
   ].join('\n'));
 }
@@ -217,7 +217,7 @@ async function removeAnnotations(page: playwright.Page, layerId: string): Promis
 }
 
 async function drawAnnotations(page: playwright.Page, layerId: string, marks: AnnotationMark[]): Promise<number> {
-  return await page.evaluate(({ marks, layerId }) => {
+  return page.evaluate(({ marks, layerId }) => {
     const probeSizePx = 100;
     const markerColor = '#e11d48';
 
@@ -527,7 +527,7 @@ const dropSchema = elementSchema.extend({
   data: z.record(z.string(), z.string()).optional().describe('Clipboard-like payload to drop onto the element, as a map of mime type to value, for example { "text/plain": "hello", "text/uri-list": "https://example.com" }'),
 }).superRefine((params, context) => {
   if (!params.paths?.length && !Object.keys(params.data ?? {}).length)
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide "paths", "data" or both to describe what to drop onto the element.' });
+    context.addIssue({ code: 'custom', message: 'Provide "paths", "data" or both to describe what to drop onto the element.' });
 });
 
 const drop = defineTabTool({

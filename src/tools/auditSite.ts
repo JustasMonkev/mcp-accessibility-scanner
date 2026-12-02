@@ -141,14 +141,14 @@ const auditSiteSchema = z.object({
 }).superRefine((value, context) => {
   if (value.strategy === 'provided' && !value.urls?.length) {
     context.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path: ['urls'],
       message: 'urls is required when strategy="provided"',
     });
   }
   if (value.pageSelection === 'representative' && value.strategy !== 'sitemap' && value.strategy !== 'provided') {
     context.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       path: ['pageSelection'],
       message: 'pageSelection="representative" requires strategy="sitemap" or strategy="provided"',
     });
@@ -246,7 +246,7 @@ async function findCookieLoss(
 }
 
 async function readPage(page: Page, linkSelector: string): Promise<{ title: string, links: string[] }> {
-  return await page.evaluate(selector => ({
+  return page.evaluate(selector => ({
     title: document.title,
     links: selector
       ? Array.from(document.querySelectorAll<HTMLAnchorElement>(selector))
@@ -459,16 +459,12 @@ type AuditSiteParams = z.output<typeof auditSiteSchema>;
 type DiscoveredLinks = { links: string[], depth: number, discoveredFrom: string };
 
 class CrawlScope {
-  readonly startUrl: URL;
   private readonly _ignoredParams: Set<string>;
   private readonly _excludePatterns: RE2[];
-  private readonly _params: AuditSiteParams;
 
-  constructor(startUrl: URL, params: AuditSiteParams) {
-    this.startUrl = startUrl;
-    this._params = params;
-    this._ignoredParams = new Set(params.ignoreQueryParams.map(param => param.toLowerCase()));
-    this._excludePatterns = buildExcludePathPatterns(params.excludePathPatterns);
+  constructor(readonly startUrl: URL, private readonly _params: AuditSiteParams) {
+    this._ignoredParams = new Set(_params.ignoreQueryParams.map(param => param.toLowerCase()));
+    this._excludePatterns = buildExcludePathPatterns(_params.excludePathPatterns);
   }
 
   allowsOrigin(candidate: URL): boolean {
@@ -917,8 +913,6 @@ type CrawlWorker = { tab: Tab | undefined, abandoned: boolean };
 class SiteCrawl {
   readonly pages: PageReport[] = [];
   readonly crawlTabRestarts: { url: string }[] = [];
-  private readonly _setup: CrawlSetup;
-  private readonly _session: SessionLossDetector;
   private readonly _workers: CrawlWorker[];
   private readonly _retiredTabs: Tab[] = [];
   private readonly _pageFindings = new Map<PageReport, PageFindings>();
@@ -937,14 +931,12 @@ class SiteCrawl {
     }
   }
 
-  private constructor(setup: CrawlSetup, firstTab: Tab, session: SessionLossDetector) {
-    this._setup = setup;
-    this._session = session;
-    const workerCount = Math.min(setup.params.concurrency, setup.params.maxPages);
+  private constructor(private readonly _setup: CrawlSetup, firstTab: Tab, private readonly _session: SessionLossDetector) {
+    const workerCount = Math.min(_setup.params.concurrency, _setup.params.maxPages);
     this._workers = Array.from({ length: workerCount }, (_, index) => ({ tab: index === 0 ? firstTab : undefined, abandoned: false }));
     this._linkCommits = new OrderedLinkCommits(({ links, depth, discoveredFrom }) => {
       for (const link of links)
-        setup.frontier.enqueue(link, depth, discoveredFrom);
+        _setup.frontier.enqueue(link, depth, discoveredFrom);
     });
   }
 
@@ -954,7 +946,7 @@ class SiteCrawl {
 
   async run(): Promise<void> {
     const failures: unknown[] = [];
-    await Promise.all(this._workers.map(worker => this._runWorker(worker).catch(error => {
+    await Promise.all(this._workers.map(worker => this._runWorker(worker).catch((error: unknown) => {
       failures.push(error);
       this._stopped = true;
       this._linkCommits.wakeWaiters();

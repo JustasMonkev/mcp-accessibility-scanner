@@ -14,33 +14,41 @@
  * limitations under the License.
  */
 
+import { errorMessage } from '../utils/errors.js';
 import { logUnhandledError } from '../utils/log.js';
 
-import type { DebuggerSession, Debuggee, Tab } from './protocol.js';
+import type { DebuggerSession, Debuggee, ExtensionCommandV2, Tab } from './protocol.js';
 
 export type CDPMessage = {
   id?: number;
   sessionId?: string;
   method?: string;
-  params?: any;
-  result?: any;
+  params?: unknown;
+  result?: unknown;
   error?: { code?: number; message: string };
 };
 
-export type SendCommand = (method: string, params: any) => Promise<any>;
+export type SendCommand = <M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']) => Promise<unknown>;
 export type SendToCDPClient = (message: CDPMessage) => void;
 
 type TabSession = {
   tabId: number;
   sessionId: string;
-  targetInfo: any;
+  targetInfo: Record<string, unknown> | undefined;
   childSessions: Set<string>;
 };
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined;
+}
+
+function stringField(record: Record<string, unknown> | undefined, key: string): string | undefined {
+  return typeof record?.[key] === 'string' ? record[key] : undefined;
+}
 
 class TabDetachedWhileAttachingError extends Error {}
 
 export class BrowserModel {
-  private _sendToExtension: SendCommand;
   private _sendToCDPClient: SendToCDPClient | null = null;
   private _knownTabs = new Map<number, Tab>();
   private _tabSessions = new Map<number, TabSession>();
@@ -52,9 +60,7 @@ export class BrowserModel {
   private _autoAttach = false;
   private _nextSessionId = 1;
 
-  constructor(sendToExtension: SendCommand, private _connectPagePrefix?: string) {
-    this._sendToExtension = sendToExtension;
-  }
+  constructor(private _sendToExtension: SendCommand, private _connectPagePrefix?: string) {}
 
   connectOverCDP(sendToCDPClient: SendToCDPClient): void {
     this._sendToCDPClient = sendToCDPClient;
@@ -78,13 +84,13 @@ export class BrowserModel {
     this._detachTab(tabId);
   }
 
-  onDebuggerEvent(source: DebuggerSession, method: string, params: any): void {
+  onDebuggerEvent(source: DebuggerSession, method: string, params: unknown): void {
     if (source.tabId === undefined)
       return;
     const tabSession = this._tabSessions.get(source.tabId);
     if (!tabSession)
       return;
-    const childSessionId = (params as { sessionId?: string } | undefined)?.sessionId;
+    const childSessionId = stringField(asRecord(params), 'sessionId');
     if (method === 'Target.attachedToTarget' && childSessionId)
       tabSession.childSessions.add(childSessionId);
     else if (method === 'Target.detachedFromTarget' && childSessionId)
@@ -125,7 +131,7 @@ export class BrowserModel {
           try {
             await attachIgnoringCancellation(tabId);
           } catch (retryError) {
-            throw new Error(`Failed to attach tab ${tabId}: ${retryError} (first attempt: ${firstError})`, { cause: retryError });
+            throw new Error(`Failed to attach tab ${tabId}: ${errorMessage(retryError)} (first attempt: ${errorMessage(firstError)})`, { cause: retryError });
           }
         }
       }));
@@ -145,29 +151,30 @@ export class BrowserModel {
   }
 
   async createTarget(url: string | undefined): Promise<{ targetId: string | undefined }> {
-    const tab = await this._sendToExtension('chrome.tabs.create', [{ url }]);
-    if (tab?.id === undefined)
+    const tab = asRecord(await this._sendToExtension('chrome.tabs.create', [{ url }])) as Tab | undefined;
+    if (typeof tab?.id !== 'number')
       throw new Error('Failed to create tab');
-    this._knownTabs.set(tab.id, tab);
-    const tabSession = await this._attachTab(tab.id).catch(async firstError => {
+    const tabId = tab.id;
+    this._knownTabs.set(tabId, tab);
+    const tabSession = await this._attachTab(tabId).catch(async (firstError: unknown) => {
       try {
-        return await this._attachTab(tab.id);
+        return await this._attachTab(tabId);
       } catch (retryError) {
-        throw new Error(`Failed to attach tab ${tab.id}: ${retryError} (first attempt: ${firstError})`, { cause: retryError });
+        throw new Error(`Failed to attach tab ${tabId}: ${errorMessage(retryError)} (first attempt: ${errorMessage(firstError)})`, { cause: retryError });
       }
     });
     if (this._connectPagePrefix) {
       const connectPagePrefix = this._connectPagePrefix;
       const connectTabIds = this._knownTabs.entries()
-          .filter(([tabId, knownTab]) => tabId !== tab.id && knownTab.url?.startsWith(connectPagePrefix))
-          .map(([tabId]) => tabId).toArray();
-      await Promise.allSettled(connectTabIds.map(async tabId => {
-        const result = await this._sendDebuggerCommand({ tabId }, 'Target.getTargetInfo', undefined);
-        if (result?.targetInfo?.url?.startsWith(connectPagePrefix))
-          await this._sendToExtension('chrome.tabs.remove', [tabId]);
+          .filter(([knownId, knownTab]) => knownId !== tabId && knownTab.url?.startsWith(connectPagePrefix))
+          .map(([knownId]) => knownId).toArray();
+      await Promise.allSettled(connectTabIds.map(async knownId => {
+        const result = await this._sendDebuggerCommand({ tabId: knownId }, 'Target.getTargetInfo', undefined);
+        if (stringField(asRecord(asRecord(result)?.targetInfo), 'url')?.startsWith(connectPagePrefix))
+          await this._sendToExtension('chrome.tabs.remove', [knownId]);
       }));
     }
-    return { targetId: tabSession.targetInfo?.targetId };
+    return { targetId: stringField(tabSession.targetInfo, 'targetId') };
   }
 
   async closeTarget(targetId: string | undefined): Promise<{ success: boolean }> {
@@ -178,20 +185,20 @@ export class BrowserModel {
     return { success: true };
   }
 
-  getTargetInfo(sessionId: string | undefined): any {
+  getTargetInfo(sessionId: string | undefined): Record<string, unknown> | undefined {
     if (!sessionId)
       return undefined;
     return this._tabSessions.values().find(session => session.sessionId === sessionId)?.targetInfo;
   }
 
-  async sendBrowserCommand(method: string, params: any): Promise<any> {
+  async sendBrowserCommand(method: string, params: object | undefined): Promise<unknown> {
     const tabSession = this._tabSessions.values().next().value;
     if (!tabSession)
       throw new Error(`No attached tab to forward browser-level command: ${method}`);
-    return await this._sendDebuggerCommand({ tabId: tabSession.tabId }, method, params);
+    return this._sendDebuggerCommand({ tabId: tabSession.tabId }, method, params);
   }
 
-  async sendCommand(sessionId: string, method: string, params: any): Promise<any> {
+  async sendCommand(sessionId: string, method: string, params: object | undefined): Promise<unknown> {
     let tabSession = this._tabSessions.values().find(session => session.sessionId === sessionId);
     let cdpSessionId: string | undefined;
     if (!tabSession) {
@@ -200,14 +207,14 @@ export class BrowserModel {
     }
     if (!tabSession)
       throw new Error(`No tab found for sessionId: ${sessionId}`);
-    return await this._sendDebuggerCommand({ tabId: tabSession.tabId, sessionId: cdpSessionId }, method, params);
+    return this._sendDebuggerCommand({ tabId: tabSession.tabId, sessionId: cdpSessionId }, method, params);
   }
 
-  private async _sendDebuggerCommand(target: DebuggerSession, method: string, params: any): Promise<any> {
+  private async _sendDebuggerCommand(target: DebuggerSession, method: string, params: object | undefined): Promise<unknown> {
     const command: [DebuggerSession, string, object?] = [target, method];
     if (params !== undefined)
       command.push(params);
-    return await this._sendToExtension('chrome.debugger.sendCommand', command);
+    return this._sendToExtension('chrome.debugger.sendCommand', command);
   }
 
   private _attachTab(tabId: number): Promise<TabSession> {
@@ -237,7 +244,7 @@ export class BrowserModel {
 
   private async _attachTabImpl(tabId: number, isCurrentAttempt: () => boolean): Promise<TabSession> {
     let debuggerAttached = false;
-    let result: any;
+    let result: unknown;
     try {
       await this._sendToExtension('chrome.debugger.attach', [{ tabId }, '1.3']);
       debuggerAttached = true;
@@ -263,7 +270,7 @@ export class BrowserModel {
     }
     if (!isCurrentAttempt())
       throw this._abandonAttachAttempt(tabId, debuggerAttached);
-    const targetInfo = result?.targetInfo;
+    const targetInfo = asRecord(asRecord(result)?.targetInfo);
     const sessionId = `pw-tab-${this._nextSessionId++}`;
     const tabSession: TabSession = { tabId, sessionId, targetInfo, childSessions: new Set() };
     this._tabSessions.set(tabId, tabSession);

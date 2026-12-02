@@ -92,8 +92,8 @@ const install = defineTool({
       stdio: 'pipe',
     });
     const output: string[] = [];
-    child.stdout?.on('data', data => output.push(data.toString()));
-    child.stderr?.on('data', data => output.push(data.toString()));
+    child.stdout?.on('data', (data: Buffer) => output.push(data.toString('utf8')));
+    child.stderr?.on('data', (data: Buffer) => output.push(data.toString('utf8')));
     await new Promise<void>((resolve, reject) => {
       child.on('close', code => {
         if (code === 0)

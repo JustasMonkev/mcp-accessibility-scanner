@@ -20,9 +20,15 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import path from 'node:path';
 import { chromium, errors, type ConnectOverCDPOptions } from 'playwright';
 import coreBundle from 'playwright-core/lib/coreBundle';
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { createGuid } from './guid.js';
 import { rejectOnAbort } from './timeout.js';
+
+export function rawDataToString(data: RawData): string {
+  if (Array.isArray(data))
+    return Buffer.concat(data).toString('utf8');
+  return Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8');
+}
 
 const maxPayload = 256 * 1024 * 1024;
 
@@ -39,7 +45,7 @@ export function filterAutoAttach(message: Record<string, unknown>): Record<strin
   if (!('params' in message) || !message.params || typeof message.params !== 'object' || !('autoAttach' in message.params) || message.params.autoAttach !== true)
     return message;
   const params = message.params;
-  const filter = 'filter' in params && Array.isArray(params.filter) ? params.filter : [
+  const filter: unknown[] = 'filter' in params && Array.isArray(params.filter) ? params.filter : [
     { type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {},
   ];
   return { ...message, params: { ...params, filter: [{ type: 'shared_worker', exclude: true }, ...filter] } };
@@ -63,9 +69,9 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
   if (!url.pathname.endsWith('/'))
     url.pathname += '/';
   url.pathname += 'json/version/';
-  let cancel: ((error?: Error) => void) | undefined;
+  let requestHandle: { cancel(error?: Error): void } | undefined;
   const response = new Promise<string>((resolve, reject) => {
-    ({ cancel } = coreBundle.utils.httpRequest({ url: url.toString(), headers }, incoming => {
+    requestHandle = coreBundle.utils.httpRequest({ url: url.toString(), headers }, incoming => {
       if (incoming.statusCode !== 200) {
         reject(new Error(`CDP endpoint returned HTTP ${incoming.statusCode}. This does not look like a DevTools server; try ws://.`));
         return;
@@ -74,13 +80,13 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
       incoming.on('data', chunk => body += chunk);
       incoming.on('error', reject);
       incoming.on('end', () => resolve(body));
-    }, reject));
+    }, reject);
   });
   let body: string;
   try {
     body = await rejectOnAbort(() => response, signal);
   } catch (error) {
-    cancel?.(error instanceof Error ? error : new Error(String(error)));
+    requestHandle?.cancel(error instanceof Error ? error : new Error(String(error)));
     throw error;
   }
   const result: unknown = JSON.parse(body);
@@ -162,7 +168,7 @@ export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOp
       remote.onclose = () => { void dispose(); };
       peer.on('message', data => {
         try {
-          const message: unknown = JSON.parse(data.toString());
+          const message: unknown = JSON.parse(rawDataToString(data));
           if (!isCdpMessage(message))
             throw new Error('Invalid CDP message.');
           remote.send(filterAutoAttach(message));

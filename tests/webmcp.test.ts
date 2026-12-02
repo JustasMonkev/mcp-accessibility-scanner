@@ -55,7 +55,7 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
       sandbox,
       url: () => 'https://example.test/widget',
       isDetached: () => false,
-      evaluate: async (fn: Function, arg: unknown) => {
+      evaluate: async (fn: (...args: never[]) => unknown, arg: unknown) => {
         ++active;
         maximumActive = Math.max(maximumActive, active);
         try {

@@ -15,6 +15,7 @@
  */
 
 declare module 'playwright-core/lib/coreBundle' {
+  import type { IncomingMessage } from 'node:http';
   interface ExecutableInfo {
     executablePath(): string | undefined;
   }
@@ -38,7 +39,7 @@ declare module 'playwright-core/lib/coreBundle' {
     readonly utils: {
       isChromiumChannelName(channel: string): boolean;
       defaultUserDataDirForChannel(channel: string): string | undefined;
-      httpRequest(options: { url: string; headers: Record<string, string> }, onResponse: (response: import('node:http').IncomingMessage) => void, onError: (error: Error) => void): { cancel(error?: Error): void };
+      httpRequest(options: { url: string; headers: Record<string, string> }, onResponse: (response: IncomingMessage) => void, onError: (error: Error) => void): { cancel(error?: Error): void };
     };
     readonly iso: {
       urlMatches(baseURL: string | undefined, urlString: string, match: string): boolean;

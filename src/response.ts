@@ -42,7 +42,6 @@ export class Response {
   private _code: string[] = [];
   private _images: { contentType: string, data: Buffer }[] = [];
   private _resourceLinks: ResourceLink[] = [];
-  private _context: Context;
   private _includeSnapshot = false;
   private _includeSnapshotCompress: boolean | undefined;
   private _includeSnapshotBoxes: boolean | undefined;
@@ -50,21 +49,19 @@ export class Response {
   private _tabSnapshot: TabSnapshot | undefined;
   private _initialModalStates: Set<TabSnapshot['modalStates'][number]>;
   private _opensFileChooser = false;
-  private _requestContext: CallToolRequestContext | undefined;
   private _structuredContent: Record<string, unknown> | undefined;
   private _stagedResult?: { text: string, content: Record<string, unknown>, publish: () => void };
   private _filesToDeleteOnError = new Set<string>();
-
-  readonly toolName: string;
-  readonly toolArgs: Record<string, unknown>;
   private _isError: boolean | undefined;
 
-  constructor(context: Context, toolName: string, toolArgs: Record<string, unknown>, requestContext?: CallToolRequestContext, initialModalStates: TabSnapshot['modalStates'] = []) {
-    this._context = context;
+  constructor(
+    private _context: Context,
+    readonly toolName: string,
+    readonly toolArgs: Record<string, unknown>,
+    private _requestContext?: CallToolRequestContext,
+    initialModalStates: TabSnapshot['modalStates'] = [],
+  ) {
     this._initialModalStates = new Set(initialModalStates);
-    this.toolName = toolName;
-    this.toolArgs = toolArgs;
-    this._requestContext = requestContext;
   }
 
   get context(): Context {

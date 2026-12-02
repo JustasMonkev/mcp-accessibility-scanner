@@ -68,27 +68,24 @@ export class BrowserServerBackend implements ServerBackend {
   private _context: Context | undefined;
   private _sessionRegistry: BrowserSessionRegistry | undefined;
   private _sessionLog: Promise<SessionLog | undefined> | undefined;
-  private _config: FullConfig;
-  private _browserContextFactory: BrowserContextFactory;
-  private _sharedSessionRegistry: BrowserSessionRegistry | undefined;
   private _ephemeralDefaultContext: boolean;
   private _notifyToolListChanged: (() => Promise<void>) | undefined;
   private _webmcpObserver: WebMCPObserver | undefined;
   private _closed = false;
 
-  constructor(config: FullConfig, factory: BrowserContextFactory, sharedSessionRegistry?: BrowserSessionRegistry, options?: {
-    ephemeralDefaultContext?: boolean;
-  }) {
-    this._config = config;
-    this._browserContextFactory = factory;
-    this._sharedSessionRegistry = sharedSessionRegistry;
+  constructor(
+    private _config: FullConfig,
+    private _browserContextFactory: BrowserContextFactory,
+    private _sharedSessionRegistry?: BrowserSessionRegistry,
+    options?: { ephemeralDefaultContext?: boolean },
+  ) {
     this._ephemeralDefaultContext = options?.ephemeralDefaultContext ?? false;
-    this._tools = filteredTools(config);
+    this._tools = filteredTools(_config);
     this._toolsByName = new Map(this._tools.map(tool => [tool.schema.name, tool]));
   }
 
   async initialize(serverContext: mcpServer.ServerBackendContext, clientVersion: mcpServer.ClientVersion): Promise<void> {
-    this._notifyToolListChanged = serverContext.notifyToolListChanged;
+    this._notifyToolListChanged = () => serverContext.notifyToolListChanged();
     const registry = this._sharedSessionRegistry ?? new BrowserSessionRegistry();
     this._sessionRegistry = registry;
     const createContext = (browserSession?: boolean, browserSessionId?: string): Context => new Context({

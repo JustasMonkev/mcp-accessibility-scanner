@@ -101,7 +101,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       const unknownFields = Object.keys(args ?? {}).filter(key => !Object.hasOwn(contextSwitchOptions.shape, key));
       return this._callContextSwitchTool(parsed.data, unknownFields);
     }
-    return await this._withToolClient(name, args, requestContext, client => this._relay.callTool(client, name, args, requestContext));
+    return this._withToolClient(name, args, requestContext, client => this._relay.callTool(client, name, args, requestContext));
   }
 
   // Runs `use` against the client that serves `name`. A provider client is
@@ -116,9 +116,9 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       const client = this._currentClient;
       if (!client)
         throw new Error('Initialize the VS Code backend before running tools.');
-      return await this._currentSlot.withLease(client, () => use(client));
+      return this._currentSlot.withLease(client, () => use(client));
     }
-    return await use(await this._sessionClientForTool());
+    return use(await this._sessionClientForTool());
   }
 
   private async _sessionClientForTool(): Promise<Client> {
@@ -130,7 +130,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       });
       this._sessionClient = creation;
     }
-    return await this._sessionClient;
+    return this._sessionClient;
   }
 
   serverClosed?(): void {
@@ -200,10 +200,10 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
   private _switchSharedClient(slot: SharedClientSlot, createTransport: (() => Promise<Transport>) | undefined): Promise<void> {
     return this._queueSharedSwitch(() => this._applySharedSwitch(slot, async () => {
       if (createTransport)
-        return await this._connectClient(await createTransport());
+        return this._connectClient(await createTransport());
       const transport = await this._defaultTransportFactory();
       this._assertOpen();
-      return await this._connectClient(transport);
+      return this._connectClient(transport);
     }, !createTransport));
   }
 
@@ -242,7 +242,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
   }
 
   private async _connectDefaultClient(): Promise<Client> {
-    return await this._connectClient(await this._defaultTransportFactory());
+    return this._connectClient(await this._defaultTransportFactory());
   }
 
   private async _connectClient(transport: Transport): Promise<Client> {

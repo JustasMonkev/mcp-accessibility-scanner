@@ -82,7 +82,6 @@ async function fillField(locator: Locator, locatorSource: string, field: FormFie
     case 'combobox':
       response.addCode(`${locatorSource}.selectOption({ label: ${javascript.quote(field.value)} });`);
       await locator.selectOption({ label: field.value });
-      return;
   }
 }
 

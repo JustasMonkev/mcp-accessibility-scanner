@@ -198,7 +198,7 @@ async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerNam
       const file = await tab.context.outputFile(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`);
       await tab.page.screenshot({ path: file, fullPage: true }).then(
           () => { path = file; },
-          captureError => { error = `the screenshot could not be captured (${errorMessage(captureError)})`; },
+          (captureError: unknown) => { error = `the screenshot could not be captured (${errorMessage(captureError)})`; },
       );
     }
   } finally {

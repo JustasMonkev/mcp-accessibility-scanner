@@ -15,7 +15,6 @@
  */
 
 import assert from 'node:assert';
-import net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
 import crypto from 'node:crypto';
@@ -29,6 +28,7 @@ import { ManualPromise } from './manualPromise.js';
 import { isHttpUrl } from '../utils/httpUrl.js';
 import * as mcpServer from './server.js';
 
+import type net from 'node:net';
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 import type { ServerBackendFactory } from './server.js';
 
@@ -95,7 +95,7 @@ export async function installHttpTransport(httpServer: http.Server, serverBacken
       res.end(validationError.message);
       return;
     }
-    void sessions.handleRequest(req, res).catch(error => {
+    void sessions.handleRequest(req, res).catch((error: unknown) => {
       testDebug(error);
       sendInternalError(req, res);
     });
@@ -294,12 +294,12 @@ class SessionStore {
 
   private async _handleStatelessRequest(req: http.IncomingMessage, res: http.ServerResponse, parsedBody: unknown): Promise<void> {
     const transport = new NodeStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.once('close', () => void transport.close().catch(e => testDebug(e)));
+    res.once('close', () => void transport.close().catch((e: unknown) => testDebug(e)));
     try {
       await this._createStatelessServer().connect(transport);
       await transport.handleRequest(req, res, parsedBody);
     } catch (error) {
-      await transport.close().catch(e => testDebug(e));
+      await transport.close().catch((e: unknown) => testDebug(e));
       testDebug(error);
       sendInternalError(req, res, parsedBody);
     }
@@ -309,7 +309,7 @@ class SessionStore {
     const eventStreamReady = new ManualPromise();
     const idleExpiry = new SessionIdleExpiry(() => {
       testDebug(`expire idle http session: ${transport.sessionId}`);
-      void transport.close().catch(e => testDebug(e));
+      void transport.close().catch((e: unknown) => testDebug(e));
     });
     idleExpiry.track(res);
     const transport = new NodeStreamableHTTPServerTransport({
@@ -337,7 +337,7 @@ class SessionStore {
       }
     } catch (error) {
       idleExpiry.dispose();
-      await transport.close().catch(e => testDebug(e));
+      await transport.close().catch((e: unknown) => testDebug(e));
       testDebug(error);
       sendInternalError(req, res, parsedBody);
     }
@@ -396,7 +396,7 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
     throw new BodyTooLargeError();
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer | string>) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buffer.length;
     if (totalBytes > maxJsonBodyBytes)
@@ -413,12 +413,12 @@ function decorateServer(server: net.Server) {
     socket.once('close', () => sockets.delete(socket));
   });
 
-  const close = server.close;
+  const close = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void) => {
     for (const socket of sockets)
       socket.destroy();
     sockets.clear();
-    return close.call(server, callback);
+    return close(callback);
   };
 }
 
@@ -494,9 +494,7 @@ export function parseAuthority(authority: string): { hostname: string, authority
       authority: formatAuthority(hostname, url.port),
       scheme: 'http',
     };
-  } catch {
-    return;
-  }
+  } catch {}
 }
 
 function parseOriginAuthority(origin: string): { hostname: string, authority: string, scheme: 'http' | 'https' } | undefined {
@@ -510,9 +508,7 @@ function parseOriginAuthority(origin: string): { hostname: string, authority: st
       authority: formatAuthority(hostname, url.port),
       scheme: url.protocol === 'https:' ? 'https' : 'http',
     };
-  } catch {
-    return;
-  }
+  } catch {}
 }
 
 function parseRequestPath(requestUrl: string | undefined): string | undefined {
@@ -520,9 +516,7 @@ function parseRequestPath(requestUrl: string | undefined): string | undefined {
     return;
   try {
     return new URL(requestUrl, 'http://127.0.0.1').pathname;
-  } catch {
-    return;
-  }
+  } catch {}
 }
 
 function formatAuthority(hostname: string, port: string): string {

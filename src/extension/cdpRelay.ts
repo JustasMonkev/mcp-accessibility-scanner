@@ -17,12 +17,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import path from 'node:path';
 import debug from 'debug';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { httpAddressToString, parseAuthority } from '../mcp/http.js';
+import { rawDataToString } from '../utils/cdpConnection.js';
 import { logUnhandledError } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';
 import { rejectAfterTimeout, rejectOnAbort } from '../utils/timeout.js';
@@ -31,11 +31,12 @@ import { ManualPromise } from '../mcp/manualPromise.js';
 import { ExtensionProtocolV2 } from './cdpRelayV2.js';
 import * as protocol from './protocol.js';
 
+import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import type websocket from 'ws';
 import type { ClientInfo } from '../browserContextFactory.js';
 import type { CDPMessage } from './browserModel.js';
-import type { ExtensionCommandV2, ExtensionEventsV2 } from './protocol.js';
+import type { ExtensionCommandV2 } from './protocol.js';
 
 const { registry } = coreBundle.registry;
 
@@ -45,10 +46,8 @@ type CDPCommand = {
   id: number;
   sessionId?: string;
   method: string;
-  params?: any;
+  params?: Record<string, unknown>;
 };
-
-type CDPResponse = CDPMessage;
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '::1', '127.0.0.1']);
 const EXTENSION_CONNECT_TIMEOUT_MESSAGE = 'Playwright extension did not connect within 30s after opening the connect page. Make sure the extension is installed in the selected Chrome profile and PLAYWRIGHT_MCP_EXTENSION_TOKEN matches its token.';
@@ -84,9 +83,7 @@ export type ExtensionBrowserOptions = {
 };
 
 export class CDPRelayServer {
-  private _server: http.Server;
   private _wsHost: string;
-  private readonly _browser: ExtensionBrowserOptions;
   private readonly _token = process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
   private _cdpPath: string;
   private readonly _cdpToken = crypto.randomUUID();
@@ -99,10 +96,8 @@ export class CDPRelayServer {
   private _extensionConnectionPromise!: ManualPromise;
   private _launchedBrowser: ChildProcess | undefined;
 
-  constructor(server: http.Server, browser: ExtensionBrowserOptions) {
-    this._server = server;
-    this._wsHost = httpAddressToString(server.address()).replace(/^http/, 'ws');
-    this._browser = browser;
+  constructor(private _server: http.Server, private readonly _browser: ExtensionBrowserOptions) {
+    this._wsHost = httpAddressToString(this._server.address()).replace(/^http/, 'ws');
 
     const uuid = crypto.randomUUID();
     this._cdpPath = `/cdp/${uuid}`;
@@ -277,8 +272,8 @@ export class CDPRelayServer {
     this._playwrightConnection = ws;
     this._handler.connectOverCDP(message => this._sendToPlaywright(message));
     ws.on('message', data => {
-      void this._handlePlaywrightMessage(data).catch(error => {
-        debugLogger(`Error while handling Playwright message\n${data.toString()}\n`, error);
+      void this._handlePlaywrightMessage(data).catch((error: unknown) => {
+        debugLogger(`Error while handling Playwright message\n${rawDataToString(data)}\n`, error);
       });
     });
     ws.on('close', () => {
@@ -309,7 +304,7 @@ export class CDPRelayServer {
     this._handler = new ExtensionProtocolV2((method, params) => {
       if (!this._extensionConnection)
         throw new Error('Extension not connected');
-      return this._extensionConnection.send(method as keyof ExtensionCommandV2, params);
+      return this._extensionConnection.send(method, params);
     }, this._connectPagePrefix);
   }
 
@@ -340,7 +335,7 @@ export class CDPRelayServer {
   }
 
   private async _handlePlaywrightMessage(data: websocket.RawData): Promise<void> {
-    const message: CDPCommand = JSON.parse(data.toString());
+    const message = JSON.parse(rawDataToString(data)) as CDPCommand;
     debugLogger('← Playwright:', `${message.method} (id=${message.id})`);
     const { id, sessionId, method, params } = message;
     try {
@@ -351,12 +346,12 @@ export class CDPRelayServer {
       this._sendToPlaywright({
         id,
         sessionId,
-        error: { message: (e as Error).message }
+        error: { message: errorMessage(e) }
       });
     }
   }
 
-  private async _handleCDPCommand(method: string, params: any, sessionId: string | undefined): Promise<any> {
+  private async _handleCDPCommand(method: string, params: Record<string, unknown> | undefined, sessionId: string | undefined): Promise<unknown> {
     switch (method) {
       case 'Browser.getVersion': {
         return {
@@ -372,11 +367,11 @@ export class CDPRelayServer {
     const handled = await this._handler.handleCDPCommand(method, params, sessionId);
     if (handled)
       return handled.result;
-    return await this._handler.forwardToExtension(method, params, sessionId);
+    return this._handler.forwardToExtension(method, params, sessionId);
   }
 
-  private _sendToPlaywright(message: CDPResponse): void {
-    debugLogger('→ Playwright:', `${message.method ?? `response(id=${message.id})`}`);
+  private _sendToPlaywright(message: CDPMessage): void {
+    debugLogger('→ Playwright:', message.method ?? `response(id=${message.id})`);
     this._playwrightConnection?.send(JSON.stringify(message));
   }
 }
@@ -388,11 +383,11 @@ async function isExtensionInstalledInProfile(userDataDir: string, profile: strin
   for (const fileName of ['Preferences', 'Secure Preferences']) {
     let prefs: { extensions?: { settings?: Record<string, unknown> } };
     try {
-      prefs = JSON.parse(await fs.readFile(path.join(profileDir, fileName), 'utf8'));
+      prefs = JSON.parse(await fs.readFile(path.join(profileDir, fileName), 'utf8')) as { extensions?: { settings?: Record<string, unknown> } };
     } catch {
       continue;
     }
-    const record = prefs?.extensions?.settings?.[protocol.EXTENSION_ID];
+    const record = prefs.extensions?.settings?.[protocol.EXTENSION_ID];
     if (typeof record !== 'object' || record === null)
       continue;
     const state = 'state' in record ? record.state : undefined;
@@ -432,8 +427,8 @@ async function findPlaywrightExtensionProfile(userDataDir: string): Promise<stri
   }
 
   try {
-    const localState = JSON.parse(await fs.readFile(path.join(userDataDir, 'Local State'), 'utf8'));
-    const lastUsed = localState?.profile?.last_used;
+    const localState = JSON.parse(await fs.readFile(path.join(userDataDir, 'Local State'), 'utf8')) as { profile?: { last_used?: unknown } };
+    const lastUsed = localState.profile?.last_used;
     if (typeof lastUsed === 'string' && profiles.includes(lastUsed))
       profiles = [lastUsed, ...profiles.filter(profile => profile !== lastUsed)];
   } catch {}
@@ -447,27 +442,25 @@ async function findPlaywrightExtensionProfile(userDataDir: string): Promise<stri
 type ExtensionResponse = {
   id?: number;
   method?: string;
-  params?: any;
-  result?: any;
+  params?: unknown;
+  result?: unknown;
   error?: string;
 };
 
 class ExtensionConnection {
-  private readonly _ws: WebSocket;
-  private readonly _callbacks = new Map<number, { resolve: (o: any) => void, reject: (e: Error) => void, error: Error }>();
+  private readonly _callbacks = new Map<number, { resolve: (o: unknown) => void, reject: (e: Error) => void, error: Error }>();
   private _lastId = 0;
 
-  onmessage?: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void;
+  onmessage?: (method: string, params: unknown) => void;
   onclose?: (reason: string) => void;
 
-  constructor(ws: WebSocket) {
-    this._ws = ws;
-    this._ws.on('message', this._onMessage.bind(this));
-    this._ws.on('close', this._onClose.bind(this));
-    this._ws.on('error', this._onError.bind(this));
+  constructor(private readonly _ws: WebSocket) {
+    this._ws.on('message', data => this._onMessage(data));
+    this._ws.on('close', (code, reason) => this._onClose(code, reason));
+    this._ws.on('error', error => this._onError(error));
   }
 
-  async send<M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']): Promise<any> {
+  async send<M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']): Promise<unknown> {
     if (this._ws.readyState !== WebSocket.OPEN)
       throw new Error(`Unexpected WebSocket state: ${this._ws.readyState}`);
     const id = ++this._lastId;
@@ -485,10 +478,10 @@ class ExtensionConnection {
   }
 
   private _onMessage(event: websocket.RawData) {
-    const eventData = event.toString();
-    let parsedJson;
+    const eventData = rawDataToString(event);
+    let parsedJson: ExtensionResponse;
     try {
-      parsedJson = JSON.parse(eventData);
+      parsedJson = JSON.parse(eventData) as ExtensionResponse;
     } catch (e) {
       debugLogger(`<closing ws> Closing websocket due to malformed JSON. eventData=${eventData} e=${errorMessage(e)}`);
       this._ws.close();
@@ -515,19 +508,20 @@ class ExtensionConnection {
       }
     } else if (object.id) {
       debugLogger('← Extension: unexpected response', object);
-    } else {
-      this.onmessage?.(object.method as keyof ExtensionEventsV2, object.params);
+    } else if (typeof object.method === 'string') {
+      this.onmessage?.(object.method, object.params);
     }
   }
 
-  private _onClose(event: websocket.CloseEvent) {
-    debugLogger(`<ws closed> code=${event.code} reason=${event.reason}`);
+  private _onClose(code: number, reason: Buffer) {
+    const reasonText = reason.toString('utf8');
+    debugLogger(`<ws closed> code=${code} reason=${reasonText}`);
     this._dispose();
-    this.onclose?.(event.reason);
+    this.onclose?.(reasonText);
   }
 
-  private _onError(event: websocket.ErrorEvent) {
-    debugLogger(`<ws error> message=${event.message} type=${event.type} target=${event.target}`);
+  private _onError(error: Error) {
+    debugLogger(`<ws error> message=${error.message}`);
     this._dispose();
   }
 

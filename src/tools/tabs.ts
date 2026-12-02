@@ -54,7 +54,6 @@ const browserTabs = defineTool({
         if (idleNotice)
           response.addNotice(idleNotice);
         response.setIncludeSnapshot();
-        return;
       }
     }
   },
