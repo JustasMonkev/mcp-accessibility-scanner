@@ -1,21 +1,18 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.JustasMonkev/mcp-accessibility-scanner",
   "description": "MCP server for automated web accessibility scanning with Playwright and Axe-core.",
-  "status": "active",
   "repository": {
     "url": "https://github.com/JustasMonkev/mcp-accessibility-scanner",
     "source": "github"
   },
-  "version": "5.0.1",
+  "version": "6.0.0",
   "packages": [
     {
-      "registry_type": "npm",
-      "registry_base_url": "https://registry.npmjs.org",
+      "registryType": "npm",
       "identifier": "mcp-accessibility-scanner",
-      "version": "5.0.1",
-      "transport": { "type": "stdio" },
-      "environment_variables": []
+      "version": "6.0.0",
+      "transport": { "type": "stdio" }
     }
   ]
 }
