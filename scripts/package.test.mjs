@@ -10,7 +10,7 @@ test('every npm registry entry identifies the current scanner release', () => {
   const registry = JSON.parse(readFileSync(new URL('../server.json', import.meta.url), 'utf8'));
   assert.equal(registry.name, manifest.mcpName);
   assert.equal(registry.version, manifest.version);
-  const npmPackages = registry.packages.filter(pkg => pkg.registry_type === 'npm');
+  const npmPackages = registry.packages.filter(pkg => pkg.registryType === 'npm');
   assert.ok(npmPackages.length);
   for (const pkg of npmPackages) {
     assert.equal(pkg.identifier, manifest.name);
