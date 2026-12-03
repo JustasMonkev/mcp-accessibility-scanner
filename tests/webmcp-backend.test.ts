@@ -138,29 +138,11 @@ describe('WebMCP backend scope and argument contracts', () => {
         if (needsUser)
           assert.equal(ensureTab.mock.calls.length, 0);
         else
-          assert.ok(attached);
+          assert.equal(ensureTab.mock.calls.length, 1);
       } finally {
         h.backend.serverClosed();
       }
-    }), { numRuns: 12, examples: [[false, false, 1], [true, true, 3]] });
-  });
-
-  it('attaches a shared default context before stateful listing', async () => {
-    const h = backendHarness(undefined, false);
-    let attached = false;
-    const ensureTab = vi.fn(async () => {
-      attached = true;
-      return h.defaultContext.tab;
-    });
-    Object.assign(h.defaultContext.context, {
-      currentTab: () => attached ? h.defaultContext.tab : undefined,
-      ensureTab,
-    });
-    Object.assign(h.backend, { _browserContextFactory: { sharedContext: true } });
-    const [tool] = await h.backend.listTools();
-    assert.match(tool.name, /^webmcp_/);
-    assert.equal(ensureTab.mock.calls.length, 1);
-    h.backend.serverClosed();
+    }), { numRuns: 12, examples: [[false, false, 1], [false, true, 1], [true, true, 3]] });
   });
 
   it('lists only a selected known session and does not expose other bearer handles', async () => {
@@ -458,18 +440,6 @@ describe('WebMCP backend scope and argument contracts', () => {
       } finally {
         errors.mockRestore();
       }
-      h.backend.serverClosed();
-    }
-  });
-
-  it('does not attach a browser that waits for the user just to list tools', async () => {
-    for (const stateless of [false, true]) {
-      const h = backendHarness(undefined, stateless);
-      const ensureTab = vi.fn(async () => new Promise<never>(() => {}));
-      Object.assign(h.defaultContext.context, { currentTab: () => undefined, ensureTab });
-      Object.assign(h.backend, { _browserContextFactory: { sharedContext: true, attachNeedsUser: true } });
-      assert.deepEqual(await h.backend.listTools(request()), []);
-      assert.equal(ensureTab.mock.calls.length, 0);
       h.backend.serverClosed();
     }
   });

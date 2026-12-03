@@ -144,7 +144,8 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
     validateToolPolicy(config);
   }
   validateAuthToken(config.server.authToken);
-  parseFilePaths(config.filePaths);
+  if (config.filePaths !== undefined && config.filePaths !== 'relative' && config.filePaths !== 'absolute')
+    throw new Error('filePaths must be "relative" or "absolute".');
   applyProxyToClientCertificates(config);
   validateIdleTimeout(config.timeouts.idle);
   validateNumericSettings(config);
@@ -694,12 +695,6 @@ function envToBoolean(value: string | undefined): boolean | undefined {
   if (value === 'false' || value === '0')
     return false;
   return undefined;
-}
-
-function parseFilePaths(value: unknown): Config['filePaths'] {
-  if (value === undefined || value === 'relative' || value === 'absolute')
-    return value;
-  throw new Error('filePaths must be "relative" or "absolute".');
 }
 
 function proxySettingsFromString(proxy: string): NonNullable<LaunchOptions['proxy']> {

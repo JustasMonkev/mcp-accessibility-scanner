@@ -29,7 +29,7 @@ import { ExtensionContextFactory } from '../src/extension/extensionContextFactor
 import { ExtensionProtocolV2 } from '../src/extension/cdpRelayV2.js';
 import { EXTENSION_ID, VERSION } from '../src/extension/protocol.js';
 
-import type { CDPMessage } from '../src/extension/browserModel.js';
+import type { CDPMessage } from '../src/extension/cdpRelayV2.js';
 import type { Tab } from '../src/extension/protocol.js';
 
 vi.mock('node:child_process', async () => {
@@ -141,41 +141,9 @@ describe('extension protocol v2', () => {
         .rejects.toThrow('attach failed');
   });
 
-  it('best-effort removes only this relay\'s seed while it is still on the connect page', async () => {
-    const connectPage = new URL(`chrome-extension://${EXTENSION_ID}/connect.html`);
-    connectPage.searchParams.set('mcpRelayUrl', 'ws://127.0.0.1/current');
-    const connectPagePrefix = connectPage.toString();
-    const sendCommand = vi.fn(async (method: string, params: any[]) => {
-      if (method === 'chrome.tabs.create')
-        return { id: 8, url: params[0].url };
-      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
-        const tabId = params[0].tabId;
-        const url = tabId === 7 ? `${connectPagePrefix}&client=current` : tabId === 10 ? 'https://example.com' : undefined;
-        return { targetInfo: { targetId: `target-${tabId}`, type: 'page', url } };
-      }
-      if (method === 'chrome.tabs.remove')
-        throw new Error('tab already closed');
-      return {};
-    });
-    const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [
-      { id: 7, url: `${connectPagePrefix}&client=current` },
-      { id: 9, url: `chrome-extension://${EXTENSION_ID}/connect.html?mcpRelayUrl=ws%3A%2F%2F127.0.0.1%2Fother` },
-      { id: 10, url: `${connectPagePrefix}&client=current` },
-    ]);
-
-    await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
-    await expect(handler.handleCDPCommand('Target.createTarget', {}, undefined))
-        .resolves.toEqual({ result: { targetId: 'target-8' } });
-
-    expect(sendCommand).toHaveBeenCalledWith('chrome.tabs.remove', [7]);
-    expect(sendCommand).not.toHaveBeenCalledWith('chrome.tabs.remove', [9]);
-    expect(sendCommand).not.toHaveBeenCalledWith('chrome.tabs.remove', [10]);
-  });
-
-  it('cleans only this connection’s seed tabs that have not navigated away', async () => {
+  it('best-effort cleans only this connection’s seed tabs that have not navigated away', async () => {
     const status = fc.constantFrom('seed', 'other relay', 'navigated', 'ordinary');
-    await fc.assert(fc.asyncProperty(fc.array(status, { minLength: 1, maxLength: 7 }), async statuses => {
+    await fc.assert(fc.asyncProperty(fc.array(status, { minLength: 1, maxLength: 7 }), fc.boolean(), async (statuses, removeFails) => {
       const connectPage = new URL(`chrome-extension://${EXTENSION_ID}/connect.html`);
       connectPage.searchParams.set('mcpRelayUrl', 'ws://127.0.0.1/current');
       const prefix = connectPage.toString();
@@ -185,8 +153,11 @@ describe('extension protocol v2', () => {
       const handler = new ExtensionProtocolV2(async (method: string, params) => {
         if (method === 'chrome.tabs.create')
           return { id: 100, url };
-        if (method === 'chrome.tabs.remove')
+        if (method === 'chrome.tabs.remove') {
           removed.push(params[0]);
+          if (removeFails)
+            throw new Error('tab already closed');
+        }
         if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
           const id = params[0].tabId;
           return { targetInfo: { targetId: `target-${id}`, type: 'page', url: statuses[id] === 'seed' ? seed : url } };
@@ -197,9 +168,11 @@ describe('extension protocol v2', () => {
         const original = status === 'seed' || status === 'navigated' ? seed : status === 'ordinary' ? url : prefix.replace('current', 'other');
         handler.handleExtensionEvent('chrome.tabs.onCreated', [{ id, url: original }]);
       }
-      await handler.handleCDPCommand('Target.createTarget', { url }, undefined);
-      expect(removed.sort()).toEqual(statuses.flatMap((state, id) => state === 'seed' ? [id] : []));
-    }), { numRuns: 24, examples: [[['seed', 'navigated', 'other relay']]] });
+      await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+      await expect(handler.handleCDPCommand('Target.createTarget', { url }, undefined))
+          .resolves.toEqual({ result: { targetId: 'target-100' } });
+      expect(removed.sort((a, b) => a - b)).toEqual(statuses.flatMap((state, id) => state === 'seed' ? [id] : []));
+    }), { numRuns: 24, examples: [[['seed', 'navigated', 'other relay'], true], [['seed', 'navigated', 'other relay'], false]] });
   });
 
   it('serializes concurrent auto-attach state changes', async () => {
@@ -290,82 +263,6 @@ describe('extension protocol v2', () => {
     await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
 
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toEqual([]);
-  });
-
-  it('discards an attach that a detach cancelled while it was in flight', async () => {
-    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
-    let resolveTargetInfo!: () => void;
-    const targetInfo = new Promise<void>(resolve => resolveTargetInfo = resolve);
-    const sendCommand = vi.fn(async (method: string, params: any[]) => {
-      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
-        await targetInfo;
-        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
-      }
-      return {};
-    });
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
-    const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
-    await vi.waitFor(() => expect(sendCommand).toHaveBeenLastCalledWith('chrome.debugger.sendCommand', [
-      { tabId: 7 },
-      'Target.getTargetInfo',
-    ]));
-
-    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
-    resolveTargetInfo();
-    // Playwright awaits this command while connecting, and the factory stops
-    // the relay if the connection fails, so a cancelled attach must not fail
-    // it — the tab is simply unattached until the extension replays it.
-    await expect(autoAttach).resolves.toEqual({ result: {} });
-    expect(messages).toEqual([]);
-
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
-    await vi.waitFor(() => expect(messages).toHaveLength(1));
-    expect(messages[0]).toMatchObject({
-      method: 'Target.attachedToTarget',
-      params: { sessionId: 'pw-tab-1', targetInfo: { targetId: 'target-7', attached: true } },
-    });
-    // The abandoned attempt's successful attach was undone, so nothing was
-    // left attached with no session behind it.
-    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('treats a debugger call that fails after a detach as a cancelled attach', async () => {
-    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
-    let rejectTargetInfo!: (error: Error) => void;
-    const targetInfo = new Promise<never>((_, reject) => rejectTargetInfo = reject);
-    let targetInfoCalls = 0;
-    const sendCommand = vi.fn(async (method: string, params: any[]) => {
-      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
-        if (++targetInfoCalls === 1)
-          return await targetInfo;
-        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
-      }
-      return {};
-    });
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
-    const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
-    await vi.waitFor(() => expect(sendCommand).toHaveBeenLastCalledWith('chrome.debugger.sendCommand', [
-      { tabId: 7 },
-      'Target.getTargetInfo',
-    ]));
-
-    // Chrome tears the debuggee down before answering, so the in-flight command
-    // fails rather than replying late. That is still the detach, not a failure
-    // to attach, and it must not take the connection down with it.
-    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
-    rejectTargetInfo(new Error('Debugger is not attached to the tab with id: 7'));
-    await expect(autoAttach).resolves.toEqual({ result: {} });
-    expect(messages).toEqual([]);
-
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
-    await vi.waitFor(() => expect(messages).toHaveLength(1));
-    expect(messages[0]).toMatchObject({ method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } });
   });
 
   async function checkAttachFailure(create: boolean, first: string, second: string) {
@@ -549,49 +446,29 @@ describe('extension protocol v2', () => {
         answer.reject(new Error('target already closed'));
       else
         answer.resolve();
-      await attaching;
+      await expect(attaching).resolves.toEqual({ result: createTarget ? { targetId: 'target-2' } : {} });
+      // The abandoned attempt's successful attach was undone, so nothing was
+      // left attached with no session behind it.
+      expect(send.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toEqual([
+        ['chrome.debugger.detach', [{ tabId: id }]],
+      ]);
       if (!createTarget) {
         expect(messages).toEqual([]);
         handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
-        await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+        await vi.waitFor(() => expect(messages).toHaveLength(1));
       }
       expect(discoveries).toBe(2);
+      expect(send.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toEqual([
+        ['chrome.debugger.attach', [{ tabId: id }, '1.3']],
+        ['chrome.debugger.attach', [{ tabId: id }, '1.3']],
+      ]);
       expect(messages).toHaveLength(1);
       expect(messages[0]).toMatchObject({ method: 'Target.attachedToTarget', params: { targetInfo: { targetId: 'target-2' } } });
       await handler.forwardToExtension('Page.enable', undefined, messages[0].params.sessionId);
       expect(send).toHaveBeenLastCalledWith('chrome.debugger.sendCommand', [{ tabId: id, sessionId: undefined }, 'Page.enable']);
       await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined);
       await expect(handler.forwardToExtension('Page.enable', undefined, messages[0].params.sessionId)).rejects.toThrow('No tab found');
-    }), { numRuns: 24, examples: [[7, false, true], [8, true, false]] });
-  });
-
-  it('retries an attachment that a detach cancelled while creating a target', async () => {
-    let targetInfoCalls = 0;
-    let releaseFirstTargetInfo!: () => void;
-    const firstTargetInfo = new Promise<void>(resolve => releaseFirstTargetInfo = resolve);
-    const sendCommand = vi.fn(async (method: string, params: any[]) => {
-      if (method === 'chrome.tabs.create')
-        return { id: 8, index: 0, windowId: 1, url: params[0].url, active: true, pinned: false };
-      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
-        if (++targetInfoCalls === 1)
-          await firstTargetInfo;
-        return { targetInfo: { targetId: 'target-8', type: 'page' } };
-      }
-      return {};
-    });
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(() => {});
-
-    const created = handler.handleCDPCommand('Target.createTarget', { url: 'https://example.com' }, undefined);
-    await vi.waitFor(() => expect(targetInfoCalls).toBe(1));
-    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 8 }, 'target_closed']);
-    releaseFirstTargetInfo();
-
-    await expect(created).resolves.toEqual({ result: { targetId: 'target-8' } });
-    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toEqual([
-      ['chrome.debugger.attach', [{ tabId: 8 }, '1.3']],
-      ['chrome.debugger.attach', [{ tabId: 8 }, '1.3']],
-    ]);
+    }), { numRuns: 24, examples: [[7, false, false], [7, false, true], [8, true, false]] });
   });
 
   it('retries a cancelled createTarget attachment once and surfaces why the retry failed', async () => {

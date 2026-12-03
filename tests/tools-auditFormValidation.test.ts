@@ -63,20 +63,24 @@ async function fixture(body: string) {
 describe('audit_form_validation public tool', () => {
   it('property: status feedback requires changed exposed text in a retained live owner, not just a live attribute at submission', async () => {
     await fixture('');
-    const stage = fc.constantFrom('polite', 'assertive', 'off');
+    const stage = fc.constantFrom('polite', 'assertive', 'off', null);
     await fc.assert(fc.asyncProperty(stage, stage, fc.boolean(), fc.boolean(), fc.boolean(),
         async (before, after, replace, changed, hidden) => {
           await page.setContent('<form novalidate><input id="email" aria-invalid="true" aria-describedby="error">' +
             '<button id="submit">Submit</button><p id="error">Error</p></form><div id="owner"><p id="status">Ready</p></div>');
           await page.evaluate(({ before, after, replace, changed, hidden }) => {
             const owner = document.querySelector('#owner')!;
-            owner.setAttribute('aria-live', before);
+            if (before)
+              owner.setAttribute('aria-live', before);
             document.querySelector('form')!.onsubmit = event => {
               event.preventDefault();
               const current = replace ? owner.cloneNode(true) as Element : owner;
               if (replace)
                 owner.replaceWith(current);
-              current.setAttribute('aria-live', after);
+              if (after)
+                current.setAttribute('aria-live', after);
+              else
+                current.removeAttribute('aria-live');
               if (hidden)
                 current.setAttribute('aria-hidden', 'true');
               if (changed)
@@ -87,11 +91,19 @@ describe('audit_form_validation public tool', () => {
             ...scenario.expectedFeedback, { selector: '#status', kind: 'status' },
           ] });
           expect(report.outcome).toBe('completed');
-          const statusIssue = report.findings.some((finding: { check: string }) => finding.check === 'status-not-programmatic');
-          expect(statusIssue).toBe(replace || !changed || hidden || before === 'off' || after === 'off');
+          if (!hidden)
+            expect(report.observed.feedback[1]).toMatchObject({ changed, exposed: true, baselineLive: replace || !after ? null : before, live: after });
+          else
+            expect(report.observed.feedback[1].exposed).toBe(false);
+          const expectedIssue = replace || !changed || hidden || before === 'off' || before === null || after === 'off' || after === null;
+          const statusFinding = report.findings.find((finding: { check: string }) => finding.check === 'status-not-programmatic');
+          expect(Boolean(statusFinding)).toBe(expectedIssue);
+          if (expectedIssue)
+            expect(statusFinding.selector).toBe('#status');
         }), { numRuns: 12, examples: [
           ['polite', 'polite', true, true, false], ['off', 'polite', false, true, false],
-          ['assertive', 'polite', false, true, false], ['polite', 'assertive', false, false, false],
+          [null, 'polite', false, true, false], ['assertive', 'polite', false, true, false],
+          ['polite', 'assertive', false, false, false],
         ] });
   });
 
@@ -118,14 +130,6 @@ describe('audit_form_validation public tool', () => {
         }), { numRuns: 10, examples: [['image', false, false, false], ['submit', true, false, false]] });
   });
 
-  it('does not submit a direct fill that synchronously normalizes a requested value', async () => {
-    await fixture(`<form novalidate><input id=email oninput="this.value=this.value.toUpperCase()"><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p></form>`);
-    const { report } = await run({ ...scenario, interactionMode: 'direct' });
-    expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false, incomplete: ['field-value-mismatch'] });
-    expect(await page.locator('#email').inputValue()).toBe(scenario.fields[0].value.toUpperCase());
-    expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
-  });
-
   it('property: direct submission is allowed exactly once only when every requested value still matches after the last fill', async () => {
     await fixture('');
     const text = fc.string({ unit: fc.constantFrom('a', 'Z', '8', 'é'), minLength: 1, maxLength: 6 });
@@ -146,21 +150,14 @@ describe('audit_form_validation public tool', () => {
         });
       }, index);
       const { report } = await run({ ...scenario, fields });
+      expect(report.outcome).toBe(index === null ? 'completed' : 'incomplete');
       expect(report.submitAttempted).toBe(index === null);
       expect(await page.locator('body').getAttribute('data-submissions')).toBe(index === null ? '1' : '0');
-      if (index !== null)
-        expect(report.incomplete).toContain('field-value-mismatch');
+      expect(report.incomplete).toEqual(index === null ? [] : ['field-value-mismatch']);
+      for (const [i, field] of fields.entries())
+        expect(await page.locator(field.selector).inputValue()).toBe(i === index ? 'normalized' : field.value);
       expect(JSON.stringify(report)).not.toContain('entered-');
     }), { numRuns: 9, examples: [[['old', 'last'], 0], [['a', 'normalized'], 1], [['a', 'b'], null]] });
-  });
-
-  it('rechecks earlier direct fields after later fills can change them', async () => {
-    await fixture(`<form novalidate><input id=email><input id=second oninput="email.value='overwritten'"><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p></form>`);
-    const { report } = await run({ ...scenario, interactionMode: 'direct', fields: [...scenario.fields, { selector: '#second', value: 'later value' }] });
-    expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false, incomplete: ['field-value-mismatch'] });
-    expect(await page.locator('#email').inputValue()).toBe('overwritten');
-    expect(await page.locator('#second').inputValue()).toBe('later value');
-    expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
   });
 
   it('submits the exact supplied values once and leaves unrelated fields unchanged', async () => {
@@ -220,21 +217,6 @@ describe('audit_form_validation public tool', () => {
     expect(report.findings).toEqual([]);
   });
 
-  it('flags status text that gains live semantics only after the change', async () => {
-    await fixture(`<form novalidate><input id=email aria-describedby=error><button id=submit>Submit</button><p id=error></p><p id=status></p></form><script>
-      document.querySelector('form').onsubmit = event => {
-        event.preventDefault();
-        error.textContent = 'Correct email';
-        const message = document.getElementById('status');
-        message.textContent = 'Validation failed';
-        message.setAttribute('aria-live', 'polite');
-      };
-    </script>`);
-    const { report } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
-    expect(report.observed.feedback[1]).toMatchObject({ changed: true, exposed: true, baselineLive: null, live: 'polite' });
-    expect(report.findings).toEqual([expect.objectContaining({ check: 'status-not-programmatic', selector: '#status' })]);
-  });
-
   it('distinguishes a replacement live region from new text inside a retained region', async () => {
     await fixture(`<form novalidate><input id=email aria-describedby=error><button id=submit>Submit</button><p id=error></p>
       <p id=replaced-region role=status></p><div role=status><p id=replaced-text></p></div></form><script>
@@ -279,12 +261,6 @@ describe('audit_form_validation public tool', () => {
       { baselineLive: 'polite', live: 'polite' }, { baselineLive: null, live: 'polite' }, { baselineLive: null, live: 'polite' },
     ]);
     expect(report.findings).toEqual(selectors.slice(1).map(selector => expect.objectContaining({ check: 'status-not-programmatic', selector })));
-  });
-
-  it('requires a change, not merely a live attribute on an unchanged status', async () => {
-    await fixture(`<form novalidate><input id=email aria-invalid=true aria-describedby=error><button id=submit>Submit</button><p id=error>Error</p><p id=status role=status>Old message</p></form><script>document.querySelector('form').onsubmit=e=>e.preventDefault()</script>`);
-    const { report } = await run({ ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] });
-    expect(report.findings.map((f: { check: string }) => f.check)).toContain('status-not-programmatic');
   });
 
   it.each([

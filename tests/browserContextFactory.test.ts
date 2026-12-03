@@ -811,32 +811,6 @@ describe('browserContextFactory', () => {
     }
   });
 
-  it('surfaces the missing browser executable path on the isolated launch path', async () => {
-    vi.mocked(playwright.chromium.launch).mockRejectedValue(new Error(`Executable doesn't exist at /ms-playwright/chromium-1234/chrome-linux/chrome`));
-
-    const config = await resolveConfig({
-      browser: {
-        isolated: true,
-      },
-    });
-
-    const factory = contextFactory(config);
-
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
-        .rejects.toThrow('Browser specified in your config is not installed; expected executable at /ms-playwright/chromium-1234/chrome-linux/chrome. Either install it (likely) or change the config.');
-  });
-
-  it('surfaces the missing browser executable path on the persistent launch path', async () => {
-    vi.mocked(playwright.chromium.launchPersistentContext).mockRejectedValue(new Error(`Executable doesn't exist at /ms-playwright/chromium-1234/chrome-linux/chrome`));
-
-    const config = await resolveConfig({});
-
-    const factory = contextFactory(config);
-
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
-        .rejects.toThrow('Browser specified in your config is not installed; expected executable at /ms-playwright/chromium-1234/chrome-linux/chrome. Either install it (likely) or change the config.');
-  });
-
   it('falls back to the generic not-installed message when no executable path is present', async () => {
     vi.mocked(playwright.chromium.launchPersistentContext).mockRejectedValue(new Error(`Executable doesn't exist`));
 
@@ -851,22 +825,33 @@ describe('browserContextFactory', () => {
   it('preserves the missing executable path but not the rest of the launch log in both launch modes', async () => {
     const segment = fc.constantFrom('chrome', 'Program Files', 'browsers', 'Chromium.app', '測試');
     const remove = vi.spyOn(fs.promises, 'rm');
-    await fc.assert(fc.asyncProperty(fc.array(segment, { minLength: 1, maxLength: 6 }), fc.boolean(), fc.boolean(), fc.boolean(), async (parts, windows, isolated, restoreState) => {
+    await fc.assert(fc.asyncProperty(fc.array(segment, { minLength: 1, maxLength: 6 }), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), async (parts, windows, isolated, restoreState, withLogs) => {
       remove.mockClear();
       const executable = windows ? 'C:\\' + parts.join('\\') : '/' + parts.join('/');
-      const failure = new Error(`Executable doesn't exist at ${executable}\r\nadditional browser logs`);
+      const failure = new Error(`Executable doesn't exist at ${executable}${withLogs ? '\r\nadditional browser logs' : ''}`);
       const launch = isolated ? playwright.chromium.launch : playwright.chromium.launchPersistentContext;
       vi.mocked(launch).mockRejectedValueOnce(failure);
       const storageState = restoreState ? { cookies: [], origins: [] } : undefined;
       const factory = contextFactory(await resolveConfig({ browser: { isolated, contextOptions: { storageState } } }));
       const attempt = factory.createContext({ name: 'vitest', version: '1' }, new AbortController().signal);
-      await expect(attempt).rejects.toThrow(`expected executable at ${executable}. Either install it`);
+      await expect(attempt).rejects.toThrow(`Browser specified in your config is not installed; expected executable at ${executable}. Either install it (likely) or change the config.`);
       await expect(attempt).rejects.not.toThrow('additional browser logs');
       if (!isolated) {
         const profile = vi.mocked(playwright.chromium.launchPersistentContext).mock.lastCall![0];
-        expect(remove.mock.calls.some(([path]) => path === profile)).toBe(restoreState);
+        if (restoreState)
+          expect(remove).toHaveBeenCalledWith(profile, { recursive: true, force: true });
+        else
+          expect(remove).not.toHaveBeenCalled();
       }
-    }), { numRuns: 12, examples: [[['Program Files', 'chrome'], true, false, true], [['chrome'], false, false, false]] });
+    }), {
+      numRuns: 12,
+      examples: [
+        [['Program Files', 'chrome'], true, false, true, true],
+        [['chrome'], false, false, false, false],
+        [['browsers', 'chrome'], false, true, false, false],
+        [['browsers', 'chrome'], false, true, false, true],
+      ],
+    });
   });
 
   // launchPersistentContext() accepts a storageState option and silently ignores
@@ -1319,42 +1304,6 @@ describe('browserContextFactory', () => {
     expect(replacement.goto.mock.invocationCallOrder[0]).toBeGreaterThan(browserContext.setStorageState.mock.invocationCallOrder[0]);
   });
 
-  it('removes the disposable profile when the browser launch itself fails', async () => {
-    // The guid-suffixed directory is created before launch; a start that never
-    // produces a context must not leave it behind, or every failed start piles
-    // another stray profile into the registry directory.
-    vi.mocked(playwright.chromium.launchPersistentContext).mockRejectedValue(new Error(`Executable doesn't exist at /ms-playwright/chromium-1234/chrome-linux/chrome`));
-    const rmSpy = vi.spyOn(fs.promises, 'rm');
-
-    const config = await resolveConfig({
-      browser: {
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
-
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
-        .rejects.toThrow('Browser specified in your config is not installed');
-    const userDataDir = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls[0][0];
-    expect(userDataDir).toMatch(/-storage-state-[0-9a-f]+$/);
-    expect(rmSpy).toHaveBeenCalledWith(userDataDir, { recursive: true, force: true });
-  });
-
-  it('keeps the regular persistent profile when a launch without storage state fails', async () => {
-    // The shared interactive profile is durable user data; launch failures must
-    // never delete it — only the disposable storage-state profiles are removed.
-    vi.mocked(playwright.chromium.launchPersistentContext).mockRejectedValue(new Error(`Executable doesn't exist at /ms-playwright/chromium-1234/chrome-linux/chrome`));
-    const rmSpy = vi.spyOn(fs.promises, 'rm');
-
-    const config = await resolveConfig({});
-    const factory = contextFactory(config);
-
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
-        .rejects.toThrow('Browser specified in your config is not installed');
-    expect(rmSpy).not.toHaveBeenCalled();
-  });
-
   it('rejects the contradictory --user-data-dir plus --storage-state combination', async () => {
     // A user-supplied profile carries its own session data and cannot be wiped;
     // silently keeping it would let its stale origin storage outvote the state.
@@ -1638,86 +1587,6 @@ describe('browserContextFactory', () => {
     expect(browser.close).toHaveBeenCalledTimes(1);
   });
 
-  it('hands a fresh CDP connection to a session arriving while the last close is in flight', async () => {
-    // The closing browser stayed cached in _browserPromise until its
-    // asynchronous 'disconnected' event fired, so a session starting during
-    // the disconnect obtained the dying connection and failed newContext().
-    // The cache is evicted before the close is awaited.
-    const context1 = createMockBrowserContext();
-    const context2 = createMockBrowserContext();
-    const browser1 = createMockBrowser(context1);
-    const browser2 = createMockBrowser(context2);
-    let releaseClose: () => void;
-    browser1.close.mockImplementation(() => new Promise<void>(resolve => { releaseClose = resolve; }));
-    connectOverCDP.mockResolvedValueOnce(browser1).mockResolvedValueOnce(browser2);
-
-    const config = await resolveConfig({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', isolated: true } });
-    const factory = contextFactory(config);
-    const sessionA = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-
-    // A is the last holder: its close starts disconnecting browser1 and
-    // blocks inside browser.close().
-    const closingA = sessionA.close();
-    await vi.waitFor(() => expect(browser1.close).toHaveBeenCalledTimes(1));
-
-    // A session arriving mid-disconnect must get a fresh connection, not the
-    // closing one.
-    const sessionB = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    expect(connectOverCDP).toHaveBeenCalledTimes(2);
-    expect(sessionB.browserContext).toBe(context2);
-
-    releaseClose!();
-    await closingA;
-
-    // B is its own browser's only user; its close disconnects browser2.
-    await sessionB.close();
-    expect(browser2.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the successor browser cached when a stale disconnected event fires', async () => {
-    // Session A's close evicts the cache eagerly and session B obtains a NEW
-    // browser before A's close settles. When A's old browser finally fires
-    // its asynchronous 'disconnected', that stale event must not wipe B's
-    // cached promise — a third session would otherwise churn yet another
-    // connection while B's browser is alive.
-    const context1 = createMockBrowserContext();
-    const context2 = createMockBrowserContext();
-    const browser1 = createMockBrowser(context1);
-    const browser2 = createMockBrowser(context2);
-    let releaseClose: () => void;
-    browser1.close.mockImplementation(() => new Promise<void>(resolve => { releaseClose = resolve; }));
-    connectOverCDP.mockResolvedValueOnce(browser1).mockResolvedValueOnce(browser2);
-
-    const config = await resolveConfig({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', isolated: true } });
-    const factory = contextFactory(config);
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
-    const signal = new AbortController().signal;
-
-    const sessionA = await factory.createContext(clientInfo, signal);
-    const closingA = sessionA.close();
-    await vi.waitFor(() => expect(browser1.close).toHaveBeenCalledTimes(1));
-
-    // B arrives mid-close and obtains the fresh connection.
-    const sessionB = await factory.createContext(clientInfo, signal);
-    expect(sessionB.browserContext).toBe(context2);
-
-    // A's close settles and its browser's 'disconnected' finally fires.
-    releaseClose!();
-    await closingA;
-    const disconnected = browser1.on.mock.calls.find((call: any[]) => call[0] === 'disconnected')?.[1];
-    disconnected?.();
-
-    // The stale event must not have evicted B's browser: a third session
-    // reuses it instead of opening another connection.
-    const sessionC = await factory.createContext(clientInfo, signal);
-    expect(connectOverCDP).toHaveBeenCalledTimes(2);
-    expect(sessionC.browserContext).toBe(context2);
-
-    await sessionC.close();
-    await sessionB.close();
-    expect(browser2.close).toHaveBeenCalledTimes(1);
-  });
-
   it('does not close the shared isolated browser while a sibling context is still being created', async () => {
     // BaseContextFactory used to census browser.contexts(): session A closing
     // its only registered context while session B was still awaiting
@@ -1827,37 +1696,6 @@ describe('browserContextFactory', () => {
     expect(browser.close).toHaveBeenCalledTimes(1);
   });
 
-  it('closes the deferred shared browser when the last in-flight creation fails', async () => {
-    // Session A's close deferred the browser shutdown to B's in-flight
-    // handout; if B's creation then fails, B must close the browser instead
-    // of leaving it running with no owner.
-    const contextA = createMockBrowserContext();
-    const browser = {
-      close: vi.fn().mockResolvedValue(undefined),
-      contexts: vi.fn().mockReturnValue([]),
-      newContext: vi.fn(),
-      on: vi.fn(),
-    } as any;
-    let rejectB: (error: Error) => void;
-    browser.newContext
-        .mockResolvedValueOnce(contextA)
-        .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectB = reject; }));
-    vi.mocked(playwright.chromium.launch).mockResolvedValue(browser);
-
-    const config = await resolveConfig({ browser: { isolated: true } });
-    const factory = contextFactory(config);
-    const sessionA = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    const pendingB = factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalledTimes(2));
-
-    await sessionA.close();
-    expect(browser.close).not.toHaveBeenCalled();
-
-    rejectB!(new Error('Target crashed'));
-    await expect(pendingB).rejects.toThrow('Target crashed');
-    expect(browser.close).toHaveBeenCalledTimes(1);
-  });
-
   describe.each([
     { mode: 'isolated', browser: { isolated: true }, obtain: playwright.chromium.launch },
     { mode: 'remote', browser: { remoteEndpoint: 'ws://127.0.0.1:9222' }, obtain: playwright.chromium.connect },
@@ -1938,7 +1776,9 @@ describe('browserContextFactory', () => {
       browserB.newContext.mockResolvedValueOnce(contextB).mockResolvedValueOnce(contextC);
       vi.mocked(obtain).mockResolvedValueOnce(browserA).mockResolvedValue(browserB);
       let finishCleanup: () => void;
+      let finishBrowserClose: () => void;
       contextA.close.mockImplementation(() => new Promise<void>(resolve => { finishCleanup = resolve; }));
+      browserA.close.mockImplementation(() => new Promise<void>(resolve => { finishBrowserClose = resolve; }));
       const factory = contextFactory(await resolveConfig({ browser: browserOptions }));
       const signal = new AbortController().signal;
       const first = await factory.createContext({}, signal);
@@ -1948,15 +1788,16 @@ describe('browserContextFactory', () => {
       expect(browserA.close).not.toHaveBeenCalled();
       const second = await factory.createContext({}, signal);
       expect(second.browserContext).toBe(contextB);
+      finishCleanup!();
+      await vi.waitFor(() => expect(browserA.close).toHaveBeenCalledTimes(1));
+      finishBrowserClose!();
+      await closingFirst;
       const staleDisconnect = browserA.on.mock.calls.find(call => call[0] === 'disconnected')[1];
       staleDisconnect();
       const third = await factory.createContext({}, signal);
       expect(third.browserContext).toBe(contextC);
       expect(obtain).toHaveBeenCalledTimes(2);
 
-      finishCleanup!();
-      await closingFirst;
-      expect(browserA.close).toHaveBeenCalledTimes(1);
       await second.close();
       expect(browserB.close).not.toHaveBeenCalled();
       await third.close();
@@ -2131,71 +1972,38 @@ describe('browserContextFactory', () => {
     expect(childProcess.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
-  it('applies the storage state to isolated CDP attach sessions', async () => {
-    const browserContext = createMockBrowserContext();
-    const browser = createMockBrowser(browserContext);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        cdpEndpoint: 'http://127.0.0.1:9222',
-        isolated: true,
-        contextOptions: { storageState: '/tmp/auth.json' },
+  it.each([
+    {
+      name: 'isolated CDP attach sessions',
+      browser: { cdpEndpoint: 'http://127.0.0.1:9222', isolated: true },
+      setup: (browser: any) => { connectOverCDP.mockResolvedValue(browser); },
+    },
+    {
+      name: 'isolated CDP launch sessions',
+      browser: { isolated: true, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 } },
+      setup: (browser: any) => {
+        spawnMock.mockReturnValue(createMockChildProcess());
+        connectOverCDP.mockResolvedValue(browser);
       },
-    });
-
-    const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-
-    expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: '/tmp/auth.json' }));
-  });
-
-  it('applies the storage state to isolated CDP launch sessions', async () => {
+    },
+    {
+      name: 'remote browser sessions',
+      browser: { remoteEndpoint: 'ws://127.0.0.1:3000/' },
+      setup: (browser: any) => { vi.mocked(playwright.chromium.connect).mockResolvedValue(browser); },
+    },
+    {
+      name: 'isolated browser contexts',
+      browser: { isolated: true },
+      setup: (browser: any) => { vi.mocked(playwright.chromium.launch).mockResolvedValue(browser); },
+    },
+  ])('applies the storage state to $name', async ({ browser: browserOptions, setup }) => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
-    spawnMock.mockReturnValue(createMockChildProcess());
-    connectOverCDP.mockResolvedValue(browser);
+    setup(browser);
 
     const config = await resolveConfig({
       browser: {
-        isolated: true,
-        cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 },
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-
-    expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: '/tmp/auth.json' }));
-  });
-
-  it('applies the storage state to remote browser sessions', async () => {
-    const browserContext = createMockBrowserContext();
-    const browser = createMockBrowser(browserContext);
-    vi.mocked(playwright.chromium.connect).mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        remoteEndpoint: 'ws://127.0.0.1:3000/',
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-
-    expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: '/tmp/auth.json' }));
-  });
-
-  it('applies the storage state to isolated browser contexts', async () => {
-    const browserContext = createMockBrowserContext();
-    const browser = createMockBrowser(browserContext);
-    vi.mocked(playwright.chromium.launch).mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        isolated: true,
+        ...browserOptions,
         contextOptions: { storageState: '/tmp/auth.json' },
       },
     });

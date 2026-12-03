@@ -486,17 +486,8 @@ function validateRequestRouting(req: http.IncomingMessage): { statusCode: number
 }
 
 export function parseAuthority(authority: string): { hostname: string, authority: string, scheme: 'http' } | undefined {
-  try {
-    const url = new URL(`http://${authority}`);
-    const hostname = normalizeHostname(url.hostname);
-    return {
-      hostname,
-      authority: formatAuthority(hostname, url.port),
-      scheme: 'http',
-    };
-  } catch {
-    return;
-  }
+  const parsed = parseOriginAuthority(`http://${authority}`);
+  return parsed && { ...parsed, scheme: 'http' };
 }
 
 function parseOriginAuthority(origin: string): { hostname: string, authority: string, scheme: 'http' | 'https' } | undefined {
@@ -505,9 +496,10 @@ function parseOriginAuthority(origin: string): { hostname: string, authority: st
     if (!isHttpUrl(url))
       return;
     const hostname = normalizeHostname(url.hostname);
+    const normalizedHost = hostname.includes(':') ? `[${hostname}]` : hostname;
     return {
       hostname,
-      authority: formatAuthority(hostname, url.port),
+      authority: url.port ? `${normalizedHost}:${url.port}` : normalizedHost,
       scheme: url.protocol === 'https:' ? 'https' : 'http',
     };
   } catch {
@@ -523,11 +515,6 @@ function parseRequestPath(requestUrl: string | undefined): string | undefined {
   } catch {
     return;
   }
-}
-
-function formatAuthority(hostname: string, port: string): string {
-  const normalizedHost = hostname.includes(':') ? `[${hostname}]` : hostname;
-  return port ? `${normalizedHost}:${port}` : normalizedHost;
 }
 
 function normalizeHostname(hostname: string): string {

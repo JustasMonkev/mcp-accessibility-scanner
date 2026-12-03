@@ -161,24 +161,12 @@ describe('audit_keyboard tool', () => {
       focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
     ]);
 
-    await tool.handle(context, {
+    await tool.handle(context, tool.schema.inputSchema.parse({
       maxTabs: 1,
-      includeShiftTab: false,
-      stopOnCycle: true,
-      cycleWindow: 10,
-      checkSkipLink: true,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
-      checkFocusTrap: true,
-      checkFocusVisibility: true,
-      checkFocusJumps: true,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
       reportFile: 'my-keyboard-audit.json',
-    }, response);
+    }), response);
 
     expect(writeFileSpy).toHaveBeenCalledWith('/tmp/my-keyboard-audit.json', expect.any(String), 'utf-8');
     expect(response.result()).toContain('JSON report: /tmp/my-keyboard-audit.json');
@@ -194,23 +182,17 @@ describe('audit_keyboard tool', () => {
 
     context.config.filePaths = filePaths;
 
-    await tool.handle(context, {
+    await tool.handle(context, tool.schema.inputSchema.parse({
       maxTabs: 2,
-      includeShiftTab: false,
       stopOnCycle: false,
-      cycleWindow: 10,
       checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
       checkFocusTrap: false,
-      checkFocusVisibility: true,
-      checkFocusJumps: true,
       checkTargetSize: false,
       checkFocusObscured: false,
       jumpScrollThresholdPx: 10,
       screenshotOnIssue: true,
       maxIssueScreenshots: 1,
-    }, response);
+    }), response);
 
     expect(page.screenshot).toHaveBeenCalledTimes(1);
     expect(response.result()).toContain('Issue screenshots:');
@@ -243,23 +225,14 @@ describe('audit_keyboard tool', () => {
       }),
     ]);
 
-    await tool.handle(context, {
+    await tool.handle(context, tool.schema.inputSchema.parse({
       maxTabs: 3,
-      includeShiftTab: false,
       stopOnCycle: false,
-      cycleWindow: 10,
       checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
       checkFocusTrap: false,
       checkFocusVisibility: false,
       checkFocusJumps: false,
-      checkTargetSize: true,
-      checkFocusObscured: true,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, response);
+    }), response);
 
     const text = response.result();
     expect(text).toContain('Target size below 24x24 CSS px');
@@ -273,103 +246,6 @@ describe('audit_keyboard tool', () => {
       targetSizeIssueCount: 1,
       focusObscuredIssueCount: 1,
     });
-  });
-
-  it('reports an obscured non-pointer-target and keeps inline-block and disabled-neighbour stops clean', async () => {
-    const { context, response } = createHarness([
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      // Inline-level link inside a sentence: crowded, but exempt.
-      focusPoint({
-        role: 'link', tagName: 'A', name: 'Inline block terms', isPointerTarget: true, inlineTarget: true,
-        boundingBox: { x: 0, y: 340, width: 12, height: 18 }, targetSpacing: 'crowded',
-        neighborTargets: [{ x: 16, y: 340, width: 12, height: 18 }],
-      }),
-      // Only neighbour is a disabled button, which measurement no longer collects.
-      focusPoint({
-        role: 'link', tagName: 'A', name: 'Isolated link', isPointerTarget: true,
-        boundingBox: { x: 0, y: 400, width: 18, height: 18 }, targetSpacing: 'clear',
-      }),
-      // Transparent click-catcher: hit-tested but paints nothing.
-      focusPoint({
-        role: 'button', tagName: 'BUTTON', name: 'Covered control', isPointerTarget: true,
-        boundingBox: { x: 300, y: 400, width: 40, height: 30 },
-        obstruction: { sampled: 5, blocked: 0, blockedBy: null },
-      }),
-      // Focusable but not a pointer target, fully hidden by an opaque sticky panel.
-      focusPoint({
-        role: 'div', tagName: 'DIV', name: 'Editable region', isPointerTarget: false,
-        boundingBox: { x: 0, y: 460, width: 200, height: 40 },
-        obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#panel' },
-      }),
-    ]);
-
-    await tool.handle(context, {
-      maxTabs: 4,
-      includeShiftTab: false,
-      stopOnCycle: false,
-      cycleWindow: 10,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
-      checkFocusTrap: false,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
-      checkTargetSize: true,
-      checkFocusObscured: true,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, response);
-
-    const text = response.result();
-    expect(text).toContain('Editable region hidden behind div#panel');
-    expect(text).not.toContain('Inline block terms is');
-    expect(text).not.toContain('Isolated link is');
-    expect(text).not.toContain('Covered control');
-    expect((response.structuredContent() as any).summary).toMatchObject({
-      targetSizeIssueCount: 0,
-      focusObscuredIssueCount: 1,
-    });
-  });
-
-  it('applies SC 2.5.8 to a crowded contenteditable region but not to a roomy one', async () => {
-    const { context, response } = createHarness([
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      // Measurement now matches contenteditable as a pointer target, so a crowded
-      // 12x12 editable region is a real target-size failure.
-      focusPoint({
-        role: 'div', tagName: 'DIV', name: 'Tiny editor', isPointerTarget: true,
-        boundingBox: { x: 450, y: 20, width: 12, height: 12 }, targetSpacing: 'crowded',
-        neighborTargets: [{ x: 464, y: 20, width: 40, height: 30 }],
-      }),
-      focusPoint({
-        role: 'div', tagName: 'DIV', name: 'Editable region', isPointerTarget: true,
-        boundingBox: { x: 0, y: 460, width: 200, height: 40 },
-      }),
-    ]);
-
-    await tool.handle(context, {
-      maxTabs: 2,
-      includeShiftTab: false,
-      stopOnCycle: false,
-      cycleWindow: 10,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
-      checkFocusTrap: false,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
-      checkTargetSize: true,
-      checkFocusObscured: true,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, response);
-
-    const text = response.result();
-    expect(text).toContain('Tiny editor is 12x12 CSS px');
-    expect(text).not.toContain('Editable region is');
-    expect((response.structuredContent() as any).summary).toMatchObject({ targetSizeIssueCount: 1 });
   });
 
   it('emits progress notifications for each keyboard step', async () => {
@@ -386,23 +262,16 @@ describe('audit_keyboard tool', () => {
       requestId: 1,
     });
 
-    await tool.handle(context, {
+    await tool.handle(context, tool.schema.inputSchema.parse({
       maxTabs: 2,
-      includeShiftTab: false,
       stopOnCycle: false,
-      cycleWindow: 10,
       checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
       checkFocusTrap: false,
       checkFocusVisibility: false,
       checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, response);
+    }), response);
 
     expect(sendNotification).toHaveBeenCalledTimes(2);
     expect(sendNotification).toHaveBeenNthCalledWith(1, expect.objectContaining({

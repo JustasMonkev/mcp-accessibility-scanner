@@ -23,14 +23,9 @@ import type { FullConfig } from '../config.js';
 import { printToStderr } from '../utils/terminal.js';
 
 async function main(config: FullConfig, connectionString: string, lib: string) {
-  const libError = validateBrowserConnectLib(lib);
-  if (libError) {
-    printToStderr(`browser_connect: ${libError}`);
-    process.exit(1);
-  }
-  const connectionError = validateBrowserConnectConnectionString(connectionString);
-  if (connectionError) {
-    printToStderr(`browser_connect: ${connectionError}`);
+  const error = validateBrowserConnectLib(lib) ?? validateBrowserConnectConnectionString(connectionString);
+  if (error) {
+    printToStderr(`browser_connect: ${error}`);
     process.exit(1);
   }
   const playwright = await import(lib).then(mod => mod.default ?? mod);

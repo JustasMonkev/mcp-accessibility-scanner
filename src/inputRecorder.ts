@@ -95,8 +95,10 @@ class RecorderHub {
 
   ensureArmed(): Promise<void> {
     return this._enqueue(async () => {
-      if (!this._armed)
-        await this._arm();
+      if (!this._armed) {
+        await this._control()._startRecording(recorderParams, this._sink);
+        this._armed = true;
+      }
     });
   }
 
@@ -116,11 +118,6 @@ class RecorderHub {
     if (!supportsRecording(this._browserContext))
       throw new Error('This Playwright browser context does not support input recording.');
     return this._browserContext;
-  }
-
-  private async _arm(): Promise<void> {
-    await this._control()._startRecording(recorderParams, this._sink);
-    this._armed = true;
   }
 
   private _enqueue(callback: () => Promise<void>): Promise<void> {

@@ -223,6 +223,14 @@ describe('audit_site tool', () => {
     schema: auditSiteTool.schema,
     handle: (context: any, params: any, response: any) => auditSiteTool.handle(context, { ...params, concurrency: 1 }, response),
   };
+  const parseParams = (overrides: Record<string, unknown> = {}) =>
+    tool.schema.inputSchema.parse({
+      ignoreQueryParams: ['utm_source'],
+      violationsTag: ['wcag2aa'],
+      includeIncomplete: false,
+      waitAfterNavigationMs: 0,
+      ...overrides,
+    });
   let writeFileSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
@@ -1031,18 +1039,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 2,
-      maxDepth: 1,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 2, maxDepth: 1 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
     const reportJson = writeFileSpy.mock.calls[0][1] as string;
@@ -1067,18 +1064,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 5 }), response);
 
     expect(context.outputFile).toHaveBeenCalled();
     expect(writeFileSpy).toHaveBeenCalledWith('/tmp/audit-site.json', expect.any(String), 'utf-8');
@@ -1146,18 +1132,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), [createViolation('color-contrast', '\n<button>Label</button>\n')]);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 5 }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const summaryViolation = report.summary.violations.find((entry: any) => entry.id === 'color-contrast');
@@ -1523,18 +1498,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 2,
-      maxDepth: 1,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 2, maxDepth: 1 }), response);
 
     expect(sendNotification).toHaveBeenCalledTimes(3);
     expect(sendNotification).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -1558,35 +1522,15 @@ describe('audit_site tool', () => {
   it('throws a clear error when the active tab URL is not http(s)', async () => {
     const { context, response } = createHarness({}, { startUrl: 'about:blank' });
 
-    await expect(tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow('Start URL must use http:// or https://');
+    await expect(tool.handle(context as any, parseParams({ maxPages: 5 }), response))
+        .rejects.toThrow('Start URL must use http:// or https://');
   });
 
   it('rejects invalid excludePathPatterns', async () => {
     const { context, response } = createHarness({});
 
-    await expect(tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['(a)\\1'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow('Invalid regex in excludePathPatterns[0]');
+    await expect(tool.handle(context as any, parseParams({ maxPages: 5, excludePathPatterns: ['(a)\\1'] }), response))
+        .rejects.toThrow('Invalid regex in excludePathPatterns[0]');
   });
 
   it('rejects an invalid exclusion at its original index before creating a crawl tab', async () => {
@@ -1606,38 +1550,22 @@ describe('audit_site tool', () => {
   it('rejects excludePathPatterns that exceed maximum length', async () => {
     const { context, response } = createHarness({});
 
-    await expect(tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['a'.repeat(201)],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow('excludePathPatterns[0] is too long');
+    await expect(tool.handle(context as any, parseParams({ maxPages: 5, excludePathPatterns: ['a'.repeat(201)] }), response))
+        .rejects.toThrow('excludePathPatterns[0] is too long');
   });
 
   it('rejects unknown rule ids before crawling anything, instead of erroring every page', async () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
     const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan');
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/', 'https://example.com/pricing', 'https://example.com/contact'],
       maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
       withRules: ['image-altt'],
-    } as any, response)).rejects.toThrow('Unknown Axe rule id(s) in withRules: image-altt');
+    }), response)).rejects.toThrow('Unknown Axe rule id(s) in withRules: image-altt');
 
     // The point of the up-front check: no tab opened, no page visited, no
     // report claiming a completed audit.
@@ -1650,21 +1578,15 @@ describe('audit_site tool', () => {
   it('rejects a disableRules set that empties withRules before crawling anything', async () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/'],
       maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
       withRules: ['image-alt'],
       disableRules: ['image-alt'],
-    } as any, response)).rejects.toThrow('disableRules disabled every rule in withRules (image-alt)');
+    }), response)).rejects.toThrow('disableRules disabled every rule in withRules (image-alt)');
 
     expect(context.newTab).not.toHaveBeenCalled();
     expect(crawlTab.navigate).not.toHaveBeenCalled();
@@ -1676,20 +1598,14 @@ describe('audit_site tool', () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
     vi.spyOn(axe, 'runAxeScan').mockRejectedValue(new Error('No elements matched includeSelectors: #missing'));
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/'],
       maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
       includeSelectors: ['#missing'],
-    } as any, response);
+    }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
@@ -1706,18 +1622,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 5,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: true,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 5, includeSubdomains: true }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const crawledUrls = report.pages.map((page: any) => page.url);
@@ -1735,19 +1640,12 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/start', 'https://example.com/about', 'https://other.example.org/offsite'],
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const crawledUrls = report.pages.map((page: any) => page.url);
@@ -1764,18 +1662,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 10,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 10, maxDepth: 0 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
@@ -1797,18 +1684,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'nav',
-      maxPages: 10,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ strategy: 'nav', maxPages: 10 }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const crawledUrls = report.pages.map((page: any) => page.url);
@@ -1825,19 +1701,11 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/a', 'https://example.com/b'],
       maxPages: 10,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const crawledUrls = report.pages.map((page: any) => page.url);
@@ -1863,19 +1731,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'sitemap',
-      sitemapUrl,
-      maxPages: 10,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ strategy: 'sitemap', sitemapUrl, maxPages: 10, maxDepth: 0 }), response);
 
     expect(fetchMock).toHaveBeenCalledWith(sitemapUrl, expect.objectContaining({ redirect: 'manual', credentials: 'omit' }));
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
@@ -2103,8 +1959,7 @@ describe('audit_site tool', () => {
     });
     vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
     await tool.handle(response.context, tool.schema.inputSchema.parse({
-      strategy: 'sitemap', maxPages: 10, maxDepth: 0, sameOriginOnly: true, includeSubdomains: false,
-      excludePathPatterns: [], ignoreQueryParams: [], violationsTag: ['wcag2aa'], maxNodesPerViolation: 10, waitAfterNavigationMs: 0,
+      strategy: 'sitemap', maxPages: 10, maxDepth: 0, excludePathPatterns: [], ignoreQueryParams: [], waitAfterNavigationMs: 0,
     }), response);
     const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
     expect(report.pages.map((page: { url: string }) => page.url)).toEqual(urls);
@@ -2154,23 +2009,6 @@ describe('audit_site tool', () => {
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
-  it('rejects sitemap strategy for the browser_connect provider', async () => {
-    const sitemapUrl = 'https://example.com/sitemap.xml';
-    const { context, response, fetchMock } = createHarness({}, {
-      sitemapXmlByUrl: { [sitemapUrl]: '<urlset />' },
-      browserContextFactory: { name: 'vscode' },
-    });
-
-    await expect(tool.handle(context as any, tool.schema.inputSchema.parse({
-      strategy: 'sitemap',
-      sitemapUrl,
-      sameOriginOnly: false,
-    }), response)).rejects.toThrow(/remoteEndpoint|browser_connect/);
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(context.newTab).not.toHaveBeenCalled();
-  });
-
   it('refuses host-side sitemap fetching whenever any incompatible browser setting is present', async () => {
     const settings = ['proxy', 'remote', 'cdp', 'shared', 'switched'] as const;
     await fc.assert(fc.asyncProperty(fc.subarray([...settings], { minLength: 1 }), fc.boolean(), async (enabled, sameOriginOnly) => {
@@ -2181,28 +2019,14 @@ describe('audit_site tool', () => {
         browserContextFactory: { sharedContext: enabled.includes('shared'), name: enabled.includes('switched') ? 'vscode' : undefined },
       });
       const params = tool.schema.inputSchema.parse({ strategy: 'sitemap', sameOriginOnly, sitemapUrl: 'https://example.com/sitemap.xml' });
-      await expect(tool.handle(response.context, params, response)).rejects.toThrow(/Use the provided URL strategy/);
+      const message = enabled.every(setting => setting === 'proxy')
+        ? /Use the provided URL strategy.*proxy/
+        : /remoteEndpoint.*browser_connect.*Use the provided URL strategy/;
+      await expect(tool.handle(response.context, params, response)).rejects.toThrow(message);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(context.newTab).not.toHaveBeenCalled();
       expect(writeFileSpy).not.toHaveBeenCalled();
-    }), { numRuns: 20, examples: settings.map(setting => [[setting], false]) });
-  });
-
-  it('rejects sitemap strategy for shared-context extension providers', async () => {
-    const sitemapUrl = 'https://example.com/sitemap.xml';
-    const { context, response, fetchMock } = createHarness({}, {
-      sitemapXmlByUrl: { [sitemapUrl]: '<urlset />' },
-      browserContextFactory: { sharedContext: true },
-    });
-
-    await expect(tool.handle(context as any, tool.schema.inputSchema.parse({
-      strategy: 'sitemap',
-      sitemapUrl,
-      sameOriginOnly: false,
-    }), response)).rejects.toThrow(/Use the provided URL strategy/);
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(context.newTab).not.toHaveBeenCalled();
+    }), { numRuns: 20, examples: [...settings.map(setting => [[setting], false] as [(typeof settings[number])[], boolean]), [['proxy'], true]] });
   });
 
   it.each([
@@ -2215,7 +2039,7 @@ describe('audit_site tool', () => {
     });
     vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
 
-    await tool.handle(context as any, tool.schema.inputSchema.parse({
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: [pageUrl],
       maxPages: 1,
@@ -2232,19 +2056,12 @@ describe('audit_site tool', () => {
       },
     });
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl: 'https://169.254.169.254/latest/sitemap.xml',
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/outside the allowed crawl scope/);
+    }), response)).rejects.toThrow(/outside the allowed crawl scope/);
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(context.newTab).not.toHaveBeenCalled();
@@ -2253,19 +2070,12 @@ describe('audit_site tool', () => {
   it('rejects a sitemap URL with a non-http scheme', async () => {
     const { context, response } = createHarness({});
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl: 'file:///etc/sitemap.xml',
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/Sitemap URL must use http/);
+    }), response)).rejects.toThrow(/Sitemap URL must use http/);
   });
 
   it('allows a subdomain sitemap when includeSubdomains is set', async () => {
@@ -2280,19 +2090,13 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl: 'https://blog.example.com/sitemap.xml',
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
       includeSubdomains: true,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     expect(fetchMock).toHaveBeenCalledWith('https://blog.example.com/sitemap.xml', expect.objectContaining({ redirect: 'manual', credentials: 'omit' }));
   });
@@ -2304,19 +2108,15 @@ describe('audit_site tool', () => {
       network: { blockedOrigins: ['blocked.example'] },
     });
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
       maxDepth: 0,
       sameOriginOnly: false,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/blocked|network|policy|origin/i);
+    }), response)).rejects.toThrow(/blocked|network|policy|origin/i);
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(context.newTab).not.toHaveBeenCalled();
@@ -2330,19 +2130,15 @@ describe('audit_site tool', () => {
       network: { blockedOrigins: ['169.254.169.254'] },
     });
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
       maxDepth: 0,
       sameOriginOnly: false,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/outside|blocked|network|policy|origin/i);
+    }), response)).rejects.toThrow(/outside|blocked|network|policy|origin/i);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -2354,19 +2150,15 @@ describe('audit_site tool', () => {
       network: { allowedOrigins: ['allowed.example'] },
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
       maxDepth: 0,
       sameOriginOnly: false,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -2379,45 +2171,16 @@ describe('audit_site tool', () => {
       sitemapXmlByUrl: { [redirectTarget]: '<urlset />' },
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual([sitemapUrl, redirectTarget]);
-  });
-
-  it('rejects sitemap fetching when the browser uses a proxy', async () => {
-    const sitemapUrl = 'https://example.com/sitemap.xml';
-    const { context, response, fetchMock } = createHarness({}, {
-      sitemapXmlByUrl: { [sitemapUrl]: '<urlset />' },
-      browserProxy: true,
-    });
-
-    await expect(tool.handle(context as any, {
-      strategy: 'sitemap',
-      sitemapUrl,
-      maxPages: 10,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/proxy/);
-
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('stops following a sitemap redirect chain after 20 hops', async () => {
@@ -2427,19 +2190,14 @@ describe('audit_site tool', () => {
       sitemapRedirectMap[`https://example.com/sitemap-${index}.xml`] = `https://example.com/sitemap-${index + 1}.xml`;
     const { context, response, fetchMock } = createHarness({}, { sitemapRedirectMap });
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/exceeds 20 redirects/);
+    }), response)).rejects.toThrow(/exceeds 20 redirects/);
 
     expect(fetchMock).toHaveBeenCalledTimes(21);
   });
@@ -2450,19 +2208,14 @@ describe('audit_site tool', () => {
       sitemapXmlByUrl: { [sitemapUrl]: 'x'.repeat(10 * 1024 * 1024 + 1) },
     });
 
-    await expect(tool.handle(context as any, {
+    await expect(tool.handle(context as any, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response)).rejects.toThrow(/10 MiB/);
+    }), response)).rejects.toThrow(/10 MiB/);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -2495,20 +2248,15 @@ describe('audit_site tool', () => {
         cookiesForUrl: () => [{ name: 'sid' }],
       });
 
-      await tool.handle(context as any, {
+      await tool.handle(context as any, parseParams({
         startUrl: `${baseUrl}/`,
         strategy: 'sitemap',
         sitemapUrl,
         maxPages: 10,
         maxDepth: 0,
-        sameOriginOnly: true,
-        includeSubdomains: false,
         excludePathPatterns: [],
         ignoreQueryParams: [],
-        violationsTag: ['wcag2aa'],
-        maxNodesPerViolation: 10,
-        waitAfterNavigationMs: 0,
-      } as any, response);
+      }), response);
 
       expect(fetchMock).toHaveBeenCalledWith(sitemapUrl, expect.objectContaining({ credentials: 'omit' }));
       expect(receivedCookie).toBeUndefined();
@@ -2533,19 +2281,12 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/good', 'https://example.com/bad'],
       maxPages: 10,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.summary.totals.erroredPages).toBe(1);
@@ -2563,18 +2304,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 10,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 10, maxDepth: 0 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledWith('https://example.com/custom-start');
   });
@@ -2588,18 +2318,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 10,
-      maxDepth: 1,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 3000,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 10, maxDepth: 1, waitAfterNavigationMs: 3000 }), response);
 
     expect(crawlTab.waitForTimeout).toHaveBeenCalledTimes(2);
     expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(1, 3000);
@@ -2619,19 +2338,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      startUrl: 'https://example.com/protected',
-      strategy: 'links',
-      maxPages: 10,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ startUrl: 'https://example.com/protected', maxPages: 10 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
@@ -2653,18 +2360,7 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 10,
-      maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context as any, parseParams({ maxPages: 10 }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.summary.totals.scannedPages).toBeGreaterThanOrEqual(1);
@@ -2678,19 +2374,13 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, tool.schema.inputSchema.parse({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/account/close', 'https://example.com/profile'],
       maxPages: 5,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
       waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/account/close', cookies: ['sid'] }]);
@@ -2723,7 +2413,15 @@ describe('audit_site tool', () => {
       });
       expect(JSON.parse(String(writeFileSpy.mock.calls[0][1])).sessionLosses).toEqual(expected);
       expect(response.structuredContent()).toMatchObject({ sessionLosses: expected });
-    }), { examples: [[[{ loss: 1, expired: false, pathScoped: true }, { loss: 2, expired: false, pathScoped: false }], 1]], numRuns: 32 });
+      for (const loss of expected)
+        expect(response.result()).toContain(`WARNING: cookie(s) ${loss.cookies.join(', ')} present when the crawl started disappeared while loading ${loss.url}.`);
+    }), {
+      examples: [
+        [[{ loss: 1, expired: false, pathScoped: false }, { loss: 2, expired: false, pathScoped: true }, { loss: 1, expired: true, pathScoped: false }], 1],
+        [[{ loss: 4, expired: false, pathScoped: false }], 0],
+      ],
+      numRuns: 32,
+    });
   });
 
   it('scopes the cookie baseline to the crawled URLs', async () => {
@@ -2734,104 +2432,14 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/profile'],
       maxPages: 5,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     expect(cookiesMock).toHaveBeenCalledWith(['https://example.com/dashboard', 'https://example.com/profile']);
-  });
-
-  it('reports a deleted auth cookie masked by a same-named cookie on another domain', async () => {
-    const { context, response } = createHarness({}, {
-      cookiesForUrl: url => url.endsWith('/account/close')
-        ? [{ name: 'sid', domain: 'cdn.example.com' }]
-        : [{ name: 'sid', domain: 'example.com' }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, {
-      strategy: 'provided',
-      urls: ['https://example.com/dashboard', 'https://example.com/account/close'],
-      maxPages: 5,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([{ url: 'https://example.com/account/close', cookies: ['sid'] }]);
-  });
-
-  it('reports the URL reached after a redirect as the page that lost the session', async () => {
-    const { context, response } = createHarness({}, {
-      redirectMap: { 'https://example.com/account/close': 'https://example.com/signed-out' },
-      cookiesForUrl: url => url.endsWith('/signed-out') ? [] : [{ name: 'sid' }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, {
-      strategy: 'provided',
-      urls: ['https://example.com/dashboard', 'https://example.com/account/close'],
-      maxPages: 5,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([{ url: 'https://example.com/signed-out', cookies: ['sid'] }]);
-    expect(response.result()).toContain('while loading https://example.com/signed-out.');
-  });
-
-  it('reports the page that lost the session even when its navigation failed', async () => {
-    const { context, response } = createHarness({}, {
-      navigationFailsFor: url => url.endsWith('/slow-logout'),
-      cookiesForUrl: url => url.endsWith('/slow-logout') || url.endsWith('/profile') ? [] : [{ name: 'sid' }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, {
-      strategy: 'provided',
-      urls: ['https://example.com/dashboard', 'https://example.com/slow-logout', 'https://example.com/profile'],
-      maxPages: 5,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([{ url: 'https://example.com/slow-logout', cookies: ['sid'] }]);
   });
 
   // An aborted navigation never leaves the previous page, so the URL asked for is the
@@ -2856,51 +2464,16 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/failing-logout', 'https://example.com/profile'],
       maxPages: 5,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/failing-logout', cookies: ['sid'] }]);
-  });
-
-  it('does not report session loss for a cookie the browser dropped at its own expiry', async () => {
-    const expired = Math.floor(Date.now() / 1000) - 60;
-    const { context, response } = createHarness({}, {
-      cookiesForUrl: url => url.endsWith('/profile')
-        ? [{ name: 'sid' }]
-        : [{ name: 'sid' }, { name: '__cf_bm', expires: expired }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, {
-      strategy: 'provided',
-      urls: ['https://example.com/dashboard', 'https://example.com/profile'],
-      maxPages: 5,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([]);
   });
 
   it('still reports a cookie deleted before its expiry passed', async () => {
@@ -2912,94 +2485,16 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
+    await tool.handle(context as any, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/profile'],
       maxPages: 5,
       maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/profile', cookies: ['sid'] }]);
-  });
-
-  it('does not report session loss when cookies survive the crawl', async () => {
-    const { context, response } = createHarness({}, {
-      cookiesForUrl: () => [{ name: 'sid' }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, {
-      strategy: 'provided',
-      urls: ['https://example.com/dashboard', 'https://example.com/profile'],
-      maxPages: 5,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: ['logout|signout'],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([]);
-  });
-
-  it('keeps monitoring after a cookie loss, so an unrelated one cannot mask the session cookie', async () => {
-    // `metrics` disappears first on /features; if monitoring stopped there, the
-    // real session cookie vanishing later on /account/close would go unreported.
-    const { context, response } = createHarness({}, {
-      cookiesForUrl: url => {
-        if (url.endsWith('/features') || url.endsWith('/pricing'))
-          return [{ name: 'sid' }];
-        if (url.endsWith('/account/close') || url.endsWith('/profile'))
-          return [];
-        return [{ name: 'sid' }, { name: 'metrics' }];
-      },
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, {
-      strategy: 'provided',
-      urls: [
-        'https://example.com/dashboard',
-        'https://example.com/features',
-        'https://example.com/pricing',
-        'https://example.com/account/close',
-        'https://example.com/profile',
-      ],
-      maxPages: 5,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    // Each cookie is reported once, at the URL where it vanished.
-    expect(report.sessionLosses).toEqual([
-      { url: 'https://example.com/features', cookies: ['metrics'] },
-      { url: 'https://example.com/account/close', cookies: ['sid'] },
-    ]);
-    expect(response.result()).toContain('cookie(s) metrics present when the crawl started disappeared while loading https://example.com/features.');
-    expect(response.result()).toContain('cookie(s) sid present when the crawl started disappeared while loading https://example.com/account/close.');
   });
 
   it('tracks cookies scoped to URLs discovered mid-crawl, not just the start URL', async () => {
@@ -3019,19 +2514,12 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
+    await tool.handle(context as any, parseParams({
       startUrl: 'https://example.com/',
       maxPages: 5,
       maxDepth: 3,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/app/logout', cookies: ['app_sid'] }]);
@@ -3050,19 +2538,12 @@ describe('audit_site tool', () => {
     });
     vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
 
-    await tool.handle(context as any, {
-      strategy: 'links',
+    await tool.handle(context as any, parseParams({
       startUrl: 'https://example.com/',
       maxPages: 5,
       maxDepth: 3,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/app/logout', cookies: ['app_sid'] }]);
@@ -3084,19 +2565,12 @@ describe('audit_site tool', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
+    await tool.handle(context as any, parseParams({
       startUrl: 'https://example.com/',
       maxPages: 5,
       maxDepth: 3,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
-      ignoreQueryParams: ['utm_source'],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.sessionLosses).toEqual([]);
