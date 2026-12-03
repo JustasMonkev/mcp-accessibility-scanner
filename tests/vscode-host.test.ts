@@ -559,31 +559,35 @@ describe('VSCodeProxyBackend', () => {
       await expect(disconnecting).rejects.toThrow('closed before the switch could run');
       await new Promise(resolve => setTimeout(resolve, 0));
 
-      // The shared child is still selected for new requests, and request0
-      // closing releases its lease without closing it.
+      // The shared child is still selected for new requests. Retiring it while
+      // request0 is still open proves request1 did not double-release a lease.
       const request2 = makeRequestBackend();
       await request2.initialize(backendContext, clientVersion);
       expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
       expect(children[0].calls).toEqual(['tool_child']);
+      expect((await request2.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
       request2.serverClosed?.();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(children[0].closed).toBe(0);
       expect((await request0.callTool('tool_child', {})).isError).not.toBe(true);
       expect(children[0].calls).toEqual(['tool_child', 'tool_child']);
       request0.serverClosed?.();
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(children.map(inner => inner.closed)).toEqual([0]);
+      await vi.waitFor(() => expect(children[0].closed).toBe(1));
+      expect(children[1].closed).toBe(0);
 
       // No default provider was connected into the closed request's
       // disposed slot; every one that started was closed.
       await slot.dispose();
-      expect(children.map(inner => inner.closed)).toEqual([1]);
+      expect(children.map(inner => inner.closed)).toEqual([1, 1]);
       await vi.waitFor(() => expect(defaults.flatMap(entry => entry.started ? [entry.inner.closed] : [])).toEqual(defaults.flatMap(entry => entry.started ? [1] : [])));
       expect(defaults.at(-1)!.started).toBe(false);
     });
 
-    it('still publishes an in-flight child switch after its initiating request closes and orders a slow default behind a later child switch', async () => {
+    it('preserves leases across in-flight switches, cancels queued switches on close, and orders slow disconnects behind later child switches', async () => {
       const config = await resolveConfig({});
       const slot = new SharedClientSlot();
       const children: ReturnType<typeof makeInnerBackend>[] = [];
+      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
       let childGate: Promise<void> | undefined;
       let childEntered = 0;
       let defaultGate: Promise<void> | undefined;
@@ -592,7 +596,9 @@ describe('VSCodeProxyBackend', () => {
         defaultEntered++;
         if (defaultGate)
           await defaultGate;
-        return await wrapInProcess(makeInnerBackend('tool_default'));
+        const inner = makeInnerBackend('tool_default');
+        defaults.push(inner);
+        return await wrapInProcess(inner);
       };
       const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
       const clientVersion = { name: 'vitest', version: '1.0.0' };
@@ -610,24 +616,43 @@ describe('VSCodeProxyBackend', () => {
       };
       const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
 
-      // Closing the initiating request during a child switch still publishes the child.
+      // Keep an observer leased to children[0] while req1 switches to children[1]
+      // and queues a second switch before closing.
+      const observer = makeRequestBackend();
+      await observer.initialize(backendContext, clientVersion);
+      expect((await observer.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
+      expect(childEntered).toBe(1);
+
       const req1 = makeRequestBackend();
       await req1.initialize(backendContext, clientVersion);
       let releaseChild!: () => void;
       childGate = new Promise<void>(resolve => { releaseChild = resolve; });
       const switching = req1.callTool('browser_connect', connectArgs);
-      await vi.waitFor(() => expect(childEntered).toBe(1));
+      await vi.waitFor(() => expect(childEntered).toBe(2));
+      const queuedOnClosed = req1.callTool('browser_connect', connectArgs);
+      await new Promise<void>(resolve => setImmediate(resolve));
       req1.serverClosed?.();
       childGate = undefined;
       releaseChild();
       expect((await switching).isError).not.toBe(true);
+      await expect(queuedOnClosed).rejects.toThrow('closed before the switch could run');
+      expect(childEntered).toBe(2);
+      expect(children).toHaveLength(2);
+
+      // observer's lease keeps retired children[0] alive until observer closes.
+      expect(children[0].closed).toBe(0);
+      expect((await observer.callTool('tool_child', {})).isError).not.toBe(true);
+      expect(children[0].calls).toEqual(['tool_child']);
+      observer.serverClosed?.();
+      await vi.waitFor(() => expect(children[0].closed).toBe(1));
+      expect(children[1].closed).toBe(0);
 
       const req2 = makeRequestBackend();
       await req2.initialize(backendContext, clientVersion);
       await req2.callTool('tool_child', {});
-      expect(children[0].calls).toEqual(['tool_child']);
+      expect(children[1].calls).toEqual(['tool_child']);
 
-      // A slow disconnect preparing default never overwrites a later child switch.
+      // Cross-request: a slow disconnect preparing default never overwrites a later child switch.
       let releaseDefault!: () => void;
       defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
       const defaultsBefore = defaultEntered;
@@ -636,18 +661,51 @@ describe('VSCodeProxyBackend', () => {
       const req3 = makeRequestBackend();
       await req3.initialize(backendContext, clientVersion);
       const laterChild = req3.callTool('browser_connect', connectArgs);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(childEntered).toBe(2);
       defaultGate = undefined;
       releaseDefault();
-      await Promise.all([disconnecting, laterChild]);
+      const [disconnectResult, laterChildResult] = await Promise.all([disconnecting, laterChild]);
+      expect(disconnectResult.isError).not.toBe(true);
+      expect(laterChildResult.isError).not.toBe(true);
+      await vi.waitFor(() => expect(children[1].closed).toBe(1));
+      expect((await req2.callTool('tool_default', {})).isError).not.toBe(true);
+      expect(defaults.at(-1)!.calls).toContain('tool_default');
 
       const req4 = makeRequestBackend();
       await req4.initialize(backendContext, clientVersion);
       await req4.callTool('tool_child', {});
-      expect(children.at(-1)!.calls).toEqual(['tool_child']);
+      expect(children[2].calls).toEqual(['tool_child']);
       req2.serverClosed?.();
       req3.serverClosed?.();
       req4.serverClosed?.();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(children[2].closed).toBe(0);
+
+      // Same-request: disconnect followed by reconnect while default handshake is pending
+      // leaves the initiating backend routed to the new child, not a closed default.
+      const reqSame = makeRequestBackend();
+      await reqSame.initialize(backendContext, clientVersion);
+      const defaultsBeforeSame = defaultEntered;
+      defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const sameDisconnect = reqSame.callTool('browser_connect', {});
+      await vi.waitFor(() => expect(defaultEntered).toBe(defaultsBeforeSame + 1));
+      const sameReconnect = reqSame.callTool('browser_connect', connectArgs);
+      defaultGate = undefined;
+      releaseDefault();
+      const [sameDisconnectResult, sameReconnectResult] = await Promise.all([sameDisconnect, sameReconnect]);
+      expect(sameDisconnectResult.isError).not.toBe(true);
+      expect(sameReconnectResult.isError).not.toBe(true);
+      expect((await reqSame.callTool('tool_child', {})).isError).not.toBe(true);
+      expect(children[3].calls).toEqual(['tool_child']);
+      await vi.waitFor(() => expect(children[2].closed).toBe(1));
+      reqSame.serverClosed?.();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(children[3].closed).toBe(0);
+      await vi.waitFor(() => expect(defaults.every(inner => inner.closed === 1)).toBe(true));
+
       await slot.dispose();
+      expect(children.map(inner => inner.closed)).toEqual([1, 1, 1, 1]);
     });
 
     it.each(['factory', 'handshake'] as const)('rejects disconnect on an open request and keeps the shared child when default %s fails', async failureStage => {
