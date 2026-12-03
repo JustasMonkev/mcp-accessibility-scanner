@@ -124,18 +124,18 @@ type AxeRuleStyle = { kind: string, nodesLabel: string, showTags: boolean };
 const violationRuleStyle: AxeRuleStyle = { kind: 'Violation', nodesLabel: 'Violations', showTags: true };
 const incompleteRuleStyle: AxeRuleStyle = { kind: 'Incomplete', nodesLabel: 'Nodes', showTags: false };
 
-function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, { kind, nodesLabel, showTags }: AxeRuleStyle, retainFindings = false): string[] {
-  return rules.trimmed.map((rule, index) => [
-    '',
-    `${kind} rule: ${rule.id} (${rule.impact ?? 'unknown'}) — ${rule.help}`,
-    `Help: ${rule.helpUrl}`,
-    ...(showTags ? [`Tags : ${rule.tags}`] : []),
-    `${nodesLabel}${nodeCountSuffix(rule.nodes.length, rules.deduped[index].nodes.length, retainFindings)}: ${JSON.stringify(rule.nodes, null, 2)}`,
-  ].join('\n'));
-}
-
-function nodeCountSuffix(shown: number, total: number, retainFindings: boolean): string {
-  return shown < total ? ` (showing ${shown} of ${total} nodes${retainFindings ? '' : ', raise maxNodesPerViolation for the rest'})` : '';
+function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, { kind, nodesLabel, showTags }: AxeRuleStyle, retainFindings?: boolean): string[] {
+  return rules.trimmed.map((rule, index) => {
+    const total = rules.deduped[index].nodes.length;
+    const countSuffix = rule.nodes.length < total ? ` (showing ${rule.nodes.length} of ${total} nodes${retainFindings ? '' : ', raise maxNodesPerViolation for the rest'})` : '';
+    return [
+      '',
+      `${kind} rule: ${rule.id} (${rule.impact ?? 'unknown'}) — ${rule.help}`,
+      `Help: ${rule.helpUrl}`,
+      ...(showTags ? [`Tags : ${rule.tags}`] : []),
+      `${nodesLabel}${countSuffix}: ${JSON.stringify(rule.nodes, null, 2)}`,
+    ].join('\n');
+  });
 }
 
 type AnnotationMark = { path: string[], labels: string[] };
@@ -362,14 +362,19 @@ function findMatcher(params: { text?: string, regex?: string }): { query: string
 }
 
 function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
-  const indents = lines.map(indentOf);
+  const indents = lines.map(line => line.length - line.trimStart().length);
   const parents = parentIndices(lines, indents);
   const pathToMatches = new Set<number>();
-  for (const match of shownMatches)
-    addPath(pathToMatches, parents, match);
+  for (const match of shownMatches) {
+    for (let current = match; current !== -1 && !pathToMatches.has(current); current = parents[current])
+      pathToMatches.add(current);
+  }
 
   return mergedContextWindows(shownMatches, lines.length).map(window => {
-    const indices = [...ancestorIndices(parents, window.start), ...range(window.start, window.end)];
+    const indices = [
+      ...ancestorIndices(parents, window.start),
+      ...Array.from({ length: window.end - window.start + 1 }, (_, offset) => window.start + offset),
+    ];
     const out: string[] = [];
     indices.forEach((index, position) => {
       const previous = indices[position - 1];
@@ -394,10 +399,6 @@ function mergedContextWindows(matches: number[], lineCount: number): { start: nu
       windows.push({ start, end });
   }
   return windows;
-}
-
-function range(start: number, end: number): number[] {
-  return Array.from({ length: end - start + 1 }, (_, offset) => start + offset);
 }
 
 async function writeFindResult(tab: Tab, filename: string | undefined, response: Response, result: string) {
@@ -431,10 +432,6 @@ function isValidRegex(source: string): boolean {
   }
 }
 
-function indentOf(line: string): number {
-  return line.length - line.trimStart().length;
-}
-
 function parentIndices(lines: string[], indents: number[]): number[] {
   const parents = new Array<number>(lines.length).fill(-1);
   const stack: number[] = [];
@@ -446,11 +443,6 @@ function parentIndices(lines: string[], indents: number[]): number[] {
       stack.push(i);
   }
   return parents;
-}
-
-function addPath(path: Set<number>, parents: number[], index: number) {
-  for (let current = index; current !== -1 && !path.has(current); current = parents[current])
-    path.add(current);
 }
 
 function ancestorIndices(parents: number[], index: number): number[] {
@@ -597,9 +589,7 @@ const selectOption = defineTabTool({
     const locator = await tab.refLocator(params);
     response.addCode(`await page.${await generateLocator(locator)}.selectOption(${javascript.formatObject(params.values)});`);
 
-    await tab.waitForCompletion(async () => {
-      await locator.selectOption(params.values);
-    });
+    await tab.waitForCompletion(() => locator.selectOption(params.values));
   },
 });
 

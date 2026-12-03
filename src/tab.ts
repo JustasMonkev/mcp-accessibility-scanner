@@ -302,22 +302,24 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._clearCollectedArtifacts();
     if (!options?.returnOnDialog)
       return await this._navigate(url);
-    let navigation: Promise<NavigationOutcome> | undefined;
-    const modalStates = await this._raceAgainstModalStates(async () => {
-      navigation = this._navigate(url);
-      await navigation;
-    });
-    if (modalStates.length && navigation)
-      this._reportLateNavigationFailure(navigation);
+    await this._navigateReturningOnDialog(() => this._navigate(url));
     return undefined;
   }
 
-  private _reportLateNavigationFailure(navigation: Promise<unknown>) {
-    const pageGeneration = this._pageGeneration;
-    void navigation.catch(error => {
-      if (pageGeneration === this._pageGeneration)
-        this._handleConsoleMessage(navigationFailureToConsoleMessage(error));
+  private async _navigateReturningOnDialog(start: () => Promise<unknown>): Promise<ModalState[]> {
+    let navigation: Promise<unknown> | undefined;
+    const modalStates = await this._raceAgainstModalStates(async () => {
+      navigation = start();
+      await navigation;
     });
+    if (modalStates.length && navigation) {
+      const pageGeneration = this._pageGeneration;
+      void navigation.catch(error => {
+        if (pageGeneration === this._pageGeneration)
+          this._handleConsoleMessage(navigationFailureToConsoleMessage(error));
+      });
+    }
+    return modalStates;
   }
 
   private async _navigate(url: string): Promise<NavigationOutcome> {
@@ -347,15 +349,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return this.page.goBack(options);
   }
 
-  async goBackReturningOnDialog(options?: Parameters<playwright.Page['goBack']>[0]): Promise<ModalState[]> {
-    let navigation: Promise<unknown> | undefined;
-    const modalStates = await this._raceAgainstModalStates(async () => {
-      navigation = this.goBack(options);
-      await navigation;
-    });
-    if (modalStates.length && navigation)
-      this._reportLateNavigationFailure(navigation);
-    return modalStates;
+  goBackReturningOnDialog(options?: Parameters<playwright.Page['goBack']>[0]): Promise<ModalState[]> {
+    return this._navigateReturningOnDialog(() => this.goBack(options));
   }
 
   consoleMessages(): ConsoleMessage[] {
@@ -471,7 +466,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return this._modalStates.some(state => state.type === 'dialog');
   }
 
-  private async _raceAgainstModalStates(action: () => Promise<void>): Promise<ModalState[]> {
+  private async _raceAgainstModalStates(action: () => Promise<unknown>): Promise<ModalState[]> {
     if (this.modalStates().length)
       return this.modalStates();
 
@@ -489,7 +484,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     }
   }
 
-  async waitForCompletion(callback: () => Promise<void>, settleMs?: number) {
+  async waitForCompletion(callback: () => Promise<unknown>, settleMs?: number) {
     await this._raceAgainstModalStates(() => waitForCompletion(this, callback, settleMs));
   }
 

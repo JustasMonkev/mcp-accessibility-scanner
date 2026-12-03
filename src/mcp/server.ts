@@ -197,16 +197,9 @@ const defaultPingTimeout = 5000;
 const heartbeatIntervalMs = 3000;
 
 const pingTimeout = (): number => {
-  const value = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
-  if (value === undefined)
-    return defaultPingTimeout;
-  const trimmed = value.trim();
-  if (!trimmed)
-    return defaultPingTimeout;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed))
-    return defaultPingTimeout;
-  return parsed;
+  const trimmed = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS?.trim();
+  const parsed = trimmed ? Number(trimmed) : NaN;
+  return Number.isFinite(parsed) ? parsed : defaultPingTimeout;
 };
 
 function addServerListener(server: Server, event: 'close' | 'initialized', listener: () => void) {

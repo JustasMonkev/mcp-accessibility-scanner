@@ -205,7 +205,7 @@ export interface BrowserContextFactory {
 }
 
 abstract class BaseContextFactory implements BrowserContextFactory {
-  abstract readonly appliesStorageState: boolean;
+  readonly appliesStorageState = true;
   readonly config: FullConfig;
   private _logName: string;
   private _browserPromise: Promise<playwright.Browser> | undefined;
@@ -292,13 +292,14 @@ abstract class BaseContextFactory implements BrowserContextFactory {
     return { browserContext, close: () => release(browserContext) };
   }
 
-  protected abstract _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext>;
+  protected async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
+    return browser.newContext(this.config.browser.contextOptions);
+  }
 }
 
 class IsolatedContextFactory extends BaseContextFactory {
   readonly ownsBrowser = true;
   readonly createsEmptyContext = true;
-  readonly appliesStorageState = true;
 
   constructor(config: FullConfig) {
     super('isolated', config);
@@ -323,10 +324,6 @@ class IsolatedContextFactory extends BaseContextFactory {
       releaseCdpPort();
     }
   }
-
-  protected override async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
-    return browser.newContext(this.config.browser.contextOptions);
-  }
 }
 
 class CdpContextFactory extends BaseContextFactory {
@@ -337,8 +334,6 @@ class CdpContextFactory extends BaseContextFactory {
   get createsEmptyContext(): boolean {
     return this.config.browser.isolated === true;
   }
-
-  readonly appliesStorageState = true;
 
   private _createdContexts = new WeakSet<playwright.BrowserContext>();
   private _fallbackContext = new WeakMap<playwright.Browser, Promise<playwright.BrowserContext>>();
@@ -396,7 +391,6 @@ class CdpContextFactory extends BaseContextFactory {
 }
 
 class RemoteContextFactory extends BaseContextFactory {
-  readonly appliesStorageState = true;
   readonly createsEmptyContext = true;
 
   constructor(config: FullConfig) {
@@ -412,10 +406,6 @@ class RemoteContextFactory extends BaseContextFactory {
     if (this.config.browser.launchOptions)
       url.searchParams.set('launch-options', JSON.stringify(this.config.browser.launchOptions));
     return playwright[this.config.browser.browserName].connect(String(url));
-  }
-
-  protected override async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
-    return browser.newContext(this.config.browser.contextOptions);
   }
 }
 
@@ -451,8 +441,10 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     if (!Number.isFinite(startupTimeoutMs) || startupTimeoutMs <= 0)
       throw new Error(`Invalid CDP launch startup timeout ${startupTimeoutMs}: expected a positive number of milliseconds. No application was launched.`);
     if (cdpLaunch.port !== undefined) {
-      await this._waitForClosingPinnedPortHolder(cdpLaunch);
-      this._assertPinnedPortFree(cdpLaunch);
+      if (this._pinnedPortLaunch?.closing)
+        await settleWithin(this._pinnedPortLaunch.exited, startupTimeoutMs);
+      if (this._pinnedPortLaunch)
+        throw new Error(`The pinned --cdp-launch-port ${cdpLaunch.port} already serves a launched application from another live browser context, and a second launch on the same port would silently attach to that application instead of its own. Close the other context first, or drop --cdp-launch-port so each context launches on its own free port.`);
     }
     const port = cdpLaunch.port ?? await findFreePort({ reserve: true });
     const allocatedPort = cdpLaunch.port === undefined ? port : undefined;
@@ -507,18 +499,6 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
       return await browser.newContext(this.config.browser.contextOptions);
     assertReusedContextStorageStateSupported(this.config);
     return existing;
-  }
-
-  private async _waitForClosingPinnedPortHolder(cdpLaunch: NonNullable<FullConfig['browser']['cdpLaunch']>): Promise<void> {
-    const previous = this._pinnedPortLaunch;
-    if (!previous?.closing)
-      return;
-    await settleWithin(previous.exited, cdpLaunch.startupTimeoutMs ?? defaultCdpTimeoutMs);
-  }
-
-  private _assertPinnedPortFree(cdpLaunch: NonNullable<FullConfig['browser']['cdpLaunch']>): void {
-    if (this._pinnedPortLaunch)
-      throw new Error(`The pinned --cdp-launch-port ${cdpLaunch.port} already serves a launched application from another live browser context, and a second launch on the same port would silently attach to that application instead of its own. Close the other context first, or drop --cdp-launch-port so each context launches on its own free port.`);
   }
 
   private _trackPinnedPortChild(childProcess: ReturnType<typeof spawn>): NonNullable<CdpLaunchContextFactory['_pinnedPortLaunch']> {
@@ -608,8 +588,6 @@ function watchLaunchFailure(childProcess: ReturnType<typeof spawn>, command: str
   return controller.signal;
 }
 
-class StorageStateError extends Error {}
-
 type StableProfileClaim = {
   closing: boolean;
   released: Promise<void>;
@@ -644,8 +622,6 @@ export class PersistentContextFactory implements BrowserContextFactory {
   readonly ownsBrowser = true;
   readonly config: FullConfig;
   readonly appliesStorageState = true;
-
-  private _userDataDirs = new Set<string>();
 
   private _stableProfileClaim: StableProfileClaim | undefined;
 
@@ -689,7 +665,6 @@ export class PersistentContextFactory implements BrowserContextFactory {
       userDataDir = this.config.browser.userDataDir ?? await this._createUserDataDir(profile.suffix);
       disposableProfile = !!profile.suffix && !this.config.browser.userDataDir;
 
-      this._userDataDirs.add(userDataDir);
       testDebug('lock user data dir', userDataDir);
 
       const browserContext = await this._launchPersistentContext(userDataDir, {
@@ -704,10 +679,8 @@ export class PersistentContextFactory implements BrowserContextFactory {
       return claim ? releasingClaimOnClose(result, claim) : result;
     } catch (error) {
       claim?.release();
-      if (disposableProfile && userDataDir !== undefined) {
+      if (disposableProfile && userDataDir !== undefined)
         await fs.promises.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-        this._userDataDirs.delete(userDataDir);
-      }
       throw error;
     } finally {
       releaseCdpPort();
@@ -756,7 +729,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
         // Closing the context cancels replacements still in flight; they
         // settle before the profile directory is removed.
         await this._closeBrowserContext(browserContext, userDataDir, disposableProfile, () => replacement.settled());
-        throw new StorageStateError(errorMessage(error));
+        throw new Error(errorMessage(error), { cause: error });
       }
     }
     const close = () => this._closeBrowserContext(browserContext, userDataDir, disposableProfile);
@@ -770,7 +743,6 @@ export class PersistentContextFactory implements BrowserContextFactory {
     await afterClose?.();
     if (disposeUserDataDir)
       await fs.promises.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    this._userDataDirs.delete(userDataDir);
     testDebug('close browser context complete (persistent)');
   }
 

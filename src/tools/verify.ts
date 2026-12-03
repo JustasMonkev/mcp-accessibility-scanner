@@ -44,7 +44,7 @@ const verifyElement = defineTabTool({
       return;
     }
 
-    response.addCode(`await expect(page.getByRole(${javascript.escapeWithQuotes(params.role)}, { name: ${javascript.escapeWithQuotes(params.accessibleName)} })).toBeVisible();`);
+    response.addCode(`await expect(page.getByRole(${javascript.quote(params.role)}, { name: ${javascript.quote(params.accessibleName)} })).toBeVisible();`);
     response.addResult('Done');
   },
 });
@@ -68,7 +68,7 @@ const verifyText = defineTabTool({
       return;
     }
 
-    response.addCode(`await expect(page.getByText(${javascript.escapeWithQuotes(params.text)})).toBeVisible();`);
+    response.addCode(`await expect(page.getByText(${javascript.quote(params.text)})).toBeVisible();`);
     response.addResult('Done');
   },
 });
@@ -100,7 +100,7 @@ const verifyList = defineTabTool({
     }
     const ariaSnapshot = `\`
 - list:
-${itemTexts.map(t => `  - listitem: ${javascript.escapeWithQuotes(t, '"')}`).join('\n')}
+${itemTexts.map(t => `  - listitem: ${JSON.stringify(t)}`).join('\n')}
 \``;
     response.addCode(`await expect(page.locator('body')).toMatchAriaSnapshot(${ariaSnapshot});`);
     response.addResult('Done');
@@ -125,22 +125,15 @@ const verifyValue = defineTabTool({
   handle: async (tab, params, response) => {
     const locator = await tab.refLocator({ ref: params.ref, element: params.element });
     const locatorSource = `page.${await generateLocator(locator)}`;
-    if (params.type === 'textbox' || params.type === 'slider' || params.type === 'combobox') {
-      const value = await locator.inputValue();
-      if (value !== params.value) {
-        response.addError(`Expected value "${params.value}", but got "${value}"`);
-        return;
-      }
-      response.addCode(`await expect(${locatorSource}).toHaveValue(${javascript.quote(params.value)});`);
-    } else if (params.type === 'checkbox' || params.type === 'radio') {
-      const value = await locator.isChecked();
-      if (value !== (params.value === 'true')) {
-        response.addError(`Expected value "${params.value}", but got "${value}"`);
-        return;
-      }
-      const matcher = value ? 'toBeChecked' : 'not.toBeChecked';
-      response.addCode(`await expect(${locatorSource}).${matcher}();`);
+    const isCheckable = params.type === 'checkbox' || params.type === 'radio';
+    const value = isCheckable ? await locator.isChecked() : await locator.inputValue();
+    const expected = isCheckable ? params.value === 'true' : params.value;
+    if (value !== expected) {
+      response.addError(`Expected value "${params.value}", but got "${value}"`);
+      return;
     }
+    const assertion = isCheckable ? `${value ? 'toBeChecked' : 'not.toBeChecked'}()` : `toHaveValue(${javascript.quote(params.value)})`;
+    response.addCode(`await expect(${locatorSource}).${assertion};`);
     response.addResult('Done');
   },
 });

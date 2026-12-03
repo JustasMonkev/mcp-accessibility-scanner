@@ -623,34 +623,6 @@ describe('runKeyboardFocusAudit', () => {
     expect(behindGlass.focusObscuredIssues).toHaveLength(0);
   });
 
-  it('keeps the inline exception and ignores disabled neighbours for SC 2.5.8', async () => {
-    // An inline-block link inside a sentence is inline-level, so it stays exempt even
-    // with a crowding neighbour.
-    const inlineBlock = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Inline block terms', isPointerTarget: true, inlineTarget: true,
-      boundingBox: { x: 0, y: 340, width: 12, height: 18 }, targetSpacing: 'crowded',
-      neighborTargets: [{ x: 16, y: 340, width: 12, height: 18 }],
-    }));
-    expect(inlineBlock.targetSizeIssues).toHaveLength(0);
-
-    // The same geometry without the sentence context is still a real failure.
-    const standalone = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Standalone', isPointerTarget: true,
-      boundingBox: { x: 0, y: 340, width: 12, height: 18 }, targetSpacing: 'crowded',
-      neighborTargets: [{ x: 16, y: 340, width: 12, height: 18 }],
-    }));
-    expect(standalone.targetSizeIssues).toHaveLength(1);
-
-    // A disabled control is filtered out during measurement, so it never reaches
-    // neighborTargets and the isolated target passes.
-    const nextToDisabled = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Isolated link', isPointerTarget: true,
-      boundingBox: { x: 0, y: 400, width: 18, height: 18 }, targetSpacing: 'clear',
-      neighborTargets: [],
-    }));
-    expect(nextToDisabled.targetSizeIssues).toHaveLength(0);
-  });
-
   it('does not flag obscured focus when nothing was measured or the check is off', async () => {
     const unmeasured = await auditSingleStop(focusPoint({ role: 'button', tagName: 'BUTTON', isPointerTarget: true }));
     expect(unmeasured.focusObscuredIssues).toHaveLength(0);

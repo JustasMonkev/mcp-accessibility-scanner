@@ -83,27 +83,10 @@ describe('WebMCP proxy routing', () => {
           const _meta = routed ? { progressToken, browserSessionId: 'bs_host' } : { progressToken };
           await backend.callTool('webmcp_page_tool', args, { signal: new AbortController().signal, requestId: 1,
             sendNotification: async notification => { notifications.push(notification); }, _meta });
+          assert.equal(typeof calls.at(-1)?._meta?.progressToken, 'number');
           assert.deepEqual(calls.at(-1)?.args, args);
           assert.deepEqual(notifications, [{ method: 'notifications/progress', params: { progressToken, progress: 2, total: 3, message: 'Preparing audit' } }]);
-        }), { numRuns: 24, examples: [[0, '', true], ['', 'page', false]] });
-      } finally {
-        await close();
-      }
-    });
-
-    it(`${kind}: forwards zero-valued progress tokens through MCP`, async () => {
-      const { backend, calls, close } = await routingHarness(kind);
-      const notifications: unknown[] = [];
-      try {
-        const _meta = { progressToken: 0 };
-        const args = { browserSessionId: 'page input', _meta: 'page metadata' };
-        await backend.callTool('webmcp_page_tool', args, { signal: new AbortController().signal, requestId: 1,
-          sendNotification: async value => { notifications.push(value); }, _meta });
-        // The SDK assigns a downstream token for onprogress. The relay must
-        // restore the original upstream token, including zero.
-        assert.equal(typeof calls[0]._meta?.progressToken, 'number');
-        assert.deepEqual(calls[0].args, args);
-        assert.deepEqual(notifications, [{ method: 'notifications/progress', params: { progressToken: 0, progress: 2, total: 3, message: 'Preparing audit' } }]);
+        }), { numRuns: 24, examples: [[0, '', true], [0, 'page metadata', false], ['', 'page', false]] });
       } finally {
         await close();
       }

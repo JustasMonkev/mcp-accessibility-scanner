@@ -212,61 +212,20 @@ describe('Context', () => {
     await Context.disposeAll();
   });
 
-  describe('constructor', () => {
-    it('should create context with options', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      expect(context.tools).toEqual([]);
-      expect(context.config).toBeDefined();
+  it('starts with configured options and no open tabs', () => {
+    const context = new Context({
+      tools: [],
+      config: defaultConfig,
+      browserContextFactory: mockBrowserContextFactory,
+      sessionLog: undefined,
+      clientInfo: {},
     });
-  });
 
-  describe('tabs', () => {
-    it('should return empty array initially', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      expect(context.tabs()).toEqual([]);
-    });
-  });
-
-  describe('currentTab', () => {
-    it('should return undefined when no tabs exist', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      expect(context.currentTab()).toBeUndefined();
-    });
-  });
-
-  describe('currentTabOrDie', () => {
-    it('should throw error when no tabs exist', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      expect(() => context.currentTabOrDie()).toThrow('No open pages available');
-    });
+    expect(context.tools).toEqual([]);
+    expect(context.config).toBeDefined();
+    expect(context.tabs()).toEqual([]);
+    expect(context.currentTab()).toBeUndefined();
+    expect(() => context.currentTabOrDie()).toThrow('No open pages available');
   });
 
   describe('browser context setup failure', () => {
@@ -2131,6 +2090,9 @@ describe('Context', () => {
         const contexts = await Promise.all(order.map(() => createContext(timeout)));
         try {
           await Promise.all(contexts.map(context => context.ensureTab()));
+          expect(vi.getTimerCount()).toBe(1);
+          await vi.advanceTimersByTimeAsync(timeout - 1);
+          const sameContextOverlap = contexts[0].beginToolCall('browser_snapshot');
           const calls = contexts.map(context => context.beginToolCall('browser_click'));
           for (const i of order.map((_, i) => i).sort((a, b) => order[a] - order[b])) {
             await vi.advanceTimersByTimeAsync(2 * timeout);
@@ -2138,38 +2100,19 @@ describe('Context', () => {
             calls[i]();
             calls[i]();
           }
+          await vi.advanceTimersByTimeAsync(2 * timeout);
+          expect(close).not.toHaveBeenCalled();
+          sameContextOverlap();
           await vi.advanceTimersByTimeAsync(timeout - 1);
           expect(close).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(1);
           expect(close).toHaveBeenCalledTimes(contexts.length);
+          expect(vi.getTimerCount()).toBe(0);
           expect(mockBrowserContext.listenerCount('page')).toBe(0);
         } finally {
           await Promise.all(contexts.map(context => context.dispose()));
         }
       }), { numRuns: 12, examples: [[[2, 1], 1000]] });
-    });
-
-    it('keeps shared clients alive through overlapping tools and waits one idle window after the final completion', async () => {
-      const first = await createContext();
-      const second = await createContext();
-      await first.ensureTab();
-      await second.ensureTab();
-      expect(vi.getTimerCount()).toBe(1);
-      await vi.advanceTimersByTimeAsync(900);
-      const endFirst = second.beginToolCall('browser_click');
-      const endSecond = second.beginToolCall('browser_click');
-      await vi.advanceTimersByTimeAsync(10_000);
-      endSecond();
-      endSecond();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(close).not.toHaveBeenCalled();
-      endFirst();
-      await vi.advanceTimersByTimeAsync(999);
-      expect(close).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(close).toHaveBeenCalledTimes(2);
-      expect(vi.getTimerCount()).toBe(0);
-      expect(mockBrowserContext.listenerCount('page')).toBe(0);
     });
 
     it('holds idle cleanup until downloads finish and resets the idle window afterward', async () => {
@@ -2329,45 +2272,6 @@ describe('Context', () => {
   });
 
   describe('isRunningTool', () => {
-    it('should return false initially', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      expect(context.isRunningTool()).toBe(false);
-    });
-
-    it('should return true when tool is running', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      context.beginToolCall('test_tool');
-      expect(context.isRunningTool()).toBe(true);
-    });
-
-    it('should return false after tool completes', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      const endToolCall = context.beginToolCall('test_tool');
-      endToolCall();
-      expect(context.isRunningTool()).toBe(false);
-    });
-
     it('stays running until every overlapping call has released', () => {
       // A single running-tool slot let the first finisher clear the marker
       // while a second call still ran — the TTL reaper could then dispose the
@@ -2380,6 +2284,7 @@ describe('Context', () => {
         clientInfo: {},
       });
 
+      expect(context.isRunningTool()).toBe(false);
       const endFirst = context.beginToolCall('browser_click');
       const endSecond = context.beginToolCall('browser_click');
       endFirst();
@@ -2551,6 +2456,10 @@ describe('Context', () => {
           await expect(update()).rejects.toThrow('requires exclusive access to this page');
           for (const page of pages)
             expect(page[setter]).not.toHaveBeenCalled();
+          if (index !== 0) {
+            const release = other.beginToolCall('browser_emulate_media');
+            await other.runToolCall(release, async () => other.currentTabOrDie()).finally(release);
+          }
           claim.release();
           await update();
           for (const page of pages)
@@ -2558,58 +2467,7 @@ describe('Context', () => {
         } finally {
           await Promise.all([owner.dispose(), other.dispose()]);
         }
-      }), { numRuns: 16, examples: [[[2, 1], 65000, true]] });
-    });
-
-    it('rejects timeout updates when any shared tab is claimed without mutating earlier tabs', async () => {
-      const [{ default: tabsTools }, { Response }] = await Promise.all([
-        import('../src/tools/tabs.js'),
-        import('../src/response.js'),
-      ]);
-      const navTimeoutTool = tabsTools.find(t => t.schema.name === 'browser_navigation_timeout')!;
-      const defaultTimeoutTool = tabsTools.find(t => t.schema.name === 'browser_default_timeout')!;
-      const unclaimedPage = createMockPage();
-      const claimedPage = createMockPage();
-      mockBrowserContext.pages.mockReturnValue([unclaimedPage, claimedPage]);
-      const createContext = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-      const owner = createContext();
-      const other = createContext();
-      await owner.ensureTab();
-      await other.ensureTab();
-      unclaimedPage.setDefaultNavigationTimeout = vi.fn();
-      unclaimedPage.setDefaultTimeout = vi.fn();
-      claimedPage.setDefaultNavigationTimeout = vi.fn();
-      claimedPage.setDefaultTimeout = vi.fn();
-      const inCall = <T>(context: Context, name: string, work: () => Promise<T>) => {
-        const end = context.beginToolCall(name);
-        return context.runToolCall(end, work).finally(end);
-      };
-
-      const claim = owner.claimPage('scan_page_matrix', claimedPage);
-      expect(other.tabs().map(tab => tab.page)).toEqual([unclaimedPage, claimedPage]);
-      await expect(inCall(other, 'browser_navigation_timeout', async () => {
-        await navTimeoutTool.handle(other, { timeout: 65000 }, new Response(other, 'browser_navigation_timeout', { timeout: 65000 }));
-      })).rejects.toThrow('Tool "browser_navigation_timeout" is busy because "scan_page_matrix", started by another client sharing this browser, requires exclusive access to this page');
-      await expect(inCall(other, 'browser_default_timeout', async () => {
-        await defaultTimeoutTool.handle(other, { timeout: 65000 }, new Response(other, 'browser_default_timeout', { timeout: 65000 }));
-      })).rejects.toThrow('Tool "browser_default_timeout" is busy because "scan_page_matrix", started by another client sharing this browser, requires exclusive access to this page');
-      expect(unclaimedPage.setDefaultNavigationTimeout).not.toHaveBeenCalled();
-      expect(claimedPage.setDefaultNavigationTimeout).not.toHaveBeenCalled();
-      expect(unclaimedPage.setDefaultTimeout).not.toHaveBeenCalled();
-      expect(claimedPage.setDefaultTimeout).not.toHaveBeenCalled();
-      await inCall(other, 'browser_emulate_media', async () => other.currentTabOrDie());
-
-      claim.release();
-      await inCall(other, 'browser_navigation_timeout', async () => {
-        await navTimeoutTool.handle(other, { timeout: 65000 }, new Response(other, 'browser_navigation_timeout', { timeout: 65000 }));
-      });
-      await inCall(other, 'browser_default_timeout', async () => {
-        await defaultTimeoutTool.handle(other, { timeout: 65000 }, new Response(other, 'browser_default_timeout', { timeout: 65000 }));
-      });
-      expect(unclaimedPage.setDefaultNavigationTimeout).toHaveBeenCalledWith(65000);
-      expect(claimedPage.setDefaultNavigationTimeout).toHaveBeenCalledWith(65000);
-      expect(unclaimedPage.setDefaultTimeout).toHaveBeenCalledWith(65000);
-      expect(claimedPage.setDefaultTimeout).toHaveBeenCalledWith(65000);
+      }), { numRuns: 16, examples: [[[2, 1], 65000, true], [[2, 1], 65000, false]] });
     });
 
     it('refuses a page claim while another call is using that page, until it ends', async () => {

@@ -14,23 +14,13 @@
  * limitations under the License.
  */
 
-export function escapeWithQuotes(text: string, char = '\'') {
+export function quote(text: string): string {
   const stringified = JSON.stringify(text);
-  if (char === '"')
-    return stringified;
   const escapedText = stringified.substring(1, stringified.length - 1).replace(/\\"/g, '"');
-  if (char === '\'')
-    return char + escapedText.replace(/[']/g, '\\\'') + char;
-  if (char === '`')
-    return char + escapedText.replace(/[`]/g, '\\`') + char;
-  throw new Error('Invalid escape char');
+  return '\'' + escapedText.replace(/[']/g, '\\\'') + '\'';
 }
 
-export function quote(text: string) {
-  return escapeWithQuotes(text, '\'');
-}
-
-export function formatObject(value: unknown, indent = '  '): string {
+export function formatObject(value: unknown): string {
   if (typeof value === 'string')
     return quote(value);
   if (Array.isArray(value))
@@ -40,12 +30,7 @@ export function formatObject(value: unknown, indent = '  '): string {
     if (!entries.length)
       return '{}';
     const tokens = entries.map(([key, item]) => `${key}: ${formatObject(item)}`);
-    return `{\n${indent}${tokens.join(`,\n${indent}`)}\n}`;
+    return `{\n  ${tokens.join(`,\n  `)}\n}`;
   }
   return String(value);
-}
-
-export function formatObjectOrVoid(value: unknown, indent = '  '): string {
-  const result = formatObject(value, indent);
-  return result === '{}' ? '' : result;
 }

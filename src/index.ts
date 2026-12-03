@@ -25,7 +25,7 @@ import { packageJSON } from './utils/package.js';
 
 import type { Config } from '../config.js';
 import type { BrowserContext } from 'playwright';
-import type { BrowserContextFactory, ContextHandle } from './browserContextFactory.js';
+import type { BrowserContextFactory } from './browserContextFactory.js';
 import type { Server } from '@modelcontextprotocol/server';
 
 export async function createConnection(userConfig: Config = {}, contextGetter?: () => Promise<BrowserContext>): Promise<Server> {
@@ -33,25 +33,13 @@ export async function createConnection(userConfig: Config = {}, contextGetter?: 
     throw new Error('browser.profileDirName is only applied by the CLI\'s extension mode (--extension or --connect-tool); createConnection launches no extension relay to consume it. Remove the field.');
   const config = await resolveConfig(userConfig);
   assertNetworkPolicySupported(config, !contextGetter);
-  const factory = contextGetter ? new SimpleBrowserContextFactory(contextGetter) : contextFactory(config);
+  const factory: BrowserContextFactory = contextGetter ? {
+    sharedContext: true,
+    sessionsUnsupportedReason: 'this server was created with a custom browser context getter, which supplies a single browser context that every session would share.',
+    async createContext() {
+      const browserContext = await contextGetter();
+      return { browserContext, close: () => browserContext.close() };
+    },
+  } : contextFactory(config);
   return mcpServer.createServer('Playwright', packageJSON.version, new BrowserServerBackend(config, factory), false, { title: 'Accessibility Scanner', instructions: serverInstructions(config), redactUrlParams: config.redactUrlParams, skills: await loadBundledSkills() });
-}
-
-class SimpleBrowserContextFactory implements BrowserContextFactory {
-  readonly sharedContext = true;
-  readonly sessionsUnsupportedReason = 'this server was created with a custom browser context getter, which supplies a single browser context that every session would share.';
-
-  private readonly _contextGetter: () => Promise<BrowserContext>;
-
-  constructor(contextGetter: () => Promise<BrowserContext>) {
-    this._contextGetter = contextGetter;
-  }
-
-  async createContext(): Promise<ContextHandle> {
-    const browserContext = await this._contextGetter();
-    return {
-      browserContext,
-      close: () => browserContext.close()
-    };
-  }
 }

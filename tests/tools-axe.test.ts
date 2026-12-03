@@ -219,26 +219,12 @@ describe('axe helpers', () => {
     expect(selected).toContain('label-content-name-mismatch');
   });
 
-  it('dedupes nodes by target and html', () => {
-    const nodes = [node('#a', '<a>'), node('#a', '<a>'), node('#a', '<b>'), node('#b', '<a>')];
-    expect(prepareAxeResults([violation('rule', nodes)], 1).deduped[0].nodes).toEqual([nodes[0], nodes[2], nodes[3]]);
-  });
-
   it('trims node lists per violation and normalizes missing fields', () => {
     const trimmed = trimAxeResults([violation('rule', [node('#a', '<a>'), node('#b', '<b>'), node('#c', '<c>')])], {
       maxNodesPerViolation: 2,
     });
     expect(trimmed[0].nodes).toHaveLength(2);
     expect(trimmed[0].nodes[0]).toEqual({ target: ['#a'], html: '<a>', failureSummary: '#a failed' });
-  });
-
-  it('prepareAxeResults dedupes once and trims from the deduped list', () => {
-    const { deduped, trimmed } = prepareAxeResults(
-        [violation('rule', [node('#a', '<a>'), node('#a', '<a>'), node('#b', '<b>')])],
-        10
-    );
-    expect(deduped[0].nodes).toHaveLength(2);
-    expect(trimmed[0].nodes).toHaveLength(2);
   });
 
   it('scans with the default tag set and no scope when given no options', async () => {
@@ -494,43 +480,6 @@ describe('axe helpers', () => {
           }
         },
     );
-
-    it('reports timed-out lookups and disposes their late handles without evaluating them', async () => {
-      resetScan();
-      vi.useFakeTimers();
-      try {
-        const frame = makeFrame({}, 'https://example.com/widget', probe === 'reachability');
-        const frameElement = frame.frameElement;
-        const handles: Awaited<ReturnType<typeof frameElement>>[] = [];
-        const completeLookups: (() => void)[] = [];
-        frame.frameElement = async () => {
-          const handle = await frameElement();
-          handle.evaluate = vi.fn(handle.evaluate);
-          handle.dispose = vi.fn(handle.dispose);
-          handles.push(handle);
-          return new Promise(resolve => completeLookups.push(() => resolve(handle)));
-        };
-
-        const scan = runAxeScan(pageWithSelectorCounts({}, [frame]));
-        await vi.runAllTimersAsync();
-
-        expect((await scan).unscannedFrames).toEqual(['https://example.com/widget']);
-        expect(handles.length).toBeGreaterThan(0);
-        for (const handle of handles)
-          expect(handle.dispose).not.toHaveBeenCalled();
-        for (const complete of completeLookups)
-          complete();
-        await vi.runAllTimersAsync();
-
-        for (const handle of handles) {
-          expect(handle.evaluate).not.toHaveBeenCalled();
-          expect(handle.dispose).toHaveBeenCalledExactlyOnceWith();
-        }
-        expect(vi.getTimerCount()).toBe(0);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
   });
 
   it('reports an injected frame that Axe cannot reach through a closed shadow root', async () => {
@@ -589,19 +538,6 @@ describe('axe helpers', () => {
     expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
   });
 
-  it('reports a replacement frame that attaches during coverage checks', async () => {
-    resetScan();
-    const detached = makeFrame({}, 'https://example.com/old', false);
-    const replacement = makeFrame({}, 'https://example.com/replacement', false);
-    const page = pageWithSelectorCounts({}, [detached]);
-    const mainFrame = page.mainFrame();
-    replacement.parentFrame = () => mainFrame;
-    let reads = 0;
-    page.frames = () => ++reads < 4 ? [mainFrame, detached] : [mainFrame, replacement];
-
-    expect((await runAxeScan(page)).unscannedFrames).toEqual(['https://example.com/replacement']);
-  });
-
   it('does not report an excluded replacement frame that attaches during coverage checks', async () => {
     resetScan();
     const detached = makeFrame({}, 'https://example.com/old', false);
@@ -616,18 +552,6 @@ describe('axe helpers', () => {
     page.frames = () => ++reads < 4 ? [mainFrame, detached] : [mainFrame, replacement];
 
     expect((await runAxeScan(page, { exclude: ['iframe.widget'] })).unscannedFrames).toEqual([]);
-  });
-
-  it('fails instead of reporting complete coverage when frames keep changing', async () => {
-    resetScan();
-    const frames = Array.from({ length: 9 }, (_, index) => makeFrame({}, `https://example.com/${index}`, false));
-    const page = pageWithSelectorCounts({}, [frames[0]]);
-    const mainFrame = page.mainFrame();
-    frames.forEach(frame => frame.parentFrame = () => mainFrame);
-    let reads = 0;
-    page.frames = () => [mainFrame, frames[Math.min(reads++, frames.length - 1)]];
-
-    await expect(runAxeScan(page)).rejects.toThrow(/frame tree kept changing/);
   });
 
   it('fails when frame replacements repeat the same transition', async () => {
@@ -648,29 +572,29 @@ describe('axe helpers', () => {
         fc.constantFrom('stable', 'replace-once', 'churn'), fc.boolean(), async (initial, next, mode, sameUrl) => {
           resetScan();
           const page = pageWithSelectorCounts();
-          const groups = [initial, next].map((size, generation) => Array.from({ length: size }, (_, i) =>
-            makeFrame({}, 'https://frame.test/' + (sameUrl ? 'same' : generation + '-' + i), false)));
           let generation = 0;
           let replacements = mode === 'churn' ? 12 : Number(mode === 'replace-once');
-          page.frames = () => [page.mainFrame(), ...groups[generation]];
-          for (const [g, frames] of groups.entries()) {
-            for (const frame of frames) {
-              frame.parentFrame = () => page.mainFrame();
-              const frameElement = frame.frameElement;
-              frame.frameElement = () => {
-                if (replacements && g === generation) {
-                  replacements--;
-                  generation = 1 - g;
-                }
-                return frameElement();
-              };
-            }
-          }
+          const makeGroup = (size: number, gen: number) => Array.from({ length: size }, (_, i) => {
+            const frame = makeFrame({}, 'https://frame.test/' + (sameUrl ? 'same' : gen + '-' + i), false);
+            frame.parentFrame = () => page.mainFrame();
+            const frameElement = frame.frameElement;
+            frame.frameElement = () => {
+              if (replacements && gen === generation) {
+                replacements--;
+                generation++;
+                current = makeGroup(next, generation);
+              }
+              return frameElement();
+            };
+            return frame;
+          });
+          let current = makeGroup(initial, 0);
+          page.frames = () => [page.mainFrame(), ...current];
           const scan = runAxeScan(page);
           if (mode === 'churn')
             await expect(scan).rejects.toThrow(/frame tree kept changing/);
           else
-            expect((await scan).unscannedFrames).toEqual(groups[Number(mode === 'replace-once')].map(frame => frame.url()));
+            expect((await scan).unscannedFrames).toEqual(current.map(frame => frame.url()));
         }), { numRuns: 24, examples: [[1, 1, 'churn', true], [1, 3, 'replace-once', false]] });
   });
 
@@ -706,7 +630,35 @@ describe('axe helpers', () => {
       } finally {
         vi.useRealTimers();
       }
-    }), { numRuns: 16, examples: [[[{ injectable: true, delay: 1001 }, { injectable: false, delay: 999 }]]] });
+    }), { numRuns: 16, examples: [[[{ injectable: true, delay: 1001 }, { injectable: false, delay: 1001 }, { injectable: false, delay: 999 }]]] });
+  });
+
+  it('returns from runAxeScan while a timed-out frameElement lookup is still pending, then disposes the late handle', async () => {
+    resetScan();
+    vi.useFakeTimers();
+    try {
+      const pending: { deferred: PromiseWithResolvers<any>, handle: { evaluate: ReturnType<typeof vi.fn>, dispose: ReturnType<typeof vi.fn> } }[] = [];
+      const frame = makeFrame({}, 'https://frame.test/pending', false);
+      frame.frameElement = () => {
+        const entry = { deferred: Promise.withResolvers<any>(), handle: { evaluate: vi.fn(), dispose: vi.fn().mockResolvedValue(undefined) } };
+        pending.push(entry);
+        return entry.deferred.promise;
+      };
+      const scan = runAxeScan(pageWithSelectorCounts({}, [frame]));
+      await vi.runAllTimersAsync();
+      expect((await scan).unscannedFrames).toEqual(['https://frame.test/pending']);
+      expect(pending.length).toBeGreaterThanOrEqual(1);
+      for (const { deferred, handle } of pending)
+        deferred.resolve(handle);
+      vi.useRealTimers();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      for (const { handle } of pending) {
+        expect(handle.evaluate).not.toHaveBeenCalled();
+        expect(handle.dispose).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('limits concurrent coverage and scope probes', async () => {
@@ -840,28 +792,6 @@ describe('axe helpers', () => {
     expect(page.listenerCount('framedetached')).toBe(1);
   });
 
-  it('disposes a late competing installer without evicting the one already in use', async () => {
-    resetScan();
-    const page = pageWithSelectorCounts();
-    const frame = page.mainFrame();
-    const winner = makeInstallerHandle();
-    const late = makeInstallerHandle();
-    const pending = Promise.withResolvers<typeof late>();
-    const compile = vi.spyOn(frame, 'evaluateHandle').mockReturnValueOnce(pending.promise).mockResolvedValueOnce(winner);
-    frame.evaluate = async (callback: (value: unknown) => unknown, arg: unknown) => callback(arg);
-
-    const firstScan = runAxeScan(page);
-    await runAxeScan(page);
-    pending.resolve(late);
-    await firstScan;
-    await runAxeScan(page);
-
-    expect(compile).toHaveBeenCalledTimes(2);
-    expect(late.dispose).toHaveBeenCalledTimes(1);
-    expect(winner.dispose).not.toHaveBeenCalled();
-    expect(winner.install).toHaveBeenCalledTimes(1);
-  });
-
   it('property: concurrent installations release every losing handle, regardless of completion order or intervening navigation', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.nat(20), { minLength: 2, maxLength: 6 }), fc.boolean(), async (priorities, navigate) => {
       resetScan();
@@ -982,17 +912,6 @@ describe('axe helpers', () => {
     expect(result.unscannedFrames).toEqual(['https://example.com/widget (name="promo data:text/html;base64,...")']);
   });
 
-  it('counts every failed frame, even when they describe identically', async () => {
-    resetScan();
-    // Two unnamed about:blank frames are two documents that went unscanned;
-    // collapsing them would under-count the coverage gap.
-    const first = makeFrame({}, 'about:blank', false);
-    const second = makeFrame({}, 'about:blank', false);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [first, second]));
-
-    expect(result.unscannedFrames).toEqual(['about:blank', 'about:blank']);
-  });
-
   it('truncates a data URL frame rather than echoing the whole document', async () => {
     resetScan();
     // A data: frame's URL is its document, and this string reaches tool text,
@@ -1011,15 +930,6 @@ describe('axe helpers', () => {
     const result = await runAxeScan(pageWithSelectorCounts({}, [frame]));
 
     expect(result.unscannedFrames).toEqual(['https://example.com/frame?src=data:text/html;base64,...']);
-  });
-
-  it('caps an ordinary failed frame URL', async () => {
-    resetScan();
-    const frame = makeFrame({}, `https://example.com/frame?value=${'A'.repeat(5000)}`, false);
-    const [url] = (await runAxeScan(pageWithSelectorCounts({}, [frame]))).unscannedFrames;
-
-    expect(url).toHaveLength(2048);
-    expect(url).toMatch(/^https:\/\/example\.com\/frame\?value=A+\.\.\.$/);
   });
 
   it('property: frame descriptions bound the URL and normalized name independently without merging identical failures', async () => {

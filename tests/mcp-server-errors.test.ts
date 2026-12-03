@@ -223,70 +223,24 @@ describe('mcp server error mapping', () => {
     });
   });
 
-  it('passes configured heartbeat timeout into the ping request', async () => {
-    await withPingTimeout('120000', async () => {
-      const backend = {
-        initialize: vi.fn(async () => undefined),
-        listTools: vi.fn(async () => []),
-        callTool: vi.fn(async () => ({ content: [] })),
-      };
-
-      const { client, server } = await connectHeartbeatClient(backend, () => ({}));
-      const requestSpy = vi.spyOn(server, 'request');
-      try {
-        await client.callTool({ name: 'some_tool', arguments: {} });
-
-        expect(requestSpy).toHaveBeenCalledWith(
-            { method: 'ping' },
-            expect.objectContaining({ timeout: 120000 }),
-        );
-      } finally {
-        await client.close();
-      }
-    });
+  it('keeps disabled heartbeats off and passes only a valid positive timeout to a ping', async () => {
+    const blank = fc.constantFrom('', ' ', '\t');
+    await fc.assert(fc.asyncProperty(fc.oneof(fc.integer({ min: -10, max: 90000 }).map(String), blank, fc.constant('not-a-timeout')), async configured => {
+      await withPingTimeout(configured, async () => {
+        const backend = { initialize: async () => {}, listTools: async () => [], callTool: async () => ({ content: [] }) };
+        const { client, server } = await connectHeartbeatClient(backend, () => ({}));
+        const request = vi.spyOn(server, 'request');
+        try {
+          await client.callTool({ name: 'some_tool', arguments: {} });
+          const timeout = configured.trim() && Number.isFinite(Number(configured)) ? Number(configured) : 5000;
+          if (timeout <= 0)
+            expect(request).not.toHaveBeenCalled();
+          else
+            expect(request).toHaveBeenCalledWith({ method: 'ping' }, expect.objectContaining({ timeout }));
+        } finally {
+          await client.close();
+        }
+      });
+    }), { numRuns: 24, examples: [['0'], ['  '], ['120000']] });
   });
-
-  it('uses the default heartbeat timeout when env value is blank', async () => {
-    await withPingTimeout('  ', async () => {
-      const backend = {
-        initialize: vi.fn(async () => undefined),
-        listTools: vi.fn(async () => []),
-        callTool: vi.fn(async () => ({ content: [] })),
-      };
-
-      const { client, server } = await connectHeartbeatClient(backend, () => ({}));
-      const requestSpy = vi.spyOn(server, 'request');
-      try {
-        await client.callTool({ name: 'some_tool', arguments: {} });
-
-        expect(requestSpy).toHaveBeenCalledWith(
-            { method: 'ping' },
-            expect.objectContaining({ timeout: 5000 }),
-        );
-      } finally {
-        await client.close();
-      }
-    });
-  });
-});
-
-it('keeps disabled heartbeats off and passes only a valid positive timeout to a ping', async () => {
-  const blank = fc.constantFrom('', ' ', '\t');
-  await fc.assert(fc.asyncProperty(fc.oneof(fc.integer({ min: -10, max: 90000 }).map(String), blank, fc.constant('not-a-timeout')), async configured => {
-    await withPingTimeout(configured, async () => {
-      const backend = { initialize: async () => {}, listTools: async () => [], callTool: async () => ({ content: [] }) };
-      const { client, server } = await connectHeartbeatClient(backend, () => ({}));
-      const request = vi.spyOn(server, 'request');
-      try {
-        await client.callTool({ name: 'some_tool', arguments: {} });
-        const timeout = configured.trim() && Number.isFinite(Number(configured)) ? Number(configured) : 5000;
-        if (timeout <= 0)
-          expect(request).not.toHaveBeenCalled();
-        else
-          expect(request).toHaveBeenCalledWith({ method: 'ping' }, expect.objectContaining({ timeout }));
-      } finally {
-        await client.close();
-      }
-    });
-  }), { numRuns: 24, examples: [['0'], ['  '], ['120000']] });
 });

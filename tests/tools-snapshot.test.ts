@@ -57,7 +57,12 @@ describe('Snapshot Tools', () => {
     expect(snapshotTool.schema.inputSchema.parse({ boxes: false })).toEqual({ boxes: false });
   });
 
-  it('should request the current snapshot flow with compression disabled by default', async () => {
+  it.each([
+    { label: 'default options', params: {}, expected: [undefined, undefined] },
+    { label: 'compression enabled', params: { compress: true }, expected: [true, undefined] },
+    { label: 'explicit compression opt-out', params: { compress: false }, expected: [false, undefined] },
+    { label: 'boxes enabled', params: { boxes: true }, expected: [undefined, true] },
+  ])('should forward $label to the snapshot response', async ({ params, expected }) => {
     const context = {
       ensureTab: vi.fn().mockResolvedValue(undefined),
     };
@@ -65,52 +70,10 @@ describe('Snapshot Tools', () => {
       setIncludeSnapshot: vi.fn(),
     };
 
-    await snapshotTool.handle(context as any, {}, response as any);
+    await snapshotTool.handle(context as any, params, response as any);
 
     expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(undefined, undefined);
-  });
-
-  it('should pass the compression option to the snapshot response', async () => {
-    const context = {
-      ensureTab: vi.fn().mockResolvedValue(undefined),
-    };
-    const response = {
-      setIncludeSnapshot: vi.fn(),
-    };
-
-    await snapshotTool.handle(context as any, { compress: true }, response as any);
-
-    expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(true, undefined);
-  });
-
-  it('should pass explicit compression opt-out to the snapshot response', async () => {
-    const context = {
-      ensureTab: vi.fn().mockResolvedValue(undefined),
-    };
-    const response = {
-      setIncludeSnapshot: vi.fn(),
-    };
-
-    await snapshotTool.handle(context as any, { compress: false }, response as any);
-
-    expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(false, undefined);
-  });
-
-  it('should pass the boxes option to the snapshot response', async () => {
-    const context = {
-      ensureTab: vi.fn().mockResolvedValue(undefined),
-    };
-    const response = {
-      setIncludeSnapshot: vi.fn(),
-    };
-
-    await snapshotTool.handle(context as any, { boxes: true }, response as any);
-
-    expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(undefined, true);
+    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(...expected);
   });
 
   it('should expose browser_find with text and regex search options', () => {
@@ -127,55 +90,29 @@ describe('Snapshot Tools', () => {
   it('returns the ordered union of match context windows, repeating ancestors only across separated snippets', async () => {
     const matches = fc.array(fc.boolean(), { minLength: 1, maxLength: 60 });
     await fc.assert(fc.asyncProperty(matches, fc.integer({ min: 1, max: 8 }), fc.boolean(), async (mask, maxResults, regex) => {
-      const rows = mask.map((hit, i) => `  - text "${hit ? 'Needle' : 'Other'} ${i}"`);
+      const rows = mask.map((hit, i) => `  - text "${hit ? (i % 2 ? 'Beta' : 'Alpha') : 'Other'} ${i}"`);
       const root = '- main:';
       const indices = mask.flatMap((hit, i) => hit ? [i] : []);
       const response = findResponse();
-      const params = regex ? { regex: '/needle/i', maxResults } : { text: 'needle', maxResults };
+      const params = regex ? { regex: '/alpha|beta/i', maxResults } : { text: 'alpha', maxResults };
+      const expectedIndices = regex ? indices : indices.filter(i => i % 2 === 0);
       await findTool.handle(findContext([root, ...rows].join('\n')) as any, params, response as any);
       const rendered = response.addResult.mock.calls[0][0] as string;
-      if (!indices.length) {
+      if (!expectedIndices.length) {
         expect(rendered).toMatch(/^No matches found/);
         return;
       }
-      expect(rendered).toMatch(new RegExp('^Found ' + indices.length + ' match'));
-      const windows = new Set(indices.slice(0, maxResults).flatMap(i =>
+      expect(rendered).toMatch(new RegExp('^Found ' + expectedIndices.length + ' match'));
+      const windows = new Set(expectedIndices.slice(0, maxResults).flatMap(i =>
         rows.map((_, k) => k).filter(k => Math.abs(k - i) <= 3)));
       const snippets = rendered.split('\n\n').slice(1).filter(chunk => chunk !== '----');
       expect(snippets.map(chunk => chunk.split('\n')[0])).toEqual(snippets.map(() => root));
       expect(snippets.flatMap(chunk => chunk.split('\n').slice(1))).toEqual(rows.filter((_, i) => windows.has(i)));
       expect(snippets).toHaveLength([...windows].filter(i => !windows.has(i - 1)).length);
-    }), { examples: [[[true, false, false, false, false, false, false, false, true, true], 2, false]] });
-  });
-
-  it('should find snapshot lines by case-insensitive text', async () => {
-    const context = findContext(`- heading "Groceries"\n- list:\n  - listitem: Apples\n  - listitem: Bananas\n  - listitem: Cherries`);
-    const response = findResponse();
-
-    await findTool.handle(context as any, { text: 'bananas' }, response as any);
-
-    expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Found 1 match for "bananas":'));
-    expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Apples'));
-    expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Cherries'));
-  });
-
-  it('should find snapshot lines by regex with flags', async () => {
-    const context = findContext(`- heading "Groceries"\n- listitem: Apples\n- listitem: Bananas`);
-    const response = findResponse();
-
-    await findTool.handle(context as any, { regex: '/apples/i' }, response as any);
-
-    expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Found 1 match for /apples/i:'));
-  });
-
-  it('should merge overlapping browser_find context windows', async () => {
-    const context = findContext(['- text "Alpha"', '- text "One"', '- text "Two"', '- text "Beta"'].join('\n'));
-    const response = findResponse();
-
-    await findTool.handle(context as any, { regex: '/Alpha|Beta/' }, response as any);
-
-    expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Found 2 matches for /Alpha|Beta/:'));
-    expect(response.addResult).not.toHaveBeenCalledWith(expect.stringContaining('----'));
+    }), { examples: [
+      [[true, false, false, false, false, false, false, false, true, true], 2, false],
+      [[true, false, false, false, false, true], 4, true],
+    ] });
   });
 
   describe('browser_find maxResults', () => {
@@ -519,15 +456,6 @@ describe('Snapshot Tools', () => {
 
     expect(elapsed).toBeLessThan(1500);
     expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Found 3000 matches for "Target":'));
-  });
-
-  it('should report when browser_find has no matches', async () => {
-    const context = findContext('- button "Submit"');
-    const response = findResponse();
-
-    await findTool.handle(context as any, { text: 'Cancel' }, response as any);
-
-    expect(response.addResult).toHaveBeenCalledWith('No matches found for "Cancel".');
   });
 
   it('should truncate data URLs in browser_find snippets', async () => {
@@ -881,73 +809,21 @@ describe('scan_page annotated screenshots', () => {
       const plan = [initial, repeated];
       const ids = ['label', 'contrast'];
       const violations = plan.map((indices, rule) => ({
-        id: ids[rule], tags: ['wcag2a'], nodes: indices.map(i => ({ target: target(i), html: '<div id="n' + i + '">' })),
+        id: ids[rule], tags: ['wcag2a'], nodes: (rule === 0 ? [indices[0], ...indices] : indices).map(i => ({ target: target(i), html: '<div id="n' + i + '">' })),
       }));
       const retained = [...new Set(plan.flat())].slice(0, 50);
       const marks = retained.map(i => ({
         path: target(i).flat(), labels: ids.filter((_, rule) => plan[rule].includes(i)),
       }));
+      const total = count + repeated.length;
       const marked = marks.reduce((n, item) => n + item.labels.length, 0);
       const harness = scanHarness({ violations, markedNodes: marked });
       await scanPageTool.handle(harness.context as any, scanParams(), harness.response as any);
       expect(harness.evaluate.mock.calls[0][1].marks).toEqual(marks);
-      expect(harness.results()).toContain('Marked ' + marked + ' of ' + (count + repeated.length) + ' violating nodes.');
+      expect(harness.results()).toContain('Marked ' + marked + ' of ' + total + ' violating nodes.');
+      if (marked < total)
+        expect(harness.results()).toContain(`Not marked: ${total - marked} over the 50-element annotation limit, 0 hidden, zero-size or off-canvas, 0 inside an iframe.`);
     }), { numRuns: 24, examples: [[52, [0, 51, 50]]] });
-  });
-
-  it('keeps first-seen targets and adds shared rule labels after the annotation limit', async () => {
-    const nodes = Array.from({ length: 50 }, (_, index) => ({ target: [`#n${index}`], html: `<img id="n${index}">` }));
-    const harness = scanHarness({
-      violations: [
-        { id: 'image-alt', tags: ['wcag2a'], nodes: [...nodes, nodes[0]] },
-        { id: 'color-contrast', tags: ['wcag2a'], nodes: [
-          { target: ['#overflow'], html: '<img id="overflow">' },
-          nodes[0],
-        ] },
-      ],
-      markedNodes: 51,
-    });
-    // SAFETY: scan_page only needs currentTabOrDie; path rendering only needs config.filePaths.
-    const context = { ...harness.context, config: { filePaths: 'absolute' } } as Context;
-    const response = new Response(context, 'scan_page', {});
-
-    await scanPageTool.handle(context, scanParams(), response);
-
-    expect(harness.evaluate.mock.calls[0][1].marks).toEqual(nodes.map((node, index) => ({
-      path: node.target,
-      labels: index === 0 ? ['image-alt', 'color-contrast'] : ['image-alt'],
-    })));
-    expect(response.result()).toContain('Marked 51 of 52 violating nodes.');
-    expect(response.result()).toContain('Not marked: 1 over the 50-element annotation limit, 0 hidden, zero-size or off-canvas, 0 inside an iframe.');
-  });
-
-  it('should mark shadow DOM targets instead of counting them as iframe nodes', async () => {
-    const harness = scanHarness({
-      violations: [{ id: 'image-alt', tags: ['wcag2a'], nodes: [{ target: [['my-card', '#shadow-img']], html: '<img>' }] }],
-      markedNodes: 1,
-    });
-
-    await scanPageTool.handle(harness.context as any, scanParams(), harness.response as any);
-
-    expect(harness.evaluate.mock.calls[0][1].marks).toEqual([{ path: ['my-card', '#shadow-img'], labels: ['image-alt'] }]);
-    expect(harness.results()).toContain('Marked 1 of 1 violating nodes.');
-    expect(harness.results()).not.toContain('Not marked:');
-  });
-
-  it('should draw one box per element listing every rule that element failed', async () => {
-    const harness = scanHarness({
-      violations: [
-        { id: 'image-alt', tags: ['wcag2a'], nodes: [{ target: ['#one'], html: '<img id="one">' }] },
-        { id: 'color-contrast', tags: ['wcag2a'], nodes: [{ target: ['#one'], html: '<img id="one">' }] },
-      ],
-      markedNodes: 2,
-    });
-
-    await scanPageTool.handle(harness.context as any, scanParams(), harness.response as any);
-
-    expect(harness.evaluate.mock.calls[0][1].marks).toEqual([{ path: ['#one'], labels: ['image-alt', 'color-contrast'] }]);
-    // Both nodes are represented by that single box, so both count as marked.
-    expect(harness.results()).toContain('Marked 2 of 2 violating nodes.');
   });
 
   it('should not count a hidden shared element as marked for any of its rules', async () => {

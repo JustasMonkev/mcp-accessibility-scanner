@@ -34,7 +34,7 @@ import * as protocol from './protocol.js';
 import type { Duplex } from 'node:stream';
 import type websocket from 'ws';
 import type { ClientInfo } from '../browserContextFactory.js';
-import type { CDPMessage } from './browserModel.js';
+import type { CDPMessage } from './cdpRelayV2.js';
 import type { ExtensionCommandV2, ExtensionEventsV2 } from './protocol.js';
 
 const { registry } = coreBundle.registry;

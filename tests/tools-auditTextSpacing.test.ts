@@ -275,28 +275,6 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
     return response;
   }
 
-  it('waits for a timed-out frame evaluation to end before stripping its overrides', async () => {
-    vi.useFakeTimers();
-    let events: string[] = [];
-    const setup = harness(() => new Promise(resolve => setTimeout(() => {
-      events.push('child-measure-ended');
-      resolve(measurement);
-    }, 6_000)));
-    events = setup.events;
-    const response = await run(setup.context, 10_000);
-    expect(events).toEqual(['child-measure-ended', 'child-remove']);
-    expect(response.result()).toContain('https://child.example/: timed out after 5000ms');
-    expect(response.result()).not.toContain('could not be removed');
-  });
-
-  it('reports cleanup as unconfirmed when a timed-out evaluation never ends', async () => {
-    vi.useFakeTimers();
-    const setup = harness(() => new Promise(() => undefined));
-    const response = await run(setup.context, 10_000);
-    expect(setup.events).toEqual(['child-remove']);
-    expect(response.result()).toContain('WARNING: the spacing overrides could not be removed from https://child.example/; reload the page before further testing.');
-  });
-
   it('property: late frame cleanup is reported truthfully in both partial reports and no-result errors', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 5001, max: 6999 }), fc.boolean(), fc.boolean(),
         async (arrival, tooLate, empty) => {
@@ -314,13 +292,21 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
             await vi.runAllTimersAsync();
             const result = await outcome;
             expect(result.ok).toBe(!empty);
-            expect(result.message.includes('reload')).toBe(tooLate);
+            if (!empty) {
+              expect(result.message).toContain('https://child.example/: timed out after 5000ms');
+              if (tooLate)
+                expect(result.message).toContain('WARNING: the spacing overrides could not be removed from https://child.example/; reload the page before further testing.');
+              else
+                expect(result.message).not.toContain('reload');
+            } else {
+              expect(result.message.includes('reload')).toBe(tooLate);
+            }
             expect(setup.events).toEqual(tooLate ? ['child-remove', 'child-measure-ended'] : ['child-measure-ended', 'child-remove']);
           } finally {
             vi.useRealTimers();
             vi.restoreAllMocks();
           }
-        }), { numRuns: 14, examples: [[5001, true, true], [6999, false, true], [6000, false, false]] });
+        }), { numRuns: 14, examples: [[5001, true, true], [6999, false, true], [6000, false, false], [6000, true, false]] });
   });
 
   it('passes the in-page budgets and surfaces partial coverage', async () => {

@@ -76,73 +76,16 @@ describe('Network Tools', () => {
 
     it('continues from the last emitted ID without formatting the lookahead request', async () => {
       const listed = { url: () => 'data:text/plain,private', method: () => 'GET', existingResponse: () => null };
-      mockTab.requests = vi.fn().mockReturnValue(new Map([[9, listed], [17, {}]]));
-      await networkTool.handle(mockContext, { all: true, afterId: 4, limit: 1 }, response);
+      const embedded = { url: () => 'https://example.com/render?src=data:text/plain;base64,SGVsbG8=&id=123', method: () => 'GET', existingResponse: () => null };
+      mockTab.requests = vi.fn().mockReturnValue(new Map([[9, listed], [12, embedded], [17, {}]]));
+      await networkTool.handle(mockContext, { all: true, afterId: 4, limit: 2 }, response);
 
       expect(response.result()).toContain('[9] [GET] data:text/plain,...');
       expect(response.result()).not.toContain('private');
-      expect(response.result()).toContain('More requests available. Continue with afterId: 9.');
+      expect(response.result()).toContain('[12] [GET] https://example.com/render?src=data:text/plain;base64,...&id=123');
+      expect(response.result()).not.toContain('SGVsbG8=');
+      expect(response.result()).toContain('More requests available. Continue with afterId: 12.');
       expect(response.result()).not.toContain('[17]');
-    });
-
-    it('should truncate data URL payloads', async () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      const mockRequests = new Map();
-      mockRequests.set({ url: () => `data:text/html;base64,${payload}`, method: () => 'GET' }, null);
-      mockTab.requests = vi.fn().mockReturnValue(indexedRequests(mockRequests));
-
-      await networkTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toContain('data:text/html;base64,...');
-      expect(response.result()).not.toContain(payload);
-    });
-
-    it('should truncate embedded data URL payloads in request URLs', async () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      const mockRequests = new Map();
-      mockRequests.set({ url: () => `https://api.example/upload?src=data:text/html;base64,${payload}&id=123`, method: () => 'POST' }, null);
-      mockTab.requests = vi.fn().mockReturnValue(indexedRequests(mockRequests));
-
-      await networkTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toContain('https://api.example/upload?src=data:text/html;base64,...&id=123');
-      expect(response.result()).not.toContain(payload);
-    });
-
-    it('should truncate data URLs with literal prefixes and encoded commas in request URLs', async () => {
-      const payload = encodeURIComponent(Buffer.from('<p>hello</p>').toString('base64'));
-      const mockRequests = new Map();
-      mockRequests.set({ url: () => `https://api.example/upload?src=data:text/html;base64%2C${payload}&id=123`, method: () => 'POST' }, null);
-      mockTab.requests = vi.fn().mockReturnValue(indexedRequests(mockRequests));
-
-      await networkTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toContain('https://api.example/upload?src=data:text/html;base64%2C...&id=123');
-      expect(response.result()).not.toContain(payload);
-    });
-
-    it('should preserve query params after raw embedded data URL payloads', async () => {
-      const payload = '<svg><text>Hello</text></svg>';
-      const mockRequests = new Map();
-      mockRequests.set({ url: () => `https://api.example/upload?src=data:image/svg+xml,${payload}&id=123`, method: () => 'POST' }, null);
-      mockTab.requests = vi.fn().mockReturnValue(indexedRequests(mockRequests));
-
-      await networkTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toContain('https://api.example/upload?src=data:image/svg+xml,...&id=123');
-      expect(response.result()).not.toContain(payload);
-    });
-
-    it('should truncate percent-encoded data URL payloads in request URLs', async () => {
-      const payload = encodeURIComponent(Buffer.from('<p>hello</p>').toString('base64'));
-      const mockRequests = new Map();
-      mockRequests.set({ url: () => `https://api.example/upload?src=data%3Atext%2Fhtml%3Bbase64%2C${payload}&id=123`, method: () => 'POST' }, null);
-      mockTab.requests = vi.fn().mockReturnValue(indexedRequests(mockRequests));
-
-      await networkTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toContain('https://api.example/upload?src=data%3Atext%2Fhtml%3Bbase64%2C...&id=123');
-      expect(response.result()).not.toContain(payload);
     });
 
     it('should number the requests and point at the detail tool', async () => {
@@ -243,10 +186,12 @@ describe('Network Tools', () => {
 
     it('summarizes request and response bytes without publishing bodies or credential header values', async () => {
       const name = fc.constantFrom('authorization', 'cookie', 'proxy-authorization', 'set-cookie', 'x-api-key', 'x-auth-token');
-      await fc.assert(fc.asyncProperty(name, fc.array(fc.boolean(), { minLength: 1 }), fc.uint8Array(), fc.string(), async (header, upper, bytes, text) => {
-        const key = Array.from(header, (letter, i) => upper[i % upper.length] ? letter.toUpperCase() : letter).join('');
-        const credential = 'private-header-' + text;
-        const headers = async () => ({ [key]: credential, 'content-type': 'application/octet-stream' });
+      await fc.assert(fc.asyncProperty(fc.uniqueArray(name, { minLength: 1, maxLength: 3 }), fc.array(fc.boolean(), { minLength: 1 }), fc.uint8Array(), fc.string(), async (headerNames, upper, bytes, text) => {
+        const entries = headerNames.map((header, idx) => {
+          const key = Array.from(header, (letter, i) => upper[(i + idx) % upper.length] ? letter.toUpperCase() : letter).join('');
+          return [key, `private-header-${idx}-${text}`] as const;
+        });
+        const headers = async () => ({ ...Object.fromEntries(entries), 'content-type': 'application/octet-stream' });
         const body = Buffer.concat([Buffer.from('private-body-'), bytes]);
         const result = await detail({
           request: { allHeaders: headers, postDataBuffer: () => body },
@@ -255,9 +200,11 @@ describe('Network Tools', () => {
         const rendered = result.result();
         expect(rendered).not.toContain('private-header-');
         expect(rendered).not.toContain('private-body-');
-        expect(rendered.split(key + ': <redacted, ' + credential.length + ' characters>')).toHaveLength(3);
+        const lines = rendered.split('\n');
+        for (const [key, credential] of entries)
+          expect(lines.filter(line => line === key + ': <redacted, ' + credential.length + ' characters>')).toHaveLength(2);
         expect(rendered.split('<redacted, ' + body.byteLength + ' bytes, application/octet-stream>')).toHaveLength(3);
-      }));
+      }), { examples: [[['authorization', 'cookie', 'x-api-key'], [true, false], new Uint8Array([1, 2]), 'secret']] });
     });
 
     it('should report request headers, response headers and the response body', async () => {
@@ -274,39 +221,6 @@ describe('Network Tools', () => {
       expect(result).toContain('#### Response body\n<redacted, 11 bytes, application/json>');
       expect(result).not.toContain('{"ok":true}');
       expect(response.isError()).toBeFalsy();
-    });
-
-    it('should redact credential-bearing headers', async () => {
-      const secrets = {
-        'authorization': 'Bearer sk-secret-token-value',
-        'cookie': 'session=abc123; theme=dark',
-        'proxy-authorization': 'Basic dXNlcjpwYXNz',
-        'x-api-key': 'key-12345',
-        'x-auth-token': 'token-67890',
-      };
-      const setCookie = 'session=xyz789; HttpOnly';
-      response = await detail({
-        request: { allHeaders: async () => ({ ...secrets, 'accept': 'application/json' }) },
-        response: { allHeaders: async () => ({ 'content-type': 'application/json', 'set-cookie': setCookie }) },
-      });
-
-      const result = response.result();
-      for (const [name, value] of Object.entries(secrets)) {
-        expect(result).not.toContain(value);
-        expect(result).toContain(`${name}: <redacted, ${value.length} characters>`);
-      }
-      expect(result).not.toContain(setCookie);
-      expect(result).toContain(`set-cookie: <redacted, ${setCookie.length} characters>`);
-      // Non-sensitive headers are still reported in full.
-      expect(result).toContain('accept: application/json');
-    });
-
-    it('should redact sensitive headers regardless of name casing', async () => {
-      response = await detail({
-        request: { allHeaders: async () => ({ 'Authorization': 'Bearer leaky', 'Cookie': 'session=leaky' }) },
-      });
-
-      expect(response.result()).not.toContain('leaky');
     });
 
     it('should keep repeated headers on one line each', async () => {

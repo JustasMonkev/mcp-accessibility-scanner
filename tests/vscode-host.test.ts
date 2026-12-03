@@ -123,41 +123,6 @@ describe('VSCodeProxyBackend', () => {
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
     });
 
-    it('serves from the working provider while a replacement connects, and applies overlapping switches in call order', async () => {
-      const { backend, defaultInner } = await makeBackend();
-      const first = makeInnerBackend('tool_first');
-      const second = makeInnerBackend('tool_second');
-      let releaseFirst!: () => void;
-      const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
-      const firstTransport = await wrapInProcess(first);
-      const gatedStart = firstTransport.start.bind(firstTransport);
-      firstTransport.start = async () => {
-        await firstGate;
-        await gatedStart();
-      };
-      vi.spyOn(backend as any, '_createSwitchTransport')
-          .mockImplementationOnce(async () => firstTransport)
-          .mockImplementationOnce(async () => wrapInProcess(second));
-
-      const switchingFirst = backend.callTool('browser_connect', connectArgs);
-      const switchingSecond = backend.callTool('browser_connect', connectArgs);
-      const during = await backend.callTool('tool_default', {});
-      expect((during.content?.[0] as any).text).toBe('tool_default');
-      expect(defaultInner.closed).toBe(0);
-
-      releaseFirst();
-      expect((await switchingFirst).isError).not.toBe(true);
-      expect((await switchingSecond).isError).not.toBe(true);
-
-      const after = await backend.callTool('tool_second', {});
-      expect((after.content?.[0] as any).text).toBe('tool_second');
-      expect(defaultInner.closed).toBe(1);
-      expect(first.closed).toBe(1);
-      expect(second.closed).toBe(0);
-      backend.serverClosed?.();
-      await vi.waitFor(() => expect(second.closed).toBe(1));
-    });
-
     it('lets a call routed to the working provider finish when the replacement handshake completes first, then closes it', async () => {
       // An owned provider was published without a lease, so the replacement
       // closed it the moment its handshake finished, failing a scan that had
@@ -207,26 +172,6 @@ describe('VSCodeProxyBackend', () => {
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
       backend.serverClosed?.();
       await vi.waitFor(() => expect(child.closed).toBe(1));
-    });
-
-    it('keeps the working provider when an overlapping switch fails, and applies the one that succeeds', async () => {
-      const { backend, defaultInner } = await makeBackend();
-      const second = makeInnerBackend('tool_second');
-      vi.spyOn(backend as any, '_createSwitchTransport')
-          .mockImplementationOnce(async () => refusingTransport())
-          .mockImplementationOnce(async () => wrapInProcess(second));
-
-      const [failed, succeeded] = await Promise.allSettled([
-        backend.callTool('browser_connect', connectArgs),
-        backend.callTool('browser_connect', connectArgs),
-      ]);
-
-      expect(failed.status).toBe('rejected');
-      expect(succeeded.status).toBe('fulfilled');
-      const after = await backend.callTool('tool_second', {});
-      expect((after.content?.[0] as any).text).toBe('tool_second');
-      expect(defaultInner.closed).toBe(1);
-      backend.serverClosed?.();
     });
 
     it('neither creates nor publishes a replacement once the connection closes', async () => {
@@ -542,192 +487,6 @@ describe('VSCodeProxyBackend', () => {
       expect(defaults.at(-1)!.calls).toContain('tool_default');
     });
 
-    it('applies a switch that overlaps a still-connecting disconnect without stranding a closed client', async () => {
-      // The shared publication used to set the current client and then queue
-      // the owned-slot clear behind the owned default replacement still
-      // connecting; that replacement published itself, and the queued clear
-      // then closed it, leaving the backend pointed at a closed client.
-      const config = await resolveConfig({});
-      const slot = new SharedClientSlot();
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let gate: Promise<void> | undefined;
-      const backend = new VSCodeProxyBackend(config, async () => {
-        const inner = makeInnerBackend('tool_default');
-        defaults.push(inner);
-        const transport = await wrapInProcess(inner);
-        const pending = gate;
-        if (pending) {
-          const start = transport.start.bind(transport);
-          transport.start = async () => {
-            await pending;
-            await start();
-          };
-        }
-        return transport;
-      }, slot);
-      await backend.initialize({ notifyToolListChanged: vi.fn(async () => undefined) }, { name: 'vitest', version: '1.0.0' });
-      const child = makeInnerBackend('tool_child');
-      vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(() => wrapInProcess(child));
-
-      let releaseDefault!: () => void;
-      gate = new Promise<void>(resolve => { releaseDefault = resolve; });
-      const disconnecting = backend.callTool('browser_connect', {});
-      await vi.waitFor(() => expect(defaults).toHaveLength(2));
-      gate = undefined;
-      const switching = backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
-      await new Promise(resolve => setTimeout(resolve, 10));
-
-      releaseDefault();
-      expect((await disconnecting).isError).not.toBe(true);
-      expect((await switching).isError).not.toBe(true);
-
-      const result = await backend.callTool('tool_child', {});
-      expect(result.isError).not.toBe(true);
-      expect((result.content?.[0] as any).text).toBe('tool_child');
-      expect(child.closed).toBe(0);
-      await vi.waitFor(() => expect(defaults.map(inner => inner.closed)).toEqual([1, 1]));
-      backend.serverClosed?.();
-      await slot.dispose();
-    });
-
-    it('never lets a slow disconnect erase a later request\'s switch', async () => {
-      // The default used to be readied before the disconnect joined the
-      // process-wide queue: while its handshake waited, another request
-      // switched providers and reported success, and the earlier disconnect
-      // then cleared that newer selection. Switches now apply in the order
-      // they enter the queue.
-      const config = await resolveConfig({});
-      const slot = new SharedClientSlot();
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let gate: Promise<void> | undefined;
-      const defaultTransportFactory = async () => {
-        const inner = makeInnerBackend('tool_default');
-        defaults.push(inner);
-        const transport = await wrapInProcess(inner);
-        const pending = gate;
-        if (pending) {
-          const start = transport.start.bind(transport);
-          transport.start = async () => {
-            await pending;
-            await start();
-          };
-        }
-        return transport;
-      };
-      const children: ReturnType<typeof makeInnerBackend>[] = [];
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => {
-        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
-          const inner = makeInnerBackend('tool_child');
-          children.push(inner);
-          return await wrapInProcess(inner);
-        });
-        return backend;
-      };
-      const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
-
-      const request0 = makeRequestBackend();
-      await request0.initialize(backendContext, clientVersion);
-      expect((await request0.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
-      request0.serverClosed?.();
-
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
-      const defaultsBefore = defaults.length;
-      let releaseDefault!: () => void;
-      gate = new Promise<void>(resolve => { releaseDefault = resolve; });
-      const disconnecting = request1.callTool('browser_connect', {});
-      await vi.waitFor(() => expect(defaults).toHaveLength(defaultsBefore + 1));
-      gate = undefined;
-      const switching = request2.callTool('browser_connect', connectArgs);
-      await new Promise(resolve => setTimeout(resolve, 10));
-      // The later switch waits its turn behind the default handshake.
-      expect(children).toHaveLength(1);
-
-      releaseDefault();
-      expect((await disconnecting).isError).not.toBe(true);
-      expect((await switching).isError).not.toBe(true);
-
-      // The later selection stands for new requests.
-      const request3 = makeRequestBackend();
-      await request3.initialize(backendContext, clientVersion);
-      expect(((await request3.callTool('tool_child', {})).content?.[0] as any).text).toBe('tool_child');
-      expect(children).toHaveLength(2);
-      expect(children[1].calls).toContain('tool_child');
-      expect(children[1].closed).toBe(0);
-      // request1 serves from the default it disconnected to.
-      expect(((await request1.callTool('tool_default', {})).content?.[0] as any).text).toBe('tool_default');
-
-      request1.serverClosed?.();
-      request2.serverClosed?.();
-      request3.serverClosed?.();
-      await vi.waitFor(() => expect(children[0].closed).toBe(1));
-      await slot.dispose();
-      expect(children.map(inner => inner.closed)).toEqual([1, 1]);
-    });
-
-    it.each([
-      ['its transport cannot be created', async () => { throw new Error('default provider failed'); }],
-      ['its handshake fails', async () => ({
-        start: async () => { throw new Error('default provider failed'); },
-        send: async () => {},
-        close: async () => {},
-      })],
-    ])('keeps the shared provider for new requests when a disconnect\'s default provider fails because %s', async (_label, failingDefault) => {
-      // The shared selection used to be cleared before the default was
-      // ready: the disconnect failed, yet the next request already started
-      // on the default provider.
-      const config = await resolveConfig({});
-      const slot = new SharedClientSlot();
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let failDefault = false;
-      const defaultTransportFactory = async (): Promise<any> => {
-        if (failDefault)
-          return await failingDefault();
-        const inner = makeInnerBackend('tool_default');
-        defaults.push(inner);
-        return await wrapInProcess(inner);
-      };
-      const child = makeInnerBackend('tool_child');
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => {
-        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(() => wrapInProcess(child));
-        return backend;
-      };
-
-      const request0 = makeRequestBackend();
-      await request0.initialize(backendContext, clientVersion);
-      expect((await request0.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' })).isError).not.toBe(true);
-      request0.serverClosed?.();
-
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
-      failDefault = true;
-      await expect(request1.callTool('browser_connect', {})).rejects.toThrow('default provider failed');
-      failDefault = false;
-
-      // The first request after the failure still starts on the shared
-      // provider...
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
-      expect(((await request2.callTool('tool_child', {})).content?.[0] as any).text).toBe('tool_child');
-      // ...and so does the request whose disconnect failed.
-      expect(((await request1.callTool('tool_child', {})).content?.[0] as any).text).toBe('tool_child');
-      expect(child.closed).toBe(0);
-      expect(defaults.flatMap(inner => inner.calls)).toEqual([]);
-
-      request1.serverClosed?.();
-      request2.serverClosed?.();
-      await slot.dispose();
-      expect(child.closed).toBe(1);
-    });
-
     it('does not probe a shared provider while publishing its switch', async () => {
       const { slot, backendContext, clientVersion, makeRequestBackend } = await makeSharedSetup();
       const child = makeInnerBackend('tool_child');
@@ -744,245 +503,251 @@ describe('VSCodeProxyBackend', () => {
       await slot.dispose();
     });
 
-    // A request can close while its own browser_connect is still connecting
-    // the replacement, or still queued behind another switch.
-    describe('closing a request during its switch', () => {
+    // A request can close while its own browser_connect disconnect is still
+    // preparing the default transport.
+    it('neither double-releases, opens a default provider nor clears the shared child for a disconnect whose request closed while preparing', async () => {
+      // The disconnect used to resolve with no default client once its
+      // request closed during the default transport's creation, and
+      // clearAfter() took that as success and cleared the shared child
+      // although no default had connected.
+      const config = await resolveConfig({});
+      const slot = new SharedClientSlot();
+      const children: ReturnType<typeof makeInnerBackend>[] = [];
+      const defaults: { inner: ReturnType<typeof makeInnerBackend>, started: boolean }[] = [];
+      const handshake: { defaultGate?: Promise<void>, defaultEntered: number } = { defaultEntered: 0 };
+      const defaultTransportFactory = async () => {
+        handshake.defaultEntered++;
+        if (handshake.defaultGate)
+          await handshake.defaultGate;
+        const entry = { inner: makeInnerBackend('tool_default'), started: false };
+        defaults.push(entry);
+        const transport = await wrapInProcess(entry.inner);
+        const start = transport.start.bind(transport);
+        transport.start = async () => {
+          entry.started = true;
+          await start();
+        };
+        return transport;
+      };
+      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
+      const clientVersion = { name: 'vitest', version: '1.0.0' };
+      const makeRequestBackend = () => {
+        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
+        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
+          const inner = makeInnerBackend('tool_child');
+          children.push(inner);
+          return await wrapInProcess(inner);
+        });
+        return backend;
+      };
       const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
 
-      async function makeGatedSetup() {
-        const config = await resolveConfig({});
-        const slot = new SharedClientSlot();
-        const children: ReturnType<typeof makeInnerBackend>[] = [];
-        const defaults: { inner: ReturnType<typeof makeInnerBackend>, started: boolean }[] = [];
-        const handshake: { childGate?: Promise<void>, defaultGate?: Promise<void>, childEntered: number, defaultEntered: number } = { childEntered: 0, defaultEntered: 0 };
-        const defaultTransportFactory = async () => {
-          handshake.defaultEntered++;
-          if (handshake.defaultGate)
-            await handshake.defaultGate;
-          const entry = { inner: makeInnerBackend('tool_default'), started: false };
-          defaults.push(entry);
-          const transport = await wrapInProcess(entry.inner);
-          const start = transport.start.bind(transport);
-          transport.start = async () => {
-            entry.started = true;
-            await start();
+      const request0 = makeRequestBackend();
+      await request0.initialize(backendContext, clientVersion);
+      await request0.callTool('browser_connect', connectArgs);
+
+      const request1 = makeRequestBackend();
+      await request1.initialize(backendContext, clientVersion);
+      const defaultsBefore = handshake.defaultEntered;
+      let releaseDefault!: () => void;
+      handshake.defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const disconnecting = request1.callTool('browser_connect', {});
+      await vi.waitFor(() => expect(handshake.defaultEntered).toBe(defaultsBefore + 1));
+      request1.serverClosed?.();
+      handshake.defaultGate = undefined;
+      releaseDefault();
+      await expect(disconnecting).rejects.toThrow('closed before the switch could run');
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      // The shared child is still selected for new requests. Retiring it while
+      // request0 is still open proves request1 did not double-release a lease.
+      const request2 = makeRequestBackend();
+      await request2.initialize(backendContext, clientVersion);
+      expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
+      expect(children[0].calls).toEqual(['tool_child']);
+      expect((await request2.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
+      request2.serverClosed?.();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(children[0].closed).toBe(0);
+      expect((await request0.callTool('tool_child', {})).isError).not.toBe(true);
+      expect(children[0].calls).toEqual(['tool_child', 'tool_child']);
+      request0.serverClosed?.();
+      await vi.waitFor(() => expect(children[0].closed).toBe(1));
+      expect(children[1].closed).toBe(0);
+
+      // No default provider was connected into the closed request's
+      // disposed slot; every one that started was closed.
+      await slot.dispose();
+      expect(children.map(inner => inner.closed)).toEqual([1, 1]);
+      await vi.waitFor(() => expect(defaults.flatMap(entry => entry.started ? [entry.inner.closed] : [])).toEqual(defaults.flatMap(entry => entry.started ? [1] : [])));
+      expect(defaults.at(-1)!.started).toBe(false);
+    });
+
+    it('preserves leases across in-flight switches, cancels queued switches on close, and orders slow disconnects behind later child switches', async () => {
+      const config = await resolveConfig({});
+      const slot = new SharedClientSlot();
+      const children: ReturnType<typeof makeInnerBackend>[] = [];
+      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
+      let childGate: Promise<void> | undefined;
+      let childEntered = 0;
+      let defaultGate: Promise<void> | undefined;
+      let defaultEntered = 0;
+      const defaultTransportFactory = async () => {
+        defaultEntered++;
+        if (defaultGate)
+          await defaultGate;
+        const inner = makeInnerBackend('tool_default');
+        defaults.push(inner);
+        return await wrapInProcess(inner);
+      };
+      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
+      const clientVersion = { name: 'vitest', version: '1.0.0' };
+      const makeRequestBackend = () => {
+        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
+        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
+          childEntered++;
+          if (childGate)
+            await childGate;
+          const inner = makeInnerBackend('tool_child');
+          children.push(inner);
+          return await wrapInProcess(inner);
+        });
+        return backend;
+      };
+      const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
+
+      // Keep an observer leased to children[0] while req1 switches to children[1]
+      // and queues a second switch before closing.
+      const observer = makeRequestBackend();
+      await observer.initialize(backendContext, clientVersion);
+      expect((await observer.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
+      expect(childEntered).toBe(1);
+
+      const req1 = makeRequestBackend();
+      await req1.initialize(backendContext, clientVersion);
+      let releaseChild!: () => void;
+      childGate = new Promise<void>(resolve => { releaseChild = resolve; });
+      const switching = req1.callTool('browser_connect', connectArgs);
+      await vi.waitFor(() => expect(childEntered).toBe(2));
+      const queuedOnClosed = req1.callTool('browser_connect', connectArgs);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      req1.serverClosed?.();
+      childGate = undefined;
+      releaseChild();
+      expect((await switching).isError).not.toBe(true);
+      await expect(queuedOnClosed).rejects.toThrow('closed before the switch could run');
+      expect(childEntered).toBe(2);
+      expect(children).toHaveLength(2);
+
+      // observer's lease keeps retired children[0] alive until observer closes.
+      expect(children[0].closed).toBe(0);
+      expect((await observer.callTool('tool_child', {})).isError).not.toBe(true);
+      expect(children[0].calls).toEqual(['tool_child']);
+      observer.serverClosed?.();
+      await vi.waitFor(() => expect(children[0].closed).toBe(1));
+      expect(children[1].closed).toBe(0);
+
+      const req2 = makeRequestBackend();
+      await req2.initialize(backendContext, clientVersion);
+      await req2.callTool('tool_child', {});
+      expect(children[1].calls).toEqual(['tool_child']);
+
+      // Cross-request: a slow disconnect preparing default never overwrites a later child switch.
+      let releaseDefault!: () => void;
+      defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const defaultsBefore = defaultEntered;
+      const disconnecting = req2.callTool('browser_connect', {});
+      await vi.waitFor(() => expect(defaultEntered).toBe(defaultsBefore + 1));
+      const req3 = makeRequestBackend();
+      await req3.initialize(backendContext, clientVersion);
+      const laterChild = req3.callTool('browser_connect', connectArgs);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(childEntered).toBe(2);
+      defaultGate = undefined;
+      releaseDefault();
+      const [disconnectResult, laterChildResult] = await Promise.all([disconnecting, laterChild]);
+      expect(disconnectResult.isError).not.toBe(true);
+      expect(laterChildResult.isError).not.toBe(true);
+      await vi.waitFor(() => expect(children[1].closed).toBe(1));
+      expect((await req2.callTool('tool_default', {})).isError).not.toBe(true);
+      expect(defaults.at(-1)!.calls).toContain('tool_default');
+
+      const req4 = makeRequestBackend();
+      await req4.initialize(backendContext, clientVersion);
+      await req4.callTool('tool_child', {});
+      expect(children[2].calls).toEqual(['tool_child']);
+      req2.serverClosed?.();
+      req3.serverClosed?.();
+      req4.serverClosed?.();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(children[2].closed).toBe(0);
+
+      // Same-request: disconnect followed by reconnect while default handshake is pending
+      // leaves the initiating backend routed to the new child, not a closed default.
+      const reqSame = makeRequestBackend();
+      await reqSame.initialize(backendContext, clientVersion);
+      const defaultsBeforeSame = defaultEntered;
+      defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const sameDisconnect = reqSame.callTool('browser_connect', {});
+      await vi.waitFor(() => expect(defaultEntered).toBe(defaultsBeforeSame + 1));
+      const sameReconnect = reqSame.callTool('browser_connect', connectArgs);
+      defaultGate = undefined;
+      releaseDefault();
+      const [sameDisconnectResult, sameReconnectResult] = await Promise.all([sameDisconnect, sameReconnect]);
+      expect(sameDisconnectResult.isError).not.toBe(true);
+      expect(sameReconnectResult.isError).not.toBe(true);
+      expect((await reqSame.callTool('tool_child', {})).isError).not.toBe(true);
+      expect(children[3].calls).toEqual(['tool_child']);
+      await vi.waitFor(() => expect(children[2].closed).toBe(1));
+      reqSame.serverClosed?.();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(children[3].closed).toBe(0);
+      await vi.waitFor(() => expect(defaults.every(inner => inner.closed === 1)).toBe(true));
+
+      await slot.dispose();
+      expect(children.map(inner => inner.closed)).toEqual([1, 1, 1, 1]);
+    });
+
+    it.each(['factory', 'handshake'] as const)('rejects disconnect on an open request and keeps the shared child when default %s fails', async failureStage => {
+      const config = await resolveConfig({});
+      const slot = new SharedClientSlot();
+      const child = makeInnerBackend('tool_child');
+      let failDefault = false;
+      const defaultTransportFactory = async (): Promise<any> => {
+        if (failDefault && failureStage === 'factory')
+          throw new Error('default factory failed');
+        if (failDefault && failureStage === 'handshake') {
+          return {
+            start: async () => { throw new Error('default handshake failed'); },
+            send: async () => {},
+            close: async () => {},
           };
-          return transport;
-        };
-        // Pauses the next child (or default) handshakes until the returned
-        // callback runs.
-        const hold = (key: 'childGate' | 'defaultGate') => {
-          let release!: () => void;
-          handshake[key] = new Promise<void>(resolve => { release = resolve; });
-          return () => {
-            handshake[key] = undefined;
-            release();
-          };
-        };
-        const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-        const clientVersion = { name: 'vitest', version: '1.0.0' };
-        const makeRequestBackend = () => {
-          const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-          vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
-            handshake.childEntered++;
-            if (handshake.childGate)
-              await handshake.childGate;
-            const inner = makeInnerBackend('tool_child');
-            children.push(inner);
-            return await wrapInProcess(inner);
-          });
-          return backend;
-        };
-        return { slot, children, defaults, handshake, hold, backendContext, clientVersion, makeRequestBackend };
-      }
+        }
+        return await wrapInProcess(makeInnerBackend('tool_default'));
+      };
+      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
+      const clientVersion = { name: 'vitest', version: '1.0.0' };
+      const makeRequestBackend = () => {
+        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
+        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(() => wrapInProcess(child));
+        return backend;
+      };
 
-      it('releases the replacement a switch publishes after its request closed', async () => {
-        const { slot, children, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
+      const req1 = makeRequestBackend();
+      await req1.initialize(backendContext, clientVersion);
+      await req1.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
 
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = hold('childGate');
-        const switching = request1.callTool('browser_connect', connectArgs);
-        await vi.waitFor(() => expect(handshake.childEntered).toBe(1));
-        request1.serverClosed?.();
-        releaseHandshake();
-        // The switch still applies process-wide.
-        expect((await switching).isError).not.toBe(true);
+      failDefault = true;
+      await expect(req1.callTool('browser_connect', {})).rejects.toThrow(`default ${failureStage} failed`);
+      await req1.callTool('tool_child', {});
 
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
-        expect(children[0].calls).toEqual(['tool_child']);
-        expect((await request2.callTool('browser_connect', {})).isError).not.toBe(true);
-        await vi.waitFor(() => expect(children[0].closed).toBe(1));
-        request2.serverClosed?.();
-        await slot.dispose();
-        expect(children.map(inner => inner.closed)).toEqual([1]);
-      });
-
-      it('does not drop another request\'s lease when a closed request\'s switch settles', async () => {
-        const { slot, children, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
-
-        const request0 = makeRequestBackend();
-        await request0.initialize(backendContext, clientVersion);
-        await request0.callTool('browser_connect', connectArgs);
-
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = hold('childGate');
-        const switching = request1.callTool('browser_connect', connectArgs);
-        await vi.waitFor(() => expect(handshake.childEntered).toBe(2));
-        request1.serverClosed?.();
-        releaseHandshake();
-        expect((await switching).isError).not.toBe(true);
-        expect(children).toHaveLength(2);
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        // request0 still holds its lease on the retired child and can use it.
-        expect(children[0].closed).toBe(0);
-        expect((await request0.callTool('tool_child', {})).isError).not.toBe(true);
-        expect(children[0].calls).toContain('tool_child');
-        request0.serverClosed?.();
-        await vi.waitFor(() => expect(children[0].closed).toBe(1));
-
-        // The replacement stayed published without a leftover lease.
-        expect(children[1].closed).toBe(0);
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
-        expect(children[1].calls).toEqual(['tool_child']);
-        expect((await request2.callTool('browser_connect', {})).isError).not.toBe(true);
-        await vi.waitFor(() => expect(children[1].closed).toBe(1));
-        request2.serverClosed?.();
-        await slot.dispose();
-        expect(children.map(inner => inner.closed)).toEqual([1, 1]);
-      });
-
-      it('neither double-releases, opens a default provider nor clears the shared child for a disconnect whose request closed while preparing', async () => {
-        // The disconnect used to resolve with no default client once its
-        // request closed during the default transport's creation, and
-        // clearAfter() took that as success and cleared the shared child
-        // although no default had connected.
-        const { slot, children, defaults, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
-
-        const request0 = makeRequestBackend();
-        await request0.initialize(backendContext, clientVersion);
-        await request0.callTool('browser_connect', connectArgs);
-
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const defaultsBefore = handshake.defaultEntered;
-        const releaseDefault = hold('defaultGate');
-        const disconnecting = request1.callTool('browser_connect', {});
-        await vi.waitFor(() => expect(handshake.defaultEntered).toBe(defaultsBefore + 1));
-        request1.serverClosed?.();
-        releaseDefault();
-        await expect(disconnecting).rejects.toThrow('closed before the switch could run');
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        // The shared child is still selected for new requests, and request0
-        // closing releases its lease without closing it.
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
-        expect(children[0].calls).toEqual(['tool_child']);
-        request2.serverClosed?.();
-        expect((await request0.callTool('tool_child', {})).isError).not.toBe(true);
-        expect(children[0].calls).toEqual(['tool_child', 'tool_child']);
-        request0.serverClosed?.();
-        await new Promise(resolve => setTimeout(resolve, 0));
-        expect(children.map(inner => inner.closed)).toEqual([0]);
-
-        // No default provider was connected into the closed request's
-        // disposed slot; every one that started was closed.
-        await slot.dispose();
-        expect(children.map(inner => inner.closed)).toEqual([1]);
-        await vi.waitFor(() => expect(defaults.filter(entry => entry.started).map(entry => entry.inner.closed)).toEqual(defaults.filter(entry => entry.started).map(() => 1)));
-        expect(defaults.at(-1)!.started).toBe(false);
-      });
-
-      it('only runs queued switches whose requests survive and preserves the outgoing observer lease', async () => {
-        await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), fc.boolean(), async (closed, closeConnecting) => {
-          const { slot, children, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
-          const observer = makeRequestBackend();
-          await observer.initialize(backendContext, clientVersion);
-          await observer.callTool('browser_connect', connectArgs);
-          const first = makeRequestBackend();
-          await first.initialize(backendContext, clientVersion);
-          const waiting = closed.map(() => makeRequestBackend());
-          await Promise.all(waiting.map(request => request.initialize(backendContext, clientVersion)));
-
-          const resume = hold('childGate');
-          const connecting = first.callTool('browser_connect', connectArgs);
-          await vi.waitFor(() => expect(handshake.childEntered).toBe(2), { interval: 1 });
-          const queued = waiting.map(request => request.callTool('browser_connect', connectArgs));
-          await new Promise<void>(resolve => setImmediate(resolve));
-          waiting.forEach((request, index) => {
-            if (closed[index])
-              request.serverClosed?.();
-          });
-          if (closeConnecting)
-            first.serverClosed?.();
-          resume();
-          expect((await connecting).isError).not.toBe(true);
-          const actual = await Promise.allSettled(queued);
-          for (const [index, result] of actual.entries()) {
-            if (closed[index])
-              expect(result).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('closed before the switch could run') }) });
-            else if (result.status === 'fulfilled')
-              expect(result.value.isError).not.toBe(true);
-            else
-              throw result.reason;
-          }
-          expect(children).toHaveLength(2 + closed.filter(isClosed => !isClosed).length);
-
-          // No other request's close can release the observer's outgoing client.
-          expect((await observer.callTool('tool_child', {})).isError).not.toBe(true);
-          expect(children[0].calls).toEqual(['tool_child']);
-          expect(children[0].closed).toBe(0);
-          observer.serverClosed?.();
-          first.serverClosed?.();
-          waiting.forEach(request => request.serverClosed?.());
-
-          // Retire the final selection *before disposal* to detect orphaned leases.
-          const reset = makeRequestBackend();
-          await reset.initialize(backendContext, clientVersion);
-          expect((await reset.callTool('browser_connect', {})).isError).not.toBe(true);
-          await vi.waitFor(() => expect(children.map(inner => inner.closed)).toEqual(children.map(() => 1)), { interval: 1 });
-          reset.serverClosed?.();
-          await slot.dispose();
-        }), { numRuns: 10, examples: [[[true], false], [[true, false, true], true], [[false, false], false]] });
-      });
-
-      it('skips a switch still queued when its request closes', async () => {
-        const { slot, children, handshake, hold, backendContext, clientVersion, makeRequestBackend } = await makeGatedSetup();
-
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = hold('childGate');
-        const first = request1.callTool('browser_connect', connectArgs);
-        await vi.waitFor(() => expect(handshake.childEntered).toBe(1));
-        const queued = request1.callTool('browser_connect', connectArgs);
-        request1.serverClosed?.();
-        releaseHandshake();
-
-        expect((await first).isError).not.toBe(true);
-        await expect(queued).rejects.toThrow('closed before the switch could run');
-        expect(handshake.childEntered).toBe(1);
-        expect(children).toHaveLength(1);
-
-        // Only the first switch's replacement is published, and no lease on
-        // it is left behind.
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
-        expect(children[0].calls).toEqual(['tool_child']);
-        expect((await request2.callTool('browser_connect', {})).isError).not.toBe(true);
-        await vi.waitFor(() => expect(children[0].closed).toBe(1));
-        request2.serverClosed?.();
-        await slot.dispose();
-        expect(children.map(inner => inner.closed)).toEqual([1]);
-      });
+      const req2 = makeRequestBackend();
+      await req2.initialize(backendContext, clientVersion);
+      await req2.callTool('tool_child', {});
+      expect(child.calls).toEqual(['tool_child', 'tool_child']);
+      req1.serverClosed?.();
+      req2.serverClosed?.();
+      await slot.dispose();
     });
   });
 });

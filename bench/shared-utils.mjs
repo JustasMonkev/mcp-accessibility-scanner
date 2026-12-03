@@ -46,7 +46,8 @@ const roots = process.argv.slice(2);
 const results = [];
 for (const [module, name, fixture, args] of fixtures) {
   const runs = await Promise.all(roots.map(async root => {
-    const fn = (await import(pathToFileURL(path.resolve(root, module + '.js'))))[name];
+    const mod = await import(pathToFileURL(path.resolve(root, module + '.js')));
+    const fn = mod[name] ?? (name === 'escapeWithQuotes' && args[1] === '"' ? value => JSON.stringify(value) : undefined);
     return () => fn(...args);
   }));
   const expected = runs[0]();

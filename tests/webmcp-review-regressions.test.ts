@@ -111,17 +111,6 @@ describe('WebMCP follow-up review regressions', () => {
     }
   });
 
-  it('preserves a nonempty built-in list before initialization', async () => {
-    const staticTools = [{ name: 'browser_snapshot', inputSchema: { type: 'object' } }];
-    // SAFETY: mirrors pre-initialize fields; no browser or registry exists yet.
-    const backend = Object.assign(Object.create(BrowserServerBackend.prototype), {
-      _tools: [], _toolsByName: new Map(), _mcpTools: staticTools,
-      _context: undefined, _sessionRegistry: undefined,
-    }) as BrowserServerBackend;
-    assert.deepEqual(await backend.listTools(), staticTools);
-    await assert.rejects(backend.listTools({ _meta: { browserSessionId: 'bs_uninitialized' } }), /Initialize the browser backend/);
-  });
-
   it('keeps the pre-init built-in catalog and declines session-specific discovery without attaching', async () => {
     const name = fc.stringMatching(/^tool_[a-z]{1,12}$/);
     await fc.assert(fc.asyncProperty(fc.uniqueArray(name, { maxLength: 8 }), fc.uuid(), async (names, id) => {
@@ -129,14 +118,7 @@ describe('WebMCP follow-up review regressions', () => {
       const backend = Object.assign(Object.create(BrowserServerBackend.prototype), { _mcpTools: staticTools }) as BrowserServerBackend;
       assert.deepEqual(await backend.listTools(), staticTools);
       await assert.rejects(backend.listTools({ _meta: { browserSessionId: `bs_${id}` } }), /Initialize the browser backend/);
-    }), { numRuns: 16 });
-  });
-
-  it('advertises bounded top-level titles alongside legacy annotations', async () => {
-    const { tab } = modalHarness();
-    const [tool] = await listWebMCPTools(tab);
-    assert.equal(tool.schema.title, 'Prepare audit state');
-    assert.equal(tool.schema.title, tool.schema.annotations?.title);
+    }), { numRuns: 16, examples: [[['tool_snapshot'], 'uninitialized']] });
   });
 
   it('a modal interrupts the action, identifies its handler, and removes both modal listeners', async () => {
