@@ -154,10 +154,9 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
   };
   const enabled = check === 'reading-order-mismatch' || checkNames;
   const countByCheck = { [check]: enabled ? 3 : 0 };
-  const findings = enabled ? ['a', 'b'].map(id => ({
-    check, selector: `button#${id}`, ref: id,
-    role: 'button', name: null, problem: 'No accessible name', fix: 'Add a name', wcag: '4.1.2',
-  })) : [];
+  const findings = enabled ? ['a', 'b'].map(id => ({ check, selector: `button#${id}`, ref: id, role: 'button', name: null })) : [];
+  const checks = enabled ? { [check]: { wcag: '4.1.2', problem: 'No accessible name', fix: 'Add a name' } } : {};
+  const reportFindings = findings.map(finding => ({ ...finding, problem: 'No accessible name', fix: 'Add a name', wcag: '4.1.2' }));
   const truncatedChecks = enabled ? [check] : [];
   const origin = 'http://127.0.0.1:1234';
   const totalFindings = enabled ? 3 : 0;
@@ -165,7 +164,7 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
     version: 'v1',
     metadata: { url: `${origin}${fixture.path}`, options: fixture.options, generatedAt: '2026-01-01T00:00:00.000Z' },
     elements: { total: 4, analyzed: 4, unresolved: 0, unmeasuredNames: 0, truncated: false },
-    countByCheck, totalFindings, truncatedChecks, findings,
+    countByCheck, totalFindings, truncatedChecks, findings: reportFindings,
   };
   fs.writeFileSync(reportPath, JSON.stringify(report));
   const result = {
@@ -180,6 +179,7 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
         elementsWithoutMeasuredName: 0, elementsTruncated: 0,
         totalFindings, countByCheck, truncatedChecks,
       },
+      checks,
       findings,
     },
   };
@@ -204,6 +204,8 @@ it.each([
   ['dropped capped findings', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings.pop(); }],
   ['wrong finding target', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[0].selector = 'button#wrong'; }],
   ['duplicate ref', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[1].ref = 'a'; }],
+  ['finding detached from its check', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.checks = {}; }],
+  ['check guidance that disagrees with the report', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.checks['missing-accessible-name'].wcag = '1.1.1'; }],
 ])('rejects %s instead of recording an apparent speedup', (_, mutate) => {
   const run = screenReaderRun();
   mutate(run);

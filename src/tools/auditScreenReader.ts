@@ -40,10 +40,15 @@ type ScreenReaderFinding = {
   fix: string;
 };
 
+type PushFinding = (finding: ScreenReaderFinding, detail?: string) => void;
+
+type ResponseFinding = Pick<ScreenReaderFinding, 'check' | 'ref' | 'role' | 'name' | 'selector'> & { detail?: string };
+
 type InconclusiveName = { ref: string; role: string; selector: string | null };
 
 type ScreenReaderAuditResult = {
   findings: ScreenReaderFinding[];
+  details: (string | undefined)[];
   countByCheck: Record<ScreenReaderCheck, number>;
   truncatedChecks: ScreenReaderCheck[];
   /**
@@ -77,6 +82,42 @@ const uninformativeNames = new Set([
   'read this', 'full story', 'go', 'untitled', 'image', 'photo', 'picture', 'graphic',
   'spacer', 'placeholder',
 ]);
+
+const missingNameFix = 'Give it visible text, an aria-label, or an aria-labelledby pointing at visible text.';
+const missingImageNameFix = 'Describe it with alt text (or a <title> child for inline SVG), or mark it decorative with alt="" and aria-hidden="true".';
+
+const checkGuidance: Record<ScreenReaderCheck, { wcag: string; problem: string; fix: string }> = {
+  'missing-accessible-name': {
+    wcag: '4.1.2 Name, Role, Value',
+    problem: 'Exposes no accessible name in the browser accessibility tree; assistive technology may announce only its role.',
+    fix: `${missingNameFix} Images: ${missingImageNameFix}`,
+  },
+  'uninformative-accessible-name': {
+    wcag: '2.4.4 Link Purpose (In Context) / 2.4.9',
+    problem: 'Exposes a generic accessible name in the browser accessibility tree, which lacks context on its own in a links or controls list.',
+    fix: 'Rename it after its destination or action (e.g. "Pricing details"), or extend it with visually hidden text.',
+  },
+  'filename-as-accessible-name': {
+    wcag: '1.1.1 Non-text Content',
+    problem: 'Exposes a file name as its accessible name in the browser accessibility tree instead of a description of the image.',
+    fix: 'Replace the alt text with a description of what the image shows.',
+  },
+  'label-in-name-mismatch': {
+    wcag: '2.5.3 Label in Name',
+    problem: 'Its browser accessibility-tree name does not contain its visible text, which can prevent voice-control activation by the visible label.',
+    fix: 'Make the accessible name start with the visible text, e.g. aria-label="<visible text> <current name>".',
+  },
+  'duplicate-accessible-name': {
+    wcag: '2.4.4 Link Purpose (In Context)',
+    problem: 'Sibling controls share this browser accessible name but lead to different targets.',
+    fix: 'Give each one a distinct accessible name, or append visually hidden text that names its target.',
+  },
+  'reading-order-mismatch': {
+    wcag: '1.3.2 Meaningful Sequence',
+    problem: 'The Playwright ARIA snapshot order of its children differs from their visual order.',
+    fix: 'Verify the intended sequence with assistive technology. If it is confusing, align the source and visual order.',
+  },
+};
 
 const filenameNamePattern = /\.(jpe?g|png|gif|webp|svg|avif|bmp|tiff?|ico)$/i;
 const cameraFileNamePattern = /^(img|dsc|dscn|pxl|screenshot|image|photo)[-_ ]?\d{3,}$/i;
@@ -119,16 +160,38 @@ export function parseAriaSnapshot(snapshot: string): AriaTreeNode[] {
   return nodes;
 }
 
-function nameLabel(node: ScreenReaderNode): string {
+type Quote = (text: string) => string;
+
+const reportQuote: Quote = text => `"${text}"`;
+
+function nameLabel(node: ScreenReaderNode, quote = reportQuote): string {
   if (node.name)
-    return `"${node.name}"`;
+    return quote(node.name);
   if (node.visibleText)
-    return `showing "${node.visibleText.slice(0, 40)}"`;
+    return `showing ${quote(node.visibleText.slice(0, 40))}`;
   return 'no name';
 }
 
-function describe(node: ScreenReaderNode): string {
-  return `${node.role} ${nameLabel(node)}${node.selector ? ` (${node.selector})` : ''}`;
+function describe(node: ScreenReaderNode, quote = reportQuote): string {
+  return `${node.role} ${nameLabel(node, quote)}${node.selector ? ` (${node.selector})` : ''}`;
+}
+
+function isImageRole(role: string): boolean {
+  return role === 'img' || role === 'image';
+}
+
+function checkGuidanceFor(check: ScreenReaderCheck, findings: ResponseFinding[]) {
+  const guidance = checkGuidance[check];
+  if (check !== 'missing-accessible-name')
+    return guidance;
+  const images = new Set(findings.flatMap(finding => finding.check === check ? [isImageRole(finding.role)] : []));
+  if (images.size === 2)
+    return guidance;
+  return { ...guidance, fix: images.has(true) ? missingImageNameFix : missingNameFix };
+}
+
+function shownTextDetail(node: ScreenReaderNode): string | undefined {
+  return !node.name && node.visibleText ? nameLabel(node, JSON.stringify) : undefined;
 }
 
 type Axis = 'x' | 'y';
@@ -226,7 +289,7 @@ function hasNamedControlAncestor(nodes: ScreenReaderNode[], index: number): bool
   return false;
 }
 
-function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void, pushInconclusive: (element: InconclusiveName) => void) {
+function checkAccessibleNames(nodes: ScreenReaderNode[], push: PushFinding, pushInconclusive: (element: InconclusiveName) => void) {
   for (const [index, node] of nodes.entries()) {
     if (!node.ref || node.ariaHidden)
       continue;
@@ -238,7 +301,7 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenR
       selector: node.selector,
     };
 
-    const isImage = node.role === 'img' || node.role === 'image';
+    const isImage = isImageRole(node.role);
     if (!name && namedRoles.has(node.role) && !(isImage && hasNamedControlAncestor(nodes, index))) {
       if (!node.nameMeasured) {
         pushInconclusive({ ref: node.ref, role: node.role, selector: node.selector });
@@ -247,12 +310,10 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenR
       push({
         ...base,
         check: 'missing-accessible-name',
-        wcag: '4.1.2 Name, Role, Value',
+        wcag: checkGuidance['missing-accessible-name'].wcag,
         problem: `${describe(node)} exposes no accessible name in the browser accessibility tree; assistive technology may announce only its role.`,
-        fix: isImage
-          ? 'Describe it with alt text (or a <title> child for inline SVG), or mark it decorative with alt="" and aria-hidden="true".'
-          : 'Give it visible text, an aria-label, or an aria-labelledby pointing at visible text.',
-      });
+        fix: isImage ? missingImageNameFix : missingNameFix,
+      }, shownTextDetail(node));
       continue;
     }
 
@@ -265,9 +326,9 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenR
       push({
         ...base,
         check: 'uninformative-accessible-name',
-        wcag: '2.4.4 Link Purpose (In Context) / 2.4.9',
+        wcag: checkGuidance['uninformative-accessible-name'].wcag,
         problem: `${describe(node)} exposes the generic accessible name "${name}" in the browser accessibility tree, which lacks context on its own in a links or controls list.`,
-        fix: 'Rename it after its destination or action (e.g. "Pricing details"), or extend it with visually hidden text.',
+        fix: checkGuidance['uninformative-accessible-name'].fix,
       });
     }
 
@@ -275,9 +336,9 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenR
       push({
         ...base,
         check: 'filename-as-accessible-name',
-        wcag: '1.1.1 Non-text Content',
+        wcag: checkGuidance['filename-as-accessible-name'].wcag,
         problem: `${describe(node)} exposes the file name "${name}" as its accessible name in the browser accessibility tree instead of a description of the image.`,
-        fix: 'Replace the alt text with a description of what the image shows.',
+        fix: checkGuidance['filename-as-accessible-name'].fix,
       });
     }
 
@@ -286,10 +347,10 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenR
       push({
         ...base,
         check: 'label-in-name-mismatch',
-        wcag: '2.5.3 Label in Name',
+        wcag: checkGuidance['label-in-name-mismatch'].wcag,
         problem: `${describe(node)} shows visible text "${visibleText}" while its browser accessibility-tree name is "${name}", which can prevent voice-control activation by the visible label.`,
         fix: `Make the accessible name start with the visible text, e.g. aria-label="${visibleText} ${name}".`,
-      });
+      }, `visible text ${JSON.stringify(visibleText)}`);
     }
   }
 }
@@ -305,7 +366,7 @@ function visibleLabelMissingFromName(node: ScreenReaderNode, visibleText: string
     && !normalizeText(name).includes(normalizedVisible);
 }
 
-function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
+function checkDuplicateNames(nodes: ScreenReaderNode[], push: PushFinding) {
   const controls = nodes.values().filter(node => node.ref && !node.ariaHidden && labelInNameRoles.has(node.role));
   const siblingsWithSameName = Map.groupBy(controls, node => {
     const normalized = normalizeText(node.name);
@@ -317,16 +378,17 @@ function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenRe
     const targets = new Set(group.map(node => node.href));
     if (group.length < 2 || targets.has(null) || targets.size < 2)
       continue;
+    const shownTargets = [...targets].slice(0, 4).join(', ');
     push({
       check: 'duplicate-accessible-name',
-      wcag: '2.4.4 Link Purpose (In Context)',
+      wcag: checkGuidance['duplicate-accessible-name'].wcag,
       ref: group[0].ref,
       role: group[0].role,
       name: group[0].name,
       selector: group[0].selector,
-      problem: `${group.length} sibling ${group[0].role}s share the browser accessible name "${group[0].name}" but lead to different targets (${[...targets].slice(0, 4).join(', ')}).`,
-      fix: 'Give each one a distinct accessible name, or append visually hidden text that names its target.',
-    });
+      problem: `${group.length} sibling ${group[0].role}s share the browser accessible name "${group[0].name}" but lead to different targets (${shownTargets}).`,
+      fix: checkGuidance['duplicate-accessible-name'].fix,
+    }, `${group.length} siblings, targets: ${shownTargets}`);
   }
 }
 
@@ -354,7 +416,7 @@ function visitsBackwards(rects: Rect[], axis: ReadingAxis): boolean {
   return false;
 }
 
-function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
+function checkReadingOrder(nodes: ScreenReaderNode[], push: PushFinding) {
   const childrenByParent = Map.groupBy(nodes.filter(isLayoutRelevant), node => node.parent ?? null);
 
   for (const [parentIndex, siblings] of childrenByParent) {
@@ -376,18 +438,20 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
       continue;
 
     const visualOrder = [...siblings].sort((a, b) => axis.sortKey(a.rect) - axis.sortKey(b.rect));
-    const label = (list: ScreenReaderNode[]) => list.slice(0, 6).map(node => describe(node)).join(' -> ')
+    const label = (list: ScreenReaderNode[], quote = reportQuote) => list.slice(0, 6).map(node => describe(node, quote)).join(' -> ')
         + (list.length > 6 ? ` -> ... (+${list.length - 6})` : '');
+    const parentText = parent ? shownTextDetail(parent) : undefined;
+    const direction = rtl ? 'right-to-left ' : '';
     push({
       check: 'reading-order-mismatch',
-      wcag: '1.3.2 Meaningful Sequence',
+      wcag: checkGuidance['reading-order-mismatch'].wcag,
       ref: parent?.ref ?? siblings[0].ref,
       role: parent?.role ?? 'generic',
       name: parent?.name ?? null,
       selector: parent?.selector ?? null,
-      problem: `Inside ${parent ? describe(parent) : 'the page'}, the Playwright ARIA snapshot order is [${label(siblings)}] while the ${rtl ? 'right-to-left ' : ''}visual order is [${label(visualOrder)}].`,
-      fix: 'Verify the intended sequence with assistive technology. If it is confusing, align the source and visual order.',
-    });
+      problem: `Inside ${parent ? describe(parent) : 'the page'}, the Playwright ARIA snapshot order is [${label(siblings)}] while the ${direction}visual order is [${label(visualOrder)}].`,
+      fix: checkGuidance['reading-order-mismatch'].fix,
+    }, `${parentText ? `${parentText}; ` : ''}snapshot order [${label(siblings, JSON.stringify)}]; ${direction}visual order [${label(visualOrder, JSON.stringify)}]`);
   }
 }
 
@@ -408,6 +472,7 @@ export function analyzeScreenReader(
   const nodes = restoreDistilledNames(inheritAriaHidden(rawNodes));
 
   const findings: ScreenReaderFinding[] = [];
+  const details: (string | undefined)[] = [];
   const countByCheck = {
     'missing-accessible-name': 0,
     'uninformative-accessible-name': 0,
@@ -417,10 +482,12 @@ export function analyzeScreenReader(
     'reading-order-mismatch': 0,
   } satisfies Record<ScreenReaderCheck, number>;
 
-  const push = (finding: ScreenReaderFinding) => {
+  const push = (finding: ScreenReaderFinding, detail?: string) => {
     countByCheck[finding.check]++;
-    if (countByCheck[finding.check] <= options.maxFindingsPerCheck)
-      findings.push(finding);
+    if (countByCheck[finding.check] > options.maxFindingsPerCheck)
+      return;
+    findings.push(finding);
+    details.push(detail);
   };
 
   const inconclusiveNames: ScreenReaderAuditResult['inconclusiveNames'] = { count: 0, elements: [] };
@@ -438,7 +505,7 @@ export function analyzeScreenReader(
 
   const truncatedChecks = (Object.keys(countByCheck) as ScreenReaderCheck[])
       .filter(check => countByCheck[check] > options.maxFindingsPerCheck);
-  return { findings, countByCheck, truncatedChecks, inconclusiveNames };
+  return { findings, details, countByCheck, truncatedChecks, inconclusiveNames };
 }
 
 const auditScreenReaderSchema = z.object({
@@ -474,7 +541,8 @@ const auditScreenReader = defineTabTool({
 
     const result = analyzeScreenReader(withElementFacts(ariaNodes, factsByIndex), params);
 
-    const totalFindings = Object.values(result.countByCheck).reduce((sum, count) => sum + count, 0);
+    const summary = summarizeFindings(result);
+    const { totalFindings } = summary;
 
     const report = {
       version: 'v1',
@@ -518,13 +586,14 @@ const auditScreenReader = defineTabTool({
         countByCheck: result.countByCheck,
         truncatedChecks: result.truncatedChecks,
       },
-      findings: result.findings,
+      checks: summary.checks,
+      findings: summary.findings,
       inconclusiveNames: result.inconclusiveNames,
       reportUri: reportResource.uri,
     });
 
     response.addCode('// Read the accessibility tree with page.ariaSnapshot() and compared names and geometry against reading order.');
-    response.addResult(renderScreenReaderSummary(result, measurement, totalFindings, params, reportResource.path));
+    response.addResult(renderScreenReaderSummary(result, summary, measurement, params, reportResource.path));
   },
 });
 
@@ -580,11 +649,30 @@ function renderEmptySummaryLine(result: ScreenReaderAuditResult, measurement: Me
     : '- No heuristic issues flagged in the analyzed elements.';
 }
 
-function renderScreenReaderSummary(result: ScreenReaderAuditResult, measurement: Measurement, totalFindings: number, options: ScreenReaderAuditOptions, reportPath: string): string {
+function renderFindingLine({ role, name, selector, ref, detail }: ResponseFinding): string {
+  return `- ${role}${name === null ? '' : ` ${JSON.stringify(name)}`}${selector ? ` (${selector})` : ''}${ref ? ` [ref=${ref}]` : ''}${detail ? `: ${detail}` : ''}`;
+}
+
+function summarizeFindings(result: ScreenReaderAuditResult) {
+  const findings = result.findings.map(({ check, ref, role, name, selector }, index): ResponseFinding => {
+    const detail = result.details[index];
+    return detail === undefined ? { check, ref, role, name, selector } : { check, ref, role, name, selector, detail };
+  });
+  const shownChecks = (Object.keys(result.countByCheck) as ScreenReaderCheck[]).filter(check => findings.some(finding => finding.check === check));
+  return {
+    totalFindings: Object.values(result.countByCheck).reduce((sum, count) => sum + count, 0),
+    checks: Object.fromEntries(shownChecks.map(check => [check, checkGuidanceFor(check, findings)])),
+    findings,
+  };
+}
+
+function renderScreenReaderSummary(result: ScreenReaderAuditResult, { totalFindings, checks, findings }: ReturnType<typeof summarizeFindings>, measurement: Measurement, options: ScreenReaderAuditOptions, reportPath: string): string {
   const { unresolvedElements, unmeasuredNames } = measurement.limitations;
-  const findingLines = result.findings.map(finding => (
-    `- [${finding.check}] WCAG ${finding.wcag} — ${finding.problem}\n  Fix: ${finding.fix}${finding.ref ? `\n  Ref: ${finding.ref}` : ''}`
-  ));
+  const findingBlocks = Object.entries(checks).map(([check, { wcag, fix }]) => [
+    `[${check}] WCAG ${wcag}`,
+    `Fix: ${fix}`,
+    ...findings.flatMap(finding => finding.check === check ? [renderFindingLine(finding)] : []),
+  ].join('\n'));
   return [
     `Elements analyzed: ${measurement.analyzedElements}${elementCountSuffix(measurement)}`,
     ...(unresolvedElements > 0
@@ -605,7 +693,7 @@ function renderScreenReaderSummary(result: ScreenReaderAuditResult, measurement:
       ? ['', `Showing at most ${options.maxFindingsPerCheck} findings per check; truncated: ${result.truncatedChecks.join(', ')}`]
       : []),
     '',
-    ...(findingLines.length ? findingLines : [renderEmptySummaryLine(result, measurement, options)]),
+    findingBlocks.length ? findingBlocks.join('\n\n') : renderEmptySummaryLine(result, measurement, options),
     '',
     'Browser evidence only: this heuristic audit inspects browser accessibility-tree names and element geometry; it does not test actual screen-reader speech, announcements, or full-page assistive-technology behavior (manual verification required).',
     `JSON report: ${reportPath}`,

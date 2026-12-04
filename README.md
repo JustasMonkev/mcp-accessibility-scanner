@@ -866,6 +866,8 @@ decomposed spellings such as `Café` are treated consistently.
 
 **Bounds:** `maxElements` (default 400) caps how many *screen-reader-reachable* accessibility tree elements are analyzed. The snapshot also refs `aria-hidden` subtrees, which no check reports, so measuring continues past them until the budget is filled with reachable elements (up to a hard ceiling of twice `maxElements` measured, so a page built mostly of hidden refs stays bounded). `maxFindingsPerCheck` (default 20) caps the findings listed per check. Both truncations are stated in the summary and the JSON report, and the full counts are always reported. Every summary states that results are browser accessibility-tree heuristics, not real screen-reader output. Always writes a JSON report (default filename: `audit-screen-reader-{timestamp}-{token}.json`).
 
+**Response:** the text groups findings by check. Each check prints its id, WCAG criterion and fix once, then one line per finding: role, accessible name as a JSON string, selector, `[ref=…]` and any element-specific detail, e.g. `- button "Submit form" (button#save) [ref=e7]: visible text "Save"`. The structured result carries `checks` (each listed check's `wcag`, `problem` and `fix`, once) and `findings` in report order with `check`, `ref`, `role`, `name`, `selector` and, where the element adds evidence, `detail` (visible text, duplicate targets, or the snapshot and visual orders). The JSON report keeps the full per-finding `wcag`, `problem` and `fix`.
+
 **Example flow:**
 ```text
 1. Navigate to the target page and let it fully load

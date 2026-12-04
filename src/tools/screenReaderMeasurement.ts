@@ -3,27 +3,32 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import { z } from 'zod';
 import { frameConcurrency, frameReadTimeoutMs, injectAxeForNames, withConcurrency, withFrameTimeout } from './axe.js';
 
 import type * as playwright from 'playwright';
 
-/** @public */
-export type Rect = { x: number; y: number; width: number; height: number };
+const rectSchema = z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() });
+
+const elementFactsSchema = z.object({
+  tagName: z.string().nullable(),
+  selector: z.string().nullable(),
+  visibleText: z.string().nullable(),
+  href: z.string().nullable(),
+  accessibleName: z.string().nullable(),
+  nameMeasured: z.boolean(),
+  rect: rectSchema.nullable(),
+  direction: z.enum(['ltr', 'rtl']),
+  positionFixed: z.boolean(),
+  floating: z.boolean(),
+  ariaHidden: z.boolean(),
+});
 
 /** @public */
-export type ElementFacts = {
-  tagName: string | null;
-  selector: string | null;
-  visibleText: string | null;
-  href: string | null;
-  accessibleName: string | null;
-  nameMeasured: boolean;
-  rect: Rect | null;
-  direction: 'ltr' | 'rtl';
-  positionFixed: boolean;
-  floating: boolean;
-  ariaHidden: boolean;
-};
+export type Rect = z.infer<typeof rectSchema>;
+
+/** @public */
+export type ElementFacts = z.infer<typeof elementFactsSchema>;
 
 type ScreenReaderMeasurementOptions = {
   maxElements: number;
@@ -55,7 +60,7 @@ type ElementFactsInput<T> = T[] | {
   measureNameMask?: boolean[];
 };
 
-function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>): ElementFacts[] {
+function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>): string {
   const { elements, measureNames, measureNameMask } = Array.isArray(input)
     ? { elements: input, measureNames: true, measureNameMask: undefined }
     : input;
@@ -350,8 +355,11 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
     };
   };
 
+  const encode = (record: ElementFacts | Rect): string => `{${Object.entries(record).map(([key, value]) =>
+    `${JSON.stringify(key)}:${value !== null && typeof value === 'object' ? encode(value) : JSON.stringify(value)}`).join(',')}}`;
+
   try {
-    return elements.map(collect);
+    return `[${elements.map((element, index) => encode(collect(element, index))).join(',')}]`;
   } finally {
     if (ownsAxeTree)
       axe?.teardown();
@@ -363,7 +371,8 @@ export async function readElementFacts(
   target: Pick<playwright.Frame, 'evaluate'>,
   input: ElementFactsInput<playwright.ElementHandle<SVGElement | HTMLElement>>,
 ): Promise<ElementFacts[]> {
-  return target.evaluate(collectElementFacts, input);
+  const count = Array.isArray(input) ? input.length : input.elements.length;
+  return z.array(elementFactsSchema).length(count).parse(JSON.parse(await target.evaluate(collectElementFacts, input)));
 }
 
 type WorkPool = {

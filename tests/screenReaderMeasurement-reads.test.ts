@@ -18,18 +18,35 @@ describe('screen-reader DOM reads', () => {
     await browser?.close();
   });
 
-  it('returns facts even when the page defines Array.prototype.toJSON', async () => {
+  it('returns facts even when the page defines Array.prototype.toJSON or Object.prototype.toJSON', async () => {
     const page = await browser.newPage();
     try {
       await page.setContent('<button>Save</button>');
       const handles = await page.$$('button');
       await page.evaluate(() => {
         Object.defineProperty(Array.prototype, 'toJSON', { value: () => 'page-controlled' });
+        Object.defineProperty(Object.prototype, 'toJSON', { value: () => 'page-controlled' });
       });
 
       const facts = await readElementFacts(page, { elements: handles, measureNames: false });
 
-      expect(facts).toMatchObject([{ tagName: 'button', visibleText: 'Save' }]);
+      expect(facts).toMatchObject([{ tagName: 'button', visibleText: 'Save', rect: { x: expect.any(Number) } }]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('rejects facts the page forged instead of the measured shape', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent('<button>Save</button><button>Open</button>');
+      const handles = await page.$$('button');
+      await page.evaluate(() => {
+        const forged = JSON.stringify([{ tagName: 'button' }]);
+        JSON.stringify = () => forged;
+      });
+
+      await expect(readElementFacts(page, { elements: handles, measureNames: false })).rejects.toThrow();
     } finally {
       await page.close();
     }

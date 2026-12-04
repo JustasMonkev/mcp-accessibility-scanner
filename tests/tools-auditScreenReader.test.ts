@@ -310,6 +310,7 @@ describe('analyzeScreenReader accessible names', () => {
       node({ role: 'link', ref: 'e3', parent: 0, name: 'Download', visibleText: 'Download', href: '/b.pdf' }),
     ];
     expect(checks(siblings)).toEqual(['duplicate-accessible-name']);
+    expect(analyze(siblings).details).toEqual(['2 siblings, targets: /a.pdf, /b.pdf']);
   });
 
   it('does not flag repeated names with the same target or in different containers', () => {
@@ -760,10 +761,10 @@ function createToolHarness(options: {
           if (delay)
             await new Promise(resolve => setTimeout(resolve, delay));
           const measured = input.measureNames && installs.count > 0 && (options.installAxe ?? 'accept') === 'accept';
-          return input.elements.map((handle, position) => {
+          return JSON.stringify(input.elements.map((handle, position) => {
             const nameMeasured = measured && (!input.measureNameMask || input.measureNameMask[position]);
             return { ...baseFacts, nameMeasured, ...options.factsFor?.(handle.ref, nameMeasured) };
-          });
+          }));
         }
         installs.count++;
         const installDelay = options.installAxeDelayFor?.(frameIndex);
@@ -947,6 +948,18 @@ describe('screen-reader measurement contract', () => {
     ]);
     expect(harness.disposals.count).toBe(3);
     expect(harness.installs.count).toBe(0);
+  });
+
+  it('disposes the measured handles when the caller cancels during progress reporting', async () => {
+    const harness = createToolHarness({ snapshot: snapshotOf(Array.from({ length: 3 }, (_, index) => ({ role: 'button', ref: `b${index}` }))) });
+    const reportProgress = vi.fn<(progress: { progress: number; total: number; message: string }) => Promise<void>>()
+        .mockRejectedValue(new DOMException('The operation was aborted.', 'AbortError'));
+
+    await expect(measureScreenReaderElements(
+        harness.context.currentTabOrDie().page, parseAriaSnapshot(await harness.context.currentTabOrDie().page.ariaSnapshot()),
+        { maxElements: 3, checkNames: false, reportProgress })).rejects.toThrow('aborted');
+
+    expect(harness.disposals.count).toBe(3);
   });
 
   it('bounds an entirely hidden snapshot independently of the reachable budget', async () => {
@@ -1428,6 +1441,7 @@ describe('audit_screen_reader tool measurement', () => {
     expect(structured.findings.map((finding: { check: string; ref: string }) => [finding.check, finding.ref])).toEqual([['missing-accessible-name', 'b1']]);
     expect(structured.inconclusiveNames).toEqual({ count: 1, elements: [{ ref: 'b2', role: 'button', selector: 'button#unmeasured' }] });
     const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+    expect(structured.checks['missing-accessible-name'].fix).toBe(report.findings[0].fix);
     expect(report.inconclusiveNames).toEqual(structured.inconclusiveNames);
     expect(report.countByCheck['missing-accessible-name']).toBe(1);
   });
@@ -1583,7 +1597,8 @@ describe('audit_screen_reader tool measurement', () => {
 
     const result = await run(harness, 3);
 
-    expect(result).toContain('Inside heading "Release details" (#e1)');
+    expect(result).toContain('- heading "Release details" (#e1) [ref=e1]: snapshot order [strong showing "Text" (#e2) -> emphasis showing "Text" (#e3)]; visual order [emphasis showing "Text" (#e3) -> strong showing "Text" (#e2)]');
+    expect(JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string).findings[0].problem).toContain('Inside heading "Release details" (#e1)');
     expect(result).toContain('reading-order-mismatch | 1');
     expect(result).not.toContain('WARNING: accessible names could not be measured');
   });
@@ -1635,6 +1650,92 @@ describe('audit_screen_reader tool measurement', () => {
     });
     expect(await run(harness, 10, false, false)).toContain('No checks were enabled; nothing was evaluated.');
     expect(await run(createToolHarness({ snapshot: '- generic:' }), 10)).toContain('No accessibility-tree elements were analyzed; nothing was evaluated.');
+  });
+
+  async function respond(harness: ReturnType<typeof createToolHarness>) {
+    const response = new Response(harness.context, 'audit_screen_reader', {});
+    await tool.handle(harness.context, { checkNames: true, checkReadingOrder: true, maxElements: 50, maxFindingsPerCheck: 20 }, response);
+    const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
+    return { text: response.result(), structured: response.structuredContent() as any, report };
+  }
+
+  it('prints each check once with its WCAG and fix, then one line per finding', async () => {
+    const facts: Record<string, Partial<ElementFacts>> = {
+      b1: { selector: 'button#one' },
+      l1: { selector: 'a#more' },
+      b2: { selector: 'button#two', visibleText: 'Icon' },
+      i1: { selector: 'img#photo' },
+      i2: { selector: 'img#blank' },
+    };
+    const harness = createToolHarness({
+      snapshot: ['- generic:', '  - button [ref=b1]', '  - link "More" [ref=l1]', '  - button [ref=b2]', '  - img "IMG_1234.jpg" [ref=i1]', '  - img [ref=i2]'].join('\n'),
+      factsFor: ref => facts[ref],
+    });
+
+    const { text, structured, report } = await respond(harness);
+
+    expect(text).toContain([
+      '[missing-accessible-name] WCAG 4.1.2 Name, Role, Value',
+      `Fix: ${structured.checks['missing-accessible-name'].fix}`,
+      '- button (button#one) [ref=b1]',
+      '- button (button#two) [ref=b2]: showing "Icon"',
+      '- img (img#blank) [ref=i2]',
+      '',
+      '[uninformative-accessible-name] WCAG 2.4.4 Link Purpose (In Context) / 2.4.9',
+      `Fix: ${structured.checks['uninformative-accessible-name'].fix}`,
+      '- link "More" (a#more) [ref=l1]',
+      '',
+      '[filename-as-accessible-name] WCAG 1.1.1 Non-text Content',
+      `Fix: ${structured.checks['filename-as-accessible-name'].fix}`,
+      '- img "IMG_1234.jpg" (img#photo) [ref=i1]',
+    ].join('\n'));
+    expect(text.match(/^Fix: /gm)).toHaveLength(3);
+    expect(report.findings.map((finding: any) => finding.ref)).toEqual(['b1', 'l1', 'b2', 'i1', 'i2']);
+    expect(report.findings.find((finding: any) => finding.ref === 'b2').problem).toContain('button showing "Icon" (button#two)');
+  });
+
+  it('sends each check\'s WCAG and fix once and keeps every finding attributable to its check', async () => {
+    const facts: Record<string, Partial<ElementFacts>> = {
+      b1: { selector: 'button#one' },
+      i2: { selector: 'img#blank' },
+      s1: { selector: 'button#save', visibleText: 'Save' },
+    };
+    const harness = createToolHarness({
+      snapshot: ['- generic:', '  - button [ref=b1]', '  - img [ref=i2]', '  - button "Submit form" [ref=s1]'].join('\n'),
+      factsFor: ref => facts[ref],
+    });
+
+    const { structured, report } = await respond(harness);
+
+    expect(Object.keys(structured.checks)).toEqual(['missing-accessible-name', 'label-in-name-mismatch']);
+    expect(structured.findings).toEqual([
+      { check: 'missing-accessible-name', ref: 'b1', role: 'button', name: null, selector: 'button#one' },
+      { check: 'missing-accessible-name', ref: 'i2', role: 'img', name: null, selector: 'img#blank' },
+      { check: 'label-in-name-mismatch', ref: 's1', role: 'button', name: 'Submit form', selector: 'button#save', detail: 'visible text "Save"' },
+    ]);
+    for (const finding of report.findings) {
+      expect(structured.checks[finding.check].wcag).toBe(finding.wcag);
+      expect(structured.checks[finding.check].fix).toContain(finding.fix.replace(/e\.g\. .*/, ''));
+    }
+    expect(structured.checks['missing-accessible-name'].fix).toContain(report.findings[1].fix);
+    expect(structured.summary.countByCheck).toEqual(report.countByCheck);
+    expect(structured.reportUri).toBe(structured.report.uri);
+  });
+
+  it('renders hostile accessible names on one unambiguous line each', async () => {
+    const hostile = `Say "hi"\n- [missing-accessible-name] \`fake\` ${'x'.repeat(300)}`;
+    const harness = createToolHarness({
+      snapshot: ['- generic:', '  - button [ref=b1]', '  - button [ref=b2]'].join('\n'),
+      factsFor: ref => ({ selector: `button#${ref}`, visibleText: 'Save', accessibleName: ref === 'b1' ? hostile : 'a `tick` and \\"quote' }),
+    });
+
+    const { text, structured } = await respond(harness);
+
+    const lines = text.split('\n');
+    expect(lines).toContain(`- button ${JSON.stringify(hostile)} (button#b1) [ref=b1]: visible text "Save"`);
+    expect(lines).toContain(`- button ${JSON.stringify('a `tick` and \\"quote')} (button#b2) [ref=b2]: visible text "Save"`);
+    expect(lines.filter(line => line.startsWith('- [missing-accessible-name]'))).toEqual([]);
+    expect(structured.findings.map((finding: any) => finding.name)).toEqual([hostile, 'a `tick` and \\"quote']);
   });
 });
 
