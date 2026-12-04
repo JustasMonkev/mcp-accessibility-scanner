@@ -150,6 +150,7 @@ function configureBaseProgram() {
       .option('--save-session', 'Whether to save the Playwright MCP session into the output directory.')
       .option('--save-trace', 'Whether to save the Playwright Trace of the session into the output directory.')
       .option('--snapshot-boxes', 'include each element\'s bounding box as [box=x,y,width,height] in snapshots. Coordinates are viewport-relative, in CSS pixels.')
+      .option('--snapshot-mode <incremental|full>', 'how snapshots included after tool actions are sent: "incremental" (default) sends only what changed since the last snapshot of the same page and elides long runs of same-structure siblings on large pages, saving the full tree to the output directory; "full" always sends the complete tree.')
       .option('--storage-state <path>', 'path to the storage state file for a fresh context; existing CDP/VS Code contexts and --extension reject imports. Use --isolated with CDP.')
       .option('--user-agent <ua string>', 'specify user agent string')
       .option('--user-data-dir <path>', 'path to the user data directory. If not specified, a temporary directory will be created.')
@@ -193,11 +194,11 @@ configureBaseProgram()
 
       if (options.connectTool) {
         const sessionRegistry = new BrowserSessionRegistry();
-        const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => [
+        const makeProviders = (ephemeralDefaultContext: boolean, sharedAcrossClients = false): MCPProvider[] => [
           {
             name: 'default',
             description: 'Starts standalone browser',
-            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext })),
+            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext, sharedAcrossClients })),
           },
           {
             name: 'extension',
@@ -206,10 +207,10 @@ configureBaseProgram()
               assertNetworkPolicySupported(config, false);
               assertStorageStateSupported(config, extensionContextFactory, 'The "extension" method works through the browser you are already running and uses the context it already has. Stay on the "default" method, or restart without the storage state and sign in in that browser.');
             },
-            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, extensionContextFactory, sessionRegistry, { ephemeralDefaultContext })),
+            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, extensionContextFactory, sessionRegistry, { ephemeralDefaultContext, sharedAcrossClients })),
           },
         ];
-        const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false) };
+        const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false, true) };
         exitCleanups.push(() => sharedSelection.slot.dispose());
         const factory: mcpServer.ServerBackendFactory = {
           name: 'Playwright w/ switch',

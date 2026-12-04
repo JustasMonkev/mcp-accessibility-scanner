@@ -23,6 +23,8 @@ import type { Context } from '../src/context.js';
 import { EventEmitter } from 'events';
 import navigateTools from '../src/tools/navigate.js';
 import { Response } from '../src/response.js';
+import snapshotTools from '../src/tools/snapshot.js';
+import type { DeliveredSnapshot } from '../src/response.js';
 
 describe('Tab', () => {
   let mockContext: Context;
@@ -1767,6 +1769,48 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
       const capturesBeforeValidation = snapshotSpy.mock.calls.length;
       await tab.refLocators([{ element: 'Hidden subtree', ref: hiddenBoundary![1] }]);
       expect(snapshotSpy).toHaveBeenCalledTimes(capturesBeforeValidation);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('acts on a ref that only the earlier full snapshot showed after an incremental snapshot', async () => {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <button onclick="this.setAttribute('aria-expanded', 'true')">Menu</button>
+      <ul>${Array.from({ length: 20 }, (_, index) => `<li><button onclick="this.setAttribute('aria-pressed', 'true')">Pick ${index}</button></li>`).join('')}</ul>
+    `);
+    const context = {
+      config: { imageResponses: 'allow', timeouts: { navigationTimeout: 30000, defaultTimeout: 6000, settle: 0 } },
+      tools: [],
+      takeDownloadErrors: () => [],
+    } as unknown as Context;
+    const tab = new Tab(context, page, () => {});
+    Object.assign(context, { currentTab: () => tab, currentTabOrDie: () => tab, tabs: () => [tab] });
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    const click = snapshotTools.find(tool => tool.schema.name === 'browser_click')!;
+    const respond = async (toolName: string, act?: (response: Response) => Promise<void>) => {
+      const response = new Response(context, toolName, {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot();
+      await act?.(response);
+      await response.finish();
+      return (response.serialize().content[0] as { text: string }).text;
+    };
+    const refFor = (text: string, name: string) => new RegExp(`button "${name}" \\[ref=([^\\]]+)\\]`).exec(text)![1];
+
+    try {
+      const full = await respond('browser_navigate');
+      const pickRef = refFor(full, 'Pick 7');
+
+      const menu = await respond('browser_click', response => click.handle(context, { element: 'Menu', ref: refFor(full, 'Menu') }, response));
+      expect(menu).toContain('- Page Snapshot (incremental)');
+      expect(menu).toMatch(/button "Menu" \[expanded\]/);
+      expect(menu).not.toContain('Pick 7');
+
+      const picked = await respond('browser_click', response => click.handle(context, { element: 'Pick 7', ref: pickRef }, response));
+      expect(picked).toContain('- Page Snapshot (incremental)');
+      expect(picked).toMatch(new RegExp(`button "Pick 7" .*\\[pressed\\] \\[ref=${pickRef}\\]`));
     } finally {
       await page.close();
     }

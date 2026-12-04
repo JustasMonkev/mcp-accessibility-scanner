@@ -29,6 +29,7 @@ import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 
+import type { DeliveredSnapshot } from './response.js';
 import type { Tab } from './tab.js';
 import type { Tool } from './tools/tool.js';
 import type { BrowserContextFactory } from './browserContextFactory.js';
@@ -72,17 +73,20 @@ export class BrowserServerBackend implements ServerBackend {
   private _browserContextFactory: BrowserContextFactory;
   private _sharedSessionRegistry: BrowserSessionRegistry | undefined;
   private _ephemeralDefaultContext: boolean;
+  private _snapshotBaselines: WeakMap<Tab, DeliveredSnapshot> | undefined;
   private _notifyToolListChanged: (() => Promise<void>) | undefined;
   private _webmcpObserver: WebMCPObserver | undefined;
   private _closed = false;
 
   constructor(config: FullConfig, factory: BrowserContextFactory, sharedSessionRegistry?: BrowserSessionRegistry, options?: {
     ephemeralDefaultContext?: boolean;
+    sharedAcrossClients?: boolean;
   }) {
     this._config = config;
     this._browserContextFactory = factory;
     this._sharedSessionRegistry = sharedSessionRegistry;
     this._ephemeralDefaultContext = options?.ephemeralDefaultContext ?? false;
+    this._snapshotBaselines = this._ephemeralDefaultContext || options?.sharedAcrossClients ? undefined : new WeakMap();
     this._tools = filteredTools(config);
     this._toolsByName = new Map(this._tools.map(tool => [tool.schema.name, tool]));
   }
@@ -189,6 +193,8 @@ export class BrowserServerBackend implements ServerBackend {
     const context = this._contextFor(id);
     const params = { ...(rawArguments ?? {}) };
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
+    if (this._snapshotBaselines)
+      response.setSnapshotBaselines(this._snapshotBaselines);
     let endToolCall: (() => void) | undefined;
     try {
       endToolCall = context.beginToolCall(name);
@@ -238,6 +244,8 @@ export class BrowserServerBackend implements ServerBackend {
     const responseArguments = routedSessionId !== undefined ? { browserSessionId: routedSessionId, ...parsedArguments } : parsedArguments;
     const closingSessionContext = name === 'browser_session_close' ? this._sessionContextOrUndefined(parsedArguments.browserSessionId) : undefined;
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
+    if (this._snapshotBaselines)
+      response.setSnapshotBaselines(this._snapshotBaselines);
     let sessionLog: SessionLog | undefined;
     let endToolCall: (() => void) | undefined;
     try {

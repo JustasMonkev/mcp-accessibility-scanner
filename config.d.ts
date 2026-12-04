@@ -215,6 +215,14 @@ export type Config = {
      * Coordinates are viewport-relative CSS pixels.
      */
     boxes?: boolean;
+
+    /**
+     * How snapshots that a tool includes after its action are sent. Defaults to "incremental": when the client
+     * already received a snapshot of the same document, only changed nodes (with their ancestors) and removed nodes
+     * are sent, and on large pages long runs of same-structure siblings are elided, with the complete tree saved to
+     * the output directory. "full" always sends the complete tree. browser_snapshot always returns the complete tree.
+     */
+    mode?: 'incremental' | 'full';
   };
 
   timeouts?: {

@@ -24,6 +24,7 @@ import { generateLocator } from './utils.js';
 import { prepareUploadFiles } from './files.js';
 import { axeRuleSchemaShape, axeScanOptions, axeScopeSchemaShape, axeTagValues, defaultAxeTags, prepareAxeResults, runAxeScan, unscannedFrameLines } from './axe.js';
 import { stageScanFindings } from './scanFindings.js';
+import { addPath, indentOf, parentIndices } from '../utils/ariaTree.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../utils/fileUtils.js';
 
@@ -442,28 +443,6 @@ function isValidRegex(source: string): boolean {
   } catch {
     return false;
   }
-}
-
-function indentOf(line: string): number {
-  return line.length - line.trimStart().length;
-}
-
-function parentIndices(lines: string[], indents: number[]): number[] {
-  const parents = new Array<number>(lines.length).fill(-1);
-  const stack: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    while (stack.length && indents[stack[stack.length - 1]] >= indents[i])
-      stack.pop();
-    parents[i] = stack[stack.length - 1] ?? -1;
-    if (lines[i].trim())
-      stack.push(i);
-  }
-  return parents;
-}
-
-function addPath(path: Set<number>, parents: number[], index: number) {
-  for (let current = index; current !== -1 && !path.has(current); current = parents[current])
-    path.add(current);
 }
 
 function ancestorIndices(parents: number[], index: number): number[] {

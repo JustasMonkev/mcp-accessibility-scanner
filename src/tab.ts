@@ -42,6 +42,7 @@ export type TabSnapshot = {
   title: string;
   mainDocumentStatus?: { status: number, statusText: string };
   ariaSnapshot: string;
+  pageGeneration: number;
   modalStates: ModalState[];
   consoleMessages: ConsoleMessage[];
   /** Console messages since the previous snapshot that were dropped to keep `consoleMessages` bounded. */
@@ -414,6 +415,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     let tabSnapshot: TabSnapshot | undefined;
     const capture = { valid: true };
     const snapshotGeneration = this._ariaSnapshotGeneration;
+    const pageGeneration = this._pageGeneration;
     const modalStates = await this._raceAgainstModalStates(async () => {
       const [snapshot, title] = await Promise.all([
         this.withPageStateTimeout(
@@ -442,6 +444,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         title,
         mainDocumentStatus: this._mainDocumentStatus,
         ariaSnapshot: snapshot,
+        pageGeneration,
         modalStates: [],
         consoleMessages: [],
         downloads: this._downloads,
@@ -455,6 +458,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         title: '',
         mainDocumentStatus: this._mainDocumentStatus,
         ariaSnapshot: '',
+        pageGeneration,
         modalStates,
         consoleMessages: [],
         downloads: [],

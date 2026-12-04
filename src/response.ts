@@ -21,12 +21,22 @@ import debug from 'debug';
 
 import { renderModalStates } from './tab.js';
 import { compressAriaSnapshot } from './utils/ariaCompression.js';
+import { diffAriaSnapshots, elideAriaSnapshot } from './utils/ariaTree.js';
 import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
+import { safeIsoTimestampForFileName } from './utils/fileUtils.js';
+import { createUrlRedactor } from './utils/urlRedaction.js';
 
 import type { Tab, TabSnapshot } from './tab.js';
 import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server';
 import type { Context } from './context.js';
 import type { CallToolRequestContext } from './mcp/server.js';
+
+export type DeliveredSnapshot = { pageGeneration: number, ariaSnapshot: string };
+
+type SnapshotView =
+  | { kind: 'full' }
+  | { kind: 'elided', yaml: string, file: string }
+  | { kind: 'incremental', changed: string, removed: string[] };
 
 type ProgressUpdate = {
   progress: number;
@@ -48,6 +58,9 @@ export class Response {
   private _includeSnapshotBoxes: boolean | undefined;
   private _includeTabs = false;
   private _tabSnapshot: TabSnapshot | undefined;
+  private _snapshotTab: Tab | undefined;
+  private _snapshotView: SnapshotView = { kind: 'full' };
+  private _snapshotBaselines: WeakMap<Tab, DeliveredSnapshot> | undefined;
   private _initialModalStates: Set<TabSnapshot['modalStates'][number]>;
   private _opensFileChooser = false;
   private _requestContext: CallToolRequestContext | undefined;
@@ -185,6 +198,10 @@ export class Response {
     this._includeSnapshotBoxes = boxes ?? this._context.config.snapshot?.boxes;
   }
 
+  setSnapshotBaselines(baselines: WeakMap<Tab, DeliveredSnapshot>) {
+    this._snapshotBaselines = baselines;
+  }
+
   setIncludeTabs() {
     this._includeTabs = true;
   }
@@ -219,8 +236,34 @@ export class Response {
       Promise.allSettled(tabsToUpdate.map(tab => tab.updateTitle())),
     ]);
     this._tabSnapshot = snapshot;
+    if (snapshot && currentTab && !snapshot.modalStates.length) {
+      this._snapshotTab = currentTab;
+      this._snapshotView = await this._snapshotViewFor(currentTab, snapshot);
+    }
     this._opensFileChooser = !!this._code.length && fileChoosers().some(state => !this._initialModalStates.has(state));
     this._addDownloadErrors();
+  }
+
+  private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<SnapshotView> {
+    if (this._context.config.snapshot?.mode === 'full' || this.toolName === 'browser_snapshot')
+      return { kind: 'full' };
+    const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
+    const baseline = this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
+    const delta = baseline && baseline.pageGeneration === snapshot.pageGeneration ? diffAriaSnapshots(baseline.ariaSnapshot, snapshot.ariaSnapshot) : undefined;
+    if (delta && 2 * (delta.changed.length + delta.removed.join('\n').length) < elided.yaml.length)
+      return { kind: 'incremental', ...delta };
+    if (!elided.elided)
+      return { kind: 'full' };
+    try {
+      const file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
+      const text = truncateDataUrls(snapshot.ariaSnapshot);
+      await fs.promises.writeFile(file, createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text);
+      this.addFileResourceLink(file);
+      return { kind: 'elided', yaml: elided.yaml, file };
+    } catch (error) {
+      errorsDebug('Failed to save the full page snapshot, sending it inline instead: %o', error);
+      return { kind: 'full' };
+    }
   }
 
   private _tabsNeedingTitleRefresh(currentTab: Tab | undefined): Tab[] {
@@ -271,7 +314,7 @@ ${this.code()}
       response.push(...renderModalStates(this._context, this._tabSnapshot.modalStates));
       response.push('');
     } else if (this._tabSnapshot) {
-      response.push(renderTabSnapshot(this._tabSnapshot, file => this.formatFilePath(file), { compress: this._includeSnapshotCompress }));
+      response.push(renderTabSnapshot(this._tabSnapshot, this._snapshotView, file => this.formatFilePath(file), this._includeSnapshotCompress));
       response.push('');
     }
 
@@ -289,6 +332,8 @@ ${this.code()}
 
     beforePublish?.();
     staged?.publish();
+    if (this._snapshotTab && this._tabSnapshot && !this._isError && !imagesOnly && !this._requestContext?.signal.aborted)
+      this._snapshotBaselines?.set(this._snapshotTab, { pageGeneration: this._tabSnapshot.pageGeneration, ariaSnapshot: this._tabSnapshot.ariaSnapshot });
     return {
       content,
       structuredContent: this._structuredContent,
@@ -297,9 +342,8 @@ ${this.code()}
   }
 }
 
-function renderTabSnapshot(tabSnapshot: TabSnapshot, formatFilePath: (file: string) => string, options: { compress?: boolean } = {}): string {
+function renderTabSnapshot(tabSnapshot: TabSnapshot, view: SnapshotView, formatFilePath: (file: string) => string, compress?: boolean): string {
   const lines: string[] = [];
-  const ariaSnapshot = options.compress ? compressAriaSnapshot(tabSnapshot.ariaSnapshot).output : tabSnapshot.ariaSnapshot;
 
   if (tabSnapshot.consoleMessages.length) {
     lines.push(`### New console messages`);
@@ -329,12 +373,25 @@ function renderTabSnapshot(tabSnapshot: TabSnapshot, formatFilePath: (file: stri
   const status = tabSnapshot.mainDocumentStatus;
   if (status && (status.status < 200 || status.status >= 300))
     lines.push(`- HTTP status: ${status.status}${status.statusText ? ' ' + status.statusText : ''}`);
-  lines.push(`- Page Snapshot:`);
-  lines.push('```yaml');
-  lines.push(truncateDataUrls(ariaSnapshot));
-  lines.push('```');
-
+  lines.push(...renderSnapshotBody(tabSnapshot, view, formatFilePath, compress));
   return lines.join('\n');
+}
+
+function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, formatFilePath: (file: string) => string, compress?: boolean): string[] {
+  if (view.kind === 'incremental') {
+    if (!view.changed && !view.removed.length)
+      return ['- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.'];
+    const lines = ['- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors. browser_snapshot returns the full tree.'];
+    if (view.changed)
+      lines.push('```yaml', truncateDataUrls(view.changed), '```');
+    if (view.removed.length)
+      lines.push('- Removed since the previous snapshot:', '```yaml', truncateDataUrls(view.removed.join('\n')), '```');
+    return lines;
+  }
+  if (view.kind === 'elided')
+    return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.yaml), '```', `- Full snapshot (elided nodes included): ${formatFilePath(view.file)}`];
+  const ariaSnapshot = compress ? compressAriaSnapshot(tabSnapshot.ariaSnapshot).output : tabSnapshot.ariaSnapshot;
+  return ['- Page Snapshot:', '```yaml', truncateDataUrls(ariaSnapshot), '```'];
 }
 
 function renderTabsMarkdown(tabs: Tab[], force = false): string[] {

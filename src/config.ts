@@ -65,6 +65,7 @@ export type CLIOptions = {
     saveSession?: boolean;
     saveTrace?: boolean;
     snapshotBoxes?: boolean;
+    snapshotMode?: string;
     storageState?: string;
     userAgent?: string;
     userDataDir?: string;
@@ -102,6 +103,7 @@ const defaultConfig: FullConfig = {
 };
 
 type BrowserUserConfig = NonNullable<Config['browser']>;
+type SnapshotMode = NonNullable<NonNullable<Config['snapshot']>['mode']>;
 
 export type FullConfig = Config & {
     browser: Omit<BrowserUserConfig, 'browserName'> & {
@@ -145,6 +147,7 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   }
   validateAuthToken(config.server.authToken);
   parseFilePaths(config.filePaths);
+  parseSnapshotMode(config.snapshot?.mode);
   applyProxyToClientCertificates(config);
   validateIdleTimeout(config.timeouts.idle);
   validateNumericSettings(config);
@@ -431,7 +434,7 @@ function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = fa
     tabGroup: cliOptions.tabGroup === false ? false : undefined,
     saveSession: cliOptions.saveSession,
     saveTrace: cliOptions.saveTrace,
-    snapshot: cliOptions.snapshotBoxes !== undefined ? { boxes: cliOptions.snapshotBoxes } : undefined,
+    snapshot: { boxes: cliOptions.snapshotBoxes, mode: cliOptions.snapshotMode as SnapshotMode },
     outputDir: cliOptions.outputDir,
     filePaths: cliOptions.filePaths as Config['filePaths'],
     imageResponses: cliOptions.imageResponses,
@@ -483,6 +486,7 @@ function cliOptionsFromEnv(): CLIOptions {
   options.proxyServer = envToString(process.env.PLAYWRIGHT_MCP_PROXY_SERVER);
   options.saveTrace = envToBoolean(process.env.PLAYWRIGHT_MCP_SAVE_TRACE);
   options.snapshotBoxes = envToBoolean(process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES);
+  options.snapshotMode = envToString(process.env.PLAYWRIGHT_MCP_SNAPSHOT_MODE);
   options.storageState = envToString(process.env.PLAYWRIGHT_MCP_STORAGE_STATE);
   options.userAgent = envToString(process.env.PLAYWRIGHT_MCP_USER_AGENT);
   options.userDataDir = envToString(process.env.PLAYWRIGHT_MCP_USER_DATA_DIR);
@@ -626,6 +630,10 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       ...pickDefined(base.server),
       ...pickDefined(overrides.server),
     },
+    snapshot: {
+      ...pickDefined(base.snapshot),
+      ...pickDefined(overrides.snapshot),
+    },
     timeouts: {
       navigationTimeout: overrides.timeouts?.navigationTimeout !== undefined ? overrides.timeouts.navigationTimeout : base.timeouts.navigationTimeout,
       defaultTimeout: overrides.timeouts?.defaultTimeout !== undefined ? overrides.timeouts.defaultTimeout : base.timeouts.defaultTimeout,
@@ -700,6 +708,12 @@ function parseFilePaths(value: unknown): Config['filePaths'] {
   if (value === undefined || value === 'relative' || value === 'absolute')
     return value;
   throw new Error('filePaths must be "relative" or "absolute".');
+}
+
+function parseSnapshotMode(value: unknown): SnapshotMode | undefined {
+  if (value === undefined || value === 'incremental' || value === 'full')
+    return value;
+  throw new Error('snapshot.mode must be "incremental" or "full".');
 }
 
 function proxySettingsFromString(proxy: string): NonNullable<LaunchOptions['proxy']> {
