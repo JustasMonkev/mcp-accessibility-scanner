@@ -785,8 +785,12 @@ async function findFreePort(options?: { reserve?: boolean }): Promise<number> {
     const port = await new Promise<number>((resolve, reject) => {
       const server = net.createServer();
       server.listen(0, () => {
-        const { port } = server.address() as net.AddressInfo;
-        server.close(() => resolve(port));
+        const address = server.address();
+        if (!address || typeof address === 'string') {
+          server.close(() => reject(new Error('Expected TCP server address with a port.')));
+          return;
+        }
+        server.close(() => resolve(address.port));
       });
       server.on('error', reject);
     });

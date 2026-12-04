@@ -17,7 +17,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
-import http from 'node:http';
+import type http from 'node:http';
 import path from 'node:path';
 import debug from 'debug';
 import coreBundle from 'playwright-core/lib/coreBundle';
@@ -35,7 +35,7 @@ import type { Duplex } from 'node:stream';
 import type websocket from 'ws';
 import type { ClientInfo } from '../browserContextFactory.js';
 import type { CDPMessage } from './cdpRelayV2.js';
-import type { ExtensionCommandV2, ExtensionEventsV2 } from './protocol.js';
+import type { ExtensionCommandV2 } from './protocol.js';
 
 const { registry } = coreBundle.registry;
 
@@ -45,7 +45,7 @@ type CDPCommand = {
   id: number;
   sessionId?: string;
   method: string;
-  params?: any;
+  params?: Record<string, unknown>;
 };
 
 type CDPResponse = CDPMessage;
@@ -95,8 +95,8 @@ export class CDPRelayServer {
   private _wss: WebSocketServer;
   private _playwrightConnection: WebSocket | null = null;
   private _extensionConnection: ExtensionConnection | null = null;
-  private _handler!: ExtensionProtocolV2;
-  private _extensionConnectionPromise!: ManualPromise;
+  private _handler: ExtensionProtocolV2;
+  private _extensionConnectionPromise: ManualPromise;
   private _launchedBrowser: ChildProcess | undefined;
 
   constructor(server: http.Server, browser: ExtensionBrowserOptions) {
@@ -111,7 +111,8 @@ export class CDPRelayServer {
     connectPageUrl.searchParams.set('mcpRelayUrl', this.extensionEndpoint());
     this._connectPagePrefix = connectPageUrl.toString();
 
-    this._resetExtensionConnection();
+    this._extensionConnectionPromise = this._createExtensionConnectionPromise();
+    this._handler = this._createHandler();
     this._wss = new WebSocketServer({ noServer: true });
     this._wss.on('connection', this._onConnection.bind(this));
     this._server.on('upgrade', this._onUpgrade);
@@ -302,15 +303,24 @@ export class CDPRelayServer {
     this._resetExtensionConnection();
   }
 
-  private _resetExtensionConnection() {
-    this._extensionConnection = null;
-    this._extensionConnectionPromise = new ManualPromise();
-    void this._extensionConnectionPromise.catch(logUnhandledError);
-    this._handler = new ExtensionProtocolV2((method, params) => {
+  private _createExtensionConnectionPromise(): ManualPromise {
+    const promise = new ManualPromise();
+    void promise.catch(logUnhandledError);
+    return promise;
+  }
+
+  private _createHandler(): ExtensionProtocolV2 {
+    return new ExtensionProtocolV2((method, params) => {
       if (!this._extensionConnection)
         throw new Error('Extension not connected');
-      return this._extensionConnection.send(method as keyof ExtensionCommandV2, params);
+      return this._extensionConnection.send(method, params);
     }, this._connectPagePrefix);
+  }
+
+  private _resetExtensionConnection() {
+    this._extensionConnection = null;
+    this._extensionConnectionPromise = this._createExtensionConnectionPromise();
+    this._handler = this._createHandler();
   }
 
   private _closePlaywrightConnection(reason: string) {
@@ -351,12 +361,12 @@ export class CDPRelayServer {
       this._sendToPlaywright({
         id,
         sessionId,
-        error: { message: (e as Error).message }
+        error: { message: errorMessage(e) }
       });
     }
   }
 
-  private async _handleCDPCommand(method: string, params: any, sessionId: string | undefined): Promise<any> {
+  private async _handleCDPCommand(method: string, params: Record<string, unknown> | undefined, sessionId: string | undefined): Promise<unknown> {
     switch (method) {
       case 'Browser.getVersion': {
         return {
@@ -447,17 +457,17 @@ async function findPlaywrightExtensionProfile(userDataDir: string): Promise<stri
 type ExtensionResponse = {
   id?: number;
   method?: string;
-  params?: any;
-  result?: any;
+  params?: unknown;
+  result?: unknown;
   error?: string;
 };
 
 class ExtensionConnection {
   private readonly _ws: WebSocket;
-  private readonly _callbacks = new Map<number, { resolve: (o: any) => void, reject: (e: Error) => void, error: Error }>();
+  private readonly _callbacks = new Map<number, { resolve: (o: unknown) => void, reject: (e: Error) => void, error: Error }>();
   private _lastId = 0;
 
-  onmessage?: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void;
+  onmessage?: (method: string, params: unknown) => void;
   onclose?: (reason: string) => void;
 
   constructor(ws: WebSocket) {
@@ -467,7 +477,7 @@ class ExtensionConnection {
     this._ws.on('error', this._onError.bind(this));
   }
 
-  async send<M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']): Promise<any> {
+  async send<M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']): Promise<unknown> {
     if (this._ws.readyState !== WebSocket.OPEN)
       throw new Error(`Unexpected WebSocket state: ${this._ws.readyState}`);
     const id = ++this._lastId;
@@ -515,8 +525,8 @@ class ExtensionConnection {
       }
     } else if (object.id) {
       debugLogger('← Extension: unexpected response', object);
-    } else {
-      this.onmessage?.(object.method as keyof ExtensionEventsV2, object.params);
+    } else if (typeof object.method === 'string') {
+      this.onmessage?.(object.method, object.params);
     }
   }
 

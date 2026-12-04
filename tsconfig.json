@@ -6,6 +6,8 @@
     "rootDir": "src",
     "outDir": "./lib",
     "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
     "verbatimModuleSyntax": true,
     "sourceMap": true,
     "esModuleInterop": true,

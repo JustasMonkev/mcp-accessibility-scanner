@@ -101,40 +101,58 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
 
-  private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
+  private _disposePageListeners: (() => void) | undefined;
 
   constructor(context: Context, page: playwright.Page, onPageClose: (tab: Tab) => void) {
     super();
     this.context = context;
     this.page = page;
     this._onPageClose = onPageClose;
-    const listen = (event: string, listener: (...args: any[]) => void) => {
-      page.on(event as any, listener);
-      this._pageListeners.push({ event, listener });
-    };
-    listen('framenavigated', (frame: playwright.Frame) => {
+    const onFrameNavigated = (frame: playwright.Frame) => {
       if (!frame.parentFrame()) {
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
       }
-    });
-    listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
-    listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
-    listen('request', request => this._addRequest(request));
-    listen('response', response => this._handleResponse(response));
-    listen('close', () => this._onClose());
-    listen('filechooser', chooser => {
+    };
+    const onConsole = (event: playwright.ConsoleMessage) => this._handleConsoleMessage(messageToConsoleMessage(event));
+    const onPageError = (error: Error) => this._handleConsoleMessage(pageErrorToConsoleMessage(error));
+    const onRequest = (request: Request) => this._addRequest(request);
+    const onResponse = (response: Response) => this._handleResponse(response);
+    const onClose = () => this._onClose();
+    const onFileChooser = (chooser: playwright.FileChooser) => {
       this.setModalState({
         type: 'fileChooser',
         description: 'File chooser',
         fileChooser: chooser,
       });
-    });
-    listen('dialog', dialog => this._dialogShown(dialog));
-    listen('dialogclosed', dialog => this._dialogClosed(dialog));
-    listen('download', download => {
+    };
+    const onDialog = (dialog: playwright.Dialog) => this._dialogShown(dialog);
+    const onDialogClosed = (dialog: playwright.Dialog) => this._dialogClosed(dialog);
+    const onDownload = (download: playwright.Download) => {
       this.context.trackPendingDownload(this._downloadStarted(download), download.suggestedFilename());
-    });
+    };
+    page.on('framenavigated', onFrameNavigated);
+    page.on('console', onConsole);
+    page.on('pageerror', onPageError);
+    page.on('request', onRequest);
+    page.on('response', onResponse);
+    page.on('close', onClose);
+    page.on('filechooser', onFileChooser);
+    page.on('dialog', onDialog);
+    page.on('dialogclosed', onDialogClosed);
+    page.on('download', onDownload);
+    this._disposePageListeners = () => {
+      this.page.off('framenavigated', onFrameNavigated);
+      this.page.off('console', onConsole);
+      this.page.off('pageerror', onPageError);
+      this.page.off('request', onRequest);
+      this.page.off('response', onResponse);
+      this.page.off('close', onClose);
+      this.page.off('filechooser', onFileChooser);
+      this.page.off('dialog', onDialog);
+      this.page.off('dialogclosed', onDialogClosed);
+      this.page.off('download', onDownload);
+    };
     if (!pageDefaultTimeouts.has(page)) {
       const defaultTimeout = context.config.timeouts.defaultTimeout ?? defaultActionTimeoutMs;
       page.setDefaultNavigationTimeout(context.config.timeouts.navigationTimeout ?? defaultNavigationTimeoutMs);
@@ -144,9 +162,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   dispose() {
-    for (const { event, listener } of this._pageListeners)
-      this.page.off(event as any, listener);
-    this._pageListeners = [];
+    this._disposePageListeners?.();
+    this._disposePageListeners = undefined;
     this._requests.clear();
   }
 

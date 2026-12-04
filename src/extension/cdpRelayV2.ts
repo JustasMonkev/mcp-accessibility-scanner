@@ -17,26 +17,54 @@
 import { ManualPromise } from '../mcp/manualPromise.js';
 import { logUnhandledError } from '../utils/log.js';
 
-import type { DebuggerSession, Debuggee, ExtensionEventsV2, Tab } from './protocol.js';
+import type { DebuggerSession, Debuggee, ExtensionCommandV2, ExtensionEventsV2, Tab } from './protocol.js';
 
 export type CDPMessage = {
   id?: number;
   sessionId?: string;
   method?: string;
-  params?: any;
-  result?: any;
+  params?: unknown;
+  result?: unknown;
   error?: { code?: number; message: string };
 };
 
-type SendCommand = (method: string, params: any) => Promise<any>;
+type SendCommand = <M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']) => Promise<unknown>;
 type SendToCDPClient = (message: CDPMessage) => void;
 
 type TabSession = {
   tabId: number;
   sessionId: string;
-  targetInfo: any;
+  targetInfo: Record<string, unknown> | undefined;
   childSessions: Set<string>;
 };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isTabWithId(value: unknown): value is Tab & { id: number } {
+  return isRecord(value) && typeof value.id === 'number';
+}
+
+function isDebuggerSession(value: unknown): value is DebuggerSession {
+  return isRecord(value)
+    && (value.tabId === undefined || typeof value.tabId === 'number')
+    && (value.sessionId === undefined || typeof value.sessionId === 'string')
+    && (value.extensionId === undefined || typeof value.extensionId === 'string')
+    && (value.targetId === undefined || typeof value.targetId === 'string');
+}
+
+function extractTargetInfo(value: unknown): Record<string, unknown> | undefined {
+  return isRecord(value) && isRecord(value.targetInfo) ? value.targetInfo : undefined;
+}
+
+function isExtensionEventName(method: string): method is keyof ExtensionEventsV2 {
+  return method === 'chrome.debugger.onEvent'
+    || method === 'chrome.debugger.onDetach'
+    || method === 'chrome.tabs.onCreated'
+    || method === 'chrome.tabs.onRemoved'
+    || method === 'extension.initialized';
+}
 
 class TabDetachedWhileAttachingError extends Error {}
 
@@ -72,21 +100,23 @@ export class ExtensionProtocolV2 {
       this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
   }
 
-  handleExtensionEvent(method: string, params: any): void {
+  handleExtensionEvent(method: string, params: unknown): void {
+    if (!isExtensionEventName(method))
+      return;
     switch (method) {
       case 'chrome.debugger.onEvent': {
-        const [source, cdpMethod, cdpParams] = params as ExtensionEventsV2['chrome.debugger.onEvent']['params'];
-        this._onDebuggerEvent(source, cdpMethod, cdpParams);
+        if (Array.isArray(params) && isDebuggerSession(params[0]) && typeof params[1] === 'string')
+          this._onDebuggerEvent(params[0], params[1], isRecord(params[2]) ? params[2] : undefined);
         break;
       }
       case 'chrome.debugger.onDetach': {
-        const [source] = params as ExtensionEventsV2['chrome.debugger.onDetach']['params'];
-        this._onDebuggerDetach(source);
+        if (Array.isArray(params) && isDebuggerSession(params[0]))
+          this._onDebuggerDetach(params[0]);
         break;
       }
       case 'chrome.tabs.onCreated': {
-        const [tab] = params as ExtensionEventsV2['chrome.tabs.onCreated']['params'];
-        if (tab.id !== undefined) {
+        if (Array.isArray(params) && isTabWithId(params[0])) {
+          const tab = params[0];
           this._knownTabs.set(tab.id, tab);
           if (this._autoAttach)
             void this._attachTab(tab.id).catch(logUnhandledError);
@@ -94,10 +124,12 @@ export class ExtensionProtocolV2 {
         break;
       }
       case 'chrome.tabs.onRemoved': {
-        const [tabId] = params as ExtensionEventsV2['chrome.tabs.onRemoved']['params'];
-        this._knownTabs.delete(tabId);
-        this._pendingStaleDetaches.delete(tabId);
-        this._detachTab(tabId);
+        if (Array.isArray(params) && typeof params[0] === 'number') {
+          const tabId = params[0];
+          this._knownTabs.delete(tabId);
+          this._pendingStaleDetaches.delete(tabId);
+          this._detachTab(tabId);
+        }
         break;
       }
       case 'extension.initialized': {
@@ -107,7 +139,7 @@ export class ExtensionProtocolV2 {
     }
   }
 
-  async handleCDPCommand(method: string, params: any, sessionId: string | undefined): Promise<{ result: any } | undefined> {
+  async handleCDPCommand(method: string, params: Record<string, unknown> | undefined, sessionId: string | undefined): Promise<{ result: unknown } | undefined> {
     switch (method) {
       case 'Target.setAutoAttach': {
         if (sessionId)
@@ -119,16 +151,16 @@ export class ExtensionProtocolV2 {
         return { result: {} };
       }
       case 'Target.createTarget':
-        return { result: await this._createTarget(params?.url) };
+        return { result: await this._createTarget(typeof params?.url === 'string' ? params.url : undefined) };
       case 'Target.closeTarget':
-        return { result: await this._closeTarget(params?.targetId) };
+        return { result: await this._closeTarget(typeof params?.targetId === 'string' ? params.targetId : undefined) };
       case 'Target.getTargetInfo':
         return { result: sessionId ? this._tabSessions.values().find(session => session.sessionId === sessionId)?.targetInfo : undefined };
     }
     return undefined;
   }
 
-  async forwardToExtension(method: string, params: any, sessionId: string | undefined): Promise<any> {
+  async forwardToExtension(method: string, params: object | undefined, sessionId: string | undefined): Promise<unknown> {
     if (!sessionId) {
       const tabSession = this._tabSessions.values().next().value;
       if (!tabSession)
@@ -150,13 +182,13 @@ export class ExtensionProtocolV2 {
     this._sendToCDPClient?.(message);
   }
 
-  private _onDebuggerEvent(source: DebuggerSession, method: string, params: any): void {
+  private _onDebuggerEvent(source: DebuggerSession, method: string, params: Record<string, unknown> | undefined): void {
     if (source.tabId === undefined)
       return;
     const tabSession = this._tabSessions.get(source.tabId);
     if (!tabSession)
       return;
-    const childSessionId = (params as { sessionId?: string } | undefined)?.sessionId;
+    const childSessionId = typeof params?.sessionId === 'string' ? params.sessionId : undefined;
     if (method === 'Target.attachedToTarget' && childSessionId)
       tabSession.childSessions.add(childSessionId);
     else if (method === 'Target.detachedFromTarget' && childSessionId)
@@ -218,7 +250,7 @@ export class ExtensionProtocolV2 {
 
   private async _createTarget(url: string | undefined): Promise<{ targetId: string | undefined }> {
     const tab = await this._sendToExtension('chrome.tabs.create', [{ url }]);
-    if (tab?.id === undefined)
+    if (!isTabWithId(tab))
       throw new Error('Failed to create tab');
     this._knownTabs.set(tab.id, tab);
     const tabSession = await this._attachTab(tab.id).catch(async firstError => {
@@ -235,11 +267,13 @@ export class ExtensionProtocolV2 {
           .map(([tabId]) => tabId).toArray();
       await Promise.allSettled(connectTabIds.map(async tabId => {
         const result = await this._sendDebuggerCommand({ tabId }, 'Target.getTargetInfo', undefined);
-        if (result?.targetInfo?.url?.startsWith(connectPagePrefix))
+        const targetInfo = extractTargetInfo(result);
+        if (typeof targetInfo?.url === 'string' && targetInfo.url.startsWith(connectPagePrefix))
           await this._sendToExtension('chrome.tabs.remove', [tabId]);
       }));
     }
-    return { targetId: tabSession.targetInfo?.targetId };
+    const targetId = typeof tabSession.targetInfo?.targetId === 'string' ? tabSession.targetInfo.targetId : undefined;
+    return { targetId };
   }
 
   private async _closeTarget(targetId: string | undefined): Promise<{ success: boolean }> {
@@ -250,7 +284,7 @@ export class ExtensionProtocolV2 {
     return { success: true };
   }
 
-  private async _sendDebuggerCommand(target: DebuggerSession, method: string, params: any): Promise<any> {
+  private async _sendDebuggerCommand(target: DebuggerSession, method: string, params: object | undefined): Promise<unknown> {
     const command: [DebuggerSession, string, object?] = [target, method];
     if (params !== undefined)
       command.push(params);
@@ -284,7 +318,7 @@ export class ExtensionProtocolV2 {
 
   private async _attachTabImpl(tabId: number, isCurrentAttempt: () => boolean): Promise<TabSession> {
     let debuggerAttached = false;
-    let result: any;
+    let result: unknown;
     try {
       await this._sendToExtension('chrome.debugger.attach', [{ tabId }, '1.3']);
       debuggerAttached = true;
@@ -310,7 +344,7 @@ export class ExtensionProtocolV2 {
     }
     if (!isCurrentAttempt())
       throw this._abandonAttachAttempt(tabId, debuggerAttached);
-    const targetInfo = result?.targetInfo;
+    const targetInfo = extractTargetInfo(result);
     const sessionId = `pw-tab-${this._nextSessionId++}`;
     const tabSession: TabSession = { tabId, sessionId, targetInfo, childSessions: new Set() };
     this._tabSessions.set(tabId, tabSession);

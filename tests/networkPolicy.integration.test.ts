@@ -15,6 +15,7 @@
  */
 
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -71,8 +72,8 @@ beforeAll(async () => {
   blockedServer.listen(0, '127.0.0.1');
   allowedServer.listen(0, '127.0.0.1');
   await Promise.all([once(blockedServer, 'listening'), once(allowedServer, 'listening')]);
-  blocked = `http://127.0.0.1:${(blockedServer.address() as import('node:net').AddressInfo).port}`;
-  allowed = `http://127.0.0.1:${(allowedServer.address() as import('node:net').AddressInfo).port}`;
+  blocked = `http://127.0.0.1:${(blockedServer.address() as AddressInfo).port}`;
+  allowed = `http://127.0.0.1:${(allowedServer.address() as AddressInfo).port}`;
 });
 
 afterAll(async () => {

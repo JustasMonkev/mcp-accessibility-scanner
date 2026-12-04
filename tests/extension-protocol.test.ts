@@ -464,10 +464,11 @@ describe('extension protocol v2', () => {
       ]);
       expect(messages).toHaveLength(1);
       expect(messages[0]).toMatchObject({ method: 'Target.attachedToTarget', params: { targetInfo: { targetId: 'target-2' } } });
-      await handler.forwardToExtension('Page.enable', undefined, messages[0].params.sessionId);
+      const attachedSessionId = (messages[0].params as { sessionId?: string }).sessionId;
+      await handler.forwardToExtension('Page.enable', undefined, attachedSessionId);
       expect(send).toHaveBeenLastCalledWith('chrome.debugger.sendCommand', [{ tabId: id, sessionId: undefined }, 'Page.enable']);
       await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined);
-      await expect(handler.forwardToExtension('Page.enable', undefined, messages[0].params.sessionId)).rejects.toThrow('No tab found');
+      await expect(handler.forwardToExtension('Page.enable', undefined, attachedSessionId)).rejects.toThrow('No tab found');
     }), { numRuns: 24, examples: [[7, false, false], [7, false, true], [8, true, false]] });
   });
 

@@ -220,9 +220,9 @@ function watchForDialog(tab: Tab) {
         if (!dialog)
           throw error;
       });
-      if (dialog)
+      if (dialog || !outcome)
         throw dialogInterruption(tab, phase);
-      return (outcome as { value: T }).value;
+      return outcome.value;
     },
     dispose: () => tab.off('modalState', onModalState),
   };

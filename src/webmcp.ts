@@ -18,7 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import { withConcurrency } from './tools/axe.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
-import { errorMessage } from './utils/errors.js';
+import { errorCode, errorMessage } from './utils/errors.js';
 import { fromJsonSchema, specTypeSchemas } from '@modelcontextprotocol/server';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import type { StandardSchemaWithJSON, Tool } from '@modelcontextprotocol/server';
@@ -248,9 +248,9 @@ async function collectInPage(budget: DiscoveryBudget, isSupportedInputSchema: (s
         }
         if (schema === undefined || schema === null)
           schema = { type: 'object' };
-        else if (typeof schema === 'object' && !Array.isArray(schema) && (schema as { type?: unknown }).type === undefined)
+        else if (typeof schema === 'object' && !Array.isArray(schema) && (!('type' in schema) || schema.type === undefined))
           schema = { ...schema, type: 'object' };
-        if (!schema || typeof schema !== 'object' || Array.isArray(schema) || (schema as { type?: unknown }).type !== 'object')
+        if (!schema || typeof schema !== 'object' || Array.isArray(schema) || !('type' in schema) || schema.type !== 'object')
           continue;
         const json = JSON.stringify(schema);
         if (typeof json !== 'string' || json.length > budget.schemaBytes)
@@ -279,15 +279,19 @@ async function collectInPage(budget: DiscoveryBudget, isSupportedInputSchema: (s
 
 const collectInPageScript = withPageHelper(collectInPage, isSupportedInputSchema);
 
-function hasValidToolMetadata(tool: Partial<CollectedTool> | undefined): tool is Partial<CollectedTool> & Pick<CollectedTool, 'name' | 'title' | 'description'> {
-  return !!tool
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasValidToolMetadata(tool: unknown): tool is Record<string, unknown> & Pick<CollectedTool, 'name' | 'title' | 'description'> {
+  return isRecord(tool)
     && typeof tool.name === 'string' && !!tool.name && tool.name.length <= 256
     && typeof tool.title === 'string' && tool.title.length <= 256
     && typeof tool.description === 'string' && tool.description.length <= limits.description;
 }
 
 function isObjectSchema(schema: unknown): schema is Tool['inputSchema'] {
-  return !!schema && typeof schema === 'object' && !Array.isArray(schema) && (schema as { type?: unknown }).type === 'object';
+  return isRecord(schema) && schema.type === 'object';
 }
 
 async function parseListing(raw: unknown, maxTools: number, deadline: number, signal?: AbortSignal): Promise<FrameListing | undefined> {
@@ -299,14 +303,15 @@ async function parseListing(raw: unknown, maxTools: number, deadline: number, si
   } catch {
     return undefined;
   }
-  const listing = value as Partial<FrameListing> | null;
-  if (!listing || typeof listing.timeOrigin !== 'number' || typeof listing.documentId !== 'string'
-      || !documentIdPattern.test(listing.documentId) || !Array.isArray(listing.tools))
+  if (!isRecord(value) || typeof value.timeOrigin !== 'number' || typeof value.documentId !== 'string'
+      || !documentIdPattern.test(value.documentId) || !Array.isArray(value.tools))
     return undefined;
-  const entries = listing.tools as Partial<CollectedTool>[];
+  const entries: unknown[] = value.tools;
   const counts = new Map<unknown, number>();
-  for (const tool of entries)
-    counts.set(tool?.name, (counts.get(tool?.name) ?? 0) + 1);
+  for (const tool of entries) {
+    const name = isRecord(tool) ? tool.name : undefined;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
   const tools: CollectedTool[] = [];
   for (const tool of entries) {
     if (tools.length === maxTools)
@@ -330,7 +335,7 @@ async function parseListing(raw: unknown, maxTools: number, deadline: number, si
       continue;
     tools.push(collected);
   }
-  return { timeOrigin: listing.timeOrigin, documentId: listing.documentId, tools };
+  return { timeOrigin: value.timeOrigin, documentId: value.documentId, tools };
 }
 
 async function callInPage(params: { name: string, inputJson: string, timeOrigin: number, resultBytes: number, errorBytes: number, expected: string, runningKey: string }): Promise<string> {
@@ -393,9 +398,12 @@ async function callInPage(params: { name: string, inputJson: string, timeOrigin:
       return 'EThe WebMCP registration changed. List tools again before calling.';
     if (!modelContext.executeTool && !modelContext.invokeTool)
       return 'EThis browser does not support WebMCP tool invocation.';
-    let running = Object.getOwnPropertyDescriptor(document, params.runningKey)?.value as Set<string> | undefined;
-    if (!running) {
-      running = new Set<string>();
+    const existingRunning = Object.getOwnPropertyDescriptor(document, params.runningKey)?.value;
+    let running: Set<unknown>;
+    if (existingRunning instanceof Set) {
+      running = existingRunning;
+    } else {
+      running = new Set<unknown>();
       Object.defineProperty(document, params.runningKey, { value: running });
     }
     if (running.has(params.name))
@@ -427,7 +435,7 @@ function validateArguments(compiled: StandardSchemaWithJSON<Record<string, unkno
   try {
     return validationScript.runInContext(validationContext, { timeout: validationTimeoutMs }) as ReturnType<typeof compiled['~standard']['validate']>;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT')
+    if (errorCode(error) === 'ERR_SCRIPT_EXECUTION_TIMEOUT')
       throw new Error(`WebMCP argument validation exceeded ${validationTimeoutMs} ms.`, { cause: error });
     throw error;
   } finally {

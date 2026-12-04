@@ -20,14 +20,17 @@ type AriaTreeNode = {
 /** @public */
 export type ScreenReaderNode = AriaTreeNode & ElementFacts & { childCount: number };
 
+const screenReaderChecks = [
+  'missing-accessible-name',
+  'uninformative-accessible-name',
+  'filename-as-accessible-name',
+  'label-in-name-mismatch',
+  'duplicate-accessible-name',
+  'reading-order-mismatch',
+] as const;
+
 /** @public */
-export type ScreenReaderCheck =
-  | 'missing-accessible-name'
-  | 'uninformative-accessible-name'
-  | 'filename-as-accessible-name'
-  | 'label-in-name-mismatch'
-  | 'duplicate-accessible-name'
-  | 'reading-order-mismatch';
+export type ScreenReaderCheck = (typeof screenReaderChecks)[number];
 
 type ScreenReaderFinding = {
   check: ScreenReaderCheck;
@@ -436,7 +439,7 @@ export function analyzeScreenReader(
   if (options.checkReadingOrder)
     checkReadingOrder(nodes, push);
 
-  const truncatedChecks = (Object.keys(countByCheck) as ScreenReaderCheck[])
+  const truncatedChecks = screenReaderChecks
       .filter(check => countByCheck[check] > options.maxFindingsPerCheck);
   return { findings, countByCheck, truncatedChecks, inconclusiveNames };
 }

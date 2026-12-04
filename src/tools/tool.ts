@@ -44,7 +44,7 @@ export type Tool<Input extends ToolInputSchema = ToolInputSchema> = {
   clearsModalState?: ModalState['type'];
   exclusive?: boolean;
   browserless?: boolean;
-  handle: (context: Context, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
+  handle(context: Context, params: z.output<Input>, response: Response, signal?: AbortSignal): Promise<void>;
 };
 
 export function defineTool<Input extends ToolInputSchema>(tool: Tool<Input>): Tool<Input> {
@@ -52,7 +52,7 @@ export function defineTool<Input extends ToolInputSchema>(tool: Tool<Input>): To
 }
 
 export type TabTool<Input extends ToolInputSchema = ToolInputSchema> = Omit<Tool<Input>, 'handle'> & {
-  handle: (tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
+  handle(tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal): Promise<void>;
 };
 
 export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input>): Tool<Input> {

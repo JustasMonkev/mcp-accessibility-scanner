@@ -135,8 +135,9 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
         // Once a budget is spent, hand the node back so the loop below ends the traversal.
         if (stoppedEarly)
           return NodeFilter.FILTER_ACCEPT;
-        const element = node as Element;
-        if (element.namespaceURI !== XHTML || skippedTags.has(element.tagName))
+        if (!(node instanceof Element))
+          return NodeFilter.FILTER_REJECT;
+        if (node.namespaceURI !== XHTML || skippedTags.has(node.tagName))
           return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
@@ -144,7 +145,9 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (stoppedEarly)
         return;
-      const element = node as HTMLElement;
+      if (!(node instanceof HTMLElement))
+        continue;
+      const element = node;
       if (element.localName === 'p' && isVisible(element)) {
         if (paragraphs.length < maxElements)
           paragraphs.push(element);
@@ -188,9 +191,8 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
       const paintY = paintContained || lossY || scrolls(style.overflowY);
       if ((paintX || paintY) && !unclippableDisplays.has(style.display)) {
         const rect = current.getBoundingClientRect();
-        const html = current as HTMLElement;
-        const scaleX = html.offsetWidth ? rect.width / html.offsetWidth : 1;
-        const scaleY = html.offsetHeight ? rect.height / html.offsetHeight : 1;
+        const scaleX = current instanceof HTMLElement && current.offsetWidth ? rect.width / current.offsetWidth : 1;
+        const scaleY = current instanceof HTMLElement && current.offsetHeight ? rect.height / current.offsetHeight : 1;
         const left = rect.left + current.clientLeft * scaleX;
         const top = rect.top + current.clientTop * scaleY;
         region = {
@@ -290,11 +292,12 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
 
   const selectorCache = new Map<Element, string>();
   const segmentSelector = (element: Element): string => {
-    const root = element.getRootNode() as Document | ShadowRoot;
+    const rootNode = element.getRootNode();
+    const root = rootNode instanceof Document || rootNode instanceof ShadowRoot ? rootNode : null;
     const parts: string[] = [];
     for (let current: Element | null = element; current; current = current.parentElement) {
       const tag = current.localName;
-      if (current.id && root.querySelectorAll(`#${CSS.escape(current.id)}`).length === 1) {
+      if (current.id && root?.querySelectorAll(`#${CSS.escape(current.id)}`).length === 1) {
         parts.unshift(`#${CSS.escape(current.id)}`);
         break;
       }
@@ -452,7 +455,7 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
         const style = getComputedStyle(worst.element);
         const typedSize = (property: 'width' | 'height') => {
           try {
-            const value = (worst.element as HTMLElement).computedStyleMap?.().get(property)?.toString();
+            const value = worst.element.computedStyleMap?.().get(property)?.toString();
             if (value)
               return value;
           } catch {}
@@ -536,7 +539,7 @@ export function applyTextSpacing(args: { layerName: string; overrides: typeof te
   const visit = (root: Document | ShadowRoot) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const shadow = (node as Element).shadowRoot;
+      const shadow = node instanceof Element ? node.shadowRoot : null;
       if (shadow) {
         roots.push(shadow);
         visit(shadow);
@@ -575,7 +578,7 @@ export function removeTextSpacing(layerPrefix: string): number {
     strip(root);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const shadow = (node as Element).shadowRoot;
+      const shadow = node instanceof Element ? node.shadowRoot : null;
       if (shadow)
         visit(shadow);
     }

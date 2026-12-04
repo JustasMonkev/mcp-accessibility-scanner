@@ -52,7 +52,7 @@ function contextHarness(label: string) {
     } },
   });
   const frame = { url: () => 'https://example.test', isDetached: () => false,
-    evaluate: async (fn: Function, argument: unknown) => {
+    evaluate: async (fn: (...args: unknown[]) => unknown, argument: unknown) => {
       ++evaluations;
       try {
         const serialized = JSON.stringify(await vm.runInContext(`(${fn.toString()})`, sandbox)(argument));

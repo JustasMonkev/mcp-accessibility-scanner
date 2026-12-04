@@ -15,7 +15,7 @@
  */
 
 import assert from 'node:assert';
-import net from 'node:net';
+import type net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
 import crypto from 'node:crypto';
@@ -197,7 +197,8 @@ class SessionStore {
   }
 
   async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const sessionId = req.headers['mcp-session-id'] as string | undefined;
+    const sessionIdHeader = req.headers['mcp-session-id'];
+    const sessionId = typeof sessionIdHeader === 'string' ? sessionIdHeader : undefined;
     if (sessionId) {
       await this._handleSessionRequest(sessionId, req, res);
       return;

@@ -59,12 +59,15 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
   const { elements, measureNames, measureNameMask } = Array.isArray(input)
     ? { elements: input, measureNames: true, measureNameMask: undefined }
     : input;
-  const memoize = <V>(compute: (element: Element) => V) => {
+  const memoize = <V extends object>(compute: (element: Element) => V) => {
     const cache = new Map<Element, V>();
     return (element: Element): V => {
-      if (!cache.has(element))
-        cache.set(element, compute(element));
-      return cache.get(element) as V;
+      let value = cache.get(element);
+      if (value === undefined) {
+        value = compute(element);
+        cache.set(element, value);
+      }
+      return value;
     };
   };
   const getStyle = memoize(element => window.getComputedStyle(element));
@@ -243,9 +246,9 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
           text += child.nodeValue ?? '';
         continue;
       }
-      if (child.nodeType !== Node.ELEMENT_NODE)
+      if (!(child instanceof Element))
         continue;
-      const childElement = child as Element;
+      const childElement = child;
       const style = getStyle(childElement);
       const decided = nonGeometricHidden(childElement, style);
       if (decided)

@@ -21,6 +21,7 @@ import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright';
 import { devices } from 'playwright';
 import { toolNameList } from './mcp/toolPolicy.js';
+import { errorCode } from './utils/errors.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from './utils/fileUtils.js';
 
 import type { Config, ToolCapability } from '../config.js';
@@ -580,7 +581,7 @@ export async function outputFile(config: FullConfig, name: string, exclusive = f
     const handle = await fs.promises.open(filePath, 'wx');
     await handle.close();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+    if (errorCode(error) === 'EEXIST')
       throw new Error(`Output file already exists: ${filePath}. Choose a different filename.`, { cause: error });
     throw error;
   }
@@ -623,6 +624,7 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       ...pickDefined(base.network),
       ...pickDefined(overrides.network),
     },
+    saveTrace: overrides.saveTrace ?? base.saveTrace,
     server: {
       ...pickDefined(base.server),
       ...pickDefined(overrides.server),
@@ -633,7 +635,7 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       settle: overrides.timeouts?.settle !== undefined ? overrides.timeouts.settle : base.timeouts.settle,
       idle: overrides.timeouts?.idle !== undefined ? overrides.timeouts.idle : base.timeouts.idle,
     },
-  } as FullConfig;
+  };
 }
 
 export function semicolonSeparatedList(value: string | undefined): string[] | undefined {

@@ -322,9 +322,10 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   }
 
   function approximateAccessibleName(element: Element, text: string | null): string | null {
-    const idRoot = element.getRootNode() as Document | ShadowRoot;
+    const rootNode = element.getRootNode();
+    const idRoot = rootNode instanceof Document || rootNode instanceof ShadowRoot ? rootNode : null;
     const labelledBy = (element.getAttribute('aria-labelledby') || '').split(/[ \t\n\f\r]+/)
-      .map(id => id && idRoot.getElementById(id)?.textContent?.trim())
+      .map(id => id && idRoot?.getElementById(id)?.textContent?.trim())
       .filter(Boolean)
       .join(' ');
     return element.getAttribute('aria-label')
@@ -370,7 +371,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   // Reads `first` and the siblings after it one at a time, charging each read against the
   // visit limit, so a parent with many children costs only the ones the walk reaches.
   type ChildReader = () => Node | null | 'inconclusive';
-  function readSiblings(first: Node | null, step: (node: Node) => Node | null, accept: (node: Node) => boolean): ChildReader {
+  function readSiblings<T extends Node>(first: T | null, step: (node: T) => T | null, accept: (node: T) => boolean): () => T | null | 'inconclusive' {
     let node = first;
     return () => {
       for (; node; node = step(node)) {
@@ -389,13 +390,13 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   // Children in the flat tree: a host's shadow children, a slot's assigned nodes (or its
   // fallback content when nothing is assigned), otherwise the element's children.
   function flatChildren(element: Element): ChildReader {
-    const nextElement = (node: Node) => (node as Element).nextElementSibling;
+    const nextElement = (node: Element) => node.nextElementSibling;
     const root = element.getRootNode();
     if (element.shadowRoot || !(element instanceof HTMLSlotElement) || !(root instanceof ShadowRoot))
       return readSiblings((element.shadowRoot ?? element).firstElementChild, nextElement, () => true);
     // Assigned nodes, text included, are children of the host.
     const slot = element;
-    const assigned = readSiblings(root.host.firstChild, node => node.nextSibling, node => (node as Element | Text).assignedSlot === slot);
+    const assigned = readSiblings(root.host.firstChild, node => node.nextSibling, node => (node instanceof Element || node instanceof Text) && node.assignedSlot === slot);
     let pending: ReturnType<ChildReader> | undefined = assigned();
     if (pending === null)
       return readSiblings(slot.firstElementChild, nextElement, () => true);
@@ -581,7 +582,9 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     for (let root = roots.pop(); root; root = roots.pop()) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const candidate = node as Element;
+        if (!(node instanceof Element))
+          continue;
+        const candidate = node;
         if (++visited > maxSpacingVisits)
           return inconclusive;
         if (candidate.shadowRoot) {

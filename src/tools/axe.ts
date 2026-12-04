@@ -341,9 +341,9 @@ function inspectFrameScope(frameElement: Element, scope: { include: string[], ex
 
   function flattenedChildrenOf(parent: Element): Element[] {
     return [...parent.children].flatMap(child => {
-      if (child.localName !== 'slot')
+      if (!(child instanceof HTMLSlotElement))
         return [child];
-      const assigned = (child as HTMLSlotElement).assignedElements({ flatten: true });
+      const assigned = child.assignedElements({ flatten: true });
       return assigned.length ? assigned : [...child.children];
     });
   }

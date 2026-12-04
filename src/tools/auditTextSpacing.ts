@@ -30,7 +30,8 @@ import type {
   TextSpacingOverlap,
 } from './textSpacingMeasurement.js';
 
-type TextSpacingCheck = 'text-clipped' | 'text-overlap';
+const textSpacingChecks = ['text-clipped', 'text-overlap'] as const;
+type TextSpacingCheck = (typeof textSpacingChecks)[number];
 
 type TextSpacingFinding = {
   check: TextSpacingCheck;
@@ -267,8 +268,8 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   const countByCheck: Record<TextSpacingCheck, number> = { 'text-clipped': 0, 'text-overlap': 0 };
   for (const finding of findings)
     countByCheck[finding.check]++;
-  const truncatedChecks = (Object.keys(countByCheck) as TextSpacingCheck[]).filter(check => countByCheck[check] > params.maxFindingsPerCheck);
-  const listedFindings = (Object.keys(countByCheck) as TextSpacingCheck[])
+  const truncatedChecks = textSpacingChecks.filter(check => countByCheck[check] > params.maxFindingsPerCheck);
+  const listedFindings = textSpacingChecks
       .flatMap(check => findings.filter(finding => finding.check === check).slice(0, params.maxFindingsPerCheck));
 
   const blocked: (TextSpacingBlocked & { frameUrl: string | null })[] = outcomes.flatMap(outcome => (outcome.measurement?.blocked ?? []).map(entry => ({ ...entry, frameUrl: outcome.frameUrl })));

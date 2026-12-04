@@ -48,7 +48,7 @@ import type { Tool } from './tools/tool.js';
 import type { FullConfig } from './config.js';
 
 /** @public */
-export const allTools: Tool<any>[] = [
+export const allTools: Tool[] = [
   ...common,
   ...console,
   ...dialogs,
