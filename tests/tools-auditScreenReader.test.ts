@@ -310,7 +310,6 @@ describe('analyzeScreenReader accessible names', () => {
       node({ role: 'link', ref: 'e3', parent: 0, name: 'Download', visibleText: 'Download', href: '/b.pdf' }),
     ];
     expect(checks(siblings)).toEqual(['duplicate-accessible-name']);
-    expect(analyze(siblings).details).toEqual(['2 siblings, targets: /a.pdf, /b.pdf']);
   });
 
   it('does not flag repeated names with the same target or in different containers', () => {
@@ -761,10 +760,10 @@ function createToolHarness(options: {
           if (delay)
             await new Promise(resolve => setTimeout(resolve, delay));
           const measured = input.measureNames && installs.count > 0 && (options.installAxe ?? 'accept') === 'accept';
-          return JSON.stringify(input.elements.map((handle, position) => {
+          return input.elements.map((handle, position) => {
             const nameMeasured = measured && (!input.measureNameMask || input.measureNameMask[position]);
             return { ...baseFacts, nameMeasured, ...options.factsFor?.(handle.ref, nameMeasured) };
-          }));
+          });
         }
         installs.count++;
         const installDelay = options.installAxeDelayFor?.(frameIndex);
@@ -1441,7 +1440,8 @@ describe('audit_screen_reader tool measurement', () => {
     expect(structured.findings.map((finding: { check: string; ref: string }) => [finding.check, finding.ref])).toEqual([['missing-accessible-name', 'b1']]);
     expect(structured.inconclusiveNames).toEqual({ count: 1, elements: [{ ref: 'b2', role: 'button', selector: 'button#unmeasured' }] });
     const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
-    expect(structured.checks['missing-accessible-name'].fix).toBe(report.findings[0].fix);
+    expect(structured.checks['missing-accessible-name'].fix).toContain(report.findings[0].fix);
+    expect(structured.checks['missing-accessible-name'].fix).toContain('Images: Describe it with alt text');
     expect(report.inconclusiveNames).toEqual(structured.inconclusiveNames);
     expect(report.countByCheck['missing-accessible-name']).toBe(1);
   });
@@ -1708,6 +1708,8 @@ describe('audit_screen_reader tool measurement', () => {
     const { structured, report } = await respond(harness);
 
     expect(Object.keys(structured.checks)).toEqual(['missing-accessible-name', 'label-in-name-mismatch']);
+    expect(structured.checks['missing-accessible-name'].problem).toContain('Exposes no accessible name');
+    expect(structured.checks['label-in-name-mismatch'].problem).toContain('does not contain its visible text');
     expect(structured.findings).toEqual([
       { check: 'missing-accessible-name', ref: 'b1', role: 'button', name: null, selector: 'button#one' },
       { check: 'missing-accessible-name', ref: 'i2', role: 'img', name: null, selector: 'img#blank' },
@@ -1718,6 +1720,7 @@ describe('audit_screen_reader tool measurement', () => {
       expect(structured.checks[finding.check].fix).toContain(finding.fix.replace(/e\.g\. .*/, ''));
     }
     expect(structured.checks['missing-accessible-name'].fix).toContain(report.findings[1].fix);
+    expect(Object.keys(report.findings[2])).toEqual(['ref', 'role', 'name', 'selector', 'check', 'wcag', 'problem', 'fix']);
     expect(structured.summary.countByCheck).toEqual(report.countByCheck);
     expect(structured.reportUri).toBe(structured.report.uri);
   });
@@ -1736,6 +1739,28 @@ describe('audit_screen_reader tool measurement', () => {
     expect(lines).toContain(`- button ${JSON.stringify('a `tick` and \\"quote')} (button#b2) [ref=b2]: visible text "Save"`);
     expect(lines.filter(line => line.startsWith('- [missing-accessible-name]'))).toEqual([]);
     expect(structured.findings.map((finding: any) => finding.name)).toEqual([hostile, 'a `tick` and \\"quote']);
+  });
+
+  it('carries the duplicate-name targets and the right-to-left reading order on each finding', async () => {
+    const facts: Record<string, Partial<ElementFacts>> = {
+      e1: { selector: 'ul', rect: { x: 0, y: 0, width: 300, height: 20 } },
+      e2: { selector: 'a#first', visibleText: 'Download', href: '/a.pdf', rect: { x: 0, y: 0, width: 100, height: 20 } },
+      e3: { selector: 'a#second', visibleText: 'Download', href: '/b.pdf', rect: { x: 200, y: 0, width: 100, height: 20 } },
+    };
+    const harness = createToolHarness({
+      snapshot: ['- list [ref=e1]:', '  - link "Download" [ref=e2]', '  - link "Download" [ref=e3]'].join('\n'),
+      factsFor: ref => ({ ...facts[ref], direction: 'rtl' }),
+    });
+
+    const { text, structured } = await respond(harness);
+
+    const duplicateDetail = '2 siblings, targets: /a.pdf, /b.pdf';
+    const orderDetail = 'snapshot order [link "Download" (a#first) -> link "Download" (a#second)]; right-to-left visual order [link "Download" (a#second) -> link "Download" (a#first)]';
+    expect(structured.findings).toEqual([
+      { check: 'duplicate-accessible-name', ref: 'e2', role: 'link', name: 'Download', selector: 'a#first', detail: duplicateDetail },
+      { check: 'reading-order-mismatch', ref: 'e1', role: 'list', name: null, selector: 'ul', detail: orderDetail },
+    ]);
+    expect(text.split('\n')).toEqual(expect.arrayContaining([`- link "Download" (a#first) [ref=e2]: ${duplicateDetail}`, `- list (ul) [ref=e1]: ${orderDetail}`]));
   });
 });
 

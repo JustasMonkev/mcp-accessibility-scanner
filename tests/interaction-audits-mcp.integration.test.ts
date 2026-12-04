@@ -86,7 +86,7 @@ afterAll(async () => {
   }
 });
 
-it('publishes non-idempotent mutation annotations and runs both audits through MCP with saved reports', async () => {
+it('publishes only the title annotation, leaving the MCP default hints implied, and runs both audits through MCP with saved reports', async () => {
   const catalog = await client.listTools();
   for (const name of ['audit_keyboard_operation', 'audit_form_validation']) {
     const tool = catalog.tools.find(tool => tool.name === name);

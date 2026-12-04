@@ -38,17 +38,13 @@ type ScreenReaderFinding = {
   selector: string | null;
   problem: string;
   fix: string;
+  detail?: string;
 };
-
-type PushFinding = (finding: ScreenReaderFinding, detail?: string) => void;
-
-type ResponseFinding = Pick<ScreenReaderFinding, 'check' | 'ref' | 'role' | 'name' | 'selector'> & { detail?: string };
 
 type InconclusiveName = { ref: string; role: string; selector: string | null };
 
 type ScreenReaderAuditResult = {
   findings: ScreenReaderFinding[];
-  details: (string | undefined)[];
   countByCheck: Record<ScreenReaderCheck, number>;
   truncatedChecks: ScreenReaderCheck[];
   /**
@@ -176,20 +172,6 @@ function describe(node: ScreenReaderNode, quote = reportQuote): string {
   return `${node.role} ${nameLabel(node, quote)}${node.selector ? ` (${node.selector})` : ''}`;
 }
 
-function isImageRole(role: string): boolean {
-  return role === 'img' || role === 'image';
-}
-
-function checkGuidanceFor(check: ScreenReaderCheck, findings: ResponseFinding[]) {
-  const guidance = checkGuidance[check];
-  if (check !== 'missing-accessible-name')
-    return guidance;
-  const images = new Set(findings.flatMap(finding => finding.check === check ? [isImageRole(finding.role)] : []));
-  if (images.size === 2)
-    return guidance;
-  return { ...guidance, fix: images.has(true) ? missingImageNameFix : missingNameFix };
-}
-
 function shownTextDetail(node: ScreenReaderNode): string | undefined {
   return !node.name && node.visibleText ? nameLabel(node, JSON.stringify) : undefined;
 }
@@ -289,7 +271,7 @@ function hasNamedControlAncestor(nodes: ScreenReaderNode[], index: number): bool
   return false;
 }
 
-function checkAccessibleNames(nodes: ScreenReaderNode[], push: PushFinding, pushInconclusive: (element: InconclusiveName) => void) {
+function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void, pushInconclusive: (element: InconclusiveName) => void) {
   for (const [index, node] of nodes.entries()) {
     if (!node.ref || node.ariaHidden)
       continue;
@@ -301,7 +283,7 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: PushFinding, push
       selector: node.selector,
     };
 
-    const isImage = isImageRole(node.role);
+    const isImage = node.role === 'img' || node.role === 'image';
     if (!name && namedRoles.has(node.role) && !(isImage && hasNamedControlAncestor(nodes, index))) {
       if (!node.nameMeasured) {
         pushInconclusive({ ref: node.ref, role: node.role, selector: node.selector });
@@ -313,7 +295,8 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: PushFinding, push
         wcag: checkGuidance['missing-accessible-name'].wcag,
         problem: `${describe(node)} exposes no accessible name in the browser accessibility tree; assistive technology may announce only its role.`,
         fix: isImage ? missingImageNameFix : missingNameFix,
-      }, shownTextDetail(node));
+        detail: shownTextDetail(node),
+      });
       continue;
     }
 
@@ -350,7 +333,8 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: PushFinding, push
         wcag: checkGuidance['label-in-name-mismatch'].wcag,
         problem: `${describe(node)} shows visible text "${visibleText}" while its browser accessibility-tree name is "${name}", which can prevent voice-control activation by the visible label.`,
         fix: `Make the accessible name start with the visible text, e.g. aria-label="${visibleText} ${name}".`,
-      }, `visible text ${JSON.stringify(visibleText)}`);
+        detail: `visible text ${JSON.stringify(visibleText)}`,
+      });
     }
   }
 }
@@ -366,7 +350,7 @@ function visibleLabelMissingFromName(node: ScreenReaderNode, visibleText: string
     && !normalizeText(name).includes(normalizedVisible);
 }
 
-function checkDuplicateNames(nodes: ScreenReaderNode[], push: PushFinding) {
+function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
   const controls = nodes.values().filter(node => node.ref && !node.ariaHidden && labelInNameRoles.has(node.role));
   const siblingsWithSameName = Map.groupBy(controls, node => {
     const normalized = normalizeText(node.name);
@@ -388,7 +372,8 @@ function checkDuplicateNames(nodes: ScreenReaderNode[], push: PushFinding) {
       selector: group[0].selector,
       problem: `${group.length} sibling ${group[0].role}s share the browser accessible name "${group[0].name}" but lead to different targets (${shownTargets}).`,
       fix: checkGuidance['duplicate-accessible-name'].fix,
-    }, `${group.length} siblings, targets: ${shownTargets}`);
+      detail: `${group.length} siblings, targets: ${shownTargets}`,
+    });
   }
 }
 
@@ -416,7 +401,7 @@ function visitsBackwards(rects: Rect[], axis: ReadingAxis): boolean {
   return false;
 }
 
-function checkReadingOrder(nodes: ScreenReaderNode[], push: PushFinding) {
+function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
   const childrenByParent = Map.groupBy(nodes.filter(isLayoutRelevant), node => node.parent ?? null);
 
   for (const [parentIndex, siblings] of childrenByParent) {
@@ -451,7 +436,8 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: PushFinding) {
       selector: parent?.selector ?? null,
       problem: `Inside ${parent ? describe(parent) : 'the page'}, the Playwright ARIA snapshot order is [${label(siblings)}] while the ${direction}visual order is [${label(visualOrder)}].`,
       fix: checkGuidance['reading-order-mismatch'].fix,
-    }, `${parentText ? `${parentText}; ` : ''}snapshot order [${label(siblings, JSON.stringify)}]; ${direction}visual order [${label(visualOrder, JSON.stringify)}]`);
+      detail: `${parentText ? `${parentText}; ` : ''}snapshot order [${label(siblings, JSON.stringify)}]; ${direction}visual order [${label(visualOrder, JSON.stringify)}]`,
+    });
   }
 }
 
@@ -472,7 +458,6 @@ export function analyzeScreenReader(
   const nodes = restoreDistilledNames(inheritAriaHidden(rawNodes));
 
   const findings: ScreenReaderFinding[] = [];
-  const details: (string | undefined)[] = [];
   const countByCheck = {
     'missing-accessible-name': 0,
     'uninformative-accessible-name': 0,
@@ -482,12 +467,10 @@ export function analyzeScreenReader(
     'reading-order-mismatch': 0,
   } satisfies Record<ScreenReaderCheck, number>;
 
-  const push = (finding: ScreenReaderFinding, detail?: string) => {
+  const push = (finding: ScreenReaderFinding) => {
     countByCheck[finding.check]++;
-    if (countByCheck[finding.check] > options.maxFindingsPerCheck)
-      return;
-    findings.push(finding);
-    details.push(detail);
+    if (countByCheck[finding.check] <= options.maxFindingsPerCheck)
+      findings.push(finding);
   };
 
   const inconclusiveNames: ScreenReaderAuditResult['inconclusiveNames'] = { count: 0, elements: [] };
@@ -505,7 +488,7 @@ export function analyzeScreenReader(
 
   const truncatedChecks = (Object.keys(countByCheck) as ScreenReaderCheck[])
       .filter(check => countByCheck[check] > options.maxFindingsPerCheck);
-  return { findings, details, countByCheck, truncatedChecks, inconclusiveNames };
+  return { findings, countByCheck, truncatedChecks, inconclusiveNames };
 }
 
 const auditScreenReaderSchema = z.object({
@@ -561,7 +544,7 @@ const auditScreenReader = defineTabTool({
       countByCheck: result.countByCheck,
       totalFindings,
       truncatedChecks: result.truncatedChecks,
-      findings: result.findings,
+      findings: result.findings.map(({ detail, ...finding }) => finding),
       inconclusiveNames: result.inconclusiveNames,
     };
 
@@ -649,29 +632,25 @@ function renderEmptySummaryLine(result: ScreenReaderAuditResult, measurement: Me
     : '- No heuristic issues flagged in the analyzed elements.';
 }
 
-function renderFindingLine({ role, name, selector, ref, detail }: ResponseFinding): string {
+function renderFindingLine({ role, name, selector, ref, detail }: ScreenReaderFinding): string {
   return `- ${role}${name === null ? '' : ` ${JSON.stringify(name)}`}${selector ? ` (${selector})` : ''}${ref ? ` [ref=${ref}]` : ''}${detail ? `: ${detail}` : ''}`;
 }
 
 function summarizeFindings(result: ScreenReaderAuditResult) {
-  const findings = result.findings.map(({ check, ref, role, name, selector }, index): ResponseFinding => {
-    const detail = result.details[index];
-    return detail === undefined ? { check, ref, role, name, selector } : { check, ref, role, name, selector, detail };
-  });
-  const shownChecks = (Object.keys(result.countByCheck) as ScreenReaderCheck[]).filter(check => findings.some(finding => finding.check === check));
+  const shownChecks = (Object.keys(result.countByCheck) as ScreenReaderCheck[]).filter(check => result.findings.some(finding => finding.check === check));
   return {
     totalFindings: Object.values(result.countByCheck).reduce((sum, count) => sum + count, 0),
-    checks: Object.fromEntries(shownChecks.map(check => [check, checkGuidanceFor(check, findings)])),
-    findings,
+    checks: Object.fromEntries(shownChecks.map(check => [check, checkGuidance[check]])),
+    findings: result.findings.map(({ check, ref, role, name, selector, detail }) => ({ check, ref, role, name, selector, detail })),
   };
 }
 
-function renderScreenReaderSummary(result: ScreenReaderAuditResult, { totalFindings, checks, findings }: ReturnType<typeof summarizeFindings>, measurement: Measurement, options: ScreenReaderAuditOptions, reportPath: string): string {
+function renderScreenReaderSummary(result: ScreenReaderAuditResult, { totalFindings, checks }: ReturnType<typeof summarizeFindings>, measurement: Measurement, options: ScreenReaderAuditOptions, reportPath: string): string {
   const { unresolvedElements, unmeasuredNames } = measurement.limitations;
   const findingBlocks = Object.entries(checks).map(([check, { wcag, fix }]) => [
     `[${check}] WCAG ${wcag}`,
     `Fix: ${fix}`,
-    ...findings.flatMap(finding => finding.check === check ? [renderFindingLine(finding)] : []),
+    ...result.findings.flatMap(finding => finding.check === check ? [renderFindingLine(finding)] : []),
   ].join('\n'));
   return [
     `Elements analyzed: ${measurement.analyzedElements}${elementCountSuffix(measurement)}`,

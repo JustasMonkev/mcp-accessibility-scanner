@@ -523,13 +523,13 @@ async function runAxeInPage({ context, options }: { context: axe.ElementContext 
       failureSummary: node.failureSummary ?? null,
     })),
   }));
-  return JSON.stringify({
+  return {
     url: results.url,
     violations: findings(results.violations),
     incomplete: findings(results.incomplete),
     passes: results.passes.map(rule => ({ id: rule.id })),
     inapplicable: results.inapplicable.map(rule => ({ id: rule.id })),
-  });
+  };
 }
 
 export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Promise<AxeScanResult> {
@@ -548,7 +548,7 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
   const context = include.length || exclude.length ? { include: [...include], exclude: [...exclude] } : null;
 
   const unscannedFrames = await injectAxeIntoFrames(page, include, exclude);
-  const results: Omit<AxeScanResult, 'unscannedFrames'> = JSON.parse(await page.evaluate(runAxeInPage, { context, options: axeOptions }));
+  const results = await page.evaluate(runAxeInPage, { context, options: axeOptions });
   return { ...results, unscannedFrames };
 }
 

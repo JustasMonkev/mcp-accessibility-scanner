@@ -65,7 +65,7 @@ function makeFrame(
       lastScan = arg as ScanCall;
       if (scanResult instanceof Error)
         throw scanResult;
-      return JSON.stringify(scanResult);
+      return scanResult;
     },
   };
 }
@@ -1314,6 +1314,28 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
         })],
       })]);
       expect(result.incomplete[0].nodes[0]).not.toHaveProperty('any');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('returns the same findings when the page alters JSON serialization', async () => {
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
+    try {
+      const page = await browser.newPage();
+      const fixture = (script: string) => `<html lang="en"><head><title>T</title><script>${script}</script></head><body><main><h1>Scan</h1><img src="a.png"><button></button><a href="/x">x</a></main></body></html>`;
+      await page.setContent(fixture(''));
+      const untampered = await runAxeScan(page);
+      await page.setContent(fixture([
+        'Array.prototype.toJSON = function () { return []; };',
+        `Object.defineProperty(Object.prototype, 'toJSON', { value: function () { return {}; }, configurable: true, writable: true });`,
+        'const stringify = JSON.stringify; JSON.stringify = function (value, ...rest) { return stringify.call(JSON, value && Array.isArray(value.violations) ? { ...value, violations: [] } : value, ...rest); };',
+      ].join('\n')));
+
+      const tampered = await runAxeScan(page);
+
+      expect(untampered.violations.map(rule => rule.id)).toEqual(expect.arrayContaining(['button-name', 'image-alt']));
+      expect(tampered).toEqual(untampered);
     } finally {
       await browser.close();
     }

@@ -29,12 +29,6 @@ export function verifyScreenReader(result, fixture, origin) {
     for (const finding of actual)
       assert.ok(finding.ref);
   }
-  assert.deepEqual(Object.keys(checks), Object.keys(expectedSelectors).filter(check => expectedSelectors[check].length));
-  for (const guidance of Object.values(checks)) {
-    assert.ok(guidance.wcag);
-    assert.ok(guidance.problem);
-    assert.ok(guidance.fix);
-  }
   assert.equal(findings.length, Object.values(countByCheck).reduce((sum, count) => sum + Math.min(count, cap), 0));
   assert.equal(resource.mimeType, 'application/json');
   assert.equal(reportUri, resource.uri);
@@ -54,11 +48,23 @@ export function verifyScreenReader(result, fixture, origin) {
   assert.deepEqual(report.countByCheck, countByCheck);
   assert.equal(report.totalFindings, totalFindings);
   assert.deepEqual(report.truncatedChecks, truncatedChecks);
-  const identity = ({ check, ref, role, name, selector }) => ({ check, ref, role, name, selector });
-  assert.deepEqual(findings.map(identity), report.findings.map(identity));
+  if (checks) {
+    assert.deepEqual(Object.keys(checks), Object.keys(expectedSelectors).filter(check => expectedSelectors[check].length), 'checks are exactly the checks with findings');
+    for (const guidance of Object.values(checks)) {
+      assert.ok(guidance.wcag);
+      assert.ok(guidance.problem);
+      assert.ok(guidance.fix);
+    }
+    const identity = ({ check, ref, role, name, selector }) => ({ check, ref, role, name, selector });
+    assert.deepEqual(findings.map(identity), report.findings.map(identity));
+  } else {
+    assert.deepEqual(report.findings, findings);
+  }
   for (const finding of report.findings) {
-    assert.equal(finding.wcag, checks[finding.check].wcag);
-    assert.ok(finding.problem);
+    assert.ok(finding.wcag);
+    assert.ok(finding.problem, 'report finding has its problem');
     assert.ok(finding.fix);
+    if (checks)
+      assert.equal(finding.wcag, checks[finding.check].wcag, 'report finding has its check WCAG');
   }
 }
