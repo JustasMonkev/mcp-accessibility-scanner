@@ -82,6 +82,17 @@ describe('diffAriaSnapshots', () => {
     expect(diffAriaSnapshots(before, before)).toEqual({ changed: '', removed: [] });
   });
 
+  it('shows the sibling right before an added node so its position can be read off the previous snapshot', () => {
+    const list = (items: string[]) => ['- list [ref=e1]:', ...items.map(item => `  - ${item}`)].join('\n');
+    const [a, b, c, added] = ['listitem "A" [ref=e2]', 'listitem "B" [ref=e3]', 'listitem "C" [ref=e4]', 'listitem "New" [ref=e9]'];
+    const previous = list([a, b, c]);
+    const changed = (lines: string[]) => ({ changed: list(lines), removed: [] });
+
+    expect(diffAriaSnapshots(previous, list([added, a, b, c]))).toEqual(changed([added]));
+    expect(diffAriaSnapshots(previous, list([a, added, b, c]))).toEqual(changed([a, added]));
+    expect(diffAriaSnapshots(previous, list([a, b, c, added]))).toEqual(changed([c, added]));
+  });
+
   it('declines to diff when surviving elements were reordered', () => {
     const lines = before.split('\n');
     const reordered = [...lines.slice(0, 7), lines[8], lines[7], ...lines.slice(9)].join('\n');
@@ -171,6 +182,92 @@ describe('elideAriaSnapshot', () => {
       ...items[40],
       elisionLine(159),
     ].join('\n'));
+  });
+
+  it('elides a sibling only when its state sits where it sits in a shown sibling', () => {
+    const row = (index: number, yes: boolean) => [
+      `    - row [ref=r${index}]:`,
+      `      - cell "Statement ${index}: ${'the service met my expectations '.repeat(5)}" [ref=c${index}]`,
+      `      - radio "Yes"${yes ? ' [checked]' : ''} [ref=y${index}]`,
+      `      - radio "No"${yes ? '' : ' [checked]'} [ref=n${index}]`,
+    ];
+    const rows = Array.from({ length: 30 }, (_, index) => row(index, index < 12));
+    const input = ['- table [ref=t1]:', '  - rowgroup [ref=t2]:', ...rows.flat()].join('\n');
+    expect(input.length).toBeGreaterThan(8000);
+    const rowElision = (count: number) => `    # ${count} more row elided (same structure as above); see the full snapshot file`;
+
+    expect(elideAriaSnapshot(input)).toEqual({
+      yaml: ['- table [ref=t1]:', '  - rowgroup [ref=t2]:', ...rows.slice(0, 10).flat(), rowElision(2), ...rows.slice(12, 22).flat(), rowElision(8)].join('\n'),
+      elided: 10,
+    });
+  });
+
+  it('keeps every sibling with an expanded or invalid state the run does not share, however many there are', () => {
+    const single = (index: number, node: string) => [`    - listitem [ref=i${index}]:`, `      - ${node}`];
+    const items = Array.from({ length: 120 }, (_, index) => {
+      if (index >= 20 && index < 35)
+        return single(index, `button "Item ${index}" [expanded] [ref=b${index}]`);
+      if (index >= 50 && index < 65)
+        return single(index, `textbox "Item ${index}" [invalid] [ref=t${index}]`);
+      return item(index);
+    });
+
+    expect(elideAriaSnapshot(tree(items)).yaml).toBe([
+      '- main [ref=e1]:',
+      '  - heading "Catalog" [level=1] [ref=e2]',
+      '  - list [ref=e3]:',
+      ...items.slice(0, 10).flat(),
+      elisionLine(10),
+      ...items.slice(20, 35).flat(),
+      elisionLine(15),
+      ...items.slice(50, 65).flat(),
+      elisionLine(55),
+    ].join('\n'));
+  });
+
+  it('counts each same-role block on its own and ignores element boxes when comparing structure', () => {
+    const boxed = (index: number) => [
+      `    - listitem [ref=i${index}] [box=0,${index * 40},800,40]:`,
+      `      - link "Item ${index} ${'with a long product description '.repeat(8)}" [ref=l${index}] [box=8,${index * 40 + 8},400,20] [cursor=pointer]:`,
+      `        - /url: /item-${index}`,
+    ];
+    const first = Array.from({ length: 15 }, (_, index) => boxed(index));
+    const second = Array.from({ length: 15 }, (_, index) => boxed(index + 15));
+    const input = tree([...first, ['    - separator [ref=s1]'], ...second]);
+    expect(input.length).toBeGreaterThan(8000);
+
+    expect(elideAriaSnapshot(input)).toEqual({
+      yaml: [
+        '- main [ref=e1]:',
+        '  - heading "Catalog" [level=1] [ref=e2]',
+        '  - list [ref=e3]:',
+        ...first.slice(0, 10).flat(),
+        elisionLine(5),
+        '    - separator [ref=s1]',
+        ...second.slice(0, 10).flat(),
+        elisionLine(5),
+      ].join('\n'),
+      elided: 10,
+    });
+  });
+
+  it('elides only snapshots over 8000 characters', () => {
+    const short = tree(Array.from({ length: 30 }, (_, index) => item(index)));
+    const padded = (length: number) => short.replace('"Catalog"', `"Catalog${'.'.repeat(length - short.length)}"`);
+    expect(padded(8000).length).toBe(8000);
+    expect(elideAriaSnapshot(padded(8000))).toEqual({ yaml: padded(8000), elided: 0 });
+    expect(elideAriaSnapshot(padded(8001)).elided).toBe(20);
+  });
+
+  it('never elides same-structure siblings that contain a heading or a landmark', () => {
+    const titled = (index: number, role: string) => [`    - listitem [ref=i${index}]:`, `      - ${role} "Section ${index} ${'about accessible design '.repeat(9)}" [ref=h${index}]`];
+    const input = tree([
+      ...Array.from({ length: 15 }, (_, index) => titled(index, 'heading')),
+      ...Array.from({ length: 15 }, (_, index) => titled(index + 15, 'navigation')),
+    ]);
+    expect(input.length).toBeGreaterThan(8000);
+
+    expect(elideAriaSnapshot(input)).toEqual({ yaml: input, elided: 0 });
   });
 
   it('elides a run whose shared state every sibling has, and never leaves a single sibling behind an elision line', () => {

@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chromium, type Browser } from 'playwright';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { JsonSchemaType } from '@modelcontextprotocol/server';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
@@ -233,6 +234,77 @@ describe('BrowserServerBackend.callTool', () => {
         await expect(backend.callTool(name, { ...args, browserSessionId }))
             .rejects.toThrow(/Initialize the browser backend before running browser tools/);
       }
+    }
+  });
+});
+
+describe('BrowserServerBackend snapshot baselines', () => {
+  const page = `data:text/html,${encodeURIComponent(`<button>Go</button><ul>${Array.from({ length: 20 }, (_, index) => `<li>Item ${index}</li>`).join('')}</ul>`)}`;
+  let browser: Browser | undefined;
+  const backends: BrowserServerBackend[] = [];
+
+  afterEach(async () => {
+    for (const backend of backends.splice(0))
+      backend.serverClosed();
+    await browser?.close();
+    browser = undefined;
+  });
+
+  async function backend(registry?: BrowserSessionRegistry, options?: { ephemeralDefaultContext?: boolean, sharedAcrossClients?: boolean }) {
+    browser ??= await chromium.launch();
+    const launched = browser;
+    const instance = new BrowserServerBackend(await resolveConfig({ timeouts: { settle: 50 } }), {
+      createContext: async () => {
+        const context = await launched.newContext();
+        return { browserContext: context, close: () => context.close() };
+      },
+    }, registry, options);
+    backends.push(instance);
+    await instance.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
+    return instance;
+  }
+
+  async function text(instance: BrowserServerBackend, name: string, args: Record<string, unknown> = {}) {
+    const result = await instance.callTool(name, args);
+    const body = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(result.isError, body).not.toBe(true);
+    return body;
+  }
+
+  it('sends a change list after an action on the page this connection already received, and the complete tree from browser_snapshot', async () => {
+    const instance = await backend();
+    expect(await text(instance, 'browser_navigate', { url: page })).toContain('- Page Snapshot:\n');
+    const pressed = await text(instance, 'browser_press_key', { key: 'Tab' });
+    expect(pressed).toContain('- Page Snapshot (incremental):');
+    expect(pressed).not.toContain('Item 7');
+    const snapshot = await text(instance, 'browser_snapshot');
+    expect(snapshot).toContain('- Page Snapshot:\n');
+    expect(snapshot).toContain('Item 7');
+  });
+
+  it.each([{ ephemeralDefaultContext: true }, { sharedAcrossClients: true }])('always sends the complete tree for %j', async options => {
+    const instance = await backend(undefined, options);
+    await text(instance, 'browser_navigate', { url: page });
+    const pressed = await text(instance, 'browser_press_key', { key: 'Tab' });
+    expect(pressed).not.toContain('(incremental)');
+    expect(pressed).toContain('Item 7');
+  });
+
+  it('never diffs one connection against a snapshot of a shared session tab that only another connection received', async () => {
+    const registry = new BrowserSessionRegistry();
+    const first = await backend(registry);
+    const second = await backend(registry);
+    const opened = await first.callTool('browser_session_open', {});
+    const browserSessionId = opened.structuredContent?.browserSessionId;
+    expect(browserSessionId).toEqual(expect.any(String));
+    try {
+      await text(first, 'browser_navigate', { url: page, browserSessionId });
+      const fromSecond = await text(second, 'browser_press_key', { key: 'Tab', browserSessionId });
+      expect(fromSecond).not.toContain('(incremental)');
+      expect(fromSecond).toContain('Item 7');
+      expect(await text(first, 'browser_press_key', { key: 'Tab', browserSessionId })).toContain('- Page Snapshot (incremental):');
+    } finally {
+      await registry.disposeAll();
     }
   });
 });

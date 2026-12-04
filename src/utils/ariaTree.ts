@@ -88,10 +88,16 @@ export function diffAriaSnapshots(previous: string, current: string): { changed:
     return undefined;
 
   const shown = new Set<number>();
+  const lastChild = new Map<number, number>();
   for (let i = 0; i < after.lines.length; i++) {
     const key = after.ownerKeys[i];
-    if (before.units.get(key) !== after.units.get(key))
-      addPath(shown, after.parents, i);
+    const previousSibling = lastChild.get(after.parents[i]);
+    lastChild.set(after.parents[i], i);
+    if (before.units.get(key) === after.units.get(key))
+      continue;
+    addPath(shown, after.parents, i);
+    if (previousSibling !== undefined && !before.heads.has(refPattern.exec(after.lines[i])?.[1] ?? ''))
+      shown.add(previousSibling);
   }
   const removed: string[] = [];
   for (const [ref, index] of before.heads) {
@@ -127,7 +133,7 @@ export function elideAriaSnapshot(yaml: string): { yaml: string, elided: number 
   for (let i = lines.length - 1; i >= 0; i--) {
     const tokens = bracketTokens(lines[i]);
     const children = siblings.get(i) ?? [];
-    const key = `${[roles[i], ...tokens.filter(token => !token.startsWith('[ref=') && !token.startsWith('[box=') && !stateTokenPattern.test(token))].join(' ')}(${children.map(child => kinds[child]).join(',')})`;
+    const key = `${[roles[i], ...tokens.filter(token => !token.startsWith('[ref=') && !token.startsWith('[box='))].join(' ')}(${children.map(child => kinds[child]).join(',')})`;
     kinds[i] = kindIds.get(key) ?? kindIds.size;
     kindIds.set(key, kinds[i]);
     states[i] = new Set([...tokens.filter(token => stateTokenPattern.test(token)), ...children.flatMap(child => [...states[child]])]);

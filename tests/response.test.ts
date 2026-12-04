@@ -953,12 +953,12 @@ describe('snapshot delivery', () => {
     } as unknown as Context;
   });
 
-  async function deliver(baselines: WeakMap<Tab, DeliveredSnapshot> | undefined, toolName = 'browser_click', options: { initialModalStates?: TabSnapshot['modalStates'], error?: boolean, signal?: AbortSignal, image?: boolean } = {}) {
+  async function deliver(baselines: WeakMap<Tab, DeliveredSnapshot> | undefined, toolName = 'browser_click', options: { initialModalStates?: TabSnapshot['modalStates'], error?: boolean, signal?: AbortSignal, image?: boolean, complete?: boolean } = {}) {
     const requestContext = options.signal ? { signal: options.signal, requestId: 1, sendNotification: vi.fn() } : undefined;
     const response = new Response(context, toolName, {}, requestContext, options.initialModalStates);
     if (baselines)
       response.setSnapshotBaselines(baselines);
-    response.setIncludeSnapshot();
+    response.setIncludeSnapshot(undefined, undefined, options.complete);
     response.addCode('await page.click();');
     if (options.image)
       response.addImage({ contentType: 'image/png', data: Buffer.from('png') });
@@ -979,7 +979,7 @@ describe('snapshot delivery', () => {
     expect(text).toContain('### Ran Playwright code');
     expect(text).toContain('- Page URL: https://shop.example/');
     expect(text).toContain([
-      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors. browser_snapshot returns the full tree.',
+      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node. browser_snapshot returns the full tree.',
       '```yaml',
       '- main [ref=e1]:',
       '  - button "Menu" [expanded] [ref=e3]',
@@ -995,7 +995,7 @@ describe('snapshot delivery', () => {
     expect((await deliver(baselines)).text).toContain('- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.');
   });
 
-  it('sends the full tree for a new document, after a modal state, and for browser_snapshot, which becomes the new baseline', async () => {
+  it('sends the full tree for a new document, after a modal state, and when the tool asks for the complete view, which becomes the new baseline', async () => {
     const baselines = new WeakMap<Tab, DeliveredSnapshot>();
     await deliver(baselines, 'browser_navigate');
     page = { ariaSnapshot: after, pageGeneration: 2 };
@@ -1006,15 +1006,18 @@ describe('snapshot delivery', () => {
     expect((await deliver(baselines, 'browser_handle_dialog', { initialModalStates: dialog })).text).toContain('- Page Snapshot:\n```yaml\n' + before + '\n```');
 
     page.ariaSnapshot = after;
-    expect((await deliver(baselines, 'browser_snapshot')).text).toContain('- Page Snapshot:\n```yaml\n' + after + '\n```');
+    expect((await deliver(baselines, 'browser_click', { complete: true })).text).toContain('- Page Snapshot:\n```yaml\n' + after + '\n```');
     expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
   });
 
-  it('keeps the previous baseline when a response errors, is cancelled, or omits its text', async () => {
+  it('advances the baseline when an error response carries the snapshot, but not when the response is cancelled or omits its text', async () => {
     const baselines = new WeakMap<Tab, DeliveredSnapshot>();
     await deliver(baselines, 'browser_navigate');
     page.ariaSnapshot = after;
-    await deliver(baselines, 'browser_click', { error: true });
+    const failed = await deliver(baselines, 'browser_click', { error: true });
+    expect(failed.text).toContain('Error: failed');
+    expect(failed.text).toContain('  - button "Menu" [expanded] [ref=e3]');
+    page.ariaSnapshot = before;
     const controller = new AbortController();
     controller.abort();
     await deliver(baselines, 'browser_click', { signal: controller.signal });
@@ -1023,7 +1026,42 @@ describe('snapshot delivery', () => {
     context.config.imageResponses = 'allow';
     const { text } = await deliver(baselines);
     expect(text).toContain('- Page Snapshot (incremental)');
-    expect(text).toContain('  - button "Menu" [expanded] [ref=e3]');
+    expect(text).toContain('  - button "Menu" [ref=e3]');
+  });
+
+  it('sends the complete tree, elided, when the change list would be at least half its size', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = largePage('secret');
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = largePage('secret').replaceAll('Product', 'Item');
+    const { text } = await deliver(baselines);
+    expect(text).not.toContain('(incremental)');
+    expect(text).toContain('      - link "Item 9" [ref=l9] [cursor=pointer]:');
+    expect(text).toContain('    # 140 more listitem elided (same structure as above); see the full snapshot file');
+  });
+
+  it('truncates data URLs in incremental and elided snapshots and in the saved complete tree', async () => {
+    const payload = 'A'.repeat(120);
+    const image = `  - img "data:image/png;base64,${payload}" [ref=e30]`;
+    const truncated = '- img "data:image/png;base64,..." [ref=e30]';
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = before.replace('  - list [ref=e4]:', `${image}\n  - list [ref=e4]:`);
+    const added = await deliver(baselines);
+    expect(added.text).toContain(`(incremental)`);
+    expect(added.text).toContain(`  ${truncated}`);
+    page.ariaSnapshot = before;
+    const removed = await deliver(baselines);
+    expect(removed.text).toContain(`- Removed since the previous snapshot:\n\`\`\`yaml\n${truncated}\n\`\`\``);
+
+    page.ariaSnapshot = largePage('secret').replace('  - list [ref=e3]:', `${image}\n  - list [ref=e3]:`);
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('more listitem elided');
+    expect(elided.text).toContain(`  ${truncated}`);
+    const saved = fs.readFileSync(new URL(elided.links[0].uri).pathname, 'utf8');
+    expect(saved).toContain(`  ${truncated}`);
+    for (const text of [added.text, removed.text, elided.text, saved])
+      expect(text).not.toContain(payload);
   });
 
   it('restores the always-full output when snapshot.mode is full', async () => {
@@ -1052,7 +1090,7 @@ describe('snapshot delivery', () => {
     expect(text).toContain(`- Full snapshot (elided nodes included): ${file}`);
     expect(fs.readFileSync(file, 'utf8')).toBe(largePage('REDACTED'));
 
-    const explicit = await deliver(new WeakMap(), 'browser_snapshot');
+    const explicit = await deliver(new WeakMap(), 'browser_snapshot', { complete: true });
     expect(explicit.text).toContain('```yaml\n' + largePage('secret') + '\n```');
     expect(explicit.links).toEqual([]);
 

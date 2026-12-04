@@ -329,7 +329,7 @@ const snapshot = defineTool({
 
   handle: async (context, params, response) => {
     await context.ensureTab();
-    response.setIncludeSnapshot(params.compress, params.boxes);
+    response.setIncludeSnapshot(params.compress, params.boxes, true);
   },
 });
 

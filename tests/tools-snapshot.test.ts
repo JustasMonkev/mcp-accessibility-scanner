@@ -68,7 +68,7 @@ describe('Snapshot Tools', () => {
     await snapshotTool.handle(context as any, {}, response as any);
 
     expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(undefined, undefined);
+    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(undefined, undefined, true);
   });
 
   it('should pass the compression option to the snapshot response', async () => {
@@ -82,7 +82,7 @@ describe('Snapshot Tools', () => {
     await snapshotTool.handle(context as any, { compress: true }, response as any);
 
     expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(true, undefined);
+    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(true, undefined, true);
   });
 
   it('should pass explicit compression opt-out to the snapshot response', async () => {
@@ -96,7 +96,7 @@ describe('Snapshot Tools', () => {
     await snapshotTool.handle(context as any, { compress: false }, response as any);
 
     expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(false, undefined);
+    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(false, undefined, true);
   });
 
   it('should pass the boxes option to the snapshot response', async () => {
@@ -110,7 +110,7 @@ describe('Snapshot Tools', () => {
     await snapshotTool.handle(context as any, { boxes: true }, response as any);
 
     expect(context.ensureTab).toHaveBeenCalled();
-    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(undefined, true);
+    expect(response.setIncludeSnapshot).toHaveBeenCalledWith(undefined, true, true);
   });
 
   it('should expose browser_find with text and regex search options', () => {

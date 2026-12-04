@@ -56,6 +56,7 @@ export class Response {
   private _includeSnapshot = false;
   private _includeSnapshotCompress: boolean | undefined;
   private _includeSnapshotBoxes: boolean | undefined;
+  private _includeSnapshotComplete = false;
   private _includeTabs = false;
   private _tabSnapshot: TabSnapshot | undefined;
   private _snapshotTab: Tab | undefined;
@@ -192,10 +193,11 @@ export class Response {
     return this._structuredContent;
   }
 
-  setIncludeSnapshot(compress?: boolean, boxes?: boolean) {
+  setIncludeSnapshot(compress?: boolean, boxes?: boolean, complete = false) {
     this._includeSnapshot = true;
     this._includeSnapshotCompress = compress;
     this._includeSnapshotBoxes = boxes ?? this._context.config.snapshot?.boxes;
+    this._includeSnapshotComplete = complete;
   }
 
   setSnapshotBaselines(baselines: WeakMap<Tab, DeliveredSnapshot>) {
@@ -245,7 +247,7 @@ export class Response {
   }
 
   private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<SnapshotView> {
-    if (this._context.config.snapshot?.mode === 'full' || this.toolName === 'browser_snapshot')
+    if (this._context.config.snapshot?.mode === 'full' || this._includeSnapshotComplete)
       return { kind: 'full' };
     const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
     const baseline = this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
@@ -332,7 +334,7 @@ ${this.code()}
 
     beforePublish?.();
     staged?.publish();
-    if (this._snapshotTab && this._tabSnapshot && !this._isError && !imagesOnly && !this._requestContext?.signal.aborted)
+    if (this._snapshotTab && this._tabSnapshot && !imagesOnly && !this._requestContext?.signal.aborted)
       this._snapshotBaselines?.set(this._snapshotTab, { pageGeneration: this._tabSnapshot.pageGeneration, ariaSnapshot: this._tabSnapshot.ariaSnapshot });
     return {
       content,
@@ -381,7 +383,7 @@ function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, format
   if (view.kind === 'incremental') {
     if (!view.changed && !view.removed.length)
       return ['- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.'];
-    const lines = ['- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors. browser_snapshot returns the full tree.'];
+    const lines = ['- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node. browser_snapshot returns the full tree.'];
     if (view.changed)
       lines.push('```yaml', truncateDataUrls(view.changed), '```');
     if (view.removed.length)
