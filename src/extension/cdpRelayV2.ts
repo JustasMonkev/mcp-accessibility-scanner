@@ -103,20 +103,33 @@ export class ExtensionProtocolV2 {
   handleExtensionEvent(method: string, params: unknown): void {
     if (!isExtensionEventName(method))
       return;
+    // A malformed event throws, so the relay closes the extension connection.
+    const malformed = () => new Error(`Malformed ${method} event from extension`);
+    if (method === 'extension.initialized') {
+      this._ready.resolve();
+      return;
+    }
+    if (!Array.isArray(params))
+      throw malformed();
     switch (method) {
       case 'chrome.debugger.onEvent': {
-        if (Array.isArray(params) && isDebuggerSession(params[0]) && typeof params[1] === 'string')
-          this._onDebuggerEvent(params[0], params[1], isRecord(params[2]) ? params[2] : undefined);
+        if (!isDebuggerSession(params[0]) || typeof params[1] !== 'string')
+          throw malformed();
+        this._onDebuggerEvent(params[0], params[1], isRecord(params[2]) ? params[2] : undefined);
         break;
       }
       case 'chrome.debugger.onDetach': {
-        if (Array.isArray(params) && isDebuggerSession(params[0]))
-          this._onDebuggerDetach(params[0]);
+        if (!isDebuggerSession(params[0]))
+          throw malformed();
+        this._onDebuggerDetach(params[0]);
         break;
       }
       case 'chrome.tabs.onCreated': {
-        if (Array.isArray(params) && isTabWithId(params[0])) {
-          const tab = params[0];
+        const tab: unknown = params[0];
+        if (!isRecord(tab))
+          throw malformed();
+        // A tab without an id is valid and is not tracked.
+        if (isTabWithId(tab)) {
           this._knownTabs.set(tab.id, tab);
           if (this._autoAttach)
             void this._attachTab(tab.id).catch(logUnhandledError);
@@ -124,16 +137,12 @@ export class ExtensionProtocolV2 {
         break;
       }
       case 'chrome.tabs.onRemoved': {
-        if (Array.isArray(params) && typeof params[0] === 'number') {
-          const tabId = params[0];
-          this._knownTabs.delete(tabId);
-          this._pendingStaleDetaches.delete(tabId);
-          this._detachTab(tabId);
-        }
-        break;
-      }
-      case 'extension.initialized': {
-        this._ready.resolve();
+        const tabId: unknown = params[0];
+        if (typeof tabId !== 'number')
+          throw malformed();
+        this._knownTabs.delete(tabId);
+        this._pendingStaleDetaches.delete(tabId);
+        this._detachTab(tabId);
         break;
       }
     }

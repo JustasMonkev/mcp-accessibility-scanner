@@ -126,6 +126,19 @@ describe('extension protocol v2', () => {
     expect(messages.filter(message => message.method === 'Target.detachedFromTarget')).toHaveLength(2);
   });
 
+  it('throws on malformed extension events so the relay closes the connection', () => {
+    const handler = new ExtensionProtocolV2(async () => undefined);
+    expect(() => handler.handleExtensionEvent('chrome.debugger.onEvent', undefined)).toThrow('Malformed chrome.debugger.onEvent');
+    expect(() => handler.handleExtensionEvent('chrome.debugger.onEvent', [null, 'Page.loadEventFired'])).toThrow('Malformed');
+    expect(() => handler.handleExtensionEvent('chrome.debugger.onDetach', [null])).toThrow('Malformed');
+    expect(() => handler.handleExtensionEvent('chrome.tabs.onCreated', [null])).toThrow('Malformed');
+    expect(() => handler.handleExtensionEvent('chrome.tabs.onRemoved', undefined)).toThrow('Malformed');
+    // Unknown events, a bare initialized event and tabs without an id are still accepted.
+    expect(() => handler.handleExtensionEvent('chrome.unknown.event', undefined)).not.toThrow();
+    expect(() => handler.handleExtensionEvent('extension.initialized', undefined)).not.toThrow();
+    expect(() => handler.handleExtensionEvent('chrome.tabs.onCreated', [{ index: 0 }])).not.toThrow();
+  });
+
   it('rejects initial auto-attach when an existing tab cannot be attached', async () => {
     const sendCommand = vi.fn(async (method: string) => {
       if (method === 'chrome.debugger.attach')
