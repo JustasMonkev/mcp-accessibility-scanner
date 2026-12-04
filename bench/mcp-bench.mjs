@@ -66,6 +66,7 @@ const transport = new StdioClientTransport({
     '--no-sandbox',
     '--isolated',
     '--browser', options.browser ?? 'chromium',
+    '--viewport-size', '1280,720',
     '--output-dir', outputDir,
     // Sandboxes and CI images often ship a browser outside Playwright's own
     // download directory; point at it explicitly when asked.
@@ -231,18 +232,20 @@ try {
     }
     const samples = [];
     let state;
+    let responseBytes;
     for (let index = 0; index < warmups + iterations; index++) {
       state = scenario.setup ? await scenario.setup() : undefined;
       const startedAt = performance.now();
       const result = await scenario.run(state);
       const elapsed = performance.now() - startedAt;
       scenario.verify?.(result);
+      responseBytes = Buffer.byteLength(JSON.stringify(result), 'utf8');
       if (index >= warmups)
         samples.push(elapsed);
     }
     const stats = summarize(samples);
-    results.push({ name: scenario.name, ...stats });
-    process.stderr.write(`${scenario.name.padEnd(34)} median ${stats.median.toFixed(1).padStart(9)} ms   mean ${stats.mean.toFixed(1).padStart(9)} ms\n`);
+    results.push({ name: scenario.name, ...stats, responseBytes });
+    process.stderr.write(`${scenario.name.padEnd(34)} median ${stats.median.toFixed(1).padStart(9)} ms   mean ${stats.mean.toFixed(1).padStart(9)} ms   ${String(responseBytes).padStart(8)} bytes\n`);
   }
 
   if (!options.only)
@@ -273,6 +276,7 @@ const report = {
   warmups,
   scenarios: results,
   totalMedianMs: results.filter(entry => !entry.micro).reduce((sum, entry) => sum + entry.median, 0),
+  totalResponseBytes: results.filter(entry => !entry.micro).reduce((sum, entry) => sum + entry.responseBytes, 0),
 };
 
 if (reportPath) {
@@ -280,6 +284,7 @@ if (reportPath) {
   process.stderr.write(`\nWrote ${options.out}\n`);
 }
 process.stderr.write(`\nTotal median tool latency: ${report.totalMedianMs.toFixed(1)} ms\n`);
+process.stderr.write(`Total response size: ${report.totalResponseBytes} bytes\n`);
 
 // --- helpers -------------------------------------------------------------
 
@@ -362,9 +367,11 @@ function compare(beforePath, afterPath) {
   const after = JSON.parse(fs.readFileSync(afterPath, 'utf-8'));
   const correctedNames = new Map(siteAudits.map(({ name, previousName }) => [previousName, name]));
   const byName = new Map(before.scenarios.map(entry => [correctedNames.get(entry.name) ?? entry.name, entry]));
-  const rows = [['Scenario', `${before.label} (ms)`, `${after.label} (ms)`, 'Change', 'Speedup']];
+  const rows = [['Scenario', `${before.label} (ms)`, `${after.label} (ms)`, 'Change', 'Speedup', `${before.label} (bytes)`, `${after.label} (bytes)`, 'Smaller']];
   let beforeTotal = 0;
   let afterTotal = 0;
+  let beforeBytes = 0;
+  let afterBytes = 0;
   for (const entry of after.scenarios) {
     const name = correctedNames.get(entry.name) ?? entry.name;
     const baseline = byName.get(name);
@@ -374,6 +381,11 @@ function compare(beforePath, afterPath) {
       beforeTotal += baseline.median;
       afterTotal += entry.median;
     }
+    const sized = baseline.responseBytes !== undefined && entry.responseBytes !== undefined;
+    if (sized) {
+      beforeBytes += baseline.responseBytes;
+      afterBytes += entry.responseBytes;
+    }
     const change = (entry.median - baseline.median) / baseline.median * 100;
     rows.push([
       name,
@@ -381,6 +393,7 @@ function compare(beforePath, afterPath) {
       format(entry.median),
       `${change >= 0 ? '+' : ''}${change.toFixed(1)}%`,
       `${(baseline.median / entry.median).toFixed(2)}x`,
+      ...(sized ? sizeCells(baseline.responseBytes, entry.responseBytes) : ['-', '-', '-']),
     ]);
   }
   if (!beforeTotal)
@@ -392,6 +405,7 @@ function compare(beforePath, afterPath) {
     format(afterTotal),
     `${totalChange >= 0 ? '+' : ''}${totalChange.toFixed(1)}%`,
     `${(beforeTotal / afterTotal).toFixed(2)}x`,
+    ...(afterBytes ? sizeCells(beforeBytes, afterBytes) : ['-', '-', '-']),
   ]);
   const widths = rows[0].map((_, column) => Math.max(...rows.map(row => row[column].length)));
   rows.forEach((row, index) => {
@@ -399,6 +413,10 @@ function compare(beforePath, afterPath) {
     if (index === 0)
       process.stdout.write(`|${widths.map(width => '-'.repeat(width + 2)).join('|')}|\n`);
   });
+}
+
+function sizeCells(beforeBytes, afterBytes) {
+  return [String(beforeBytes), String(afterBytes), `${(beforeBytes / afterBytes).toFixed(2)}x`];
 }
 
 function format(value) {
