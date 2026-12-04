@@ -62,7 +62,8 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     const scanText = scan.content.filter(item => item.type === 'text').map(item => item.text).join('');
     expect(scanText).toContain('showing 2 of 73 nodes');
     expect(scanText).toContain('1 inside an iframe');
-    expect(scanText.match(/"failureSummary":/g)).toHaveLength(2);
+    expect(scanText.match(/^- \[/gm)).toHaveLength(2);
+    expect(scanText.match(/^failureSummary #\d+: /gm)).toHaveLength(1);
     expect(scanText).not.toContain('test-secret');
     expect(scanText).toContain('?token=REDACTED');
     const args = { scanId, ruleId: 'button-name', outcome: 'violation' };

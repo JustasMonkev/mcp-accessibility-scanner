@@ -27,7 +27,7 @@ import { stageScanFindings } from './scanFindings.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../utils/fileUtils.js';
 
-import type { AxeViolation } from './axe.js';
+import type { AxeNode, AxeViolation } from './axe.js';
 import type { Response } from '../response.js';
 import type { Tab } from '../tab.js';
 import type * as playwright from 'playwright';
@@ -130,8 +130,21 @@ function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, { kind, nod
     `${kind} rule: ${rule.id} (${rule.impact ?? 'unknown'}) — ${rule.help}`,
     `Help: ${rule.helpUrl}`,
     ...(showTags ? [`Tags : ${rule.tags}`] : []),
-    `${nodesLabel}${nodeCountSuffix(rule.nodes.length, rules.deduped[index].nodes.length, retainFindings)}: ${JSON.stringify(rule.nodes, null, 2)}`,
+    `${nodesLabel}${nodeCountSuffix(rule.nodes.length, rules.deduped[index].nodes.length, retainFindings)}:`,
+    ...renderAxeNodes(rule.nodes),
   ].join('\n'));
+}
+
+function renderAxeNodes(nodes: AxeNode[]): string[] {
+  const summaryNumbers = new Map<string | null, number>();
+  for (const node of nodes) {
+    if (!summaryNumbers.has(node.failureSummary))
+      summaryNumbers.set(node.failureSummary, summaryNumbers.size + 1);
+  }
+  return [
+    ...[...summaryNumbers].map(([summary, number]) => `failureSummary #${number}: ${JSON.stringify(summary)}`),
+    ...nodes.map(node => `- ${JSON.stringify(node.target)} ${JSON.stringify(node.html)} #${summaryNumbers.get(node.failureSummary)}`),
+  ];
 }
 
 function nodeCountSuffix(shown: number, total: number, retainFindings: boolean): string {

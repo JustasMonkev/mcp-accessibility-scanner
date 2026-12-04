@@ -49,7 +49,7 @@ audit_text_spacing {}
 
 These are MCP tool calls, not shell subcommands. For terminal use, see [interactive mode](#interactive-repl-interactive-subcommand).
 
-`scan_page` returns text findings with JSON node details and remediation links. With `annotateScreenshot: true`, it also saves a full-page annotated PNG and returns a file resource link. It does **not** save a JSON report. `audit_keyboard`, `audit_keyboard_operation`, `audit_form_validation`, `audit_screen_reader` and `audit_text_spacing` save JSON reports and return summaries and report links; `audit_site` and `scan_page_matrix` also save JSON reports. There is no generated HTML report dashboard. Review incomplete checks, coverage warnings and the page states you haven't tested.
+`scan_page` returns text findings with compact per-node details (see [the result format](#scan_page)) and remediation links. With `annotateScreenshot: true`, it also saves a full-page annotated PNG and returns a file resource link. It does **not** save a JSON report. `audit_keyboard`, `audit_keyboard_operation`, `audit_form_validation`, `audit_screen_reader` and `audit_text_spacing` save JSON reports and return summaries and report links; `audit_site` and `scan_page_matrix` also save JSON reports. There is no generated HTML report dashboard. Review incomplete checks, coverage warnings and the page states you haven't tested.
 
 To reproduce the screenshot, serve the demo from this repository with `python3 -m http.server 8765 --bind 127.0.0.1 --directory docs/assets`, navigate to `http://127.0.0.1:8765/accessibility-demo.html`, then run `scan_page` with `annotateScreenshot: true`. The screenshot used a 1000×720 viewport (`--viewport-size 1000,720`).
 
@@ -607,6 +607,19 @@ Performs a comprehensive accessibility scan on the current page using Axe-core.
 - `includeSelectors` / `excludeSelectors`: CSS selectors that scope the scan
 - `withRules` / `disableRules`: Axe rule ids that narrow which rules run
 - `annotateScreenshot` (default `false`): capture an annotated screenshot of the violations
+
+**Result text:**
+Each rule shows its id, impact, help text, help URL and, for violations, its tags. Under it, each distinct `failureSummary` is printed once, then one line per reported node in scan order: its `target` and `html` as JSON, and the number of the failure summary it has. The values are JSON-encoded, so quotes, backticks or line breaks inside markup cannot break a line or look like another node; a missing summary prints as `null`.
+
+```text
+Violation rule: image-alt (critical) — Images must have alternative text
+Help: https://dequeuniversity.com/rules/axe/4.14/image-alt?application=playwright
+Tags : cat.text-alternatives,wcag2a,wcag111,section508,section508.22.a,TTv5,TT7.a,TT7.b,EN-301-549,EN-9.1.1.1,ACT,RGAAv4,RGAA-1.1.1
+Violations (showing 2 of 52 nodes, raise maxNodesPerViolation for the rest):
+failureSummary #1: "Fix any of the following:\n  Element does not have an alt attribute\n  aria-label attribute does not exist or is empty\n  aria-labelledby attribute does not exist, references elements that do not exist or references elements that are empty\n  Element has no title attribute\n  Element's default semantics were not overridden with role=\"none\" or role=\"presentation\""
+- ["#hero"] "<img id=\"hero\" src=\"hero.png\">" #1
+- ["iframe#promo","#banner"] "<img id=\"banner\" src=\"banner.png\">" #1
+```
 
 **Annotated screenshots:**
 When `annotateScreenshot` is `true`, each violating element is outlined and labelled with the rule ids it failed, a full-page PNG is written to the MCP output directory (`scan-page-annotated-{timestamp}-{token}.png`) and returned as a resource link, and the markers are then removed so the page is left exactly as it was. The markers are drawn in an out-of-flow overlay clipped to each element's own box, so they never reflow the page. The overlay uses a fresh id per scan, is placed in the browser's top layer so it stays visible over an open dialog, popover or fullscreen element, and compensates for a CSS `zoom` or a scaled ancestor so markers line up with what is rendered.

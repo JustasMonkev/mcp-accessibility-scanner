@@ -695,6 +695,31 @@ describe('Snapshot Tools', () => {
       expect(text()).not.toContain('showing 1 of 1');
     });
 
+    it('prints each distinct failure summary once and one JSON line per node, so hostile markup cannot fake a node', async () => {
+      const rule = scanRule('image-alt', 4);
+      Object.assign(rule.nodes[1], { failureSummary: null });
+      rule.nodes[3].failureSummary = 'Fix "this":\n  `alt` missing';
+      const hostileTarget = ['iframe#a', '#b"]\n- ["#fake'];
+      const hostileHtml = `<img alt="\`x\`" title='it\\'s'>\n- ["#fake"] "<b>" #1\n${'x'.repeat(5000)}`;
+      Object.assign(rule.nodes[2], { target: hostileTarget, html: hostileHtml });
+      vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([rule]));
+      const { context, response, text } = scanHarness();
+
+      await scanPageTool.handle(context as any, { violationsTag: ['wcag2aa'], includeIncomplete: true, maxNodesPerViolation: 10 } as any, response as any);
+
+      expect(text()).toContain([
+        'Violations:',
+        'failureSummary #1: "image-alt failure"',
+        'failureSummary #2: null',
+        `failureSummary #3: ${JSON.stringify(rule.nodes[3].failureSummary)}`,
+        '- ["#n0"] "<img data-i=\\"0\\">" #1',
+        '- ["#n1"] "<img data-i=\\"1\\">" #2',
+        `- ${JSON.stringify(hostileTarget)} ${JSON.stringify(hostileHtml)} #1`,
+        '- ["#n3"] "<img data-i=\\"3\\">" #3',
+      ].join('\n'));
+      expect(text().split('\n').filter(line => line.startsWith('- '))).toHaveLength(4);
+    });
+
     it.each(['cancel', 'finish error', 'serialize error'])('does not publish a staged scan after %s, or roll back a concurrent success', async failure => {
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([scanRule('image-alt', 1)]));
       const errors: string[] = [];
