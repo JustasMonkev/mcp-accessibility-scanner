@@ -1,0 +1,264 @@
+/**
+ * Copyright (c) MCP Accessibility Scanner contributors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { createHash } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { chromium } from 'playwright';
+import { resolveConfig } from '../src/config.js';
+import { Tab } from '../src/tab.js';
+import { waitForCompletion, waitUnlessQuiet } from '../src/tools/utils.js';
+import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Context } from '../src/context.js';
+
+const late = `document.body.dataset.late = 'done'`;
+const button = (onclick: string) => `<!doctype html><body><button id="go" onclick="${onclick}">Go</button>`;
+const pages: Record<string, string> = {
+  '/quiet': button(late),
+  '/long-task': button(`${late}; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const start = performance.now(); while (performance.now() - start < 150); }; port2.postMessage(0)`),
+  '/timer': button(`setTimeout(() => ${late}, 250)`),
+  '/timer-fetch': button(`setTimeout(() => fetch('/slow').then(response => response.text()).then(() => ${late}), 50)`),
+  '/raf-then-timer': button(`requestAnimationFrame(() => setTimeout(() => ${late}, 250))`),
+  '/raf-chain': button(`let frames = 0; const tick = () => ++frames < 15 ? requestAnimationFrame(tick) : ${late}; requestAnimationFrame(tick)`),
+  '/transition': `<style>#box { transition: opacity 250ms } .on { opacity: 0 }</style><div id="box">Box</div>`
+    + button(`box.ontransitionend = () => ${late}; box.classList.add('on')`),
+  '/animation': `<style>@keyframes fade { to { opacity: 0 } } .on { animation: fade 250ms }</style><div id="box">Box</div>`
+    + button(`box.onanimationend = () => ${late}; box.classList.add('on')`),
+  '/interval': `<script>let clickedAt; setInterval(() => { if (clickedAt && performance.now() - clickedAt > 200) ${late}; }, 20)</script>`
+    + button(`clickedAt = performance.now()`),
+  '/message-loop': button(`const end = performance.now() + 250; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => performance.now() < end ? port2.postMessage(0) : ${late}; port2.postMessage(0)`),
+  '/worker': button(`new Worker(window.URL.createObjectURL(new Blob(['setTimeout(() => postMessage(0), 250)']))).onmessage = () => ${late}`),
+  '/websocket': button(`new WebSocket(location.origin.replace('http', 'ws')).onmessage = () => ${late}`),
+  '/existing-websocket': `<script>const socket = new WebSocket(location.origin.replace('http', 'ws') + '/echo'); socket.onmessage = () => ${late}</script>`
+    + button(`socket.send('ping')`),
+  '/existing-worker': `<script>const worker = new Worker(URL.createObjectURL(new Blob(['onmessage = () => setTimeout(() => postMessage(0), 250)']))); worker.onmessage = () => ${late}</script>`
+    + button(`worker.postMessage(0)`),
+  '/earlier-fetch': `<script>fetch('/slow')</script>` + button(''),
+  '/navigation': button(`location.href = '/slow-page'`),
+  '/slow-page': `<!doctype html><body data-late="done">Next</body>`,
+  '/smooth-scroll': button(`window.onscrollend = () => ${late}; window.scrollTo({ top: 400, behavior: 'smooth' })`) + '<div style="height: 3000px"></div>',
+  '/child-frame-timer': `<iframe srcdoc="<p>Child</p>"></iframe>` + button(`frames[0].setTimeout(() => ${late}, 250)`),
+  '/event-source': `<script>new EventSource('/events')</script>` + button(''),
+  '/evicted-event-source': `<script>new EventSource('/events').onopen = () => { for (let i = 0; i < 200; i++) fetch('/data?' + i); }</script>` + button(''),
+  '/service-worker': `<script>navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.onmessage = () => ${late}</script>`
+    + button(`navigator.serviceWorker.controller.postMessage(0)`),
+  '/sw.js': `onmessage = event => setTimeout(() => event.source.postMessage(0), 250); oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim())`,
+  '/slow-frames': button(`const end = performance.now() + 1000; const burn = () => { const start = performance.now(); while (performance.now() - start < 70); if (performance.now() < end) requestAnimationFrame(burn); }; requestAnimationFrame(burn)`),
+};
+
+let server: http.Server;
+let origin: string;
+let browser: Browser;
+let browserContext: BrowserContext;
+let page: Page;
+let tab: Tab;
+
+beforeAll(async () => {
+  server = http.createServer((request, response) => {
+    if (request.url === '/events') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
+      return;
+    }
+    const delayMs = request.url?.startsWith('/slow') ? 150 : 0;
+    const contentType = request.url?.endsWith('.js') ? 'text/javascript' : 'text/html';
+    setTimeout(() => response.writeHead(200, { 'content-type': contentType }).end(pages[request.url!] ?? ''), delayMs);
+  });
+  server.on('upgrade', (request, socket) => {
+    const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    const reply = () => setTimeout(() => socket.write(Buffer.from([0x81, 4, ...Buffer.from('done')])), 250);
+    if (request.url === '/echo')
+      socket.once('data', reply);
+    else
+      reply();
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  browser = await chromium.launch({ headless: true });
+});
+afterAll(async () => {
+  await browser?.close();
+  server?.closeAllConnections();
+  server?.close();
+});
+afterEach(async () => {
+  await browserContext?.close();
+});
+
+async function open(path: string, browserName: 'chromium' | 'firefox' = 'chromium') {
+  browserContext = await browser.newContext();
+  page = await browserContext.newPage();
+  const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500 } }) } as Context;
+  tab = new Tab(context, page, () => {});
+  await page.goto(origin + path);
+}
+
+async function clickAndSettle(settleMs?: number) {
+  const startedAt = performance.now();
+  await waitForCompletion(tab, () => page.click('#go'), settleMs);
+  return performance.now() - startedAt;
+}
+
+const lateOutcome = () => page.evaluate(() => document.body.dataset.late);
+const nextTimerId = () => page.evaluate(() => {
+  const id = setTimeout(() => {});
+  clearTimeout(id);
+  return id;
+});
+
+it('returns before the settle delay on a provably quiet page and leaves nothing in the page', async () => {
+  await open('/quiet');
+  const pageState = () => page.evaluate(() => [Object.getOwnPropertyNames(window).length, Reflect.ownKeys(document).length]);
+  const stateBefore = await pageState();
+
+  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await lateOutcome()).toBe('done');
+  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await pageState()).toEqual(stateBefore);
+});
+
+it('returns before the settle delay after a long task when the page is quiet again', async () => {
+  await open('/long-task');
+
+  expect(await clickAndSettle()).toBeLessThan(450);
+});
+
+it.each([
+  '/timer',
+  '/timer-fetch',
+  '/raf-then-timer',
+  '/raf-chain',
+  '/transition',
+  '/animation',
+  '/interval',
+  '/message-loop',
+  '/worker',
+  '/websocket',
+  '/navigation',
+  '/smooth-scroll',
+  '/child-frame-timer',
+])('still waits for late work on %s', async path => {
+  await open(path);
+
+  await clickAndSettle();
+
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('still waits for late work from a worker that was already running', async () => {
+  await open('/existing-worker');
+  await expect.poll(() => page.workers().length).toBe(1);
+
+  await clickAndSettle();
+
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('still waits for a late reply on a WebSocket that was already open', async () => {
+  await open('/existing-websocket');
+  await expect.poll(() => page.evaluate('socket.readyState')).toBe(1);
+
+  await clickAndSettle();
+
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('keeps the full settle delay after an earlier request finished during the action', async () => {
+  await open('/earlier-fetch');
+
+  const startedAt = performance.now();
+  await waitForCompletion(tab, async () => {
+    await Promise.all([page.waitForEvent('requestfinished'), page.click('#go')]);
+  });
+
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(500);
+});
+
+it('keeps the full settle delay while an earlier EventSource stays open', async () => {
+  await open('/event-source');
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('keeps the full settle delay when an open EventSource was evicted from the tracked requests', async () => {
+  await open('/evicted-event-source');
+  await expect.poll(() => tab.omittedRequests() && [...tab.requests().values()].every(request => request.timing().responseEnd >= 0)).toBe(true);
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('still waits for late work from a service worker', async () => {
+  await open('/service-worker');
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+  await clickAndSettle();
+
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('keeps the full settle delay outside Chromium, where timer ids are not verified', async () => {
+  await open('/quiet', 'firefox');
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('keeps the full settle delay on a hidden document', async () => {
+  await open('/quiet');
+  await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { value: 'hidden' }));
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('counts a slow probe against the activity window and settle delay instead of adding it', async () => {
+  await open('/slow-frames');
+  let callbackEndedAt = 0;
+
+  await waitForCompletion(tab, async () => {
+    await page.click('#go');
+    callbackEndedAt = performance.now();
+  });
+
+  const waitedMs = performance.now() - callbackEndedAt;
+  expect(waitedMs).toBeGreaterThanOrEqual(590);
+  expect(waitedMs).toBeLessThan(680);
+});
+
+it('does not probe the page when the settle delay is zero', async () => {
+  await open('/quiet');
+
+  await clickAndSettle(0);
+
+  expect(await nextTimerId()).toBe(1);
+});
+
+it('waits the whole navigation delay on a busy page and returns early on a quiet one', async () => {
+  await open('/quiet');
+  let startedAt = performance.now();
+  await waitUnlessQuiet(tab, 500);
+  expect(performance.now() - startedAt).toBeLessThan(300);
+
+  await page.goto(origin + '/interval');
+  startedAt = performance.now();
+  await waitUnlessQuiet(tab, 500);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(490);
+
+  await page.goto(origin + '/quiet');
+  startedAt = performance.now();
+  await Promise.all([waitUnlessQuiet(tab, 500), page.evaluate(() => void fetch('/slow'))]);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(490);
+});

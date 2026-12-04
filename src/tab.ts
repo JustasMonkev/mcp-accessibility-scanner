@@ -101,6 +101,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _lastAriaSnapshot: string | undefined;
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
+  private _openWebSockets = new Set<playwright.WebSocket>();
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
 
@@ -123,6 +124,10 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
     listen('request', request => this._addRequest(request));
     listen('response', response => this._handleResponse(response));
+    listen('websocket', (socket: playwright.WebSocket) => {
+      this._openWebSockets.add(socket);
+      socket.once('close', () => this._openWebSockets.delete(socket));
+    });
     listen('close', () => this._onClose());
     listen('filechooser', chooser => {
       this.setModalState({
@@ -388,6 +393,10 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   /** Requests in `requests(all, afterId)` (up to `throughId`, if bounded) that were issued in this tab but are no longer retained. */
+  hasOpenWebSocket(): boolean {
+    return this._openWebSockets.size > 0;
+  }
+
   omittedRequests(all = false, afterId = 0, throughId?: number): number {
     const first = Math.max(afterId + 1, all ? 1 : this._navigationRequestId + 1);
     const last = Math.min(throughId ?? this._nextRequestId, this._nextRequestId);

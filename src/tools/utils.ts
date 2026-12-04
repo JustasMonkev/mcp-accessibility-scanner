@@ -31,8 +31,21 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
   const activity = new PageActivity(tab);
   try {
     const result = await callback();
-    await activity.waitUntilIdle(Math.min(scheduledWorkWindowMs, settleMs));
-    await waitForDomOnlyWork(tab, settleMs);
+    const firstActivityWindowMs = Math.min(scheduledWorkWindowMs, settleMs);
+    const quiet = settleMs > 0 && activity.untouched() && mayBeQuiet(tab) && framesAreQuiet(tab, activity, firstActivityWindowMs + settleMs).then(isQuiet => {
+      if (isQuiet)
+        activity.endFirstActivityWindow();
+      return isQuiet;
+    });
+    await activity.waitUntilIdle(firstActivityWindowMs);
+    let remainingSettleMs = settleMs;
+    if (quiet) {
+      const windowEndedAt = performance.now();
+      if (await quiet)
+        return result;
+      remainingSettleMs -= performance.now() - windowEndedAt;
+    }
+    await waitForDomOnlyWork(tab, remainingSettleMs);
     return result;
   } finally {
     activity.dispose();
@@ -44,6 +57,7 @@ class PageActivity {
   private readonly _inFlightRequests = new Set<Request>();
   private _sawRequest = false;
   private _mainFrameNavigated = false;
+  private _sawActivity = false;
   private _waitingForIdle = false;
   private readonly _idle = Promise.withResolvers<void>();
   private readonly _firstActivity = Promise.withResolvers<void>();
@@ -55,6 +69,9 @@ class PageActivity {
     tab.page.on('requestfinished', this._onRequestSettled);
     tab.page.on('requestfailed', this._onRequestSettled);
     tab.page.on('framenavigated', this._onFrameNavigated);
+    tab.page.on('frameattached', this._onActivity);
+    tab.page.on('websocket', this._onActivity);
+    tab.page.on('worker', this._onActivity);
     this._timeout = setTimeout(() => {
       this.dispose();
       this._idle.resolve();
@@ -73,27 +90,45 @@ class PageActivity {
     await this._idle.promise;
   }
 
+  untouched(): boolean {
+    return !this._sawActivity;
+  }
+
+  endFirstActivityWindow(): void {
+    this._firstActivity.resolve();
+  }
+
   dispose(): void {
     this._tab.page.off('request', this._onRequest);
     this._tab.page.off('requestfinished', this._onRequestSettled);
     this._tab.page.off('requestfailed', this._onRequestSettled);
     this._tab.page.off('framenavigated', this._onFrameNavigated);
+    this._tab.page.off('frameattached', this._onActivity);
+    this._tab.page.off('websocket', this._onActivity);
+    this._tab.page.off('worker', this._onActivity);
     clearTimeout(this._timeout);
   }
 
+  private _onActivity = () => {
+    this._sawActivity = true;
+  };
+
   private _onRequest = (request: Request) => {
+    this._sawActivity = true;
     this._sawRequest = true;
     this._inFlightRequests.add(request);
     this._firstActivity.resolve();
   };
 
   private _onRequestSettled = (request: Request) => {
+    this._sawActivity = true;
     this._inFlightRequests.delete(request);
     if (this._waitingForIdle && !this._inFlightRequests.size)
       this._idle.resolve();
   };
 
   private _onFrameNavigated = (frame: playwright.Frame) => {
+    this._sawActivity = true;
     this._firstActivity.resolve();
     if (frame.parentFrame())
       return;
@@ -113,6 +148,91 @@ async function waitForDomOnlyWork(tab: Tab, settleMs: number): Promise<void> {
     if (!pageClosedWhileSettling)
       throw error;
   }
+}
+
+export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {
+  let remainingMs = ms;
+  if (ms > 0 && mayBeQuiet(tab)) {
+    const startedAt = performance.now();
+    const activity = new PageActivity(tab);
+    try {
+      if (await framesAreQuiet(tab, activity, ms))
+        return;
+    } finally {
+      activity.dispose();
+    }
+    remainingMs = Math.max(0, ms - (performance.now() - startedAt));
+  }
+  await tab.waitForTimeout(remainingMs);
+}
+
+function mayBeQuiet(tab: Tab): boolean {
+  return tab.context.config.browser?.browserName === 'chromium' && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !hasOpenRequest(tab);
+}
+
+async function framesAreQuiet(tab: Tab, activity: PageActivity, budgetMs: number): Promise<boolean> {
+  const page = tab.page;
+  let framesQuiet = false;
+  await settleWithin(callOnPageNoTrace(page, () => Promise.all(page.frames().map(frameIsQuiet))).then(verdicts => {
+    framesQuiet = verdicts.every(Boolean);
+  }), budgetMs);
+  await setImmediate();
+  return framesQuiet && activity.untouched();
+}
+
+function hasOpenRequest(tab: Tab): boolean {
+  if (tab.omittedRequests())
+    return true;
+  for (const request of tab.requests().values()) {
+    if (request.timing().responseEnd < 0 && !request.failure())
+      return true;
+  }
+  return false;
+}
+
+type ProbeTimerIds = { timeOrigin: number, used: number };
+const probeTimerIds = new WeakMap<playwright.Frame, ProbeTimerIds>();
+
+async function frameIsQuiet(frame: playwright.Frame): Promise<boolean> {
+  const { quiet, ...timerIds } = await frame.evaluate(quietProbe, probeTimerIds.get(frame) ?? { timeOrigin: 0, used: 0 });
+  probeTimerIds.set(frame, timerIds);
+  return quiet;
+}
+
+async function quietProbe({ timeOrigin, used }: ProbeTimerIds): Promise<ProbeTimerIds & { quiet: boolean }> {
+  const ownTimers = performance.timeOrigin === timeOrigin ? used : 0;
+  const verdict = (quiet: boolean, timersUsed: number) => ({ timeOrigin: performance.timeOrigin, used: ownTimers + timersUsed, quiet });
+  const nextTimerId = () => {
+    const id = window.setTimeout(() => {});
+    window.clearTimeout(id);
+    return id;
+  };
+  const animating = () => document.getAnimations().some(animation => animation.pending || animation.playState === 'running');
+  if (document.visibilityState !== 'visible' || typeof scheduler === 'undefined')
+    return verdict(false, 0);
+  if (nextTimerId() !== ownTimers + 1 || animating())
+    return verdict(false, 1);
+  const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
+  let firstFrameId = 0;
+  await new Promise<void>(resolve => {
+    firstFrameId = requestAnimationFrame(() => resolve());
+  });
+  let changed = false;
+  const onChange = () => {
+    changed = true;
+  };
+  const observer = new MutationObserver(onChange);
+  observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  document.addEventListener('scroll', onChange, { capture: true, passive: true });
+  await nextFrame();
+  await nextFrame();
+  await scheduler.postTask(() => {}, { priority: 'background' });
+  const lastFrameId = requestAnimationFrame(() => {});
+  cancelAnimationFrame(lastFrameId);
+  changed ||= observer.takeRecords().length > 0;
+  observer.disconnect();
+  document.removeEventListener('scroll', onChange, { capture: true });
+  return verdict(!changed && lastFrameId === firstFrameId + 3 && nextTimerId() === ownTimers + 2 && !animating(), 2);
 }
 
 export async function generateLocator(locator: playwright.Locator): Promise<string> {
