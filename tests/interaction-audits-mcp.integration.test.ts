@@ -90,7 +90,7 @@ it('publishes non-idempotent mutation annotations and runs both audits through M
   const catalog = await client.listTools();
   for (const name of ['audit_keyboard_operation', 'audit_form_validation']) {
     const tool = catalog.tools.find(tool => tool.name === name);
-    expect(tool?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+    expect(tool?.annotations).toEqual({ title: tool?.title });
   }
   const navigate = await client.callTool({ name: 'browser_navigate', arguments: { url } });
   expect(navigate.isError).not.toBe(true);

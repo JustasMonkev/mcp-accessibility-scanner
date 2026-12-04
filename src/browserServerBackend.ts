@@ -43,7 +43,7 @@ type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
 
 const browserSessionIdProperty = {
   type: 'string',
-  description: 'Browser session to run this tool in, as returned by browser_session_open. Omit to use the default session.',
+  description: 'Optional browser session id; omit to use the default session.',
 };
 
 function toBrowserMcpTool(tool: Tool): mcpServer.Tool {

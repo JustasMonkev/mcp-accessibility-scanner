@@ -309,10 +309,10 @@ Use the default configuration for sign-in, clicks, typing, dialogs, uploads, scr
 
 | Built-in catalog | Tools | Serialized `tools/list` result |
 | --- | ---: | ---: |
-| Default | 37 | 54,049 bytes |
-| Compact | 10 | 24,747 bytes |
+| Default | 37 | 48,553 bytes |
+| Compact | 10 | 23,297 bytes |
 
-Measured over stdio with scanner 5.0.1, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 54.2% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
+Measured over stdio with scanner 6.0.0, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 52.0% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
 
 #### Configuration Options
 

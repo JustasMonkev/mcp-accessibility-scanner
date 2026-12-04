@@ -20,6 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
+import type { JsonSchemaType } from '@modelcontextprotocol/server';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { Context } from '../src/context.js';
 import { BrowserSessionRegistry } from '../src/browserSessions.js';
@@ -68,6 +70,17 @@ describe('BrowserServerBackend.callTool', () => {
     expect(names).toContain('browser_install');
     expect(names).toContain('browser_pdf_save');
     expect(names).toContain('browser_navigate');
+  });
+
+  it('documents browserSessionId on every session-routed tool and keeps listed schemas strict', async () => {
+    const tools = await new BrowserServerBackend(await resolveConfig({}), unusedFactory).listTools();
+    for (const tool of tools.filter(tool => !['browser_session_open', 'browser_session_close'].includes(tool.name)))
+      expect(tool.inputSchema.properties?.browserSessionId, tool.name).toEqual({ type: 'string', description: 'Optional browser session id; omit to use the default session.' });
+    const request = tools.find(tool => tool.name === 'browser_network_request')!;
+    const validate = new AjvJsonSchemaValidator().getValidator(request.inputSchema as JsonSchemaType);
+    expect(validate({ index: 1, browserSessionId: 'bs_1' }).valid).toBe(true);
+    for (const input of [{ index: 1, extra: true }, {}, { index: 1.5 }, { index: '1' }, { index: 1, browserSessionId: 1 }])
+      expect(validate(input).valid, JSON.stringify(input)).toBe(false);
   });
 
   it('reports invalid tool input as a readable execution error', async () => {
