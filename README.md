@@ -309,10 +309,10 @@ Use the default configuration for sign-in, clicks, typing, dialogs, uploads, scr
 
 | Built-in catalog | Tools | Serialized `tools/list` result |
 | --- | ---: | ---: |
-| Default | 37 | 48,787 bytes |
-| Compact | 10 | 23,531 bytes |
+| Default | 37 | 48,829 bytes |
+| Compact | 10 | 23,573 bytes |
 
-Measured over stdio with scanner 6.0.0, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 51.8% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
+Measured over stdio with scanner 6.0.0, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 51.7% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
 
 #### Configuration Options
 
@@ -636,6 +636,8 @@ failureSummary #1: "Fix any of the following:\n  Element does not have an alt at
 - ["iframe#promo","#banner"] "<img id=\"banner\" src=\"banner.png\">" #1
 ```
 
+This node layout replaced an earlier one that printed each rule's nodes as one indented JSON array with `failureSummary` repeated on every node. No option restores the old text. To read nodes by program, set `retainFindings` and page through `get_scan_findings`, whose JSON is unchanged.
+
 **Annotated screenshots:**
 When `annotateScreenshot` is `true`, each violating element is outlined and labelled with the rule ids it failed, a full-page PNG is written to the MCP output directory (`scan-page-annotated-{timestamp}-{token}.png`) and returned as a resource link, and the markers are then removed so the page is left exactly as it was. The markers are drawn in an out-of-flow overlay clipped to each element's own box, so they never reflow the page. The overlay uses a fresh id per scan, is placed in the browser's top layer so it stays visible over an open dialog, popover or fullscreen element, and compensates for a CSS `zoom` or a scaled ancestor so markers line up with what is rendered.
 An element that fails several rules gets one box listing every rule id, and elements inside open shadow roots are marked by walking the shadow path Axe reports.
@@ -882,7 +884,7 @@ decomposed spellings such as `Café` are treated consistently.
 
 **Bounds:** `maxElements` (default 400) caps how many *screen-reader-reachable* accessibility tree elements are analyzed. The snapshot also refs `aria-hidden` subtrees, which no check reports, so measuring continues past them until the budget is filled with reachable elements (up to a hard ceiling of twice `maxElements` measured, so a page built mostly of hidden refs stays bounded). `maxFindingsPerCheck` (default 20) caps the findings listed per check. Both truncations are stated in the summary and the JSON report, and the full counts are always reported. Every summary states that results are browser accessibility-tree heuristics, not real screen-reader output. Always writes a JSON report (default filename: `audit-screen-reader-{timestamp}-{token}.json`).
 
-**Response:** the text groups findings by check. Each check prints its id, WCAG criterion and fix once, then one line per finding: role, accessible name as a JSON string, selector, `[ref=…]` and any element-specific detail, e.g. `- button "Submit form" (button#save) [ref=e7]: visible text "Save"`. The structured result carries `checks` (each listed check's `wcag`, `problem` and `fix`, once) and `findings` in report order with `check`, `ref`, `role`, `name`, `selector` and, where the element adds evidence, `detail` (visible text, duplicate targets, or the snapshot and visual orders). The JSON report keeps the full per-finding `wcag`, `problem` and `fix`.
+**Response:** the text groups findings by check. Each check prints its id, WCAG criterion and fix once, then one line per finding: role, accessible name as a JSON string, selector, `[ref=…]` and any element-specific detail, e.g. `- button "Submit form" (button#save) [ref=e7]: visible text "Save"`. The structured result carries `checks` (each listed check's `wcag`, `problem` and `fix`, once) and `findings` in report order with `check`, `ref`, `role`, `name`, `selector` and, where the element adds evidence, `detail` (visible text, duplicate targets, or the snapshot and visual orders). The JSON report keeps the full per-finding `wcag`, `problem` and `fix`. Earlier versions also repeated `wcag`, `problem` and `fix` on every structured finding; read them from `checks[finding.check]` now. No option restores the old structured shape.
 
 **Example flow:**
 ```text
@@ -1551,7 +1553,8 @@ npm run bench -- --out after.json --label after
 Useful flags: `--iterations <n>` and `--warmups <n>` (defaults 5 and 1),
 `--only audit_screen_reader` to select the screen-reader scenarios,
 `--browser`/`--executable-path` when the browser lives outside Playwright's own
-download directory, and `--server <path/to/cli.js>` plus `--lib <path/to/lib>`
+download directory, `--settle-mode <mode>` to start the server in that settle mode,
+and `--server <path/to/cli.js>` plus `--lib <path/to/lib>`
 (supplied together) to point at a different build — that is how revisions compare:
 
 ```bash
@@ -1567,7 +1570,29 @@ The comparison total uses only end-to-end scenarios present in both reports,
 so adding or removing a scenario does not distort the reported speedup.
 Reports retain individual timing samples, warmup counts, browser inputs and
 runtime/machine metadata. The total is a sum of scenario medians, not a measured
-user workflow.
+user workflow. The comparison also prints each scenario's response size in UTF-8
+bytes and their end-to-end total.
+
+Measured with `--iterations 3` on macOS arm64 (Apple M4 Pro, Chromium headless),
+the adaptive settle wait, incremental snapshots and compact audit text against the
+build before them (`fc8fd91`):
+
+| Server settings | Total time | Total response bytes |
+| --- | ---: | ---: |
+| Before | 16,889.5 ms | 556,010 |
+| Default | 14,544.3 ms (1.16x faster) | 200,205 (2.78x smaller) |
+| `--settle-mode adaptive-audits` | 5,707.1 ms (2.96x faster) | 200,204 (2.78x smaller) |
+
+No total is near 100x. Only three responses are about 100x smaller on the bench
+page: `browser_click` (60,267 to 663 bytes), `browser_hover` (60,256 to 359) and
+`browser_press_key` (60,234 to 612), because they send a diff instead of the tree.
+`browser_snapshot` still returns the full 59,098-byte tree, and scans and audits
+spend their time in the browser, so they changed little: in the default mode
+`audit_keyboard` (12 tabs) stays at about 7.4 s and `audit_site` at about 1.0 s and
+1.9 s, and they drop to about 0.6 s, 0.33 s and 0.53 s only with
+`--settle-mode adaptive-audits`. The interactive tools `browser_click`,
+`browser_type`, `browser_hover` and `browser_press_key` take 62 to 112 ms instead of
+626 to 689 ms in both adaptive modes.
 
 The two `audit_site` scenarios verify that 5 and 11 pages were scanned. Their
 crawl caps are still 6 and 12; the depth limits of 2 and 5 stop the crawl first.

@@ -9,6 +9,7 @@
  * Usage:
  *   node bench/mcp-bench.mjs --out results.json [--label name] [--iterations 5]
  *   node bench/mcp-bench.mjs --server /path/to/other/cli.js --lib /path/to/other/lib
+ *   node bench/mcp-bench.mjs --settle-mode adaptive-audits
  *   node bench/mcp-bench.mjs --compare before.json after.json
  */
 
@@ -71,6 +72,7 @@ const transport = new StdioClientTransport({
     // Sandboxes and CI images often ship a browser outside Playwright's own
     // download directory; point at it explicitly when asked.
     ...(options.executablePath ? ['--executable-path', options.executablePath] : []),
+    ...(options.settleMode ? ['--settle-mode', options.settleMode] : []),
   ],
   cwd: projectRoot,
 });
@@ -272,6 +274,7 @@ const report = {
   availableParallelism: os.availableParallelism(),
   browser: options.browser ?? 'chromium',
   executablePath: options.executablePath,
+  settleMode: options.settleMode,
   iterations,
   warmups,
   scenarios: results,
@@ -451,6 +454,8 @@ function parseArgs(argv) {
       parsed.browser = value(++index, arg);
     else if (arg === '--executable-path')
       parsed.executablePath = value(++index, arg);
+    else if (arg === '--settle-mode')
+      parsed.settleMode = value(++index, arg);
     else if (arg === '--iterations')
       parsed.iterations = wholeNumber(value(++index, arg), arg, 1);
     else if (arg === '--warmups')

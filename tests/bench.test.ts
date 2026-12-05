@@ -105,7 +105,7 @@ it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
   expect(result.stderr).toContain('--server and --lib must be provided together.');
 });
 
-it.each(['--out', '--server', '--lib', '--only'])('rejects a blank %s value', flag => {
+it.each(['--out', '--server', '--lib', '--only', '--settle-mode'])('rejects a blank %s value', flag => {
   const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '  '], {
     cwd: path.resolve(import.meta.dirname, '..'),
     encoding: 'utf8',
