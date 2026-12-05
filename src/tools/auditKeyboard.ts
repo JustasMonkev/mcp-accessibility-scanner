@@ -887,7 +887,7 @@ function renderKeyboardSummary(result: KeyboardAuditResult, checkFocusTrap: bool
 }
 
 const auditKeyboardSchema = z.object({
-  settleAfterKeyMs: z.number().int().min(0).max(5000).optional().describe('Maximum delay after each audit keypress. Defaults to the server settle timeout. In Chromium it ends early once the page is provably idle. Set to 0 for synchronous focus changes; delayed UI updates can be missed.'),
+  settleAfterKeyMs: z.number().int().min(0).max(5000).optional().describe('Maximum delay after each audit keypress. Defaults to the server settle timeout. In Chromium it can end early when the page shows no sign of pending work, unless settle mode is fixed. Set to 0 for synchronous focus changes; delayed UI updates can be missed.'),
   maxTabs: z.number().int().min(1).max(200).default(50).describe('Maximum number of Tab keypresses.'),
   includeShiftTab: z.boolean().default(false).describe('Alternate with Shift+Tab during the sequence.'),
   stopOnCycle: z.boolean().default(true).describe('Stop once a possible focus cycle/trap is detected.'),

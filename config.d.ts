@@ -237,9 +237,17 @@ export type Config = {
     defaultTimeout?: number;
 
     /**
-     * How long to wait after each action for triggered work to settle before responding. Defaults to 500ms.
+     * Longest wait after each action for triggered work to settle before responding. Defaults to 500ms.
+     * With settleMode "adaptive", Chromium can end the wait early; 0 skips it.
      */
     settle?: number;
+
+    /**
+     * How the settle wait and audit_site's navigation wait end. Defaults to "adaptive": in Chromium the wait
+     * ends early when the page shows no sign of pending work, which can miss late work that gives no sign
+     * (see the README). "fixed" always waits the full time and never probes the page.
+     */
+    settleMode?: 'adaptive' | 'fixed';
 
     /**
      * Release the default browser context after this many idle milliseconds. Zero (the default) disables it.

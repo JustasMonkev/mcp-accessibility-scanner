@@ -134,7 +134,7 @@ const auditSiteSchema = z.object({
   excludePathPatterns: z.array(z.string()).default(defaultExcludePathPatterns).describe('Regex patterns applied to pathname+query. Avoid complex nested quantifiers to prevent performance issues.'),
   ignoreQueryParams: z.array(z.string()).default(defaultIgnoreQueryParams).describe('Query parameters dropped during URL normalization.'),
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
-  waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Maximum extra wait after navigation before scanning. In Chromium it ends early once the page is provably idle; 0 skips it.'),
+  waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Maximum extra wait after navigation before scanning. In Chromium it can end early when the page shows no sign of pending work, unless settle mode is fixed; 0 skips it.'),
   concurrency: z.number().int().min(1).max(8).default(4).describe('Pages audited at the same time, each in its own temporary tab. Discovered links are queued in visit order, so the same pages are chosen as with 1. Use 1 when pages depend on sessionStorage set by earlier crawled pages, or to pin a lost session cookie on exactly one page.'),
   ...axeScanSchemaShape,
   ...axeScopeSchemaShape,

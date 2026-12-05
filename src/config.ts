@@ -73,6 +73,7 @@ export type CLIOptions = {
     navigationTimeout?: number;
     defaultTimeout?: number;
     timeoutSettle?: number;
+    settleMode?: string;
     timeoutIdle?: number;
 };
 
@@ -98,12 +99,14 @@ const defaultConfig: FullConfig = {
     navigationTimeout: 60000,
     defaultTimeout: 5000,
     settle: 500,
+    settleMode: 'adaptive',
     idle: 0,
   },
 };
 
 type BrowserUserConfig = NonNullable<Config['browser']>;
 type SnapshotMode = NonNullable<NonNullable<Config['snapshot']>['mode']>;
+type SettleMode = NonNullable<NonNullable<Config['timeouts']>['settleMode']>;
 
 export type FullConfig = Config & {
     browser: Omit<BrowserUserConfig, 'browserName'> & {
@@ -148,6 +151,7 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   validateAuthToken(config.server.authToken);
   parseFilePaths(config.filePaths);
   parseSnapshotMode(config.snapshot?.mode);
+  parseSettleMode(config.timeouts.settleMode);
   applyProxyToClientCertificates(config);
   validateIdleTimeout(config.timeouts.idle);
   validateNumericSettings(config);
@@ -442,6 +446,7 @@ function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = fa
       navigationTimeout: cliOptions.navigationTimeout,
       defaultTimeout: cliOptions.defaultTimeout,
       settle: cliOptions.timeoutSettle,
+      settleMode: cliOptions.settleMode as SettleMode,
       idle: cliOptions.timeoutIdle,
     }
   };
@@ -495,6 +500,7 @@ function cliOptionsFromEnv(): CLIOptions {
   options.navigationTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_NAVIGATION_TIMEOUT);
   options.defaultTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_DEFAULT_TIMEOUT);
   options.timeoutSettle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE);
+  options.settleMode = envToString(process.env.PLAYWRIGHT_MCP_SETTLE_MODE);
   options.timeoutIdle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_IDLE?.trim());
   return options;
 }
@@ -638,6 +644,7 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       navigationTimeout: overrides.timeouts?.navigationTimeout !== undefined ? overrides.timeouts.navigationTimeout : base.timeouts.navigationTimeout,
       defaultTimeout: overrides.timeouts?.defaultTimeout !== undefined ? overrides.timeouts.defaultTimeout : base.timeouts.defaultTimeout,
       settle: overrides.timeouts?.settle !== undefined ? overrides.timeouts.settle : base.timeouts.settle,
+      settleMode: overrides.timeouts?.settleMode !== undefined ? overrides.timeouts.settleMode : base.timeouts.settleMode,
       idle: overrides.timeouts?.idle !== undefined ? overrides.timeouts.idle : base.timeouts.idle,
     },
   } as FullConfig;
@@ -714,6 +721,12 @@ function parseSnapshotMode(value: unknown): SnapshotMode | undefined {
   if (value === undefined || value === 'incremental' || value === 'full')
     return value;
   throw new Error('snapshot.mode must be "incremental" or "full".');
+}
+
+function parseSettleMode(value: unknown): SettleMode {
+  if (value === 'adaptive' || value === 'fixed')
+    return value;
+  throw new Error('timeouts.settleMode must be "adaptive" or "fixed".');
 }
 
 function proxySettingsFromString(proxy: string): NonNullable<LaunchOptions['proxy']> {

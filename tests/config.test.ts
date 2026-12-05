@@ -1036,6 +1036,25 @@ describe('Config', () => {
     });
   });
 
+  describe('settle mode', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('defaults to adaptive and applies config file, environment, and CLI precedence without dropping the settle delay', async () => {
+      expect((await resolveCLIConfig({})).timeouts.settleMode).toBe('adaptive');
+      const configFile = await writeConfigFile({ timeouts: { settleMode: 'fixed', settle: 250 } });
+      expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'fixed', settle: 250 });
+
+      vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'adaptive');
+      expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'adaptive', settle: 250 });
+      expect((await resolveCLIConfig({ config: configFile, settleMode: 'fixed' })).timeouts.settleMode).toBe('fixed');
+    });
+
+    it('rejects modes other than adaptive and fixed', async () => {
+      await expect(resolveCLIConfig({ settleMode: 'none' })).rejects.toThrow('timeouts.settleMode must be "adaptive" or "fixed".');
+      await expect(resolveConfig({ timeouts: { settleMode: 'quick' as 'fixed' } })).rejects.toThrow('timeouts.settleMode must be "adaptive" or "fixed".');
+    });
+  });
+
   describe('resolveCLIConfig browser.profileDirName', () => {
     const saved = process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME;
 

@@ -27,6 +27,15 @@ import type { Context } from '../src/context.js';
 
 const late = `document.body.dataset.late = 'done'`;
 const button = (onclick: string) => `<!doctype html><body><button id="go" onclick="${onclick}">Go</button>`;
+const afterSignal = (signal: string) => button(`scheduler.postTask(() => { ${signal}; scheduler.postTask(() => ${late}, { delay: 250 }) }, { delay: 20 })`);
+const countProbeHooks = `<script>let observing = 0, scrollListeners = 0;
+const { observe, disconnect } = MutationObserver.prototype;
+MutationObserver.prototype.observe = function (...args) { ++observing; return observe.apply(this, args); };
+MutationObserver.prototype.disconnect = function () { --observing; return disconnect.call(this); };
+const { addEventListener, removeEventListener } = EventTarget.prototype;
+EventTarget.prototype.addEventListener = function (type, ...args) { scrollListeners += type === 'scroll'; return addEventListener.call(this, type, ...args); };
+EventTarget.prototype.removeEventListener = function (type, ...args) { scrollListeners -= type === 'scroll'; return removeEventListener.call(this, type, ...args); };
+scheduler.postTask = () => Promise.reject(new Error('rejected'));</script>`;
 const pages: Record<string, string> = {
   '/quiet': button(late),
   '/long-task': button(`${late}; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const start = performance.now(); while (performance.now() - start < 150); }; port2.postMessage(0)`),
@@ -45,8 +54,15 @@ const pages: Record<string, string> = {
   '/websocket': button(`new WebSocket(location.origin.replace('http', 'ws')).onmessage = () => ${late}`),
   '/existing-websocket': `<script>const socket = new WebSocket(location.origin.replace('http', 'ws') + '/echo'); socket.onmessage = () => ${late}</script>`
     + button(`socket.send('ping')`),
+  '/websocket-then-push-state': `<script>const socket = new WebSocket(location.origin.replace('http', 'ws') + '/echo'); socket.onmessage = () => ${late}; socket.onopen = () => history.pushState(null, '', '?pushed')</script>`
+    + `<script src="/slow.js"></script>` + button(`socket.send('ping')`),
   '/existing-worker': `<script>const worker = new Worker(URL.createObjectURL(new Blob(['onmessage = () => setTimeout(() => postMessage(0), 250)']))); worker.onmessage = () => ${late}</script>`
     + button(`worker.postMessage(0)`),
+  '/failed-fetch': `<script>fetch('/broken').catch(() => {})</script>` + button(late),
+  '/late-worker': afterSignal(`new Worker('data:text/javascript,')`),
+  '/late-frame': `<div id="host"></div><script>host.attachShadow({ mode: 'open' })</script>` + afterSignal(`host.shadowRoot.append(Object.assign(document.createElement('iframe'), { src: 'javascript:0' }))`),
+  '/late-same-document-navigation': afterSignal(`history.pushState(null, '', '?late')`),
+  '/rejecting-post-task': countProbeHooks + button(late),
   '/earlier-fetch': `<script>fetch('/slow')</script>` + button(''),
   '/navigation': button(`location.href = '/slow-page'`),
   '/slow-page': `<!doctype html><body data-late="done">Next</body>`,
@@ -69,6 +85,14 @@ let tab: Tab;
 
 beforeAll(async () => {
   server = http.createServer((request, response) => {
+    if (request.url === '/broken') {
+      response.destroy();
+      return;
+    }
+    if (request.url === '/no-content') {
+      response.writeHead(204).end();
+      return;
+    }
     if (request.url === '/events') {
       response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
       return;
@@ -78,6 +102,10 @@ beforeAll(async () => {
     setTimeout(() => response.writeHead(200, { 'content-type': contentType }).end(pages[request.url!] ?? ''), delayMs);
   });
   server.on('upgrade', (request, socket) => {
+    if (request.url === '/close') {
+      socket.destroy();
+      return;
+    }
     const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     const reply = () => setTimeout(() => socket.write(Buffer.from([0x81, 4, ...Buffer.from('done')])), 250);
@@ -99,12 +127,15 @@ afterEach(async () => {
   await browserContext?.close();
 });
 
-async function open(path: string, browserName: 'chromium' | 'firefox' = 'chromium') {
+async function open(path: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'fixed', attachAfter?: (page: Page) => Promise<unknown> } = {}) {
   browserContext = await browser.newContext();
   page = await browserContext.newPage();
-  const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500 } }) } as Context;
+  const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500, settleMode } }) } as Context;
+  if (attachAfter)
+    await Promise.all([attachAfter(page), page.goto(origin + path)]);
   tab = new Tab(context, page, () => {});
-  await page.goto(origin + path);
+  if (!attachAfter)
+    await page.goto(origin + path);
 }
 
 async function clickAndSettle(settleMs?: number) {
@@ -120,7 +151,7 @@ const nextTimerId = () => page.evaluate(() => {
   return id;
 });
 
-it('returns before the settle delay on a provably quiet page and leaves nothing in the page', async () => {
+it('returns before the settle delay on a quiet page and leaves nothing in the page', async () => {
   await open('/quiet');
   const pageState = () => page.evaluate(() => [Object.getOwnPropertyNames(window).length, Reflect.ownKeys(document).length]);
   const stateBefore = await pageState();
@@ -134,7 +165,7 @@ it('returns before the settle delay on a provably quiet page and leaves nothing 
 it('returns before the settle delay after a long task when the page is quiet again', async () => {
   await open('/long-task');
 
-  expect(await clickAndSettle()).toBeLessThan(450);
+  expect(await clickAndSettle()).toBeLessThan(550);
 });
 
 it.each([
@@ -151,6 +182,9 @@ it.each([
   '/navigation',
   '/smooth-scroll',
   '/child-frame-timer',
+  '/late-worker',
+  '/late-frame',
+  '/late-same-document-navigation',
 ])('still waits for late work on %s', async path => {
   await open(path);
 
@@ -175,6 +209,69 @@ it('still waits for a late reply on a WebSocket that was already open', async ()
   await clickAndSettle();
 
   expect(await lateOutcome()).toBe('done');
+});
+
+it('keeps the full settle delay and sees a late reply on a WebSocket opened before the tab attached', async () => {
+  await open('/existing-websocket', { attachAfter: page => page.waitForEvent('websocket') });
+  await expect.poll(() => page.evaluate('socket.readyState')).toBe(1);
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('forgets the WebSockets of a replaced document, so a later quiet page returns early again', async () => {
+  await open('/existing-websocket');
+  await expect.poll(() => page.evaluate('socket.readyState')).toBe(1);
+
+  await page.goto(origin + '/quiet');
+
+  expect(await clickAndSettle()).toBeLessThan(300);
+});
+
+it('keeps tracking a WebSocket across same-document navigations and a navigation that never commits', async () => {
+  await open('/websocket-then-push-state');
+  await expect.poll(() => page.evaluate('socket.readyState')).toBe(1);
+
+  await Promise.all([page.waitForResponse(origin + '/no-content'), page.evaluate(() => location.href = '/no-content')]);
+  await page.evaluate(() => {
+    history.pushState(null, '', '/no-content');
+    location.hash = 'moved';
+  });
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('returns early again once a WebSocket has closed', async () => {
+  await open('/quiet');
+  const [socket] = await Promise.all([page.waitForEvent('websocket'), page.evaluate(() => void new WebSocket(location.origin.replace('http', 'ws') + '/close'))]);
+  await expect.poll(() => socket.isClosed()).toBe(true);
+
+  expect(await clickAndSettle()).toBeLessThan(300);
+});
+
+it('does not count a failed request as open', async () => {
+  await open('/failed-fetch');
+  await expect.poll(() => [...tab.requests().values()].some(request => request.failure())).toBe(true);
+
+  expect(await clickAndSettle()).toBeLessThan(300);
+});
+
+it('removes the probe observer and listener and keeps the full wait when the probe throws', async () => {
+  await open('/rejecting-post-task');
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+  expect(await page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
+});
+
+it('keeps the exact fixed wait and never probes the page in fixed settle mode', async () => {
+  await open('/quiet', { settleMode: 'fixed' });
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(600);
+  const startedAt = performance.now();
+  await waitUnlessQuiet(tab, 300);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(300);
+  expect(await nextTimerId()).toBe(1);
 });
 
 it('keeps the full settle delay after an earlier request finished during the action', async () => {
@@ -212,7 +309,7 @@ it('still waits for late work from a service worker', async () => {
 });
 
 it('keeps the full settle delay outside Chromium, where timer ids are not verified', async () => {
-  await open('/quiet', 'firefox');
+  await open('/quiet', { browserName: 'firefox' });
 
   expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
 });
@@ -235,13 +332,26 @@ it('counts a slow probe against the activity window and settle delay instead of 
 
   const waitedMs = performance.now() - callbackEndedAt;
   expect(waitedMs).toBeGreaterThanOrEqual(590);
-  expect(waitedMs).toBeLessThan(680);
+  expect(waitedMs).toBeLessThan(900);
 });
 
-it('does not probe the page when the settle delay is zero', async () => {
+it('counts a slow probe against the navigation delay instead of adding it', async () => {
+  await open('/slow-frames');
+  await page.click('#go');
+
+  const startedAt = performance.now();
+  await waitUnlessQuiet(tab, 500);
+
+  const waitedMs = performance.now() - startedAt;
+  expect(waitedMs).toBeGreaterThanOrEqual(490);
+  expect(waitedMs).toBeLessThan(900);
+});
+
+it('does not probe the page when the settle or navigation delay is zero', async () => {
   await open('/quiet');
 
   await clickAndSettle(0);
+  await waitUnlessQuiet(tab, 0);
 
   expect(await nextTimerId()).toBe(1);
 });

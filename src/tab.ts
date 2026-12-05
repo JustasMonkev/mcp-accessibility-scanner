@@ -102,6 +102,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
   private _openWebSockets = new Set<playwright.WebSocket>();
+  private _documentResponse: { response: Response, earlierWebSockets: playwright.WebSocket[] } | undefined;
+  private _committedDocumentWebSockets: playwright.WebSocket[] | undefined;
+  private _documentLoadObserved = false;
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
 
@@ -118,7 +121,18 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (!frame.parentFrame()) {
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
+        if (this._documentResponse && frame.url().split('#')[0] === this._documentResponse.response.url())
+          this._committedDocumentWebSockets = this._documentResponse.earlierWebSockets;
+        this._documentResponse = undefined;
       }
+    });
+    listen('domcontentloaded', () => {
+      if (!this._committedDocumentWebSockets)
+        return;
+      for (const socket of this._committedDocumentWebSockets)
+        this._openWebSockets.delete(socket);
+      this._committedDocumentWebSockets = undefined;
+      this._documentLoadObserved = true;
     });
     listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
     listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
@@ -249,8 +263,10 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       return;
     const request = response.request();
     const id = this._requestIds.get(request) ?? this._addRequest(request);
-    if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo())
+    if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo()) {
       this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
+      this._documentResponse = { response, earlierWebSockets: [...this._openWebSockets] };
+    }
   }
 
   private _onClose() {
@@ -392,11 +408,15 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return entries;
   }
 
-  /** Requests in `requests(all, afterId)` (up to `throughId`, if bounded) that were issued in this tab but are no longer retained. */
   hasOpenWebSocket(): boolean {
     return this._openWebSockets.size > 0;
   }
 
+  documentLoadObserved(): boolean {
+    return this._documentLoadObserved;
+  }
+
+  /** Requests in `requests(all, afterId)` (up to `throughId`, if bounded) that were issued in this tab but are no longer retained. */
   omittedRequests(all = false, afterId = 0, throughId?: number): number {
     const first = Math.max(afterId + 1, all ? 1 : this._navigationRequestId + 1);
     const last = Math.min(throughId ?? this._nextRequestId, this._nextRequestId);

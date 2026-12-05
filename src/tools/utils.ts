@@ -167,7 +167,7 @@ export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {
 }
 
 function mayBeQuiet(tab: Tab): boolean {
-  return tab.context.config.browser?.browserName === 'chromium' && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !hasOpenRequest(tab);
+  return tab.context.config.browser?.browserName === 'chromium' && tab.context.config.timeouts.settleMode === 'adaptive' && tab.documentLoadObserved() && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !hasOpenRequest(tab);
 }
 
 async function framesAreQuiet(tab: Tab, activity: PageActivity, budgetMs: number): Promise<boolean> {
@@ -224,14 +224,18 @@ async function quietProbe({ timeOrigin, used }: ProbeTimerIds): Promise<ProbeTim
   const observer = new MutationObserver(onChange);
   observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   document.addEventListener('scroll', onChange, { capture: true, passive: true });
-  await nextFrame();
-  await nextFrame();
-  await scheduler.postTask(() => {}, { priority: 'background' });
-  const lastFrameId = requestAnimationFrame(() => {});
-  cancelAnimationFrame(lastFrameId);
-  changed ||= observer.takeRecords().length > 0;
-  observer.disconnect();
-  document.removeEventListener('scroll', onChange, { capture: true });
+  let lastFrameId: number;
+  try {
+    await nextFrame();
+    await nextFrame();
+    await scheduler.postTask(() => {}, { priority: 'background' });
+    lastFrameId = requestAnimationFrame(() => {});
+    cancelAnimationFrame(lastFrameId);
+    changed ||= observer.takeRecords().length > 0;
+  } finally {
+    observer.disconnect();
+    document.removeEventListener('scroll', onChange, { capture: true });
+  }
   return verdict(!changed && lastFrameId === firstFrameId + 3 && nextTimerId() === ownTimers + 2 && !animating(), 2);
 }
 
