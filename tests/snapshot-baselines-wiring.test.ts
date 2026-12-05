@@ -53,7 +53,7 @@ afterEach(async () => {
 });
 
 async function startHttp(...modeArgs: string[]): Promise<string> {
-  const started = spawn(process.execPath, [path.join(rootDir, 'cli.js'), ...modeArgs, '--headless', '--host', '127.0.0.1', '--port', '0', '--timeout-settle', '50'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const started = spawn(process.execPath, [path.join(rootDir, 'cli.js'), ...modeArgs, '--browser', 'chromium', '--headless', '--host', '127.0.0.1', '--port', '0', '--timeout-settle', '50'], { stdio: ['ignore', 'ignore', 'pipe'] });
   child = started;
   let stderr = '';
   return await new Promise<string>((resolve, reject) => {
@@ -161,12 +161,13 @@ it('sends the full tree inline to a stateless HTTP request without a browser ses
 
 it('elides long sibling runs for a stateful client, tells it browser_snapshot returns the full tree, and names an actionable ref for a later change inside the elided run', async () => {
   const client = new Client({ name: 'vitest', version: '1' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(rootDir, 'cli.js'), '--headless', '--timeout-settle', '50'] }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(rootDir, 'cli.js'), '--browser', 'chromium', '--headless', '--timeout-settle', '50'] }));
   try {
     const call = async (name: string, args: Record<string, unknown>) => {
       const result = await client.callTool({ name, arguments: args });
-      expect(result.isError).not.toBe(true);
-      return (result.content as { type: string, text?: string }[]).map(item => item.text ?? '').join('\n');
+      const text = (result.content as { type: string, text?: string }[]).map(item => item.text ?? '').join('\n');
+      expect(result.isError, text).not.toBe(true);
+      return text;
     };
     const navigated = await call('browser_navigate', { url: manyButtons });
     expect(navigated).toContain('more button elided');

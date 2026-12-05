@@ -178,8 +178,8 @@ afterEach(async () => {
   await browserContext?.close();
 });
 
-async function open(url: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter, userDataDir }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown>, userDataDir?: string } = {}) {
-  browserContext = userDataDir ? await chromium.launchPersistentContext(userDataDir, { headless: true }) : await browser.newContext();
+async function open(url: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter, userDataDir, launched = browser }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown>, userDataDir?: string, launched?: Browser } = {}) {
+  browserContext = userDataDir ? await chromium.launchPersistentContext(userDataDir, { headless: true }) : await launched.newContext();
   page = browserContext.pages()[0] ?? await browserContext.newPage();
   const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500, settleMode } }) } as Context;
   if (attachAfter)
@@ -254,6 +254,35 @@ it.each([
   '/register-service-worker',
 ])('still waits for late work on %s', async path => {
   await open(path);
+
+  const settledInMs = await clickAndSettle();
+
+  expect(await lateOutcome(), `settled in ${settledInMs} ms`).toBe('done');
+});
+
+it.each(['/smooth-scroll', '/shadow-smooth-scroll', '/nested-shadow-smooth-scroll'])('still waits for late work on %s when Chromium animates the scroll on the main thread', async path => {
+  const mainThreadAnimation = await chromium.launch({ headless: true, args: ['--disable-threaded-animation'] });
+  try {
+    await open(path, { launched: mainThreadAnimation });
+
+    const settledInMs = await clickAndSettle();
+
+    expect(await lateOutcome(), `settled in ${settledInMs} ms`).toBe('done');
+  } finally {
+    await browserContext.close();
+    await mainThreadAnimation.close();
+  }
+});
+
+it('still waits for a document that is loading again after document.open()', async () => {
+  await open('/quiet');
+  await page.evaluate(() => {
+    document.open();
+    document.write('<!doctype html><body><button id="go">Go</button>');
+    document.addEventListener('DOMContentLoaded', () => document.body.dataset.late = 'done');
+    document.getElementById('go')!.onclick = () => scheduler.postTask(() => document.close(), { delay: 250 });
+  });
+  expect(await page.evaluate(() => document.readyState)).toBe('loading');
 
   const settledInMs = await clickAndSettle();
 
@@ -443,9 +472,14 @@ it('still waits for late work from a service worker', async () => {
 
 it('checks the probe timer ids before walking the DOM and makes one probe timer per disqualified wait', async () => {
   await open('/cleared-timer-large-dom', { settleMode: 'adaptive-audits' });
+  const probes = vi.spyOn(page.mainFrame(), 'evaluate');
 
-  await waitUnlessQuiet(tab, 100);
-  await waitUnlessQuiet(tab, 100);
+  for (const started of [1, 2]) {
+    await waitUnlessQuiet(tab, 100);
+    expect(probes).toHaveBeenCalledTimes(started);
+    await probes.mock.results[started - 1].value;
+  }
+  probes.mockRestore();
 
   expect(await page.evaluate('walked')).toBe(0);
   expect(await nextTimerId()).toBe(4);
@@ -515,15 +549,15 @@ it('keeps the full settle delay on a hidden document', async () => {
 it('counts a slow probe against the activity window and settle delay instead of adding it', async () => {
   await open('/slow-frames');
   let callbackEndedAt = 0;
+  const remainingWait = vi.spyOn(tab, 'waitForTimeout');
 
   await waitForCompletion(tab, async () => {
     await page.click('#go');
     callbackEndedAt = performance.now();
   });
 
-  const waitedMs = performance.now() - callbackEndedAt;
-  expect(waitedMs).toBeGreaterThanOrEqual(590);
-  expect(waitedMs).toBeLessThan(900);
+  expect(performance.now() - callbackEndedAt).toBeGreaterThanOrEqual(590);
+  expect(remainingWait.mock.calls.filter(([ms]) => ms >= 500)).toEqual([]);
 });
 
 it('stops waiting for a probe once the settle delay has passed since the action went idle, before the probe budget ends', async () => {
@@ -546,13 +580,13 @@ it('stops waiting for a probe once the settle delay has passed since the action 
 it('counts a slow probe against the navigation delay instead of adding it', async () => {
   await open('/slow-frames', { settleMode: 'adaptive-audits' });
   await page.click('#go');
+  const remainingWait = vi.spyOn(tab, 'waitForTimeout');
 
   const startedAt = performance.now();
   await waitUnlessQuiet(tab, 500);
 
-  const waitedMs = performance.now() - startedAt;
-  expect(waitedMs).toBeGreaterThanOrEqual(490);
-  expect(waitedMs).toBeLessThan(900);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(490);
+  expect(remainingWait.mock.calls.filter(([ms]) => ms >= 500)).toEqual([]);
 });
 
 it('does not probe the page when the settle or navigation delay is zero', async () => {

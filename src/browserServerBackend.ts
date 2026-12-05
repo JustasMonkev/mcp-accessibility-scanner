@@ -74,6 +74,7 @@ export class BrowserServerBackend implements ServerBackend {
   private _sharedSessionRegistry: BrowserSessionRegistry | undefined;
   private _ephemeralDefaultContext: boolean;
   private _snapshotBaselines: WeakMap<Tab, DeliveredSnapshot> | undefined;
+  private readonly _snapshotToolCallable: boolean;
   private _notifyToolListChanged: (() => Promise<void>) | undefined;
   private _webmcpObserver: WebMCPObserver | undefined;
   private _closed = false;
@@ -86,9 +87,10 @@ export class BrowserServerBackend implements ServerBackend {
     this._browserContextFactory = factory;
     this._sharedSessionRegistry = sharedSessionRegistry;
     this._ephemeralDefaultContext = options?.ephemeralDefaultContext ?? false;
-    this._snapshotBaselines = this._ephemeralDefaultContext || options?.sharedAcrossClients ? undefined : new WeakMap();
     this._tools = filteredTools(config);
     this._toolsByName = new Map(this._tools.map(tool => [tool.schema.name, tool]));
+    this._snapshotToolCallable = this._toolsByName.has('browser_snapshot');
+    this._snapshotBaselines = this._ephemeralDefaultContext || options?.sharedAcrossClients || !this._snapshotToolCallable ? undefined : new WeakMap();
   }
 
   async initialize(serverContext: mcpServer.ServerBackendContext, clientVersion: mcpServer.ClientVersion): Promise<void> {
@@ -195,7 +197,7 @@ export class BrowserServerBackend implements ServerBackend {
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
     if (this._snapshotBaselines)
       response.setSnapshotBaselines(this._snapshotBaselines);
-    if (this._ephemeralDefaultContext && id === undefined)
+    if (!this._snapshotToolCallable || (this._ephemeralDefaultContext && id === undefined))
       response.disableSnapshotElision();
     let endToolCall: (() => void) | undefined;
     try {
@@ -230,6 +232,7 @@ export class BrowserServerBackend implements ServerBackend {
         this._sessionRegistry?.touch(id);
       void this._webmcpObserver?.refresh();
     }
+    await response.refreshStaleSnapshotView();
     return response.serialize();
   }
 
@@ -248,7 +251,7 @@ export class BrowserServerBackend implements ServerBackend {
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
     if (this._snapshotBaselines)
       response.setSnapshotBaselines(this._snapshotBaselines);
-    if (this._ephemeralDefaultContext && routedSessionId === undefined)
+    if (!this._snapshotToolCallable || (this._ephemeralDefaultContext && routedSessionId === undefined))
       response.disableSnapshotElision();
     let sessionLog: SessionLog | undefined;
     let endToolCall: (() => void) | undefined;
@@ -279,6 +282,7 @@ export class BrowserServerBackend implements ServerBackend {
     }
     if (!tool.browserless)
       void this._webmcpObserver?.refresh();
+    await response.refreshStaleSnapshotView();
     return response.serialize(() => sessionLog?.logResponse(response));
   }
 

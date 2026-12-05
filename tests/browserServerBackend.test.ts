@@ -251,10 +251,10 @@ describe('BrowserServerBackend snapshot baselines', () => {
     browser = undefined;
   });
 
-  async function backend(registry?: BrowserSessionRegistry, options?: { ephemeralDefaultContext?: boolean, sharedAcrossClients?: boolean }) {
+  async function backend(registry?: BrowserSessionRegistry, options?: { ephemeralDefaultContext?: boolean, sharedAcrossClients?: boolean }, blockedTools?: string[]) {
     browser ??= await chromium.launch();
     const launched = browser;
-    const instance = new BrowserServerBackend(await resolveConfig({ timeouts: { settle: 50 } }), {
+    const instance = new BrowserServerBackend(await resolveConfig({ timeouts: { settle: 50 }, blockedTools }), {
       createContext: async () => {
         const context = await launched.newContext();
         return { browserContext: context, close: () => context.close() };
@@ -289,6 +289,43 @@ describe('BrowserServerBackend snapshot baselines', () => {
     const pressed = await text(instance, 'browser_press_key', { key: 'Tab' });
     expect(pressed).not.toContain('(incremental)');
     expect(pressed).toContain('Item 7');
+  });
+
+  it('sends complete trees with no elision, change list or browser_snapshot advice when browser_snapshot is blocked', async () => {
+    const instance = await backend(undefined, undefined, ['browser_snapshot']);
+    expect((await instance.listTools()).map(tool => tool.name)).not.toContain('browser_snapshot');
+    const items = `data:text/html,${encodeURIComponent(`<button>Go</button><ul>${Array.from({ length: 400 }, (_, index) => `<li>Sample entry ${index}</li>`).join('')}</ul>`)}`;
+    const navigated = await text(instance, 'browser_navigate', { url: items });
+    expect(navigated).not.toContain('elided');
+    expect(navigated).toContain('Sample entry 399');
+    const pressed = await text(instance, 'browser_press_key', { key: 'Tab' });
+    expect(pressed).not.toContain('(incremental)');
+    expect(pressed).toContain('Sample entry 399');
+    for (const body of [navigated, pressed])
+      expect(body).not.toContain('browser_snapshot');
+  });
+
+  it('picks the elided tree again for a response whose change list went stale while another response was published', async () => {
+    const instance = await backend();
+    const buttons = `data:text/html,${encodeURIComponent(`${Array.from({ length: 400 }, (_, index) => `<button>Button ${index}</button>`).join('')}<script>onkeydown = event => event.key === 'r' && document.querySelectorAll('button').forEach((button, index) => button.textContent = 'Relabeled ' + index)</script>`)}`;
+    expect(await text(instance, 'browser_navigate', { url: buttons })).toContain('more button elided');
+    const finish = Response.prototype.finish;
+    const finished = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(Response.prototype, 'finish').mockImplementationOnce(async function(this: Response) {
+      await finish.call(this);
+      finished.resolve();
+      await release.promise;
+    });
+    const stale = instance.callTool('browser_press_key', { key: 'Shift' });
+    await finished.promise;
+    expect(await text(instance, 'browser_press_key', { key: 'r' })).toContain('more button elided');
+    release.resolve();
+    const result = await stale;
+    const body = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(body).toContain('more button elided');
+    expect(body).not.toContain('Button 399');
+    expect(result.content.some(item => item.type === 'resource_link')).toBe(true);
   });
 
   it('gives a WebMCP call the same snapshot baselines as a built-in tool call', async () => {

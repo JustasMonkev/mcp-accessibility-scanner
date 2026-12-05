@@ -1043,6 +1043,57 @@ describe('snapshot delivery', () => {
     expect(smaller.bytes).toBe(elided.bytes);
   });
 
+  it('computes the change list from the redacted tree, so a change hidden by redaction adds nothing to a visible change', async () => {
+    const links = (button: string, token: string) => [
+      '- main [ref=e1]:',
+      `  - ${button}`,
+      '  - list [ref=e3]:',
+      ...Array.from({ length: 65 }, (_, index) => [
+        `    - listitem [ref=i${index}]:`,
+        `      - link "Product ${index}" [ref=l${index}] [cursor=pointer]:`,
+        `        - /url: /products/${index}?token=${token}${index}`,
+      ]).flat(),
+    ].join('\n');
+    const changeFrom = async (token: string) => {
+      const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+      page.ariaSnapshot = links('button "Menu" [ref=e2]', 'first');
+      await deliver(baselines, 'browser_navigate');
+      page.ariaSnapshot = links('button "Menu" [expanded] [ref=e2]', token);
+      return await deliver(baselines);
+    };
+    const visibleOnly = await changeFrom('first');
+    expect(visibleOnly.text).toContain('(incremental)');
+    expect(visibleOnly.text).toContain('  - button "Menu" [expanded] [ref=e2]');
+    const rotated = await changeFrom('rotated');
+    expect(rotated.text).toBe(visibleOnly.text);
+    expect(rotated.bytes).toBe(visibleOnly.bytes);
+  });
+
+  it('sends the change list when it takes exactly as many bytes as the elided tree, and the elided tree when the change list is one byte larger', async () => {
+    Object.assign(context, { outputFile: async () => path.join(outputDir, 'tie-incremental-elided.yml') });
+    const list = (text: string) => ['- list [ref=e0]:', ...Array.from({ length: 300 }, (_, index) => `  - listitem [ref=e${index + 1}]: ${index === 200 ? text : `Item ${index + 1}`}`)].join('\n');
+    const changed = async (text: string) => {
+      const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+      page.ariaSnapshot = list('Item 201');
+      await deliver(baselines, 'browser_navigate');
+      page.ariaSnapshot = list(text);
+      return await deliver(baselines);
+    };
+    const probe = await changed('x');
+    expect(probe.text).toContain('(incremental)');
+    page.ariaSnapshot = list('x');
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('more listitem elided');
+    const tie = 1 + elided.bytes - probe.bytes;
+
+    const atTie = await changed('x'.repeat(tie));
+    expect(atTie.text).toContain('(incremental)');
+    expect(atTie.bytes).toBe(elided.bytes);
+    const larger = await changed('x'.repeat(tie + 1));
+    expect(larger.text).toContain('more listitem elided');
+    expect(larger.bytes).toBe(elided.bytes);
+  });
+
   it('never diffs one recipient against a snapshot only another recipient received', async () => {
     const first = new WeakMap<Tab, DeliveredSnapshot>();
     const second = new WeakMap<Tab, DeliveredSnapshot>();

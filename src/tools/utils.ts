@@ -233,7 +233,7 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
     return roots;
   };
   const animating = (roots: (Document | ShadowRoot)[]) => roots.some(root => root.getAnimations().some(animation => animation.pending || animation.playState === 'running'));
-  if (document.visibilityState !== 'visible' || typeof scheduler === 'undefined')
+  if (document.visibilityState !== 'visible' || document.readyState !== 'complete' || typeof scheduler === 'undefined')
     return verdict(false, 0);
   if (nextTimerId() !== ownTimers + 1)
     return verdict(false, 1);
@@ -267,6 +267,7 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
     }
     await nextFrame();
     await nextFrame();
+    await nextFrame();
     await beforeDeadline(scheduler.postTask(() => {}, { priority: 'background' }));
     lastFrameId = requestAnimationFrame(() => {});
     cancelAnimationFrame(lastFrameId);
@@ -281,7 +282,7 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
       root.removeEventListener('scroll', onChange, { capture: true });
   }
   const timerIdsUnused = nextTimerId() === ownTimers + 3;
-  if (changed || lastFrameId !== firstFrameId + 3 || !timerIdsUnused)
+  if (changed || lastFrameId !== firstFrameId + 4 || !timerIdsUnused)
     return verdict(false, 3);
   const rootsNow = openRoots();
   const watchedRoots = new Set(watched);

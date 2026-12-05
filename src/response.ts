@@ -246,6 +246,11 @@ export class Response {
     this._addDownloadErrors();
   }
 
+  async refreshStaleSnapshotView() {
+    while (this._snapshotView.kind === 'incremental' && this._snapshotTab && this._tabSnapshot && this._snapshotBaselines?.get(this._snapshotTab) !== this._viewBaseline)
+      this._snapshotView = await this._snapshotViewFor(this._snapshotTab, this._tabSnapshot);
+  }
+
   private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<SnapshotView> {
     const compressed = this._includeSnapshotCompress ? compressAriaSnapshot(snapshot.ariaSnapshot).output : snapshot.ariaSnapshot;
     const full: SnapshotView = compressed === snapshot.ariaSnapshot ? { kind: 'full' } : { kind: 'compressed', yaml: compressed };
@@ -276,7 +281,9 @@ export class Response {
   private _incrementalView(snapshot: TabSnapshot, baseline: DeliveredSnapshot | undefined, limit: number): { view: SnapshotView, bytes: number } | undefined {
     if (!baseline || baseline.pageGeneration !== snapshot.pageGeneration)
       return undefined;
-    const delta = baseline.ariaSnapshot === snapshot.ariaSnapshot || this._deliveredTree(baseline.ariaSnapshot) === this._deliveredTree(snapshot.ariaSnapshot) ? { changed: '', removed: [] } : diffAriaSnapshots(baseline.ariaSnapshot, snapshot.ariaSnapshot);
+    const before = this._deliveredTree(baseline.ariaSnapshot);
+    const after = this._deliveredTree(snapshot.ariaSnapshot);
+    const delta = before === after ? { changed: '', removed: [] } : diffAriaSnapshots(before, after);
     if (!delta)
       return undefined;
     const view: SnapshotView = { kind: 'incremental', ...delta };
