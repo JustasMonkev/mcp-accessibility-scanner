@@ -55,6 +55,9 @@ type NavigationOutcome = 'document' | 'download';
 
 class StaleAriaSnapshotError extends Error {}
 
+type MainFrameNavigation = { url: string, newDocument?: unknown, error?: string };
+type FrameWithNavigationEvents = playwright.Frame & { _eventEmitter?: EventEmitter<{ navigated: [MainFrameNavigation] }> };
+
 const defaultActionTimeoutMs = 5000;
 const defaultNavigationTimeoutMs = 60000;
 const fallbackOperationTimeoutMs = 5000;
@@ -108,6 +111,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _documentResponse: { response: Response, earlierWebSockets: Set<playwright.WebSocket> } | undefined;
   private _committedDocumentWebSockets: Set<playwright.WebSocket> | undefined;
   private _documentLoadObserved = false;
+  private _mainFrameEvents: FrameWithNavigationEvents['_eventEmitter'] | undefined;
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
 
@@ -124,8 +128,6 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (!frame.parentFrame()) {
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
-        if (this._documentResponse && frame.url().split('#')[0] === this._documentResponse.response.url())
-          this._committedDocumentWebSockets = this._documentResponse.earlierWebSockets;
         this._documentResponse = undefined;
       }
     });
@@ -177,6 +179,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     for (const { event, listener } of this._pageListeners)
       this.page.off(event as any, listener);
     this._pageListeners = [];
+    this._mainFrameEvents?.off('navigated', this._onMainFrameNavigated);
     this._requests.clear();
     this._openRequests.clear();
     this._forgetWebSockets();
@@ -278,11 +281,21 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo()) {
       this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
       this._documentResponse = { response, earlierWebSockets: new Set(this._openWebSockets) };
+      if (!this._mainFrameEvents) {
+        this._mainFrameEvents = (response.frame() as FrameWithNavigationEvents)._eventEmitter;
+        this._mainFrameEvents?.on('navigated', this._onMainFrameNavigated);
+      }
     }
   }
 
+  private _onMainFrameNavigated = (navigation: MainFrameNavigation) => {
+    if (!navigation.error && navigation.newDocument && this._documentResponse && navigation.url.split('#')[0] === this._documentResponse.response.url())
+      this._committedDocumentWebSockets = this._documentResponse.earlierWebSockets;
+  };
+
   private _onClose() {
     pageDefaultTimeouts.delete(this.page);
+    this._mainFrameEvents?.off('navigated', this._onMainFrameNavigated);
     this.page.off('requestfinished', this._onRequestSettled);
     this.page.off('requestfailed', this._onRequestSettled);
     this._requests.clear();

@@ -245,6 +245,7 @@ describe('BrowserServerBackend snapshot baselines', () => {
   const backends: BrowserServerBackend[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     for (const backend of backends.splice(0))
       backend.serverClosed();
     await browser?.close();
@@ -326,6 +327,33 @@ describe('BrowserServerBackend snapshot baselines', () => {
     expect(body).toContain('more button elided');
     expect(body).not.toContain('Button 399');
     expect(result.content.some(item => item.type === 'resource_link')).toBe(true);
+  });
+
+  it('keeps the elided tree for a response whose change list goes stale while a concurrent response publishes', async () => {
+    const instance = await backend();
+    const buttons = `data:text/html,${encodeURIComponent(`${Array.from({ length: 400 }, (_, index) => `<button>Button ${index}</button>`).join('')}<script>onkeydown = event => event.key === 'r' && document.querySelectorAll('button').forEach((button, index) => button.textContent = 'Relabeled ' + index)</script>`)}`;
+    expect(await text(instance, 'browser_navigate', { url: buttons })).toContain('more button elided');
+    const finish = Response.prototype.finish;
+    const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const finished = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let calls = 0;
+    vi.spyOn(Response.prototype, 'finish').mockImplementation(async function(this: Response) {
+      const index = calls++;
+      await finish.call(this);
+      finished[index].resolve();
+      await holds[index].promise;
+    });
+    const stale = instance.callTool('browser_press_key', { key: 'Shift' });
+    await finished[0].promise;
+    const relabeled = instance.callTool('browser_press_key', { key: 'r' });
+    await finished[1].promise;
+    holds[1].resolve();
+    holds[0].resolve();
+    const bodies = (await Promise.all([stale, relabeled])).map(result => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
+    for (const body of bodies) {
+      expect(body).toContain('more button elided');
+      expect(body).not.toContain('Button 399');
+    }
   });
 
   it('gives a WebMCP call the same snapshot baselines as a built-in tool call', async () => {

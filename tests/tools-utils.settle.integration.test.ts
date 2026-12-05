@@ -83,6 +83,8 @@ window.cancelAnimationFrame = id => { pendingFrames.delete(id); cancel(id); };</
     + button(`socket.send('ping')`),
   '/websocket-then-push-state': `<script>const socket = new WebSocket(location.origin.replace('http', 'ws') + '/echo'); socket.onmessage = () => ${late}; socket.onopen = () => history.pushState(null, '', '?pushed')</script>`
     + `<script src="/slow.js"></script>` + button(`socket.send('ping')`),
+  '/websocket-before-deferred-script': `<script>const socket = new WebSocket(location.origin.replace('http', 'ws') + '/echo'); socket.onmessage = () => ${late}</script>`
+    + `<script defer src="/gated"></script>` + button(`socket.send('ping')`),
   '/existing-worker': `<script>const worker = new Worker(URL.createObjectURL(new Blob(['onmessage = () => setTimeout(() => postMessage(0), 250)']))); worker.onmessage = () => ${late}</script>`
     + button(`worker.postMessage(0)`),
   '/failed-fetch': `<script>fetch('/broken').catch(() => {})</script>` + button(late),
@@ -175,24 +177,37 @@ afterAll(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  releaseGatedResponses();
   await browserContext?.close();
 });
 
-async function open(url: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter, userDataDir, launched = browser }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown>, userDataDir?: string, launched?: Browser } = {}) {
+async function open(url: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter, userDataDir, launched = browser, waitUntil }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown>, userDataDir?: string, launched?: Browser, waitUntil?: 'commit' } = {}) {
   browserContext = userDataDir ? await chromium.launchPersistentContext(userDataDir, { headless: true }) : await launched.newContext();
   page = browserContext.pages()[0] ?? await browserContext.newPage();
   const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500, settleMode } }) } as Context;
   if (attachAfter)
-    await Promise.all([attachAfter(page), page.goto(origin + url)]);
+    await Promise.all([attachAfter(page), page.goto(origin + url, { waitUntil })]);
   tab = new Tab(context, page, () => {});
   if (!attachAfter)
-    await page.goto(origin + url);
+    await page.goto(origin + url, { waitUntil });
 }
 
 function shortenActivityMonitor(ms: number) {
   const realSetTimeout = globalThis.setTimeout;
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) =>
     realSetTimeout(callback, delay === 10_000 && new Error().stack?.includes('PageActivity') ? ms : delay)) as typeof setTimeout);
+}
+
+function recordClockReadings(caller: string) {
+  const readings: number[] = [];
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => {
+    const reading = now();
+    if (new Error().stack?.split('\n').slice(2).find(line => !line.includes('node_modules'))?.trim().startsWith(`at ${caller} `))
+      readings.push(reading);
+    return reading;
+  });
+  return readings;
 }
 
 const earlyExitSettleMs = 4000;
@@ -338,6 +353,25 @@ it('keeps tracking a WebSocket across same-document navigations and a navigation
   expect(await lateOutcome()).toBe('done');
 });
 
+it.each([
+  ['attached before', undefined, true],
+  ['attached after', (page: Page) => page.waitForEvent('websocket'), false],
+])('keeps tracking a WebSocket the tab %s it opened when a 204 navigation and a same-URL pushState precede the first document load', async (_, attachAfter, sawDocumentCommit) => {
+  await open('/websocket-before-deferred-script', { waitUntil: 'commit', attachAfter });
+  await expect.poll(() => page.evaluate('socket.readyState')).toBe(1);
+  await expect.poll(() => gatedResponses.length).toBe(1);
+  const openBefore = tab.hasOpenWebSocket();
+
+  await page.goto(origin + '/no-content').catch(() => {});
+  await page.evaluate(() => history.pushState(null, '', '/no-content'));
+  await Promise.all([page.waitForEvent('domcontentloaded'), releaseGatedResponses()]);
+
+  expect(tab.hasOpenWebSocket()).toBe(openBefore);
+  expect(tab.documentLoadObserved()).toBe(sawDocumentCommit);
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+  expect(await lateOutcome()).toBe('done');
+});
+
 it('returns early again once a WebSocket has closed', async () => {
   await open('/quiet');
   const [socket] = await Promise.all([page.waitForEvent('websocket'), page.evaluate(() => void new WebSocket(location.origin.replace('http', 'ws') + '/close'))]);
@@ -427,6 +461,7 @@ it('keeps the exact fixed wait and never probes the page in fixed settle mode', 
 
 it('keeps the full settle delay after an earlier request finished during the action', async () => {
   await open('/earlier-fetch');
+  await expect.poll(() => gatedResponses.length).toBe(1);
 
   const startedAt = performance.now();
   await waitForCompletion(tab, async () => {
@@ -550,6 +585,7 @@ it('counts a slow probe against the activity window and settle delay instead of 
   await open('/slow-frames');
   let callbackEndedAt = 0;
   const remainingWait = vi.spyOn(tab, 'waitForTimeout');
+  const readings = recordClockReadings('waitForCompletion');
 
   await waitForCompletion(tab, async () => {
     await page.click('#go');
@@ -557,7 +593,9 @@ it('counts a slow probe against the activity window and settle delay instead of 
   });
 
   expect(performance.now() - callbackEndedAt).toBeGreaterThanOrEqual(590);
-  expect(remainingWait.mock.calls.filter(([ms]) => ms >= 500)).toEqual([]);
+  expect(readings).toHaveLength(2);
+  const unspentMs = 500 - (readings[1] - readings[0]);
+  expect(remainingWait.mock.calls).toEqual(unspentMs > 0 ? [[unspentMs]] : []);
 });
 
 it('stops waiting for a probe once the settle delay has passed since the action went idle, before the probe budget ends', async () => {
@@ -581,12 +619,14 @@ it('counts a slow probe against the navigation delay instead of adding it', asyn
   await open('/slow-frames', { settleMode: 'adaptive-audits' });
   await page.click('#go');
   const remainingWait = vi.spyOn(tab, 'waitForTimeout');
+  const readings = recordClockReadings('waitUnlessQuiet');
 
   const startedAt = performance.now();
   await waitUnlessQuiet(tab, 500);
 
   expect(performance.now() - startedAt).toBeGreaterThanOrEqual(490);
-  expect(remainingWait.mock.calls.filter(([ms]) => ms >= 500)).toEqual([]);
+  expect(readings).toHaveLength(2);
+  expect(remainingWait.mock.calls).toEqual([[Math.max(0, 500 - (readings[1] - readings[0]))]]);
 });
 
 it('does not probe the page when the settle or navigation delay is zero', async () => {

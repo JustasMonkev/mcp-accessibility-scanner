@@ -46,6 +46,7 @@ type ProgressUpdate = {
 };
 
 const errorsDebug = debug('pw:mcp:errors');
+const snapshotPublications = new WeakMap<Tab, Promise<unknown>>();
 
 export class Response {
   private _result: string[] = [];
@@ -246,7 +247,19 @@ export class Response {
     this._addDownloadErrors();
   }
 
-  async refreshStaleSnapshotView() {
+  async serializeFresh(beforePublish?: () => void): Promise<ReturnType<Response['serialize']>> {
+    const tab = this._snapshotTab;
+    if (!tab)
+      return this.serialize(beforePublish);
+    const published = (snapshotPublications.get(tab) ?? Promise.resolve()).then(async () => {
+      await this._refreshStaleSnapshotView();
+      return this.serialize(beforePublish);
+    });
+    snapshotPublications.set(tab, published.catch(() => {}));
+    return await published;
+  }
+
+  private async _refreshStaleSnapshotView() {
     while (this._snapshotView.kind === 'incremental' && this._snapshotTab && this._tabSnapshot && this._snapshotBaselines?.get(this._snapshotTab) !== this._viewBaseline)
       this._snapshotView = await this._snapshotViewFor(this._snapshotTab, this._tabSnapshot);
   }

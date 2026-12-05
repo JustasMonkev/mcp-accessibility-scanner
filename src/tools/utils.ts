@@ -26,6 +26,7 @@ const scheduledWorkWindowMs = 100;
 const zeroSettleDeliveryGraceMs = 2;
 const pageActivityTimeoutMs = 10_000;
 const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
+const carriedSettleDeadlines = new WeakMap<Tab, number>();
 
 export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500, audit = false): Promise<R> {
   const activity = new PageActivity(tab);
@@ -45,8 +46,11 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
       await settleWithin(quiet.then(verdict => {
         isQuiet = verdict;
       }), settleMs);
-      if (isQuiet)
+      if (isQuiet) {
+        if (tab.context.config.timeouts.settleMode === 'adaptive')
+          carriedSettleDeadlines.set(tab, Math.max(carriedSettleDeadlines.get(tab) ?? 0, windowEndedAt + settleMs));
         return result;
+      }
       remainingSettleMs -= performance.now() - windowEndedAt;
     }
     await waitForDomOnlyWork(tab, remainingSettleMs);
@@ -161,6 +165,10 @@ async function waitForDomOnlyWork(tab: Tab, settleMs: number): Promise<void> {
     if (!pageClosedWhileSettling)
       throw error;
   }
+}
+
+export async function waitForCarriedSettle(tab: Tab): Promise<void> {
+  await waitForDomOnlyWork(tab, (carriedSettleDeadlines.get(tab) ?? 0) - performance.now());
 }
 
 export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {

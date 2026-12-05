@@ -1,0 +1,178 @@
+/**
+ * Copyright (c) MCP Accessibility Scanner contributors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { Client } from '@modelcontextprotocol/client';
+import { BrowserServerBackend } from '../src/browserServerBackend.js';
+import { contextFactory } from '../src/browserContextFactory.js';
+import { resolveCLIConfig } from '../src/config.js';
+import { wrapInProcess } from '../src/mcp/server.js';
+import { Tab } from '../src/tab.js';
+
+const insertImage = (delay: number) => `scheduler.postTask(() => document.querySelector('main').append(Object.assign(document.createElement('img'), { src: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' })), { delay: ${delay} })`;
+const page = `<!doctype html><html lang="en"><title>Carried settle</title><body><main><h1>Carried settle</h1>
+<button id="quiet" onclick="document.body.dataset.clicked = 'yes'">Quiet</button>
+<button id="late" onclick="${insertImage(400)}">Late</button>
+<form onsubmit="event.preventDefault()"><label>Name <input id="name"></label><button id="submit">Submit</button><p id="error"></p></form>
+</main></body></html>`;
+const server = http.createServer((request, response) => {
+  response.writeHead(200, { 'content-type': 'text/html' });
+  response.end(page);
+});
+type SettleMode = 'adaptive' | 'adaptive-audits' | 'fixed';
+const clients = new Map<SettleMode | undefined, Client>();
+const realWait = Tab.prototype.waitForTimeout;
+const waits = vi.spyOn(Tab.prototype, 'waitForTimeout');
+const waitEnds: number[] = [];
+let directory: string;
+let origin: string;
+
+beforeAll(async () => {
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Expected a TCP fixture server');
+  origin = `http://127.0.0.1:${address.port}`;
+  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-carried-settle-'));
+});
+
+beforeEach(() => {
+  waits.mockReset().mockImplementation(function(this: Tab, time: number) {
+    waitEnds.push(performance.now() + time);
+    return realWait.call(this, time);
+  });
+  waitEnds.length = 0;
+});
+
+afterAll(async () => {
+  try {
+    for (const client of clients.values()) {
+      try {
+        await client.callTool({ name: 'browser_close', arguments: {} });
+      } finally {
+        await client.close();
+      }
+    }
+  } finally {
+    waits.mockRestore();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (directory)
+      await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+async function call(settleMode: SettleMode | undefined, name: string, args: Record<string, unknown> = {}) {
+  let client = clients.get(settleMode);
+  if (!client) {
+    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode });
+    client = new Client({ name: 'audit-carried-settle-test', version: '1' });
+    clients.set(settleMode, client);
+    await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  }
+  const result = await client.callTool({ name, arguments: args });
+  const text = (result.content as { type: string, text?: string }[]).map(part => part.text ?? '').join('\n');
+  expect(result.isError, text).not.toBe(true);
+  return text;
+}
+
+let refs: Record<string, string> = {};
+
+async function openPage(settleMode?: SettleMode) {
+  const snapshot = await call(settleMode, 'browser_navigate', { url: origin });
+  refs = Object.fromEntries([...snapshot.matchAll(/button "(\w+)" \[ref=([^\]]+)\]/g)].map(([, name, ref]) => [name, ref]));
+}
+
+async function click(settleMode: SettleMode | undefined, name: string) {
+  await call(settleMode, 'browser_click', { ref: refs[name], element: name });
+}
+
+async function scanImageAlt(settleMode?: SettleMode) {
+  waits.mockClear();
+  waitEnds.length = 0;
+  return (await call(settleMode, 'scan_page', { withRules: ['image-alt'] })).includes('Violation rule: image-alt');
+}
+
+it('scans content from scheduler work an interactive action started just before the scan', async () => {
+  await openPage();
+  await click(undefined, 'Late');
+
+  expect(await scanImageAlt()).toBe(true);
+  expect(waits).toHaveBeenCalledTimes(1);
+});
+
+it('waits for the full settle delay of the latest action when fast actions follow each other', async () => {
+  await openPage();
+  await click(undefined, 'Quiet');
+  const lateClickStartedAt = performance.now();
+  await click(undefined, 'Late');
+
+  await scanImageAlt();
+
+  expect(waits).toHaveBeenCalledTimes(1);
+  expect(waitEnds[0]).toBeGreaterThanOrEqual(lateClickStartedAt + 500);
+});
+
+it('adds no wait to a scan that starts after the settle delay of the last action has passed', async () => {
+  await openPage();
+  await click(undefined, 'Quiet');
+  await new Promise(resolve => setTimeout(resolve, 600));
+
+  await scanImageAlt();
+
+  expect(waits).not.toHaveBeenCalled();
+});
+
+it('carries nothing in fixed settle mode, where the action already waited in full', async () => {
+  await openPage('fixed');
+  await click('fixed', 'Late');
+
+  expect(await scanImageAlt('fixed')).toBe(true);
+  expect(waits).not.toHaveBeenCalled();
+});
+
+it('lets an audit sample the page early after a fast action in adaptive-audits settle mode', async () => {
+  await openPage('adaptive-audits');
+  await click('adaptive-audits', 'Late');
+
+  await scanImageAlt('adaptive-audits');
+
+  expect(waits).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['scan_page_matrix', { variants: [{ name: 'baseline' }], withRules: ['image-alt'] }],
+  ['audit_site', { strategy: 'provided', urls: ['/'], maxPages: 1, reportFile: 'site.json' }],
+  ['audit_keyboard', { maxTabs: 1, settleAfterKeyMs: 0, reportFile: 'keyboard.json' }],
+  ['audit_screen_reader', {}],
+  ['audit_text_spacing', {}],
+  ['audit_keyboard_operation', { steps: [{ key: 'Tab', expect: [{ selector: '#quiet', focused: true }] }], timeoutMs: 0, reportFile: 'operation.json' }],
+  ['audit_form_validation', { fields: [{ selector: '#name', value: 'x' }], submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }], timeoutMs: 100, interactionMode: 'direct', reportFile: 'form.json' }],
+])('waits out the settle delay of a fast action before %s samples the page', async (name, args) => {
+  await openPage();
+  const clickStartedAt = performance.now();
+  await click(undefined, 'Late');
+  waits.mockClear();
+  waitEnds.length = 0;
+
+  await call(undefined, name, args);
+
+  expect(waits).toHaveBeenCalled();
+  expect(waitEnds[0]).toBeGreaterThanOrEqual(clickStartedAt + 500);
+});

@@ -24,6 +24,7 @@ import { Response } from './response.js';
 import { SessionLog } from './sessionLog.js';
 import { allTools, filteredTools } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
+import { waitForCarriedSettle } from './tools/utils.js';
 import { assertToolNotBlocked } from './mcp/toolPolicy.js';
 import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
@@ -39,6 +40,7 @@ import type { ServerBackend } from './mcp/server.js';
 
 const sessionManagementTools = new Set(['browser_session_open', 'browser_session_close']);
 const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTools]);
+const auditTools = new Set(['scan_page', 'scan_page_matrix', 'audit_site', 'audit_keyboard', 'audit_screen_reader', 'audit_text_spacing', 'audit_keyboard_operation', 'audit_form_validation']);
 
 type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
 
@@ -232,8 +234,7 @@ export class BrowserServerBackend implements ServerBackend {
         this._sessionRegistry?.touch(id);
       void this._webmcpObserver?.refresh();
     }
-    await response.refreshStaleSnapshotView();
-    return response.serialize();
+    return await response.serializeFresh();
   }
 
   async callTool(name: string, rawArguments: ToolArguments, requestContext?: mcpServer.CallToolRequestContext) {
@@ -264,6 +265,9 @@ export class BrowserServerBackend implements ServerBackend {
           if (idleNotice)
             response.addNotice(idleNotice);
         }
+        const auditedTab = auditTools.has(name) ? context.currentTab() : undefined;
+        if (auditedTab)
+          await waitForCarriedSettle(auditedTab);
         await tool.handle(context, parsedArguments, response, requestContext?.signal);
         if (!tool.browserless)
           await response.finish();
@@ -282,8 +286,7 @@ export class BrowserServerBackend implements ServerBackend {
     }
     if (!tool.browserless)
       void this._webmcpObserver?.refresh();
-    await response.refreshStaleSnapshotView();
-    return response.serialize(() => sessionLog?.logResponse(response));
+    return await response.serializeFresh(() => sessionLog?.logResponse(response));
   }
 
   private _sessionLogFor(context: Context, browserSessionId: string | undefined): Promise<SessionLog | undefined> {
