@@ -831,6 +831,53 @@ describe('snapshot delivery', () => {
       expect(text).not.toContain(payload);
   });
 
+  it('renders each changed and removed line exactly as the full tree shows it, so a data URL truncated once keeps the change after it', async () => {
+    const withLink = (step: number) => before.replace('  - list [ref=e4]:', `  - link "Follow" [ref=e30] [cursor=pointer]:\n    - /url: /go?icon=data:image/svg+xml,%3Csvg%2F%3E&step=${step}&token=secret${step}\n  - list [ref=e4]:`);
+    const urlLine = (text: string) => text.split('\n').find(line => line.includes('- /url:'))?.trim();
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = withLink(1);
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = withLink(2);
+    const changed = await deliver(baselines);
+    expect(changed.text).toContain('(incremental)');
+    const full = await deliver(new WeakMap(), 'browser_snapshot', { complete: true });
+    expect(urlLine(changed.text)).toBe('- /url: /go?icon=data:image/svg+xml,...&step=2&token=REDACTED');
+    expect(urlLine(full.text)).toBe('- /url: /go?icon=data:image/svg+xml,...&step=2&token=secret2');
+
+    const image = '  - img "/i?icon=data:image/svg+xml,%3Csvg%2F%3E&step=2" [ref=e31]';
+    page.ariaSnapshot = before.replace('  - list [ref=e4]:', `${image}\n  - list [ref=e4]:`);
+    await deliver(baselines);
+    page.ariaSnapshot = before;
+    const removed = await deliver(baselines);
+    expect(removed.text).toContain('- Removed since the previous snapshot:\n```yaml\n- img "/i?icon=data:image/svg+xml,...&step=2" [ref=e31]\n```');
+  });
+
+  it('omits an older capture that reaches publication after a newer one, and keeps the newer one as the baseline', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    const finished = async (ariaSnapshot: string, complete = false) => {
+      page.ariaSnapshot = ariaSnapshot;
+      const response = new Response(context, complete ? 'browser_snapshot' : 'browser_click', {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot(undefined, undefined, complete);
+      await response.finish();
+      return response;
+    };
+    const textOf = async (response: Response) => ((await response.serializeFresh()).content[0] as { text: string }).text;
+    const omitted = '- Page Snapshot: omitted; a newer snapshot of this page was already sent. browser_snapshot returns the current tree.';
+    for (const complete of [false, true]) {
+      page.ariaSnapshot = before;
+      await deliver(baselines, 'browser_navigate');
+      const older = await finished(before.replace('Item 5', 'Old'), complete);
+      const newer = await finished(after);
+      expect(await textOf(newer)).toContain('  - button "Menu" [expanded] [ref=e3]');
+      const olderText = await textOf(older);
+      expect(olderText).toContain(omitted);
+      expect(olderText).not.toContain('Old');
+      expect(olderText).not.toContain('Removed');
+      expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
+    }
+  });
+
   it('restores the always-full output when snapshot.mode is full', async () => {
     const reference = await deliver(undefined, 'browser_navigate');
     context.config.snapshot = { mode: 'full' };

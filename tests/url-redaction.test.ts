@@ -60,6 +60,12 @@ describe('URL parameter redaction', () => {
     expect(redact?.('plain?token=secret then &TOKEN=another')).toBe('plain?token=REDACTED then &TOKEN=REDACTED');
   });
 
+  it('changes nothing when applied again to text it already redacted', () => {
+    const redact = createUrlRedactor(['token', 'sig'])!;
+    for (const text of ['/a?token=x&sig=y#token=z', '- /url: /go?icon=data:image/svg+xml,...&token=secret&step=2', 'token=x ?TOKEN=&sig=REDACTED'])
+      expect(redact(redact(text))).toBe(redact(text));
+  });
+
   it('is disabled by default or an empty list and reusable without accumulating regex state', () => {
     expect(createUrlRedactor()).toBeUndefined();
     expect(createUrlRedactor([])).toBeUndefined();

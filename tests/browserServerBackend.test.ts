@@ -306,7 +306,7 @@ describe('BrowserServerBackend snapshot baselines', () => {
       expect(body).not.toContain('browser_snapshot');
   });
 
-  it('picks the elided tree again for a response whose change list went stale while another response was published', async () => {
+  it('omits the older tree of a response held while a newer capture of the page was published, drops its unsent file, and diffs the next action against the newer tree', async () => {
     const instance = await backend();
     const buttons = `data:text/html,${encodeURIComponent(`${Array.from({ length: 400 }, (_, index) => `<button>Button ${index}</button>`).join('')}<script>onkeydown = event => event.key === 'r' && document.querySelectorAll('button').forEach((button, index) => button.textContent = 'Relabeled ' + index)</script>`)}`;
     expect(await text(instance, 'browser_navigate', { url: buttons })).toContain('more button elided');
@@ -324,12 +324,13 @@ describe('BrowserServerBackend snapshot baselines', () => {
     release.resolve();
     const result = await stale;
     const body = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-    expect(body).toContain('more button elided');
+    expect(body).toContain('- Page Snapshot: omitted; a newer snapshot of this page was already sent. browser_snapshot returns the current tree.');
     expect(body).not.toContain('Button 399');
-    expect(result.content.some(item => item.type === 'resource_link')).toBe(true);
+    expect(result.content.some(item => item.type === 'resource_link')).toBe(false);
+    expect(await text(instance, 'browser_press_key', { key: 'Shift' })).toContain('no changes since the previous snapshot');
   });
 
-  it('keeps the elided tree for a response whose change list goes stale while a concurrent response publishes', async () => {
+  it('keeps the elided tree for the newer of two concurrent responses that publishes first, and omits the older one published after it', async () => {
     const instance = await backend();
     const buttons = `data:text/html,${encodeURIComponent(`${Array.from({ length: 400 }, (_, index) => `<button>Button ${index}</button>`).join('')}<script>onkeydown = event => event.key === 'r' && document.querySelectorAll('button').forEach((button, index) => button.textContent = 'Relabeled ' + index)</script>`)}`;
     expect(await text(instance, 'browser_navigate', { url: buttons })).toContain('more button elided');
@@ -349,11 +350,11 @@ describe('BrowserServerBackend snapshot baselines', () => {
     await finished[1].promise;
     holds[1].resolve();
     holds[0].resolve();
-    const bodies = (await Promise.all([stale, relabeled])).map(result => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
-    for (const body of bodies) {
-      expect(body).toContain('more button elided');
-      expect(body).not.toContain('Button 399');
-    }
+    const [older, newer] = (await Promise.all([stale, relabeled])).map(result => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
+    expect(newer).toContain('more button elided');
+    expect(newer).not.toContain('Relabeled 399');
+    expect(older).toContain('- Page Snapshot: omitted; a newer snapshot of this page was already sent. browser_snapshot returns the current tree.');
+    expect(older).not.toContain('Button 399');
   });
 
   it.each([

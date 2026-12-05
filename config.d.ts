@@ -246,7 +246,9 @@ export type Config = {
 
     /**
      * How the settle wait and audit waits end. Defaults to "fixed": every wait runs its full length and no probe runs
-     * in the page, as in earlier versions; use it when audit results must match the timing of earlier versions.
+     * in the page. It runs the same waits in the server as earlier versions, but does not promise that the next call
+     * samples the page at the same moment: responses are smaller and reach the client sooner, and each client paces
+     * its calls differently. To audit a change that lands late, wait for it first (browser_wait_for) or audit again.
      * "adaptive" is opt-in: in Chromium the post-action wait of the interactive browser_* tools ends early when the
      * page shows no sign of pending work, so an action can return before late page work; audit waits (audit_site's
      * waitAfterNavigationMs, audit_keyboard's settleAfterKeyMs) run in full, and a scan_* or audit_* tool first waits

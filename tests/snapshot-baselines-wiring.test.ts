@@ -15,13 +15,19 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { resolveConfig } from '../src/config.js';
+import { BrowserServerBackend } from '../src/browserServerBackend.js';
+import { contextFactory } from '../src/browserContextFactory.js';
+import { resolveCLIConfig, resolveConfig } from '../src/config.js';
 import { connectToolProviders } from '../src/connectToolProviders.js';
+import { Tab } from '../src/tab.js';
 
 import type { ChildProcess } from 'node:child_process';
 import type { Browser, BrowserServer } from 'playwright';
@@ -33,6 +39,7 @@ const manyButtons = `data:text/html,${encodeURIComponent(`${Array.from({ length:
 let server: BrowserServer | undefined;
 let child: ChildProcess | undefined;
 let browser: Browser | undefined;
+let inProcess: { close: () => void } | undefined;
 
 beforeAll(() => {
   execFileSync(process.execPath, [path.join(rootDir, 'node_modules/typescript/bin/tsc'), '--project', path.join(rootDir, 'tsconfig.json')]);
@@ -50,7 +57,34 @@ afterEach(async () => {
   server = undefined;
   await browser?.close();
   browser = undefined;
+  inProcess?.close();
+  inProcess = undefined;
 });
+
+async function startInProcess(html: string) {
+  const site = http.createServer((_request, response) => {
+    response.setHeader('content-type', 'text/html');
+    response.end(html);
+  });
+  await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve));
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-wiring-')) });
+  const backend = new BrowserServerBackend(config, contextFactory(config));
+  inProcess = {
+    close: () => {
+      backend.serverClosed();
+      site.closeAllConnections();
+      site.close();
+    },
+  };
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await backend.callTool(name, args);
+    const text = result.content.map(item => item.type === 'text' ? item.text : '').join('\n');
+    expect(result.isError, text).not.toBe(true);
+    return text;
+  };
+  return { url: `http://127.0.0.1:${(site.address() as { port: number }).port}/`, call };
+}
 
 async function startHttp(...modeArgs: string[]): Promise<string> {
   const started = spawn(process.execPath, [path.join(rootDir, 'cli.js'), ...modeArgs, '--browser', 'chromium', '--headless', '--host', '127.0.0.1', '--port', '0', '--timeout-settle', '50'], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -187,4 +221,51 @@ it('elides long sibling runs for a stateful client, tells it browser_snapshot re
   } finally {
     await client.close();
   }
+}, 60_000);
+
+it.each(['browser_navigate', 'browser_snapshot'])('never sends or keeps the tree %s captured once a newer capture of the page reached the client', async first => {
+  const { url, call } = await startInProcess(`<main><button id="action">Old</button>${Array.from({ length: 200 }, (_, index) => `<button>Product description item padded with text ${index}</button>`).join('')}</main>`);
+  if (first === 'browser_snapshot')
+    await call('browser_navigate', { url });
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const capture = Tab.prototype.captureSnapshot;
+  let held = false;
+  const spy = vi.spyOn(Tab.prototype, 'captureSnapshot').mockImplementation(async function(this: Tab, ...args: Parameters<Tab['captureSnapshot']>) {
+    const snapshot = await capture.apply(this, args);
+    if (!held) {
+      held = true;
+      captured.resolve();
+      await release.promise;
+    }
+    return snapshot;
+  });
+  try {
+    const older = call(first, first === 'browser_navigate' ? { url } : {});
+    await captured.promise;
+    expect(await call('browser_evaluate', { function: '() => { action.textContent = "Current"; }' })).toMatch(/button "Current" \[ref=\w+\]/);
+    release.resolve();
+    const olderText = await older;
+    expect(olderText).toContain('- Page Snapshot: omitted; a newer snapshot of this page was already sent. browser_snapshot returns the current tree.');
+    expect(olderText).not.toContain('"Old"');
+    expect(olderText).not.toContain('Removed');
+  } finally {
+    spy.mockRestore();
+  }
+  const third = await call('browser_evaluate', { function: '() => { document.querySelectorAll("button")[150].textContent = "Third"; }' });
+  expect(third).toContain('(incremental)');
+  expect(third).toContain('button "Third"');
+  expect(third).not.toContain('Current');
+  expect(third).not.toContain('Old');
+}, 60_000);
+
+it('shows a changed link in the incremental snapshot exactly as browser_snapshot shows it', async () => {
+  const { url, call } = await startInProcess(`<main><button onclick="document.querySelector('a').setAttribute('href', '/go?icon=data:image/svg+xml,%3Csvg%2F%3E&step=2')">Change</button><a href="/go?icon=data:image/svg+xml,%3Csvg%2F%3E&amp;step=1">Follow</a>${Array.from({ length: 60 }, (_, index) => `<button>Filler ${index}</button>`).join('')}</main>`);
+  const ref = /button "Change" \[ref=(\w+)\]/.exec(await call('browser_navigate', { url }))?.[1];
+  const clicked = await call('browser_click', { element: 'Change', ref });
+  const urlLine = (text: string) => text.split('\n').find(line => line.includes('- /url:'))?.trim();
+  expect(clicked).toContain('(incremental)');
+  const full = await call('browser_snapshot');
+  expect(urlLine(full)).toContain('&step=2');
+  expect(urlLine(clicked)).toBe(urlLine(full));
 }, 60_000);
