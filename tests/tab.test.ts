@@ -1306,6 +1306,27 @@ describe('Tab', () => {
       expect(socket.listenerCount('close')).toBe(0);
     });
 
+    it('drops closed WebSockets from a navigation that has not committed', () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const sockets = Array.from({ length: 12 }, () => new EventEmitter());
+      for (const socket of sockets)
+        mockPage.emit('websocket', socket);
+      mockPage.emit('response', {
+        request: () => ({ isNavigationRequest: () => true, redirectedTo: () => null }),
+        frame: () => mockPage.mainFrame(),
+        url: () => 'https://example.com/no-content',
+        status: () => 204,
+        statusText: () => 'No Content',
+      });
+
+      for (const socket of sockets)
+        socket.emit('close', socket);
+
+      expect(tab.hasOpenWebSocket()).toBe(false);
+      const pendingNavigation = (tab as unknown as { _documentResponse: { earlierWebSockets: Iterable<EventEmitter> } })._documentResponse;
+      expect([...pendingNavigation.earlierWebSockets]).toEqual([]);
+    });
+
     it('retains responses for requests that started before the tab was attached', async () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
       const request = { isNavigationRequest: () => true, redirectedTo: () => null };

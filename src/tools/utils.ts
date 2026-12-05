@@ -208,11 +208,9 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
     window.clearTimeout(id);
     return id;
   };
-  const animating = () => {
+  const openRoots = () => {
     const roots: (Document | ShadowRoot)[] = [document];
     for (const root of roots) {
-      if (root.getAnimations().some(animation => animation.pending || animation.playState === 'running'))
-        return true;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       while (walker.nextNode()) {
         const shadowRoot = (walker.currentNode as Element).shadowRoot;
@@ -220,31 +218,39 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
           roots.push(shadowRoot);
       }
     }
-    return false;
+    return roots;
   };
+  const animating = (roots: (Document | ShadowRoot)[]) => roots.some(root => root.getAnimations().some(animation => animation.pending || animation.playState === 'running'));
   if (document.visibilityState !== 'visible' || typeof scheduler === 'undefined')
     return verdict(false, 0);
-  if (nextTimerId() !== ownTimers + 1 || animating())
+  const roots = openRoots();
+  if (nextTimerId() !== ownTimers + 1 || animating(roots))
     return verdict(false, 1);
   let deadlineId = 0;
   const deadline = new Promise<never>((_, reject) => {
     deadlineId = window.setTimeout(reject, budgetMs);
   });
   const beforeDeadline = <T>(promise: Promise<T>) => Promise.race([promise, deadline]);
-  const nextFrame = () => beforeDeadline(new Promise<number>(resolve => requestAnimationFrame(resolve)));
+  let frameId = 0;
+  const nextFrame = () => beforeDeadline(new Promise<void>(resolve => {
+    frameId = requestAnimationFrame(() => resolve());
+  }));
   let changed = false;
   const onChange = () => {
     changed = true;
   };
   const observer = new MutationObserver(onChange);
+  const watched: (Document | ShadowRoot)[] = [];
   let firstFrameId = 0;
   let lastFrameId = 0;
   try {
-    await beforeDeadline(new Promise<void>(resolve => {
-      firstFrameId = requestAnimationFrame(() => resolve());
-    }));
-    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-    document.addEventListener('scroll', onChange, { capture: true, passive: true });
+    await nextFrame();
+    firstFrameId = frameId;
+    for (const root of roots) {
+      observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+      root.addEventListener('scroll', onChange, { capture: true, passive: true });
+      watched.push(root);
+    }
     await nextFrame();
     await nextFrame();
     await beforeDeadline(scheduler.postTask(() => {}, { priority: 'background' }));
@@ -254,12 +260,16 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
   } catch {
     return verdict(false, 2);
   } finally {
+    cancelAnimationFrame(frameId);
     window.clearTimeout(deadlineId);
     observer.disconnect();
-    document.removeEventListener('scroll', onChange, { capture: true });
+    for (const root of watched)
+      root.removeEventListener('scroll', onChange, { capture: true });
   }
   const timerIdsUnused = nextTimerId() === ownTimers + 3;
-  return verdict(!changed && lastFrameId === firstFrameId + 3 && timerIdsUnused && !animating(), 3);
+  const rootsNow = openRoots();
+  const watchedRoots = new Set(watched);
+  return verdict(!changed && lastFrameId === firstFrameId + 3 && timerIdsUnused && rootsNow.every(root => watchedRoots.has(root)) && !animating(rootsNow), 3);
 }
 
 export async function generateLocator(locator: playwright.Locator): Promise<string> {

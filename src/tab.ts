@@ -105,8 +105,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _openWebSockets = new Set<playwright.WebSocket>();
   private _openRequests = new Set<Request>();
   private _openRequestsScanSize = 0;
-  private _documentResponse: { response: Response, earlierWebSockets: playwright.WebSocket[] } | undefined;
-  private _committedDocumentWebSockets: playwright.WebSocket[] | undefined;
+  private _documentResponse: { response: Response, earlierWebSockets: Set<playwright.WebSocket> } | undefined;
+  private _committedDocumentWebSockets: Set<playwright.WebSocket> | undefined;
   private _documentLoadObserved = false;
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
@@ -277,7 +277,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const id = this._requestIds.get(request) ?? this._addRequest(request);
     if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo()) {
       this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
-      this._documentResponse = { response, earlierWebSockets: [...this._openWebSockets] };
+      this._documentResponse = { response, earlierWebSockets: new Set(this._openWebSockets) };
     }
   }
 
@@ -447,6 +447,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _forgetWebSocket(socket: playwright.WebSocket) {
     socket.off('close', this._onWebSocketClose);
     this._openWebSockets.delete(socket);
+    this._documentResponse?.earlierWebSockets.delete(socket);
+    this._committedDocumentWebSockets?.delete(socket);
   }
 
   private _forgetWebSockets() {

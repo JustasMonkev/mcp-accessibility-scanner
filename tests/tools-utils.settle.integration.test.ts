@@ -31,14 +31,18 @@ import type { Context } from '../src/context.js';
 const late = `document.body.dataset.late = 'done'`;
 const button = (onclick: string) => `<!doctype html><body><button id="go" onclick="${onclick}">Go</button>`;
 const afterSignal = (signal: string) => button(`scheduler.postTask(() => { ${signal}; scheduler.postTask(() => ${late}, { delay: 250 }) }, { delay: 20 })`);
-const countProbeHooks = (postTask: string) => `<script>let observing = 0, scrollListeners = 0;
+const countProbeHooks = (postTask?: string) => `<script>let observing = 0, scrollListeners = 0;
+const observers = new WeakSet();
 const { observe, disconnect } = MutationObserver.prototype;
-MutationObserver.prototype.observe = function (...args) { ++observing; return observe.apply(this, args); };
-MutationObserver.prototype.disconnect = function () { --observing; return disconnect.call(this); };
+MutationObserver.prototype.observe = function (...args) { if (!observers.has(this)) { observers.add(this); ++observing; } return observe.apply(this, args); };
+MutationObserver.prototype.disconnect = function () { if (observers.delete(this)) --observing; return disconnect.call(this); };
 const { addEventListener, removeEventListener } = EventTarget.prototype;
 EventTarget.prototype.addEventListener = function (type, ...args) { scrollListeners += type === 'scroll'; return addEventListener.call(this, type, ...args); };
 EventTarget.prototype.removeEventListener = function (type, ...args) { scrollListeners -= type === 'scroll'; return removeEventListener.call(this, type, ...args); };
-scheduler.postTask = () => ${postTask};</script>`;
+${postTask ? `scheduler.postTask = () => ${postTask};` : ''}</script><div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<div></div>';
+host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' })</script>`;
+const scroller = '<div style="height: 100px; overflow: auto"><div style="height: 3000px"></div></div>';
+const scrollSmoothly = (scroller: string) => button(`const scroller = ${scroller}; scroller.onscrollend = () => ${late}; scroller.scrollTo({ top: 500, behavior: 'smooth' })`);
 const pages: Record<string, string> = {
   '/quiet': button(late),
   '/long-task': button(`${late}; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const start = performance.now(); while (performance.now() - start < 150); }; port2.postMessage(0)`),
@@ -55,6 +59,20 @@ const pages: Record<string, string> = {
   '/nested-shadow-animation': `<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<div></div>';
 host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' }).innerHTML = '<style>@keyframes fade { to { opacity: 0 } } .on { animation: fade 350ms }</style><span>Pending</span>'</script>`
     + button(`const span = host.shadowRoot.firstElementChild.shadowRoot.querySelector('span'); span.onanimationend = () => ${late}; span.classList.add('on')`),
+  '/shadow-smooth-scroll': `<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '${scroller}'</script>`
+    + scrollSmoothly('host.shadowRoot.firstElementChild'),
+  '/nested-shadow-smooth-scroll': `<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<div></div>';
+host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' }).innerHTML = '${scroller}'</script>`
+    + scrollSmoothly('host.shadowRoot.firstElementChild.shadowRoot.firstElementChild'),
+  '/shadow-late-mutation': `<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<div style="width: 10px; height: 10px"></div>'</script>`
+    + button(`const box = host.shadowRoot.firstElementChild; let n = 0; new ResizeObserver(() => ++n < 20 ? box.style.width = 10 + n + 'px' : ${late}).observe(box)`),
+  '/late-shadow-root': `<span id="box" style="display: inline-block"></span><div id="later"></div><script>const closedRoot = box.attachShadow({ mode: 'closed' })</script>`
+    + button(`let n = 0; new ResizeObserver(() => { if (++n === 2) later.attachShadow({ mode: 'open' }); if (n > 20) return ${late}; closedRoot.textContent += 'x'; if (later.shadowRoot) later.shadowRoot.textContent = n }).observe(box)`),
+  '/hidden-cross-origin-frame': `<iframe style="display: none"></iframe><script>document.querySelector('iframe').src = 'http://localhost:' + location.port + '/frame-counting-animation-frames'</script>` + button(''),
+  '/frame-counting-animation-frames': `<script>const pendingFrames = new Set(); const { requestAnimationFrame: request, cancelAnimationFrame: cancel } = window;
+window.requestAnimationFrame = callback => { const id = request(time => { pendingFrames.delete(id); callback(time); }); pendingFrames.add(id); return id; };
+window.cancelAnimationFrame = id => { pendingFrames.delete(id); cancel(id); };</script>`,
+  '/quiet-shadow-hooks': countProbeHooks() + button(late),
   '/interval': `<script>let clickedAt; setInterval(() => { if (clickedAt && performance.now() - clickedAt > 200) ${late}; }, 20)</script>`
     + button(`clickedAt = performance.now()`),
   '/message-loop': button(`const end = performance.now() + 250; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => performance.now() < end ? port2.postMessage(0) : ${late}; port2.postMessage(0)`),
@@ -199,6 +217,10 @@ it.each([
   '/animation',
   '/shadow-animation',
   '/nested-shadow-animation',
+  '/shadow-smooth-scroll',
+  '/nested-shadow-smooth-scroll',
+  '/shadow-late-mutation',
+  '/late-shadow-root',
   '/interval',
   '/message-loop',
   '/worker',
@@ -301,6 +323,27 @@ it('removes the probe observer and listener and keeps the full wait when the pro
 
   expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
   expect(await page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
+});
+
+it('returns before the settle delay on a quiet page with nested shadow roots and removes every probe observer and listener', async () => {
+  await open('/quiet-shadow-hooks');
+
+  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
+});
+
+it('cancels its animation-frame requests in a frame that never renders and keeps the full wait', async () => {
+  await open('/hidden-cross-origin-frame', { settleMode: 'adaptive-audits' });
+  const frame = page.frames()[1];
+  expect(await frame.evaluate(() => document.visibilityState)).toBe('visible');
+
+  for (let i = 0; i < 5; i++) {
+    const startedAt = performance.now();
+    await waitUnlessQuiet(tab, 150);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(140);
+  }
+
+  await expect.poll(() => frame.evaluate('pendingFrames.size')).toBe(0);
 });
 
 it('keeps the full settle delay for timer work that follows a busy probe', async () => {
