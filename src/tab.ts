@@ -197,12 +197,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   async settleWaitsEnded(signal?: AbortSignal): Promise<void> {
-    if (this._settleWaits.size) {
-      await rejectOnAbort(async () => {
-        while (this._settleWaits.size)
-          await Promise.all(this._settleWaits.keys());
-      }, signal);
-    }
+    while (this._settleWaits.size)
+      await rejectOnAbort(() => Promise.all(this._settleWaits.keys()), signal);
   }
 
   private _endSettleWaits() {

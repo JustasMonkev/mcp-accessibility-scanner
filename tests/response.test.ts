@@ -777,6 +777,22 @@ describe('snapshot delivery', () => {
     expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
   });
 
+  it.each([
+    [['browser_tabs', 'browser_snapshot'], 'Select it with browser_tabs, then browser_snapshot returns its tree.'],
+    [['browser_tabs'], 'Select it with browser_tabs, which returns its tree.'],
+    [['browser_snapshot'], 'Its tree is not available through this server.'],
+    [[], 'Its tree is not available through this server.'],
+  ])('names only the callable tools of %j when the captured tab is open but no longer current', async (callable, recovery) => {
+    let current = true;
+    tab.isCurrentTab = () => current;
+    const response = new Response({ ...context, tools: callable.map(name => ({ schema: { name } })) } as unknown as Context, 'browser_click', {});
+    response.setIncludeSnapshot();
+    await response.finish();
+    current = false;
+    const [text] = (await response.serializeFresh()).content;
+    expect(text).toEqual({ type: 'text', text: expect.stringContaining(`- Page Snapshot: omitted; this tab is no longer the current tab. ${recovery}`) });
+  });
+
   it('advances the baseline when an error response carries the snapshot, but not when the response is cancelled or omits its text', async () => {
     const baselines = new WeakMap<Tab, DeliveredSnapshot>();
     await deliver(baselines, 'browser_navigate');

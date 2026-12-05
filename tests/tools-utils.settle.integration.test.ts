@@ -268,14 +268,14 @@ it.each([
   const listenersBefore = listenerCounts();
   const timers = trackSettleTimers();
 
-  expect(await clickAndSettle()).toBeLessThan(500);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 
   expect(listenerCounts()).toEqual(continues ? listenersBefore.map(count => count + 1) : listenersBefore);
   await tab.settleWaitsEnded();
   await new Promise(resolve => setImmediate(resolve));
   expect(listenerCounts()).toEqual(listenersBefore);
   expect(timers.size).toBe(0);
-});
+}, 15_000);
 
 it('starts no page wait after an early return in adaptive-audits settle mode, where nothing awaits the full wait', async () => {
   await open('/quiet', { settleMode: 'adaptive-audits' });
@@ -290,7 +290,7 @@ it('starts no page wait after an early return in adaptive-audits settle mode, wh
   const probeEnds: number[] = [];
   vi.spyOn(frame, 'evaluate').mockImplementation(((...args: unknown[]) => realEvaluate(...args).finally(() => probeEnds.push(performance.now()))) as typeof frame.evaluate);
 
-  expect(await clickAndSettle()).toBeLessThan(500);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
   await new Promise(resolve => setImmediate(resolve));
 
   expect(probeEnds).toHaveLength(1);

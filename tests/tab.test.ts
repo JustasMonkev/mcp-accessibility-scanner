@@ -269,6 +269,28 @@ describe('Tab', () => {
     });
   });
 
+  describe('settleWaitsEnded', () => {
+    it('leaves a cancelled caller subscribed to no wait registered after it returned, while a live caller waits for that wait too', async () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const first = Promise.withResolvers<void>();
+      const later = Promise.withResolvers<void>();
+      tab.continueSettleWait(first.promise, () => {});
+      const controller = new AbortController();
+      const cancelled = Array.from({ length: 8 }, () => tab.settleWaitsEnded(controller.signal).catch((error: Error) => error.name));
+      const live = tab.settleWaitsEnded();
+      controller.abort();
+      expect(await Promise.all(cancelled)).toEqual(Array.from({ length: 8 }, () => 'AbortError'));
+      tab.continueSettleWait(later.promise, () => {});
+      const subscriptions = vi.spyOn(later.promise, 'then');
+      first.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(subscriptions).toHaveBeenCalledTimes(1);
+      later.resolve();
+      await live;
+      expect(tab.hasSettleWaits()).toBe(false);
+    });
+  });
+
   describe('goBackReturningOnDialog', () => {
     it('returns a dialog without waiting for the navigation and attaches its late errors only to the original document', async () => {
       await fc.assert(fc.asyncProperty(fc.string(), fc.boolean(), fc.array(fc.boolean(), { maxLength: 8 }), async (message, back, navigations) => {

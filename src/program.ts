@@ -151,7 +151,7 @@ function configureBaseProgram() {
       .option('--save-session', 'Whether to save the Playwright MCP session into the output directory.')
       .option('--save-trace', 'Whether to save the Playwright Trace of the session into the output directory.')
       .option('--snapshot-boxes', 'include each element\'s bounding box as [box=x,y,width,height] in snapshots. Coordinates are viewport-relative, in CSS pixels.')
-      .option('--snapshot-mode <incremental|full>', 'how snapshots included after tool actions are sent: "incremental" (default) sends only what changed since the last snapshot of the same page and elides long runs of same-structure siblings on large pages, saving the full tree to the output directory; "full" always sends the complete tree; in both modes a response whose tab is no longer current when it goes out says its snapshot was omitted.')
+      .option('--snapshot-mode <incremental|full>', 'how snapshots included after tool actions are sent: "incremental" (default) sends only what changed since the last snapshot of the same page and elides long runs of same-structure siblings on large pages, saving the full tree to the output directory; "full" always sends the complete tree; in both modes a response whose tab is no longer current, or was closed, when it goes out says its snapshot was omitted.')
       .option('--storage-state <path>', 'path to the storage state file for a fresh context; existing CDP/VS Code contexts and --extension reject imports. Use --isolated with CDP.')
       .option('--user-agent <ua string>', 'specify user agent string')
       .option('--user-data-dir <path>', 'path to the user data directory. If not specified, a temporary directory will be created.')

@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser } from 'playwright';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
@@ -29,6 +30,7 @@ import { BrowserSessionRegistry } from '../src/browserSessions.js';
 import { resolveConfig } from '../src/config.js';
 import { allTools } from '../src/tools.js';
 import { Response } from '../src/response.js';
+import { Tab } from '../src/tab.js';
 import type { ToolCapability } from '../config.js';
 
 const unusedFactory = {
@@ -386,6 +388,84 @@ describe('BrowserServerBackend snapshot baselines', () => {
     expect(bodyOf(second)).toContain('no changes since the previous snapshot');
     expect(bodyOf(second)).not.toContain(firstForm);
     expect(second.content.some(item => item.type === 'resource_link')).toBe(false);
+  });
+
+  function holdNextCapture() {
+    const capture = Tab.prototype.captureSnapshot;
+    const captured = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(Tab.prototype, 'captureSnapshot').mockImplementationOnce(async function(this: Tab, ...args: Parameters<Tab['captureSnapshot']>) {
+      const snapshot = await capture.apply(this, args);
+      captured.resolve();
+      await release.promise;
+      return snapshot;
+    });
+    return { captured: captured.promise, release: release.resolve };
+  }
+
+  const bodyOf = (result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+
+  it('sends the snapshot of a tab selected again while its response dropped the file it had staged, links only files that exist, and diffs the next response against it', async () => {
+    const instance = await backend();
+    const titled = (title: string, body: string) => `data:text/html,${encodeURIComponent(`<title>${title}</title>${body}`)}`;
+    await text(instance, 'browser_navigate', { url: titled('A', '<button>Initial</button>') });
+    await text(instance, 'browser_tabs', { action: 'new' });
+    await text(instance, 'browser_navigate', { url: titled('B', '<button>B</button>') });
+    await text(instance, 'browser_tabs', { action: 'select', index: 0 });
+    const held = holdNextCapture();
+    const navigated = instance.callTool('browser_navigate', { url: titled('A', Array.from({ length: 400 }, (_, index) => `<button>Button ${index}</button>`).join('')) });
+    await held.captured;
+    await text(instance, 'browser_tabs', { action: 'select', index: 1 });
+    const rm = fs.promises.rm;
+    const deleting = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    vi.spyOn(fs.promises, 'rm').mockImplementation(async (...args: Parameters<typeof rm>) => {
+      if (String(args[0]).endsWith('.yml')) {
+        deleting.resolve();
+        await resume.promise;
+      }
+      return rm(...args);
+    });
+    held.release();
+    await deleting.promise;
+    const capture = Tab.prototype.captureSnapshot;
+    const reselected = Promise.withResolvers<boolean>();
+    vi.mocked(Tab.prototype.captureSnapshot).mockImplementationOnce(function(this: Tab, ...args: Parameters<Tab['captureSnapshot']>) {
+      reselected.resolve(this.isCurrentTab());
+      return capture.apply(this, args);
+    });
+    const selected = instance.callTool('browser_tabs', { action: 'select', index: 0 });
+    expect(await reselected.promise).toBe(true);
+    resume.resolve();
+    const result = await navigated;
+    const body = bodyOf(result);
+    expect(body).toContain('- 0: (current) [A]');
+    expect(body).toContain('more button elided');
+    expect(body).not.toContain('omitted');
+    const links = result.content.filter(item => item.type === 'resource_link');
+    expect(links).toHaveLength(1);
+    expect(fs.readFileSync(fileURLToPath(links[0].uri), 'utf8')).toContain('Button 399');
+    expect(bodyOf(await selected)).toContain('no changes since the previous snapshot');
+  });
+
+  it.each([
+    ['close', '- Page Snapshot: omitted; this tab was closed.'],
+    ['select', '- Page Snapshot: omitted; this tab is no longer the current tab. Select it with browser_tabs, which returns its tree.'],
+  ])('tells a client without browser_snapshot only what it can do after the tab of a held response was the target of browser_tabs %s', async (action, line) => {
+    const instance = await backend(undefined, undefined, ['browser_snapshot']);
+    await text(instance, 'browser_navigate', { url: page });
+    await text(instance, 'browser_tabs', { action: 'new' });
+    await text(instance, 'browser_navigate', { url: page });
+    await text(instance, 'browser_tabs', { action: 'select', index: 0 });
+    const held = holdNextCapture();
+    const pressed = instance.callTool('browser_press_key', { key: 'a' });
+    await held.captured;
+    await text(instance, 'browser_tabs', { action, index: action === 'close' ? 0 : 1 });
+    held.release();
+    const body = bodyOf(await pressed);
+    expect(body).toContain(line);
+    expect(body).not.toContain('browser_snapshot');
+    expect(body).not.toContain('Item 7');
   });
 
   it('gives a WebMCP call the same snapshot baselines as a built-in tool call', async () => {
