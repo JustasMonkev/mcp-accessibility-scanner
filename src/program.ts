@@ -36,7 +36,8 @@ import { logUnhandledError } from './utils/log.js';
 import { createUrlRedactor, redactToolResult } from './utils/urlRedaction.js';
 
 import { runVSCodeTools } from './vscode/host.js';
-import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
+import { connectToolProviders } from './connectToolProviders.js';
+import type { SharedProxySelection } from './mcp/proxyBackend.js';
 import type { FullConfig } from './config.js';
 import type { BrowserContextFactory } from './browserContextFactory.js';
 import { printToStderr, printToStdout } from './utils/terminal.js';
@@ -194,23 +195,7 @@ configureBaseProgram()
       }
 
       if (options.connectTool) {
-        const sessionRegistry = new BrowserSessionRegistry();
-        const makeProviders = (ephemeralDefaultContext: boolean, sharedAcrossClients = false): MCPProvider[] => [
-          {
-            name: 'default',
-            description: 'Starts standalone browser',
-            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext, sharedAcrossClients })),
-          },
-          {
-            name: 'extension',
-            description: 'Connect to a browser using the Playwright MCP extension',
-            validate: () => {
-              assertNetworkPolicySupported(config, false);
-              assertStorageStateSupported(config, extensionContextFactory, 'The "extension" method works through the browser you are already running and uses the context it already has. Stay on the "default" method, or restart without the storage state and sign in in that browser.');
-            },
-            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, extensionContextFactory, sessionRegistry, { ephemeralDefaultContext, sharedAcrossClients })),
-          },
-        ];
+        const makeProviders = connectToolProviders(config, browserContextFactory, extensionContextFactory);
         const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false, true) };
         exitCleanups.push(() => sharedSelection.slot.dispose());
         const factory: mcpServer.ServerBackendFactory = {

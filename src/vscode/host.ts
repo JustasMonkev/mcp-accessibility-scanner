@@ -193,6 +193,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
         JSON.stringify({ ...this._config, server: { ...this._config.server, authToken: undefined }, outputDir: resolveOutputDir(this._config) }),
         connectionString,
         lib,
+        String(Boolean(this._sharedSlot)),
       ],
     });
   }

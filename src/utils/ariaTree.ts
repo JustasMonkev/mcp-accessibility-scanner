@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-const refPattern = /\[ref=([^\]]+)\]/;
 const stateTokenPattern = /^\[(?:active|checked|disabled|expanded|invalid|pressed|selected)\b/;
 const elisionMinChars = 8000;
 const keptSiblings = 10;
@@ -51,6 +50,7 @@ type RefTree = {
   ownerKeys: string[];
   heads: Map<string, number>;
   units: Map<string, string>;
+  leaves: Map<string, number>;
 };
 
 function parseRefTree(yaml: string): RefTree | undefined {
@@ -59,12 +59,17 @@ function parseRefTree(yaml: string): RefTree | undefined {
   const ownerKeys: string[] = [];
   const heads = new Map<string, number>();
   const units = new Map<string, string>();
+  const leaves = new Map<string, number>();
   const append = (key: string, part: string) => units.set(key, (units.get(key) ?? '') + '\n' + part);
   for (let i = 0; i < lines.length; i++) {
+    if (parents[i] !== -1 && heads.get(ownerKeys[parents[i]]) !== parents[i])
+      return undefined;
     const parentKey = parents[i] === -1 ? '' : ownerKeys[parents[i]];
-    const ref = refPattern.exec(lines[i])?.[1];
+    const ref = refOf(lines[i]);
     if (ref === undefined) {
       ownerKeys.push(parentKey);
+      if (lines[i].trim())
+        leaves.set(parentKey, (leaves.get(parentKey) ?? 0) + 1);
       append(parentKey, lines[i]);
       continue;
     }
@@ -73,9 +78,13 @@ function parseRefTree(yaml: string): RefTree | undefined {
     ownerKeys.push(ref);
     heads.set(ref, i);
     units.set(ref, `${parentKey}\n${lines[i]}`);
-    append(parentKey, '\0');
+    append(parentKey, `\0${ref}`);
   }
-  return { lines, parents, ownerKeys, heads, units };
+  return { lines, parents, ownerKeys, heads, units, leaves };
+}
+
+function parentKeyOf(tree: RefTree, index: number): string {
+  return tree.parents[index] === -1 ? '' : tree.ownerKeys[tree.parents[index]];
 }
 
 export function diffAriaSnapshots(previous: string, current: string): { changed: string, removed: string[] } | undefined {
@@ -86,6 +95,15 @@ export function diffAriaSnapshots(previous: string, current: string): { changed:
   const kept = (tree: RefTree, other: RefTree) => [...tree.heads.keys()].filter(ref => other.heads.has(ref)).join('\n');
   if (kept(before, after) !== kept(after, before))
     return undefined;
+  for (const [ref, index] of before.heads) {
+    const current = after.heads.get(ref);
+    if (current !== undefined && parentKeyOf(before, index) !== parentKeyOf(after, current))
+      return undefined;
+  }
+  for (const key of before.leaves.keys()) {
+    if ((key === '' || after.heads.has(key)) && !after.leaves.has(key))
+      return undefined;
+  }
 
   const shown = new Set<number>();
   const lastChild = new Map<number, number>();
@@ -96,12 +114,12 @@ export function diffAriaSnapshots(previous: string, current: string): { changed:
     if (before.units.get(key) === after.units.get(key))
       continue;
     addPath(shown, after.parents, i);
-    if (previousSibling !== undefined && !before.heads.has(refPattern.exec(after.lines[i])?.[1] ?? ''))
+    if (previousSibling !== undefined && !before.heads.has(refOf(after.lines[i]) ?? ''))
       shown.add(previousSibling);
   }
   const removed: string[] = [];
   for (const [ref, index] of before.heads) {
-    const parentKey = before.parents[index] === -1 ? '' : before.ownerKeys[before.parents[index]];
+    const parentKey = parentKeyOf(before, index);
     if (!after.heads.has(ref) && (parentKey === '' || after.heads.has(parentKey)))
       removed.push(before.lines[index].trimStart());
   }
@@ -198,6 +216,10 @@ function elisionGaps(run: number[], kinds: number[], states: Set<string>[], alwa
 
 function roleOf(line: string): string | undefined {
   return /^\s*-\s+['"]?([^\s'":[]+)/.exec(line)?.[1];
+}
+
+function refOf(line: string): string | undefined {
+  return bracketTokens(line).find(token => token.startsWith('[ref='))?.slice(5, -1);
 }
 
 function bracketTokens(line: string): string[] {

@@ -22,7 +22,7 @@ import { validateBrowserConnectConnectionString, validateBrowserConnectLib } fro
 import type { FullConfig } from '../config.js';
 import { printToStderr } from '../utils/terminal.js';
 
-async function main(config: FullConfig, connectionString: string, lib: string) {
+async function main(config: FullConfig, connectionString: string, lib: string, sharedAcrossClients: boolean) {
   const libError = validateBrowserConnectLib(lib);
   if (libError) {
     printToStderr(`browser_connect: ${libError}`);
@@ -39,7 +39,7 @@ async function main(config: FullConfig, connectionString: string, lib: string) {
       {
         name: 'Playwright MCP',
         nameInConfig: 'playwright-vscode',
-        create: () => new BrowserServerBackend(config, factory),
+        create: () => new BrowserServerBackend(config, factory, undefined, { sharedAcrossClients }),
         redactUrlParams: config.redactUrlParams,
         version: 'unused'
       },
@@ -51,5 +51,6 @@ async function main(config: FullConfig, connectionString: string, lib: string) {
 await main(
     JSON.parse(process.argv[2]),
     process.argv[3],
-    process.argv[4]
+    process.argv[4],
+    process.argv[5] === 'true'
 );

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { diffAriaSnapshots, elideAriaSnapshot } from '../src/utils/ariaTree.js';
@@ -97,6 +98,178 @@ describe('diffAriaSnapshots', () => {
     const lines = before.split('\n');
     const reordered = [...lines.slice(0, 7), lines[8], lines[7], ...lines.slice(9)].join('\n');
     expect(diffAriaSnapshots(before, reordered)).toBeUndefined();
+  });
+});
+
+type Line = { line: string, children: Line[] };
+
+function refOfLine(line: string): string | undefined {
+  return /\[ref=([^\]]+)\]/.exec(line.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/:(?: .*)?$/, ''))?.[1];
+}
+
+function parseLines(yaml: string): Line {
+  const root: Line = { line: '', children: [] };
+  const stack: { indent: number, node: Line }[] = [{ indent: -1, node: root }];
+  for (const text of yaml ? yaml.split('\n') : []) {
+    const indent = text.length - text.trimStart().length;
+    while (stack[stack.length - 1].indent >= indent)
+      stack.pop();
+    const node = { line: text.trimStart(), children: [] };
+    stack[stack.length - 1].node.children.push(node);
+    stack.push({ indent, node });
+  }
+  return root;
+}
+
+function printLines(root: Line): string {
+  const out: string[] = [];
+  const visit = (node: Line, depth: number) => {
+    for (const child of node.children) {
+      out.push('  '.repeat(depth) + child.line);
+      visit(child, depth + 1);
+    }
+  };
+  visit(root, 0);
+  return out.join('\n');
+}
+
+function replay(previous: string, delta: { changed: string, removed: string[] }): string {
+  const root = parseLines(previous);
+  const removed = new Set(delta.removed.map(refOfLine));
+  const index = new Map<string, Line>();
+  const prune = (node: Line) => {
+    node.children = node.children.filter(child => !removed.has(refOfLine(child.line)) || refOfLine(child.line) === undefined);
+    for (const child of node.children) {
+      const ref = refOfLine(child.line);
+      if (ref !== undefined)
+        index.set(ref, child);
+      prune(child);
+    }
+  };
+  prune(root);
+  const merge = (target: Line, patch: Line) => {
+    if (patch.children.some(child => refOfLine(child.line) === undefined))
+      target.children = target.children.filter(child => refOfLine(child.line) !== undefined);
+    let anchor: Line | undefined;
+    for (const child of patch.children) {
+      const ref = refOfLine(child.line);
+      let node = ref === undefined ? undefined : index.get(ref);
+      if (node) {
+        node.line = child.line;
+      } else {
+        node = { line: child.line, children: [] };
+        if (ref !== undefined)
+          index.set(ref, node);
+        target.children.splice(anchor ? target.children.indexOf(anchor) + 1 : 0, 0, node);
+      }
+      merge(node, child);
+      anchor = node;
+    }
+  };
+  merge(root, parseLines(delta.changed));
+  return printLines(root);
+}
+
+type Model = { ref?: string, role: string, name?: string, states: string[], inline?: string, leaf?: string, children: Model[] };
+
+const names = ['Code [ref=shown]', 'a ] b [', 'say "hi" [ref=e1]', 'x: y', 'back\\slash', 'Plain', 'Go'];
+const inlines = ['Item', 'see [ref=e5]', 'a "quoted" [x]', 'ok'];
+const leaves = ['text: Removal notice', 'text: a [ref=e9]', '/url: /x?[ref=e2]', 'text: "q"', 'text: Plain'];
+
+function printModel(nodes: Model[], depth = 0): string[] {
+  return nodes.flatMap(node => {
+    const pad = '  '.repeat(depth);
+    if (node.leaf !== undefined)
+      return [`${pad}- ${node.leaf}`];
+    const head = `${node.role}${node.name === undefined ? '' : ' ' + JSON.stringify(node.name)}${node.states.map(state => ` [${state}]`).join('')}${node.ref ? ` [ref=${node.ref}]` : ''}`;
+    const tail = node.children.length ? ':' : node.inline !== undefined ? `: ${node.inline}` : '';
+    return [`${pad}- ${head}${tail}`, ...printModel(node.children, depth + 1)];
+  });
+}
+
+function randomPagePair(seed: number): [string, string] {
+  let state = seed >>> 0;
+  const random = () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = <T>(items: T[]): T => items[Math.floor(random() * items.length)];
+  let nextRef = 1;
+  const element = (depth: number): Model => {
+    if (random() < 0.25)
+      return { role: '', states: [], leaf: pick(leaves), children: [] };
+    const node: Model = { ref: random() < 0.03 ? undefined : `e${nextRef++}`, role: pick(['button', 'listitem', 'generic', 'link']), name: random() < 0.6 ? pick(names) : undefined, states: random() < 0.2 ? ['checked'] : [], children: [] };
+    if (depth < 3 && random() < 0.5)
+      node.children = Array.from({ length: 1 + Math.floor(random() * 4) }, () => element(depth + 1));
+    else if (random() < 0.4)
+      node.inline = pick(inlines);
+    return node;
+  };
+  const root: Model = { role: '', states: [], children: Array.from({ length: 1 + Math.floor(random() * 3) }, () => element(0)) };
+  const before = printModel(root.children).join('\n');
+  const all = (node: Model): Model[] => [node, ...node.children.flatMap(all)];
+  const containers = () => all(root).filter(node => node === root || (node.leaf === undefined && node.ref));
+  for (let count = Math.floor(random() * 4); count > 0; count--) {
+    const nodes = all(root).slice(1);
+    const parent = pick(containers());
+    const at = Math.floor(random() * (parent.children.length + 1));
+    const target = nodes.length ? pick(nodes) : undefined;
+    const holder = target && all(root).find(node => node.children.includes(target));
+    const mutation = Math.floor(random() * 7);
+    if (mutation === 0 && target && target.leaf === undefined) {
+      target.states = target.states.length ? [] : ['checked'];
+    } else if (mutation === 1 && target) {
+      if (target.leaf === undefined)
+        target.name = pick(names);
+      else
+        target.leaf = pick(leaves);
+    } else if (mutation === 2 && target && holder) {
+      holder.children.splice(holder.children.indexOf(target), 1);
+    } else if (mutation === 3 || mutation === 4) {
+      parent.children.splice(at, 0, mutation === 3 ? element(2) : { role: '', states: [], leaf: pick(leaves), children: [] });
+      parent.inline = undefined;
+    } else if (mutation === 5 && target && holder && parent !== target && !all(target).includes(parent)) {
+      holder.children.splice(holder.children.indexOf(target), 1);
+      parent.children.splice(Math.min(at, parent.children.length), 0, target);
+      parent.inline = undefined;
+    } else if (mutation === 6 && target?.ref && random() < 0.5) {
+      target.ref = `e${nextRef++}`;
+    }
+  }
+  return [before, printModel(root.children).join('\n')];
+}
+
+describe('diffAriaSnapshots replay', () => {
+  it('reads refs only outside the quoted name', () => {
+    const previous = ['- main [ref=e1]:', '  - button "Code [ref=shown]" [ref=e2]', '  - button "Other" [ref=e3]'].join('\n');
+    const current = previous.replace('[ref=e2]', '[ref=e102]');
+    expect(diffAriaSnapshots(previous, current)).toEqual({
+      changed: ['- main [ref=e1]:', '  - button "Code [ref=shown]" [ref=e102]'].join('\n'),
+      removed: ['- button "Code [ref=shown]" [ref=e2]'],
+    });
+  });
+
+  it('declines to diff when a text line disappears and nothing shown could say so', () => {
+    const buttons = Array.from({ length: 35 }, (_, index) => `  - button "B${index}" [ref=e${index + 2}]`);
+    const previous = ['- generic [ref=e1]:', '  - text: Removal notice', ...buttons].join('\n');
+    expect(diffAriaSnapshots(previous, ['- generic [ref=e1]:', ...buttons].join('\n'))).toBeUndefined();
+  });
+
+  it('lets a reader holding the previous tree rebuild the current one from every diff it returns', () => {
+    let diffs = 0;
+    fc.assert(fc.property(fc.integer(), seed => {
+      const [previous, current] = randomPagePair(seed);
+      expect(printLines(parseLines(current))).toBe(current);
+      const delta = diffAriaSnapshots(previous, current);
+      if (!delta)
+        return;
+      diffs++;
+      expect(replay(previous, delta)).toBe(current);
+    }), { numRuns: 2000 });
+    expect(diffs).toBeGreaterThan(600);
   });
 });
 

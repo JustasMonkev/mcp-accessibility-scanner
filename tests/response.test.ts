@@ -979,7 +979,7 @@ describe('snapshot delivery', () => {
     expect(text).toContain('### Ran Playwright code');
     expect(text).toContain('- Page URL: https://shop.example/');
     expect(text).toContain([
-      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node. browser_snapshot returns the full tree.',
+      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with text lines is shown with all of them. browser_snapshot returns the full tree.',
       '```yaml',
       '- main [ref=e1]:',
       '  - button "Menu" [expanded] [ref=e3]',
@@ -1098,6 +1098,40 @@ describe('snapshot delivery', () => {
     const unsaved = await deliver(new WeakMap(), 'browser_navigate');
     expect(unsaved.text).toContain('```yaml\n' + largePage('secret') + '\n```');
     expect(unsaved.links).toEqual([]);
+  });
+
+  it('diffs each overlapping response against the snapshot published right before it', async () => {
+    const unchecked = smallPage('checkbox "Agree" [ref=e3]');
+    const checked = smallPage('checkbox "Agree" [checked] [ref=e3]');
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = unchecked;
+    await deliver(baselines, 'browser_navigate');
+    const finished = async (ariaSnapshot: string) => {
+      page.ariaSnapshot = ariaSnapshot;
+      const response = new Response(context, 'browser_click', {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot();
+      response.addCode('await page.click();');
+      await response.finish();
+      return response;
+    };
+    const first = await finished(checked);
+    const second = await finished(unchecked);
+    const textOf = (response: Response) => (response.serialize().content[0] as { text: string }).text;
+    expect(textOf(first)).toContain('  - checkbox "Agree" [checked] [ref=e3]');
+    const secondText = textOf(second);
+    expect(secondText).not.toContain('no changes');
+    expect(secondText).toContain('  - checkbox "Agree" [ref=e3]');
+    expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
+  });
+
+  it('sends the complete tree when it is not larger than the incremental text', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = '- button "OK" [ref=e2]';
+    const full = await deliver(baselines, 'browser_navigate');
+    const again = await deliver(baselines);
+    expect(again.text).not.toContain('(incremental)');
+    expect(again.text).toBe(full.text);
   });
 
   it('never diffs one recipient against a snapshot only another recipient received', async () => {

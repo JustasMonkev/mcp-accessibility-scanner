@@ -28,6 +28,7 @@ import { Context } from '../src/context.js';
 import { BrowserSessionRegistry } from '../src/browserSessions.js';
 import { resolveConfig } from '../src/config.js';
 import { allTools } from '../src/tools.js';
+import { Response } from '../src/response.js';
 import type { ToolCapability } from '../config.js';
 
 const unusedFactory = {
@@ -288,6 +289,24 @@ describe('BrowserServerBackend snapshot baselines', () => {
     const pressed = await text(instance, 'browser_press_key', { key: 'Tab' });
     expect(pressed).not.toContain('(incremental)');
     expect(pressed).toContain('Item 7');
+  });
+
+  it('gives a WebMCP call the same snapshot baselines as a built-in tool call', async () => {
+    const setBaselines = vi.spyOn(Response.prototype, 'setSnapshotBaselines');
+    const instance = await backend();
+    await text(instance, 'browser_navigate', { url: page });
+    await text(instance, 'browser_evaluate', { function: `() => Object.defineProperty(document, 'modelContext', { configurable: true, value: {
+      getTools: async () => [{ name: 'echo', description: 'echo', inputSchema: { type: 'object' } }],
+      executeTool: async () => 'echoed',
+    } })` });
+    const webmcp = (await instance.listTools()).find(tool => tool.name.startsWith('webmcp_'));
+    expect(webmcp?.name).toEqual(expect.any(String));
+    expect(await text(instance, webmcp!.name)).toContain('echoed');
+    const [builtIn, ...rest] = setBaselines.mock.calls.map(([baselines]) => baselines);
+    expect(builtIn).toBeInstanceOf(WeakMap);
+    expect(rest).toHaveLength(2);
+    for (const baselines of rest)
+      expect(baselines).toBe(builtIn);
   });
 
   it('never diffs one connection against a snapshot of a shared session tab that only another connection received', async () => {
