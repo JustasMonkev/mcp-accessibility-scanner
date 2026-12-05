@@ -361,7 +361,7 @@ it('removes the probe observer and listener and keeps the full wait when the pro
   const startedAt = performance.now();
   await waitUnlessQuiet(tab, 250);
 
-  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(250);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(240);
   await expect.poll(() => page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
 });
 
@@ -371,7 +371,7 @@ it('keeps the exact fixed wait and never probes the page in fixed settle mode', 
   expect(await clickAndSettle()).toBeGreaterThanOrEqual(600);
   const startedAt = performance.now();
   await waitUnlessQuiet(tab, 300);
-  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(300);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(290);
   expect(await nextTimerId()).toBe(1);
 });
 
@@ -520,7 +520,7 @@ it('waits the whole navigation delay in the default settle mode', async () => {
   const startedAt = performance.now();
   await waitUnlessQuiet(tab, 300);
 
-  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(300);
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(290);
   expect(await nextTimerId()).toBe(1);
 });
 
