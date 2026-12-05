@@ -72,6 +72,7 @@ host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' }).innerHTML = '${
   '/frame-counting-animation-frames': `<script>const pendingFrames = new Set(); const { requestAnimationFrame: request, cancelAnimationFrame: cancel } = window;
 window.requestAnimationFrame = callback => { const id = request(time => { pendingFrames.delete(id); callback(time); }); pendingFrames.add(id); return id; };
 window.cancelAnimationFrame = id => { pendingFrames.delete(id); cancel(id); };</script>`,
+  '/frame-without-probe-deadline': `<script>const realSetTimeout = setTimeout; window.setTimeout = (callback, ms) => realSetTimeout(ms >= 500 ? () => {} : callback, ms)</script>`,
   '/quiet-shadow-hooks': countProbeHooks() + button(late),
   '/interval': `<script>let clickedAt; setInterval(() => { if (clickedAt && performance.now() - clickedAt > 200) ${late}; }, 20)</script>`
     + button(`clickedAt = performance.now()`),
@@ -94,7 +95,9 @@ window.cancelAnimationFrame = id => { pendingFrames.delete(id); cancel(id); };</
   '/raf-chain-then-timer': `<button id="chain" onclick="let frames = 0; const tick = () => ++frames < 8 && requestAnimationFrame(tick); requestAnimationFrame(tick)">Chain</button>`
     + button(`setTimeout(() => ${late}, 250)`),
   '/hanging-fetch': `<script>fetch('/hang')</script>` + button(''),
-  '/earlier-fetch': `<script>fetch('/slow')</script>` + button(''),
+  '/earlier-fetch': `<script>fetch('/gated')</script>` + button(''),
+  '/hidden-frame-late-fetch': `<iframe style="display: none"></iframe><script>document.querySelector('iframe').src = 'http://localhost:' + location.port + '/frame-without-probe-deadline'</script>`
+    + button(`setTimeout(() => fetch('/no-content'), 1)`),
   '/navigation': button(`location.href = '/slow-page'`),
   '/slow-page': `<!doctype html><body data-late="done">Next</body>`,
   '/smooth-scroll': button(`window.onscrollend = () => ${late}; window.scrollTo({ top: 400, behavior: 'smooth' })`) + '<div style="height: 3000px"></div>',
@@ -104,10 +107,20 @@ window.cancelAnimationFrame = id => { pendingFrames.delete(id); cancel(id); };</
   '/service-worker': `<script>navigator.serviceWorker.register('/sw.js'); navigator.serviceWorker.onmessage = () => ${late}</script>`
     + button(`navigator.serviceWorker.controller.postMessage(0)`),
   '/sw.js': `onmessage = event => setTimeout(() => event.source.postMessage(0), 250); oninstall = () => skipWaiting(); onactivate = event => event.waitUntil(clients.claim())`,
+  '/register-service-worker': `<script>navigator.serviceWorker.onmessage = () => ${late}</script>` + button(`navigator.serviceWorker.register('/install-sw.js')`),
+  '/install-sw.js': `oninstall = event => event.waitUntil(new Promise(resolve => setTimeout(resolve, 240)).then(() => clients.matchAll({ includeUncontrolled: true })).then(windows => windows.forEach(client => client.postMessage('done'))))`,
+  '/cleared-timer-large-dom': `<!doctype html><body><script>clearTimeout(setTimeout(() => {})); let walked = 0; const { nextNode } = TreeWalker.prototype;
+TreeWalker.prototype.nextNode = function () { ++walked; return nextNode.call(this); };
+for (let i = 0; i < 50000; i++) document.body.append(document.createElement('span'))</script>`,
   '/slow-frames': button(`const end = performance.now() + 1000; const burn = () => { const start = performance.now(); while (performance.now() - start < 70); if (performance.now() < end) requestAnimationFrame(burn); }; requestAnimationFrame(burn)`),
 };
 
 let server: http.Server;
+const gatedResponses: http.ServerResponse[] = [];
+const releaseGatedResponses = () => {
+  for (const response of gatedResponses.splice(0))
+    response.writeHead(204).end();
+};
 let origin: string;
 let browser: Browser;
 let browserContext: BrowserContext;
@@ -126,6 +139,10 @@ beforeAll(async () => {
     }
     if (request.url === '/hang')
       return;
+    if (request.url === '/gated') {
+      gatedResponses.push(response);
+      return;
+    }
     if (request.url === '/events') {
       response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
       return;
@@ -178,6 +195,9 @@ function shortenActivityMonitor(ms: number) {
     realSetTimeout(callback, delay === 10_000 && new Error().stack?.includes('PageActivity') ? ms : delay)) as typeof setTimeout);
 }
 
+const earlyExitSettleMs = 4000;
+const earlyExitBoundMs = 1500;
+
 async function clickAndSettle(settleMs?: number) {
   const startedAt = performance.now();
   await waitForCompletion(tab, () => page.click('#go'), settleMs);
@@ -196,16 +216,16 @@ it('returns before the settle delay on a quiet page and leaves nothing in the pa
   const pageState = () => page.evaluate(() => [Object.getOwnPropertyNames(window).length, Reflect.ownKeys(document).length]);
   const stateBefore = await pageState();
 
-  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
   expect(await lateOutcome()).toBe('done');
-  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
   expect(await pageState()).toEqual(stateBefore);
 });
 
 it('returns before the settle delay after a long task when the page is quiet again', async () => {
   await open('/long-task');
 
-  expect(await clickAndSettle()).toBeLessThan(550);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 });
 
 it.each([
@@ -231,12 +251,13 @@ it.each([
   '/late-worker',
   '/late-frame',
   '/late-same-document-navigation',
+  '/register-service-worker',
 ])('still waits for late work on %s', async path => {
   await open(path);
 
-  await clickAndSettle();
+  const settledInMs = await clickAndSettle();
 
-  expect(await lateOutcome()).toBe('done');
+  expect(await lateOutcome(), `settled in ${settledInMs} ms`).toBe('done');
 });
 
 it('still waits for late work from a worker that was already running', async () => {
@@ -271,7 +292,7 @@ it('forgets the WebSockets of a replaced document, so a later quiet page returns
 
   await page.goto(origin + '/quiet');
 
-  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 });
 
 it('keeps tracking a WebSocket across same-document navigations and a navigation that never commits', async () => {
@@ -293,29 +314,29 @@ it('returns early again once a WebSocket has closed', async () => {
   const [socket] = await Promise.all([page.waitForEvent('websocket'), page.evaluate(() => void new WebSocket(location.origin.replace('http', 'ws') + '/close'))]);
   await expect.poll(() => socket.isClosed()).toBe(true);
 
-  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 });
 
 it('does not count a failed request as open', async () => {
   await open('/failed-fetch');
   await expect.poll(() => [...tab.requests().values()].some(request => request.failure())).toBe(true);
 
-  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 });
 
 it('keeps the probe timer accounting intact when two waits overlap', async () => {
   await open('/quiet');
-  const settle = async () => {
+  const settle = async (settleMs?: number) => {
     const startedAt = performance.now();
-    await waitForCompletion(tab, () => page.evaluate(() => {}));
+    await waitForCompletion(tab, () => page.evaluate(() => {}), settleMs);
     return performance.now() - startedAt;
   };
-  expect(await settle()).toBeLessThan(300);
+  expect(await settle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 
   await Promise.all([settle(), settle()]);
 
   for (let i = 0; i < 3; i++)
-    expect(await settle()).toBeLessThan(300);
+    expect(await settle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
 });
 
 it('removes the probe observer and listener and keeps the full wait when the probe throws', async () => {
@@ -328,7 +349,7 @@ it('removes the probe observer and listener and keeps the full wait when the pro
 it('returns before the settle delay on a quiet page with nested shadow roots and removes every probe observer and listener', async () => {
   await open('/quiet-shadow-hooks');
 
-  expect(await clickAndSettle()).toBeLessThan(300);
+  expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
   expect(await page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
 });
 
@@ -380,7 +401,9 @@ it('keeps the full settle delay after an earlier request finished during the act
 
   const startedAt = performance.now();
   await waitForCompletion(tab, async () => {
-    await Promise.all([page.waitForEvent('requestfinished'), page.click('#go')]);
+    const finished = page.waitForEvent('requestfinished');
+    releaseGatedResponses();
+    await Promise.all([finished, page.click('#go')]);
   });
 
   expect(performance.now() - startedAt).toBeGreaterThanOrEqual(500);
@@ -418,6 +441,16 @@ it('still waits for late work from a service worker', async () => {
   expect(await lateOutcome()).toBe('done');
 });
 
+it('checks the probe timer ids before walking the DOM and makes one probe timer per disqualified wait', async () => {
+  await open('/cleared-timer-large-dom', { settleMode: 'adaptive-audits' });
+
+  await waitUnlessQuiet(tab, 100);
+  await waitUnlessQuiet(tab, 100);
+
+  expect(await page.evaluate('walked')).toBe(0);
+  expect(await nextTimerId()).toBe(4);
+});
+
 it('keeps the full settle delay outside Chromium, where timer ids are not verified', async () => {
   await open('/quiet', { browserName: 'firefox' });
 
@@ -443,7 +476,7 @@ it('returns before the settle delay in a persistent Chromium context', async () 
   try {
     await open('/quiet', { userDataDir });
 
-    expect(await clickAndSettle()).toBeLessThan(300);
+    expect(await clickAndSettle(earlyExitSettleMs)).toBeLessThan(earlyExitBoundMs);
   } finally {
     await browserContext.close();
     await fs.rm(userDataDir, { recursive: true, force: true });
@@ -493,6 +526,23 @@ it('counts a slow probe against the activity window and settle delay instead of 
   expect(waitedMs).toBeLessThan(900);
 });
 
+it('stops waiting for a probe once the settle delay has passed since the action went idle, before the probe budget ends', async () => {
+  await open('/hidden-frame-late-fetch');
+  const realSetTimeout = globalThis.setTimeout;
+  let probeBudgetEnded = false;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) =>
+    realSetTimeout(delay === 600 && new Error().stack?.includes('framesAreQuiet') ? () => {
+      probeBudgetEnded = true;
+      callback();
+    } : callback, delay)) as typeof setTimeout);
+  const idle = page.waitForEvent('requestfinished');
+
+  await waitForCompletion(tab, () => page.click('#go'));
+
+  await idle;
+  expect(probeBudgetEnded).toBe(false);
+});
+
 it('counts a slow probe against the navigation delay instead of adding it', async () => {
   await open('/slow-frames', { settleMode: 'adaptive-audits' });
   await page.click('#go');
@@ -527,8 +577,8 @@ it('waits the whole navigation delay in the default settle mode', async () => {
 it('waits the whole navigation delay on a busy page and returns early on a quiet one', async () => {
   await open('/quiet', { settleMode: 'adaptive-audits' });
   let startedAt = performance.now();
-  await waitUnlessQuiet(tab, 500);
-  expect(performance.now() - startedAt).toBeLessThan(300);
+  await waitUnlessQuiet(tab, earlyExitSettleMs);
+  expect(performance.now() - startedAt).toBeLessThan(earlyExitBoundMs);
 
   await page.goto(origin + '/interval');
   startedAt = performance.now();

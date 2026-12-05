@@ -28,6 +28,7 @@ import type { Browser, BrowserServer } from 'playwright';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
 const page = `data:text/html,${encodeURIComponent(`<button>Go</button><ul>${Array.from({ length: 20 }, (_, index) => `<li>Item ${index}</li>`).join('')}</ul>`)}`;
+const manyButtons = `data:text/html,${encodeURIComponent(`${Array.from({ length: 399 }, (_, index) => `<button>Button ${index}</button>`).join('')}<button>Pay now</button><script>onkeydown = () => document.querySelectorAll('button')[200].textContent = 'Changed 200'; onclick = event => document.title = 'Clicked ' + event.target.textContent</script>`)}`;
 
 let server: BrowserServer | undefined;
 let child: ChildProcess | undefined;
@@ -51,8 +52,8 @@ afterEach(async () => {
   browser = undefined;
 });
 
-async function startHttp(mode: string): Promise<string> {
-  const started = spawn(process.execPath, [path.join(rootDir, 'cli.js'), mode, '--headless', '--host', '127.0.0.1', '--port', '0', '--timeout-settle', '50'], { stdio: ['ignore', 'ignore', 'pipe'] });
+async function startHttp(...modeArgs: string[]): Promise<string> {
+  const started = spawn(process.execPath, [path.join(rootDir, 'cli.js'), ...modeArgs, '--headless', '--host', '127.0.0.1', '--port', '0', '--timeout-settle', '50'], { stdio: ['ignore', 'ignore', 'pipe'] });
   child = started;
   let stderr = '';
   return await new Promise<string>((resolve, reject) => {
@@ -67,6 +68,10 @@ async function startHttp(mode: string): Promise<string> {
 }
 
 async function statelessCall(endpoint: string, name: string, args: Record<string, unknown>): Promise<string> {
+  return (await statelessResult(endpoint, name, args)).text;
+}
+
+async function statelessResult(endpoint: string, name: string, args: Record<string, unknown>): Promise<{ text: string, structuredContent?: Record<string, unknown> }> {
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' },
@@ -76,7 +81,7 @@ async function statelessCall(endpoint: string, name: string, args: Record<string
   const message = JSON.parse(body.split('\n').find(line => line.startsWith('data: '))?.slice(6) ?? body);
   const text = (message.result?.content ?? []).filter((item: { type: string }) => item.type === 'text').map((item: { text: string }) => item.text).join('\n');
   expect(message.result?.isError, body).not.toBe(true);
-  return text;
+  return { text, structuredContent: message.result?.structuredContent };
 }
 
 it('never diffs a stateless request against a snapshot only another request received after a --vscode provider switch', async () => {
@@ -134,5 +139,47 @@ it.each([
     } finally {
       await client.close();
     }
+  }
+}, 60_000);
+
+it('sends the full tree inline to a stateless HTTP request without a browser session, whose page is gone after the response', async () => {
+  const endpoint = await startHttp();
+  const navigated = await statelessCall(endpoint, 'browser_navigate', { url: manyButtons });
+  expect(navigated).not.toContain('elided');
+  expect(navigated).toContain('button "Pay now"');
+  expect(navigated).toContain('button "Button 200"');
+
+  const opened = await statelessResult(endpoint, 'browser_session_open', {});
+  const browserSessionId = opened.structuredContent?.browserSessionId;
+  expect(typeof browserSessionId).toBe('string');
+  const inSession = await statelessCall(endpoint, 'browser_navigate', { url: manyButtons, browserSessionId });
+  expect(inSession).toContain('more button elided');
+  expect(inSession).toContain('browser_snapshot returns the full tree');
+  expect(await statelessCall(endpoint, 'browser_snapshot', { browserSessionId })).toContain('button "Pay now"');
+  await statelessCall(endpoint, 'browser_session_close', { browserSessionId });
+}, 60_000);
+
+it('elides long sibling runs for a stateful client, tells it browser_snapshot returns the full tree, and names an actionable ref for a later change inside the elided run', async () => {
+  const client = new Client({ name: 'vitest', version: '1' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(rootDir, 'cli.js'), '--headless', '--timeout-settle', '50'] }));
+  try {
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).not.toBe(true);
+      return (result.content as { type: string, text?: string }[]).map(item => item.text ?? '').join('\n');
+    };
+    const navigated = await call('browser_navigate', { url: manyButtons });
+    expect(navigated).toContain('more button elided');
+    expect(navigated).not.toContain('button "Button 200"');
+    expect(navigated).toContain('browser_snapshot returns the full tree');
+
+    const pressed = await call('browser_press_key', { key: 'a' });
+    expect(pressed).toContain('(incremental)');
+    const ref = /button "Changed 200" \[ref=(\w+)\]/.exec(pressed)?.[1];
+    expect(ref, pressed).toBeDefined();
+    expect(await call('browser_click', { element: 'Changed 200 button', ref })).toContain('Page Title: Clicked Changed 200');
+    expect(await call('browser_snapshot', {})).toContain('button "Button 201"');
+  } finally {
+    await client.close();
   }
 }, 60_000);

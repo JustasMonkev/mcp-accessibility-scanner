@@ -41,7 +41,11 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     let remainingSettleMs = settleMs;
     if (quiet) {
       const windowEndedAt = performance.now();
-      if (await quiet)
+      let isQuiet = false;
+      await settleWithin(quiet.then(verdict => {
+        isQuiet = verdict;
+      }), settleMs);
+      if (isQuiet)
         return result;
       remainingSettleMs -= performance.now() - windowEndedAt;
     }
@@ -54,6 +58,7 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
 
 class PageActivity {
   private readonly _tab: Tab;
+  private _browserContext: playwright.BrowserContext | undefined;
   private readonly _inFlightRequests = new Set<Request>();
   private _sawRequest = false;
   private _mainFrameNavigated = false;
@@ -95,6 +100,11 @@ class PageActivity {
     return this._watching && !this._sawActivity;
   }
 
+  watchServiceWorkers(): void {
+    this._browserContext = this._tab.page.context();
+    this._browserContext.on('serviceworker', this._onActivity);
+  }
+
   endFirstActivityWindow(): void {
     this._firstActivity.resolve();
   }
@@ -108,6 +118,7 @@ class PageActivity {
     this._tab.page.off('frameattached', this._onActivity);
     this._tab.page.off('websocket', this._onActivity);
     this._tab.page.off('worker', this._onActivity);
+    this._browserContext?.off('serviceworker', this._onActivity);
     clearTimeout(this._timeout);
   }
 
@@ -174,6 +185,7 @@ function mayBeQuiet(tab: Tab, audit: boolean): boolean {
 }
 
 async function framesAreQuiet(tab: Tab, activity: PageActivity, budgetMs: number): Promise<boolean> {
+  activity.watchServiceWorkers();
   const page = tab.page;
   let framesQuiet = false;
   await settleWithin(callOnPageNoTrace(page, () => Promise.all(page.frames().map(frame => frameIsQuiet(frame, budgetMs)))).then(verdicts => {
@@ -223,8 +235,10 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
   const animating = (roots: (Document | ShadowRoot)[]) => roots.some(root => root.getAnimations().some(animation => animation.pending || animation.playState === 'running'));
   if (document.visibilityState !== 'visible' || typeof scheduler === 'undefined')
     return verdict(false, 0);
+  if (nextTimerId() !== ownTimers + 1)
+    return verdict(false, 1);
   const roots = openRoots();
-  if (nextTimerId() !== ownTimers + 1 || animating(roots))
+  if (animating(roots))
     return verdict(false, 1);
   let deadlineId = 0;
   const deadline = new Promise<never>((_, reject) => {
@@ -267,9 +281,11 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
       root.removeEventListener('scroll', onChange, { capture: true });
   }
   const timerIdsUnused = nextTimerId() === ownTimers + 3;
+  if (changed || lastFrameId !== firstFrameId + 3 || !timerIdsUnused)
+    return verdict(false, 3);
   const rootsNow = openRoots();
   const watchedRoots = new Set(watched);
-  return verdict(!changed && lastFrameId === firstFrameId + 3 && timerIdsUnused && rootsNow.every(root => watchedRoots.has(root)) && !animating(rootsNow), 3);
+  return verdict(rootsNow.every(root => watchedRoots.has(root)) && !animating(rootsNow), 3);
 }
 
 export async function generateLocator(locator: playwright.Locator): Promise<string> {

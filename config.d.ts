@@ -220,7 +220,8 @@ export type Config = {
      * How snapshots that a tool includes after its action are sent. Defaults to "incremental": when the client
      * already received a snapshot of the same document, only changed nodes (with their ancestors) and removed nodes
      * are sent, and on large pages long runs of same-structure siblings are elided, with the complete tree saved to
-     * the output directory. "full" always sends the complete tree. browser_snapshot always returns the complete tree.
+     * the output directory. "full" always sends the complete tree. browser_snapshot never sends a change list or an
+     * automatically elided tree; its explicit compress option still collapses nodes.
      */
     mode?: 'incremental' | 'full';
   };

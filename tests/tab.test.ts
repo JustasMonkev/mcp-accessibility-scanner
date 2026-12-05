@@ -644,6 +644,23 @@ describe('Tab', () => {
       expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined });
     });
 
+    it('pairs the URL with the tree and page generation it captured when a new document commits while the title is read', async () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const { pageGeneration } = await tab.captureSnapshot();
+      mockPage.title = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        mockPage.url.mockReturnValue('https://example.com/next');
+        mockPage.emit('framenavigated', { parentFrame: () => null, url: () => 'https://example.com/next' });
+        return 'Next';
+      });
+
+      const snapshot = await tab.captureSnapshot();
+
+      expect(snapshot.ariaSnapshot).toBe('button "Submit" [ref=1]');
+      expect(snapshot.pageGeneration).toBe(pageGeneration);
+      expect(snapshot.url).toBe('https://example.com');
+    });
+
     it('should include element boxes when requested', async () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
 

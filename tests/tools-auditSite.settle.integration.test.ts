@@ -112,10 +112,10 @@ it.each([undefined, 'fixed'] as const)('takes the full navigation wait and scans
   expect(imageAltPages(report)).toEqual([`${origin}/late-task`]);
 });
 
-async function auditKeyboard(settleMode: SettleMode | undefined) {
+async function auditKeyboard(settleMode: SettleMode | undefined, settleAfterKeyMs = 400) {
   await call(settleMode, 'browser_navigate', { url: `${origin}/buttons` });
   const startedAt = performance.now();
-  await call(settleMode, 'audit_keyboard', { maxTabs: 3, settleAfterKeyMs: 400, reportFile: `keyboard-${settleMode ?? 'default'}.json` });
+  await call(settleMode, 'audit_keyboard', { maxTabs: 3, settleAfterKeyMs, reportFile: `keyboard-${settleMode ?? 'default'}.json` });
   return performance.now() - startedAt;
 }
 
@@ -124,5 +124,5 @@ it('takes the full wait after each audit_keyboard keypress in the default settle
 });
 
 it('ends the audit_keyboard keypress wait early on a quiet page in adaptive-audits settle mode', async () => {
-  expect(await auditKeyboard('adaptive-audits')).toBeLessThan(1200);
+  expect(await auditKeyboard('adaptive-audits', 4000)).toBeLessThan(4000);
 });

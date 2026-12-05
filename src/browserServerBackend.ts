@@ -195,6 +195,8 @@ export class BrowserServerBackend implements ServerBackend {
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
     if (this._snapshotBaselines)
       response.setSnapshotBaselines(this._snapshotBaselines);
+    if (this._ephemeralDefaultContext && id === undefined)
+      response.disableSnapshotElision();
     let endToolCall: (() => void) | undefined;
     try {
       endToolCall = context.beginToolCall(name);
@@ -246,6 +248,8 @@ export class BrowserServerBackend implements ServerBackend {
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
     if (this._snapshotBaselines)
       response.setSnapshotBaselines(this._snapshotBaselines);
+    if (this._ephemeralDefaultContext && routedSessionId === undefined)
+      response.disableSnapshotElision();
     let sessionLog: SessionLog | undefined;
     let endToolCall: (() => void) | undefined;
     try {

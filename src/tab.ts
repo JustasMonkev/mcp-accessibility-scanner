@@ -491,6 +491,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const capture = { valid: true };
     const snapshotGeneration = this._ariaSnapshotGeneration;
     const pageGeneration = this._pageGeneration;
+    const url = this.page.url();
     const modalStates = await this._raceAgainstModalStates(async () => {
       const [snapshot, title] = await Promise.all([
         this.withPageStateTimeout(
@@ -515,7 +516,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       ]);
       this._lastTitle = title;
       tabSnapshot = {
-        url: this.page.url(),
+        url,
         title,
         mainDocumentStatus: this._mainDocumentStatus,
         ariaSnapshot: snapshot,

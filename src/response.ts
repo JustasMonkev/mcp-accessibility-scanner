@@ -63,6 +63,7 @@ export class Response {
   private _snapshotTab: Tab | undefined;
   private _snapshotView: SnapshotView = { kind: 'full' };
   private _snapshotBaselines: WeakMap<Tab, DeliveredSnapshot> | undefined;
+  private _elideSnapshot = true;
   private _viewBaseline: DeliveredSnapshot | undefined;
   private _initialModalStates: Set<TabSnapshot['modalStates'][number]>;
   private _opensFileChooser = false;
@@ -199,6 +200,10 @@ export class Response {
     this._snapshotBaselines = baselines;
   }
 
+  disableSnapshotElision() {
+    this._elideSnapshot = false;
+  }
+
   setIncludeTabs() {
     this._includeTabs = true;
   }
@@ -249,7 +254,7 @@ export class Response {
     this._viewBaseline = this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
     const fullBytes = this._snapshotBytes(snapshot, full);
     const best = this._incrementalView(snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
-    if (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length)
+    if (!this._elideSnapshot || (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length))
       return best.view;
     const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
     if (!elided.elided || this._snapshotBytes(snapshot, { kind: 'compressed', yaml: elided.yaml }) >= best.bytes)
@@ -436,7 +441,7 @@ function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, format
     return lines;
   }
   if (view.kind === 'elided')
-    return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.yaml), '```', `- Full snapshot (elided nodes included): ${formatFilePath(view.file)}`];
+    return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.yaml), '```', `- Full snapshot (elided nodes included): ${formatFilePath(view.file)}. browser_snapshot returns the full tree.`];
   return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.kind === 'compressed' ? view.yaml : tabSnapshot.ariaSnapshot), '```'];
 }
 
