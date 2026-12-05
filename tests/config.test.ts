@@ -1039,10 +1039,12 @@ describe('Config', () => {
   describe('settle mode', () => {
     afterEach(() => vi.unstubAllEnvs());
 
-    it('defaults to adaptive and applies config file, environment, and CLI precedence without dropping the settle delay', async () => {
-      expect((await resolveCLIConfig({})).timeouts.settleMode).toBe('adaptive');
+    it('defaults to fixed and applies config file, environment, and CLI precedence without dropping the settle delay', async () => {
+      expect((await resolveCLIConfig({})).timeouts.settleMode).toBe('fixed');
       const configFile = await writeConfigFile({ timeouts: { settleMode: 'fixed', settle: 250 } });
       expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'fixed', settle: 250 });
+      expect((await resolveCLIConfig({ config: await writeConfigFile({ timeouts: { settleMode: 'adaptive' } }) })).timeouts.settleMode).toBe('adaptive');
+      expect((await resolveCLIConfig({ config: await writeConfigFile({ timeouts: { settleMode: 'adaptive-audits' } }) })).timeouts.settleMode).toBe('adaptive-audits');
 
       vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'adaptive');
       expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'adaptive', settle: 250 });

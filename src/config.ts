@@ -99,7 +99,7 @@ const defaultConfig: FullConfig = {
     navigationTimeout: 60000,
     defaultTimeout: 5000,
     settle: 500,
-    settleMode: 'adaptive',
+    settleMode: 'fixed',
     idle: 0,
   },
 };

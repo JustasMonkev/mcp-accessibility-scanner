@@ -106,7 +106,7 @@ it('still scans content a page renders from a timer during the navigation wait',
   expect(imageAltPages(report)).toEqual([`${origin}/late`]);
 });
 
-it.each([undefined, 'fixed'] as const)('takes the full navigation wait and scans content from a delayed scheduler task in %s settle mode', async settleMode => {
+it.each(['adaptive', 'fixed'] as const)('takes the full navigation wait and scans content from a delayed scheduler task in %s settle mode', async settleMode => {
   const report = await audit(`${origin}/late-task`, { settleMode });
 
   expect(imageAltPages(report)).toEqual([`${origin}/late-task`]);
@@ -119,8 +119,8 @@ async function auditKeyboard(settleMode: SettleMode | undefined, settleAfterKeyM
   return performance.now() - startedAt;
 }
 
-it('takes the full wait after each audit_keyboard keypress in the default settle mode', async () => {
-  expect(await auditKeyboard(undefined)).toBeGreaterThanOrEqual(1200);
+it.each([undefined, 'adaptive'] as const)('takes the full wait after each audit_keyboard keypress in %s settle mode', async settleMode => {
+  expect(await auditKeyboard(settleMode)).toBeGreaterThanOrEqual(1200);
 });
 
 it('ends the audit_keyboard keypress wait early on a quiet page in adaptive-audits settle mode', async () => {

@@ -24,7 +24,6 @@ import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveCLIConfig } from '../src/config.js';
 import { wrapInProcess } from '../src/mcp/server.js';
-import { Response } from '../src/response.js';
 import { Tab } from '../src/tab.js';
 import { allTools } from '../src/tools.js';
 
@@ -39,7 +38,7 @@ const server = http.createServer((request, response) => {
   response.end(page);
 });
 type SettleMode = 'adaptive' | 'adaptive-audits' | 'fixed';
-const clients = new Map<SettleMode | undefined, Client>();
+const clients = new Map<SettleMode, Client>();
 const realWait = Tab.prototype.waitForTimeout;
 const waits = vi.spyOn(Tab.prototype, 'waitForTimeout');
 const waitEnds: number[] = [];
@@ -89,7 +88,7 @@ afterAll(async () => {
   }
 });
 
-async function call(settleMode: SettleMode | undefined, name: string, args: Record<string, unknown> = {}) {
+async function call(settleMode: SettleMode, name: string, args: Record<string, unknown> = {}) {
   let client = clients.get(settleMode);
   if (!client) {
     const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode });
@@ -105,69 +104,36 @@ async function call(settleMode: SettleMode | undefined, name: string, args: Reco
 
 let refs: Record<string, string> = {};
 
-async function openPage(settleMode?: SettleMode) {
+async function openPage(settleMode: SettleMode = 'adaptive') {
   const snapshot = await call(settleMode, 'browser_navigate', { url: origin });
   refs = Object.fromEntries([...snapshot.matchAll(/button "(\w+)" \[ref=([^\]]+)\]/g)].map(([, name, ref]) => [name, ref]));
 }
 
-async function click(settleMode: SettleMode | undefined, name: string) {
+async function click(settleMode: SettleMode, name: string) {
   await call(settleMode, 'browser_click', { ref: refs[name], element: name });
 }
 
-async function scanImageAlt(settleMode?: SettleMode) {
+async function scanImageAlt(settleMode: SettleMode = 'adaptive') {
   waits.mockClear();
   waitEnds.length = 0;
   return (await call(settleMode, 'scan_page', { withRules: ['image-alt'] })).includes('Violation rule: image-alt');
 }
 
-it('scans content from scheduler work an interactive action started just before the scan', async () => {
+it('in adaptive settle mode, scans content from scheduler work an interactive action started just before the scan, within that action\'s full wait', async () => {
   await openPage();
   const clickStartedAt = performance.now();
-  await click(undefined, 'Late');
+  await click('adaptive', 'Late');
 
   expect(await scanImageAlt()).toBe(true);
   expect(auditStarts[0]).toBeGreaterThanOrEqual(clickStartedAt + 600);
 });
 
-it('starts a scan no earlier than the full wait of a fast action plus the time its early response took to build', async () => {
+it('in adaptive settle mode, waits for the background waits of the tab it samples when a tab selection changes the current tab while it waits', async () => {
   await openPage();
-  const settleEnds: number[] = [];
-  waits.mockImplementation(async function(this: Tab, time: number) {
-    await realWait.call(this, time);
-    settleEnds.push(performance.now());
-  });
-  const realFinish = Response.prototype.finish;
-  const realSerializeFresh = Response.prototype.serializeFresh;
-  let buildStartedAt = 0;
-  let buildMs = 0;
-  const finish = vi.spyOn(Response.prototype, 'finish').mockImplementation(async function(this: Response) {
-    buildStartedAt = performance.now();
-    await realFinish.call(this);
-    await new Promise(resolve => setTimeout(resolve, 300));
-  });
-  const serializeFresh = vi.spyOn(Response.prototype, 'serializeFresh').mockImplementation(async function(this: Response, ...args: Parameters<Response['serializeFresh']>) {
-    const result = await realSerializeFresh.apply(this, args);
-    buildMs = performance.now() - buildStartedAt;
-    return result;
-  });
-  await click(undefined, 'Late');
-  finish.mockRestore();
-  serializeFresh.mockRestore();
-  auditStarts.length = 0;
-
-  expect(await scanImageAlt()).toBe(true);
-
-  expect(buildMs).toBeGreaterThanOrEqual(300);
-  expect(settleEnds).toHaveLength(1);
-  expect(auditStarts[0]).toBeGreaterThanOrEqual(settleEnds[0] + buildMs);
-});
-
-it('waits for the background waits of the tab it samples when a tab selection changes the current tab while it waits', async () => {
+  await call('adaptive', 'browser_tabs', { action: 'new' });
   await openPage();
-  await call(undefined, 'browser_tabs', { action: 'new' });
-  await openPage();
-  await click(undefined, 'Late');
-  await call(undefined, 'browser_tabs', { action: 'select', index: 0 });
+  await click('adaptive', 'Late');
+  await call('adaptive', 'browser_tabs', { action: 'select', index: 0 });
   const realSettleWaitsEnded = Tab.prototype.settleWaitsEnded;
   const awaitedTabs: Tab[] = [];
   const entered = Promise.withResolvers<void>();
@@ -183,7 +149,7 @@ it('waits for the background waits of the tab it samples when a tab selection ch
   try {
     const scan = scanImageAlt();
     await entered.promise;
-    await call(undefined, 'browser_tabs', { action: 'select', index: 1 });
+    await call('adaptive', 'browser_tabs', { action: 'select', index: 1 });
     release.resolve();
 
     expect(await scan).toBe(true);
@@ -191,24 +157,24 @@ it('waits for the background waits of the tab it samples when a tab selection ch
     expect(awaitedTabs[1]).not.toBe(awaitedTabs[0]);
   } finally {
     settleWaitsEnded.mockRestore();
-    await call(undefined, 'browser_tabs', { action: 'close', index: 1 });
+    await call('adaptive', 'browser_tabs', { action: 'close', index: 1 });
   }
 });
 
-it('waits for the full wait of every earlier fast action, including the latest one', async () => {
+it('in adaptive settle mode, waits for the unfinished full wait of every earlier fast action, including the latest one', async () => {
   await openPage();
-  await click(undefined, 'Quiet');
+  await click('adaptive', 'Quiet');
   const lateClickStartedAt = performance.now();
-  await click(undefined, 'Late');
+  await click('adaptive', 'Late');
 
   await scanImageAlt();
 
   expect(auditStarts[0]).toBeGreaterThanOrEqual(lateClickStartedAt + 600);
 });
 
-it('adds no wait to a scan that starts after the settle delay of the last action has passed', async () => {
+it('in adaptive settle mode, adds no wait to a scan that starts after the settle delay of the last action has passed', async () => {
   await openPage();
-  await click(undefined, 'Quiet');
+  await click('adaptive', 'Quiet');
   await new Promise(resolve => setTimeout(resolve, 600));
 
   await scanImageAlt();
@@ -244,28 +210,58 @@ const auditArgs: Record<string, Record<string, unknown>> = Object.fromEntries([
   ['audit_form_validation', { fields: [{ selector: '#name', value: 'x' }], submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }], timeoutMs: 100, interactionMode: 'direct', reportFile: 'form.json' }],
 ]);
 
-it.each(allTools.map(tool => tool.schema.name).filter(name => /^(?:scan|audit)_/.test(name)))('waits out the full wait of a fast action before %s samples the page', async name => {
+it.each(allTools.map(tool => tool.schema.name).filter(name => /^(?:scan|audit)_/.test(name)))('in adaptive settle mode, waits out the unfinished full wait of a fast action before %s samples the page', async name => {
   expect(auditArgs, `add a case for ${name}`).toHaveProperty([name]);
   await openPage();
   const clickStartedAt = performance.now();
-  await click(undefined, 'Late');
+  await click('adaptive', 'Late');
   auditStarts.length = 0;
 
-  await call(undefined, name, auditArgs[name]);
+  await call('adaptive', name, auditArgs[name]);
 
   expect(auditStarts[0]).toBeGreaterThanOrEqual(clickStartedAt + 600);
 });
 
-it('lets get_scan_findings read stored results without waiting for a fast action', async () => {
+it('in adaptive settle mode, lets get_scan_findings read stored results without waiting for a fast action', async () => {
   await openPage();
-  await click(undefined, 'Late');
-  const scanId = (await call(undefined, 'scan_page', { withRules: ['image-alt'], retainFindings: true })).match(/Retained scan: (scan_[\w-]+)/)?.[1];
+  await click('adaptive', 'Late');
+  const scanId = (await call('adaptive', 'scan_page', { withRules: ['image-alt'], retainFindings: true })).match(/Retained scan: (scan_[\w-]+)/)?.[1];
   expect(scanId).toEqual(expect.any(String));
-  await click(undefined, 'Late');
+  await click('adaptive', 'Late');
   const settleWaitsEnded = vi.spyOn(Tab.prototype, 'settleWaitsEnded');
 
-  expect(await call(undefined, 'get_scan_findings', { scanId, ruleId: 'image-alt', outcome: 'violation' })).toContain('image-alt');
+  expect(await call('adaptive', 'get_scan_findings', { scanId, ruleId: 'image-alt', outcome: 'violation' })).toContain('image-alt');
 
   expect(settleWaitsEnded).not.toHaveBeenCalled();
   settleWaitsEnded.mockRestore();
+});
+
+it('in adaptive settle mode, releases the claim of a cancelled scan that is waiting for the full wait of a fast action, while that wait keeps running for the next scan', async () => {
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode: 'adaptive', timeoutSettle: 2000 });
+  const backend = new BrowserServerBackend(config, contextFactory(config));
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'audit-carried-settle-cancel', version: '1' });
+  const text = (result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) => result.content.map(part => part.type === 'text' ? part.text : '').join('\n');
+  try {
+    const snapshot = text(await backend.callTool('browser_navigate', { url: origin }));
+    const ref = snapshot.match(/button "Quiet" \[ref=([^\]]+)\]/)?.[1];
+    const clickStartedAt = performance.now();
+    await backend.callTool('browser_click', { ref, element: 'Quiet' });
+    const stop = new AbortController();
+    const matrix = backend.callTool('scan_page_matrix', { variants: [{ name: 'baseline' }], withRules: ['image-alt'] }, { signal: stop.signal } as Parameters<BrowserServerBackend['callTool']>[2]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    stop.abort(new Error('cancelled by the test'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+
+    const other = await backend.callTool('browser_snapshot', {});
+    const cancelled = await matrix;
+
+    expect(text(other)).not.toMatch(/busy/i);
+    expect(other.isError).not.toBe(true);
+    expect(cancelled.isError).toBe(true);
+    auditStarts.length = 0;
+    await backend.callTool('scan_page', { withRules: ['image-alt'] });
+    expect(auditStarts[0]).toBeGreaterThanOrEqual(clickStartedAt + 2000);
+  } finally {
+    backend.serverClosed();
+  }
 });

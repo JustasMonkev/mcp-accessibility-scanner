@@ -24,7 +24,7 @@ import { ManualPromise } from './mcp/manualPromise.js';
 import { isToolBlocked } from './mcp/toolPolicy.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from './utils/fileUtils.js';
-import { rejectAfterTimeout } from './utils/timeout.js';
+import { rejectAfterTimeout, rejectOnAbort } from './utils/timeout.js';
 import type { ModalState } from './tools/tool.js';
 
 import type { Context } from './context.js';
@@ -192,8 +192,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     void wait.finally(() => this._settleWaits.delete(wait));
   }
 
-  async settleWaitsEnded(): Promise<void> {
-    await Promise.all(this._settleWaits.keys());
+  async settleWaitsEnded(signal?: AbortSignal): Promise<void> {
+    if (this._settleWaits.size)
+      await rejectOnAbort(() => Promise.all(this._settleWaits.keys()), signal);
   }
 
   private _endSettleWaits() {

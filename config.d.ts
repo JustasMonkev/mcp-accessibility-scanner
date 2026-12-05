@@ -245,17 +245,19 @@ export type Config = {
     settle?: number;
 
     /**
-     * How the settle wait and audit waits end. Defaults to "adaptive": in Chromium the post-action wait of the
-     * interactive browser_* tools ends early when the page shows no sign of pending work, which can miss late work
-     * that gives no sign (see the README); audit waits (audit_site's waitAfterNavigationMs, audit_keyboard's
-     * settleAfterKeyMs) always run in full. An action whose wait ends early keeps running its full "fixed" wait in
-     * the background, and every scan_* and audit_* tool first waits for all of those on its tab, plus the time each
-     * action's response took to build, so an audit never starts earlier than it would have had those actions run in
-     * "fixed" mode, apart from the client's round trip. "adaptive-audits" also ends those
-     * audit waits early and carries nothing, so an audit can start right after an action. "fixed" always waits the
-     * full time and never probes the page.
+     * How the settle wait and audit waits end. Defaults to "fixed": every wait runs its full length and no probe runs
+     * in the page, as in earlier versions; use it when audit results must match the timing of earlier versions.
+     * "adaptive" is opt-in: in Chromium the post-action wait of the interactive browser_* tools ends early when the
+     * page shows no sign of pending work, so an action can return before late page work; audit waits (audit_site's
+     * waitAfterNavigationMs, audit_keyboard's settleAfterKeyMs) run in full, and a scan_* or audit_* tool first waits
+     * for the unfinished full waits of earlier fast actions on the same tab of the same server. That narrows the gap
+     * but does not close it: an audit can still sample earlier than in "fixed" mode and miss a late change after
+     * several fast actions in a row, when late work lands after the full wait but before "fixed" mode would have
+     * finished building a large response, when another MCP server or client drives the same page, or for work the
+     * probe cannot see (see the README). "adaptive-audits" also ends those audit waits early and carries nothing, so
+     * an audit can start right after an action.
      */
-    settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed';
+    settleMode?: 'fixed' | 'adaptive' | 'adaptive-audits';
 
     /**
      * Release the default browser context after this many idle milliseconds. Zero (the default) disables it.

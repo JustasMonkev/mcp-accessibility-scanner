@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate } from 'node:timers/promises';
 import { settleWithin } from '../utils/timeout.js';
 import { logUnhandledError } from '../utils/log.js';
@@ -28,11 +27,6 @@ const scheduledWorkWindowMs = 100;
 const zeroSettleDeliveryGraceMs = 2;
 const pageActivityTimeoutMs = 10_000;
 const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
-const responseBuilds = new AsyncLocalStorage<Promise<number>>();
-
-export function runWithResponseBuild<T>(responseBuilt: Promise<number>, work: () => Promise<T>): Promise<T> {
-  return responseBuilds.run(responseBuilt, work);
-}
 
 export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500, audit = false): Promise<R> {
   const activity = new PageActivity(tab);
@@ -46,8 +40,7 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     if (!await (quiet ? Promise.race([finished, quiet.then(isQuiet => isQuiet || finished)]) : finished))
       return result;
     continuesInBackground = true;
-    const responseBuilt = responseBuilds.getStore();
-    const background = settled.then(() => responseBuilt && activity.afterResponseBuild(responseBuilt)).catch(logUnhandledError).finally(() => activity.dispose());
+    const background = settled.catch(logUnhandledError).finally(() => activity.dispose());
     if (tab.context.config.timeouts.settleMode === 'adaptive')
       tab.continueSettleWait(background, () => activity.end());
     else
@@ -101,13 +94,6 @@ class PageActivity {
     await this._idle.promise;
     if (!this._hasEnded)
       await Promise.race([waitForDomOnlyWork(this._tab, settleMs), this._ended.promise]);
-  }
-
-  async afterResponseBuild(responseBuilt: Promise<number>): Promise<void> {
-    const waitEndedAt = performance.now();
-    const buildMs = await Promise.race([responseBuilt, this._ended.promise.then(() => 0)]);
-    while (!this._hasEnded && performance.now() < waitEndedAt + buildMs)
-      await settleWithin(this._ended.promise, Math.ceil(waitEndedAt + buildMs - performance.now()));
   }
 
   untouched(): boolean {

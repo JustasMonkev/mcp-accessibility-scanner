@@ -22,7 +22,6 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveCLIConfig } from '../src/config.js';
-import { Response } from '../src/response.js';
 import { Tab } from '../src/tab.js';
 import { allTools } from '../src/tools.js';
 import type { Context } from '../src/context.js';
@@ -85,12 +84,12 @@ const server = http.createServer((request, response) => {
   response.end(page(scenarios[Number(url.searchParams.get('scenario'))]));
 });
 
-type Timeline = { settleWaits: { start: number, end: number }[], clickBuilds: number[], auditStarts: number[] };
+type Timeline = { settleWaits: { start: number, end: number }[], auditStarts: number[] };
 const timelines = new Map<string, Timeline>();
 const timeline = (context: Context) => {
   const id = String(context.options.browserSessionId);
   if (!timelines.has(id))
-    timelines.set(id, { settleWaits: [], clickBuilds: [], auditStarts: [] });
+    timelines.set(id, { settleWaits: [], auditStarts: [] });
   return timelines.get(id)!;
 };
 const realWait = Tab.prototype.waitForTimeout;
@@ -99,20 +98,6 @@ vi.spyOn(Tab.prototype, 'waitForTimeout').mockImplementation(async function(this
   await realWait.call(this, time);
   if (time === settleMs)
     timeline(this.context).settleWaits.push({ start, end: performance.now() });
-});
-const finishStarts = new WeakMap<Response, number>();
-const realFinish = Response.prototype.finish;
-vi.spyOn(Response.prototype, 'finish').mockImplementation(function(this: Response) {
-  finishStarts.set(this, performance.now());
-  return realFinish.call(this);
-});
-const realSerializeFresh = Response.prototype.serializeFresh;
-vi.spyOn(Response.prototype, 'serializeFresh').mockImplementation(async function(this: Response, ...args: Parameters<Response['serializeFresh']>) {
-  const result = await realSerializeFresh.apply(this, args);
-  const finishStart = finishStarts.get(this);
-  if (this.toolName === 'browser_click' && finishStart !== undefined)
-    timeline(this.context).clickBuilds.push(performance.now() - finishStart);
-  return result;
 });
 for (const tool of allTools.filter(tool => audits.some(audit => audit.name === tool.schema.name))) {
   const handle = tool.handle;
@@ -137,7 +122,7 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${address.port}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-settle-differential-'));
   for (const mode of ['fixed', 'adaptive'] as const) {
-    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode: mode === 'fixed' ? 'fixed' : undefined, timeoutSettle: settleMs });
+    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode: mode, timeoutSettle: settleMs });
     const backend = new BrowserServerBackend(config, contextFactory(config));
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'audit-settle-differential', version: '1' });
     backends.set(mode, backend);
@@ -174,7 +159,7 @@ async function observe(mode: Mode, browserSessionId: string, scenarioIndex: numb
   const scenario = scenarios[scenarioIndex];
   const snapshot = await call(mode, browserSessionId, 'browser_navigate', { url: `${origin}/?scenario=${scenarioIndex}` });
   const ref = (name: string) => snapshot.match(new RegExp(`button "${name}" \\[ref=([^\\]]+)\\]`))?.[1];
-  const runTimeline: Timeline = { settleWaits: [], clickBuilds: [], auditStarts: [] };
+  const runTimeline: Timeline = { settleWaits: [], auditStarts: [] };
   timelines.set(browserSessionId, runTimeline);
   await call(mode, browserSessionId, 'browser_click', { ref: ref('Start'), element: 'Start' });
   if (scenario.other)
@@ -183,12 +168,11 @@ async function observe(mode: Mode, browserSessionId: string, scenarioIndex: numb
   const auditStart = runTimeline.auditStarts[0];
   const waitsBeforeAudit = runTimeline.settleWaits.filter(wait => wait.start < auditStart);
   const clicks = scenario.other ? 2 : 1;
-  const sampledAfterFixedWait = waitsBeforeAudit.length >= clicks && runTimeline.clickBuilds.length === clicks
-    && auditStart >= Math.max(...waitsBeforeAudit.map(wait => wait.end)) + Math.min(...runTimeline.clickBuilds);
-  return { found, sampledAfterFixedWait };
+  const startedAfterFullWaits = waitsBeforeAudit.length >= clicks && auditStart >= Math.max(...waitsBeforeAudit.map(wait => wait.end));
+  return { found, startedAfterFullWaits };
 }
 
-type Row = { scenario: string, covered: boolean, audit: string, fixed: boolean, adaptive: boolean, adaptiveSampledAfterFixedWait: boolean };
+type Row = { scenario: string, covered: boolean, audit: string, fixed: boolean, adaptive: boolean, adaptiveStartedAfterFullWaits: boolean };
 
 async function runRows(): Promise<Row[]> {
   const queue = scenarios.flatMap((_, scenarioIndex) => audits.map(audit => ({ scenarioIndex, audit })));
@@ -201,15 +185,15 @@ async function runRows(): Promise<Row[]> {
         observe('adaptive', sessions.get('adaptive')![worker], scenarioIndex, audit),
       ]);
       const scenario = scenarios[scenarioIndex];
-      rows.push({ scenario: scenario.name, covered: scenario.covered, audit: audit.name, fixed: fixed.found, adaptive: adaptive.found, adaptiveSampledAfterFixedWait: adaptive.sampledAfterFixedWait });
+      rows.push({ scenario: scenario.name, covered: scenario.covered, audit: audit.name, fixed: fixed.found, adaptive: adaptive.found, adaptiveStartedAfterFullWaits: adaptive.startedAfterFullWaits });
     }
   }));
   return rows;
 }
 
-it('finds late work that lands within the fixed wait in both settle modes, and never starts a default-mode audit before the fixed-equivalent wait and response build of the actions before it', async () => {
+it('finds late work that lands within the full wait of the action before an audit in fixed and adaptive settle modes, and in adaptive mode starts the audit handler no earlier than the end of the full waits of the actions before it', async () => {
   const rows = await runRows();
   expect(rows).toHaveLength(scenarios.length * audits.length);
   expect(rows.filter(row => row.covered && !(row.fixed && row.adaptive))).toEqual([]);
-  expect(rows.filter(row => !row.adaptiveSampledAfterFixedWait)).toEqual([]);
+  expect(rows.filter(row => !row.adaptiveStartedAfterFullWaits)).toEqual([]);
 }, 180_000);
