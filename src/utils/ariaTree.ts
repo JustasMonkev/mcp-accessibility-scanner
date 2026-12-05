@@ -105,13 +105,13 @@ export function diffAriaSnapshots(previous: string, current: string): { changed:
       return undefined;
   }
 
+  const changedKeys = new Set([...after.units.keys()].filter(key => before.units.get(key) !== after.units.get(key)));
   const shown = new Set<number>();
   const lastChild = new Map<number, number>();
   for (let i = 0; i < after.lines.length; i++) {
-    const key = after.ownerKeys[i];
     const previousSibling = lastChild.get(after.parents[i]);
     lastChild.set(after.parents[i], i);
-    if (before.units.get(key) === after.units.get(key))
+    if (!changedKeys.has(after.ownerKeys[i]))
       continue;
     addPath(shown, after.parents, i);
     if (previousSibling !== undefined && !before.heads.has(refOf(after.lines[i]) ?? ''))

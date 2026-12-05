@@ -258,6 +258,16 @@ describe('diffAriaSnapshots replay', () => {
     expect(diffAriaSnapshots(previous, ['- generic [ref=e1]:', ...buttons].join('\n'))).toBeUndefined();
   });
 
+  it('compares each element\'s content once, so interleaved text and elements under one parent diff in linear time', () => {
+    const previous = ['- main [ref=e0]:', ...Array.from({ length: 64000 }, (_, index) => `  - text: Hello ${index}\n  - link "Open" [ref=e${index + 1}]`)].join('\n');
+    const current = previous.replace('"Open"', '"Done"');
+    const start = performance.now();
+    const delta = diffAriaSnapshots(previous, current);
+    const elapsed = performance.now() - start;
+    expect(delta).toEqual({ changed: ['- main [ref=e0]:', '  - link "Done" [ref=e1]'].join('\n'), removed: [] });
+    expect(elapsed).toBeLessThan(1500);
+  });
+
   it('lets a reader holding the previous tree rebuild the current one from every diff it returns', () => {
     let diffs = 0;
     fc.assert(fc.property(fc.integer(), seed => {

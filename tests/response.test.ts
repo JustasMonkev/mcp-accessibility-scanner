@@ -953,12 +953,12 @@ describe('snapshot delivery', () => {
     } as unknown as Context;
   });
 
-  async function deliver(baselines: WeakMap<Tab, DeliveredSnapshot> | undefined, toolName = 'browser_click', options: { initialModalStates?: TabSnapshot['modalStates'], error?: boolean, signal?: AbortSignal, image?: boolean, complete?: boolean } = {}) {
+  async function deliver(baselines: WeakMap<Tab, DeliveredSnapshot> | undefined, toolName = 'browser_click', options: { initialModalStates?: TabSnapshot['modalStates'], error?: boolean, signal?: AbortSignal, image?: boolean, complete?: boolean, compress?: boolean } = {}) {
     const requestContext = options.signal ? { signal: options.signal, requestId: 1, sendNotification: vi.fn() } : undefined;
     const response = new Response(context, toolName, {}, requestContext, options.initialModalStates);
     if (baselines)
       response.setSnapshotBaselines(baselines);
-    response.setIncludeSnapshot(undefined, undefined, options.complete);
+    response.setIncludeSnapshot(options.compress, undefined, options.complete);
     response.addCode('await page.click();');
     if (options.image)
       response.addImage({ contentType: 'image/png', data: Buffer.from('png') });
@@ -967,7 +967,7 @@ describe('snapshot delivery', () => {
       response.addError('Error: failed');
     const serialized = response.serialize();
     const [text, ...links] = serialized.content;
-    return { text: text?.type === 'text' ? text.text : '', links: links.filter(item => item.type === 'resource_link') };
+    return { text: text?.type === 'text' ? text.text : '', links: links.filter(item => item.type === 'resource_link'), bytes: Buffer.byteLength(JSON.stringify(serialized.content)) };
   }
 
   it('sends only the changed nodes with their ancestors after an action, and says so when nothing changed', async () => {
@@ -1132,6 +1132,48 @@ describe('snapshot delivery', () => {
     const again = await deliver(baselines);
     expect(again.text).not.toContain('(incremental)');
     expect(again.text).toBe(full.text);
+  });
+
+  it('never diffs against a compressed snapshot whose collapsed nodes the client never received', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = smallPage('button "Menu" [ref=e3]');
+    await deliver(baselines, 'browser_snapshot', { complete: true, compress: true });
+    page.ariaSnapshot = after;
+    expect((await deliver(baselines)).text).toContain('(incremental)');
+
+    const list = ['- list [ref=e0]:', ...Array.from({ length: 120 }, (_, index) => `  - listitem [ref=e${index + 1}]: Item ${index + 1}`)].join('\n');
+    page.ariaSnapshot = list;
+    const sample = await deliver(baselines, 'browser_snapshot', { complete: true, compress: true });
+    expect(sample.text).not.toContain('[ref=e107]');
+    expect(sample.links).toEqual([]);
+    page.ariaSnapshot = list.replace('  - listitem [ref=e108]', '  - listitem [ref=e121]: New\n  - listitem [ref=e108]');
+    const next = await deliver(baselines);
+    expect(next.text).not.toContain('(incremental)');
+    expect(next.text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+    page.ariaSnapshot = list;
+    expect((await deliver(baselines)).text).toContain('- Removed since the previous snapshot:\n```yaml\n- listitem [ref=e121]: New\n```');
+  });
+
+  it('chooses the incremental or elided form only when its UTF-8 bytes, notices and link included, are fewer than the full one', async () => {
+    const paragraph = `- paragraph [ref=e20]: ${'x'.repeat(650)}`;
+    page.ariaSnapshot = `- button "${'猫'.repeat(230)}" [ref=e1]\n${paragraph}`;
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = paragraph;
+    const removal = await deliver(baselines);
+    expect(removal.text).not.toContain('(incremental)');
+    expect(removal.text).toContain('- Page Snapshot:\n```yaml\n' + paragraph + '\n```');
+
+    page.ariaSnapshot = [`- paragraph [ref=e90]: ${'x'.repeat(8100)}`, ...Array.from({ length: 12 }, (_, index) => `- button "X" [ref=e${index + 1}]`)].join('\n');
+    const small = await deliver(new WeakMap(), 'browser_navigate');
+    expect(small.text).not.toContain('elided');
+    expect(small.text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+    expect(small.links).toEqual([]);
+
+    page.ariaSnapshot = largePage('secret');
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('more listitem elided');
+    expect(elided.bytes).toBeLessThan((await deliver(new WeakMap(), 'browser_snapshot', { complete: true })).bytes);
   });
 
   it('never diffs one recipient against a snapshot only another recipient received', async () => {

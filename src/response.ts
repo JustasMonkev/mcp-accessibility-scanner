@@ -35,6 +35,7 @@ export type DeliveredSnapshot = { pageGeneration: number, ariaSnapshot: string }
 
 type SnapshotView =
   | { kind: 'full' }
+  | { kind: 'compressed', yaml: string }
   | { kind: 'elided', yaml: string, file: string }
   | { kind: 'incremental', changed: string, removed: string[] };
 
@@ -146,14 +147,7 @@ export class Response {
     description?: string;
     mimeType?: string;
   }) {
-    return this.addResourceLink({
-      type: 'resource_link',
-      uri: pathToFileURL(filePath).toString(),
-      name: options?.name ?? basename(filePath),
-      title: options?.title,
-      description: options?.description,
-      mimeType: options?.mimeType,
-    });
+    return this.addResourceLink(fileResourceLink(filePath, options));
   }
 
   deleteFileOnError(filePath: string) {
@@ -248,35 +242,51 @@ export class Response {
   }
 
   private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<SnapshotView> {
+    const compressed = this._includeSnapshotCompress ? compressAriaSnapshot(snapshot.ariaSnapshot).output : snapshot.ariaSnapshot;
+    const full: SnapshotView = compressed === snapshot.ariaSnapshot ? { kind: 'full' } : { kind: 'compressed', yaml: compressed };
     if (this._context.config.snapshot?.mode === 'full' || this._includeSnapshotComplete)
-      return { kind: 'full' };
+      return full;
     const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
     this._viewBaseline = this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
-    const incremental = this._incrementalView(snapshot, elided, this._viewBaseline);
+    let complete: { view: SnapshotView, bytes: number, file?: string } = { view: full, bytes: this._snapshotBytes(snapshot, full) };
+    if (elided.elided) {
+      try {
+        const file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
+        const view: SnapshotView = { kind: 'elided', yaml: elided.yaml, file };
+        const bytes = this._snapshotBytes(snapshot, view, fileResourceLink(file));
+        if (bytes < complete.bytes)
+          complete = { view, bytes, file };
+      } catch (error) {
+        errorsDebug('Failed to reserve the full page snapshot file, sending it inline instead: %o', error);
+      }
+    }
+    const incremental = this._incrementalView(snapshot, elided.yaml, this._viewBaseline, complete.bytes);
     if (incremental)
       return incremental;
-    if (!elided.elided)
-      return { kind: 'full' };
+    if (!complete.file)
+      return complete.view;
     try {
-      const file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
       const text = truncateDataUrls(snapshot.ariaSnapshot);
-      await fs.promises.writeFile(file, createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text);
-      this.addFileResourceLink(file);
-      return { kind: 'elided', yaml: elided.yaml, file };
+      await fs.promises.writeFile(complete.file, createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text);
+      this.addFileResourceLink(complete.file);
+      return complete.view;
     } catch (error) {
       errorsDebug('Failed to save the full page snapshot, sending it inline instead: %o', error);
-      return { kind: 'full' };
+      return full;
     }
   }
 
-  private _incrementalView(snapshot: TabSnapshot, elided: { yaml: string, elided: number }, baseline: DeliveredSnapshot | undefined): SnapshotView | undefined {
+  private _incrementalView(snapshot: TabSnapshot, elidedYaml: string, baseline: DeliveredSnapshot | undefined, completeBytes: number): SnapshotView | undefined {
     const delta = baseline && baseline.pageGeneration === snapshot.pageGeneration ? diffAriaSnapshots(baseline.ariaSnapshot, snapshot.ariaSnapshot) : undefined;
-    if (!delta || 2 * (delta.changed.length + delta.removed.join('\n').length) >= elided.yaml.length)
+    if (!delta || 2 * (delta.changed.length + delta.removed.join('\n').length) >= elidedYaml.length)
       return undefined;
     const view: SnapshotView = { kind: 'incremental', ...delta };
-    const complete: SnapshotView = elided.elided ? { kind: 'elided', yaml: elided.yaml, file: '' } : { kind: 'full' };
-    const size = (candidate: SnapshotView) => renderSnapshotBody(snapshot, candidate, file => file, this._includeSnapshotCompress).join('\n').length;
-    return size(view) < size(complete) ? view : undefined;
+    return this._snapshotBytes(snapshot, view) < completeBytes ? view : undefined;
+  }
+
+  private _snapshotBytes(snapshot: TabSnapshot, view: SnapshotView, link?: ResourceLink): number {
+    const text = renderSnapshotBody(snapshot, view, file => this.formatFilePath(file)).join('\n');
+    return Buffer.byteLength(JSON.stringify(text)) + (link ? Buffer.byteLength(JSON.stringify(link)) : 0);
   }
 
   private _tabsNeedingTitleRefresh(currentTab: Tab | undefined): Tab[] {
@@ -306,7 +316,7 @@ export class Response {
     }
     const publishedBaseline = this._snapshotTab && this._snapshotBaselines?.get(this._snapshotTab);
     if (this._snapshotView.kind === 'incremental' && this._tabSnapshot && publishedBaseline !== this._viewBaseline)
-      this._snapshotView = this._incrementalView(this._tabSnapshot, elideAriaSnapshot(this._tabSnapshot.ariaSnapshot), publishedBaseline) ?? { kind: 'full' };
+      this._snapshotView = this._incrementalView(this._tabSnapshot, elideAriaSnapshot(this._tabSnapshot.ariaSnapshot).yaml, publishedBaseline, this._snapshotBytes(this._tabSnapshot, { kind: 'full' })) ?? { kind: 'full' };
     const response: string[] = [];
 
     if (this._result.length) {
@@ -330,7 +340,7 @@ ${this.code()}
       response.push(...renderModalStates(this._context, this._tabSnapshot.modalStates));
       response.push('');
     } else if (this._tabSnapshot) {
-      response.push(renderTabSnapshot(this._tabSnapshot, this._snapshotView, file => this.formatFilePath(file), this._includeSnapshotCompress));
+      response.push(renderTabSnapshot(this._tabSnapshot, this._snapshotView, file => this.formatFilePath(file)));
       response.push('');
     }
 
@@ -348,8 +358,12 @@ ${this.code()}
 
     beforePublish?.();
     staged?.publish();
-    if (this._snapshotTab && this._tabSnapshot && !imagesOnly && !this._requestContext?.signal.aborted)
-      this._snapshotBaselines?.set(this._snapshotTab, { pageGeneration: this._tabSnapshot.pageGeneration, ariaSnapshot: this._tabSnapshot.ariaSnapshot });
+    if (this._snapshotTab && this._tabSnapshot && !imagesOnly && !this._requestContext?.signal.aborted) {
+      if (this._snapshotView.kind === 'compressed')
+        this._snapshotBaselines?.delete(this._snapshotTab);
+      else
+        this._snapshotBaselines?.set(this._snapshotTab, { pageGeneration: this._tabSnapshot.pageGeneration, ariaSnapshot: this._tabSnapshot.ariaSnapshot });
+    }
     return {
       content,
       structuredContent: this._structuredContent,
@@ -358,7 +372,18 @@ ${this.code()}
   }
 }
 
-function renderTabSnapshot(tabSnapshot: TabSnapshot, view: SnapshotView, formatFilePath: (file: string) => string, compress?: boolean): string {
+function fileResourceLink(filePath: string, options?: { name?: string, title?: string, description?: string, mimeType?: string }): ResourceLink {
+  return {
+    type: 'resource_link',
+    uri: pathToFileURL(filePath).toString(),
+    name: options?.name ?? basename(filePath),
+    title: options?.title,
+    description: options?.description,
+    mimeType: options?.mimeType,
+  };
+}
+
+function renderTabSnapshot(tabSnapshot: TabSnapshot, view: SnapshotView, formatFilePath: (file: string) => string): string {
   const lines: string[] = [];
 
   if (tabSnapshot.consoleMessages.length) {
@@ -389,11 +414,11 @@ function renderTabSnapshot(tabSnapshot: TabSnapshot, view: SnapshotView, formatF
   const status = tabSnapshot.mainDocumentStatus;
   if (status && (status.status < 200 || status.status >= 300))
     lines.push(`- HTTP status: ${status.status}${status.statusText ? ' ' + status.statusText : ''}`);
-  lines.push(...renderSnapshotBody(tabSnapshot, view, formatFilePath, compress));
+  lines.push(...renderSnapshotBody(tabSnapshot, view, formatFilePath));
   return lines.join('\n');
 }
 
-function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, formatFilePath: (file: string) => string, compress?: boolean): string[] {
+function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, formatFilePath: (file: string) => string): string[] {
   if (view.kind === 'incremental') {
     if (!view.changed && !view.removed.length)
       return ['- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.'];
@@ -406,8 +431,7 @@ function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, format
   }
   if (view.kind === 'elided')
     return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.yaml), '```', `- Full snapshot (elided nodes included): ${formatFilePath(view.file)}`];
-  const ariaSnapshot = compress ? compressAriaSnapshot(tabSnapshot.ariaSnapshot).output : tabSnapshot.ariaSnapshot;
-  return ['- Page Snapshot:', '```yaml', truncateDataUrls(ariaSnapshot), '```'];
+  return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.kind === 'compressed' ? view.yaml : tabSnapshot.ariaSnapshot), '```'];
 }
 
 function renderTabsMarkdown(tabs: Tab[], force = false): string[] {
