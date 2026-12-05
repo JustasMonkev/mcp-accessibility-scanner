@@ -15,10 +15,13 @@
  */
 
 import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
-import { chromium } from 'playwright';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { chromium, firefox } from 'playwright';
 import { resolveConfig } from '../src/config.js';
 import { Tab } from '../src/tab.js';
 import { waitForCompletion, waitUnlessQuiet } from '../src/tools/utils.js';
@@ -67,6 +70,7 @@ host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' }).innerHTML = '<s
   '/late-worker': afterSignal(`new Worker('data:text/javascript,')`),
   '/late-frame': `<div id="host"></div><script>host.attachShadow({ mode: 'open' })</script>` + afterSignal(`host.shadowRoot.append(Object.assign(document.createElement('iframe'), { src: 'javascript:0' }))`),
   '/late-same-document-navigation': afterSignal(`history.pushState(null, '', '?late')`),
+  '/late-fetch': button(`scheduler.postTask(() => fetch('/slow').then(response => response.text()).then(() => ${late}), { delay: 20 })`),
   '/rejecting-post-task': countProbeHooks(`Promise.reject(new Error('rejected'))`) + button(late),
   '/pending-post-task': countProbeHooks('new Promise(() => {})') + button(late),
   '/raf-chain-then-timer': `<button id="chain" onclick="let frames = 0; const tick = () => ++frames < 8 && requestAnimationFrame(tick); requestAnimationFrame(tick)">Chain</button>`
@@ -135,18 +139,25 @@ afterAll(async () => {
   server?.close();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await browserContext?.close();
 });
 
-async function open(path: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown> } = {}) {
-  browserContext = await browser.newContext();
-  page = await browserContext.newPage();
+async function open(url: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter, userDataDir }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown>, userDataDir?: string } = {}) {
+  browserContext = userDataDir ? await chromium.launchPersistentContext(userDataDir, { headless: true }) : await browser.newContext();
+  page = browserContext.pages()[0] ?? await browserContext.newPage();
   const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500, settleMode } }) } as Context;
   if (attachAfter)
-    await Promise.all([attachAfter(page), page.goto(origin + path)]);
+    await Promise.all([attachAfter(page), page.goto(origin + url)]);
   tab = new Tab(context, page, () => {});
   if (!attachAfter)
-    await page.goto(origin + path);
+    await page.goto(origin + url);
+}
+
+function shortenActivityMonitor(ms: number) {
+  const realSetTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) =>
+    realSetTimeout(callback, delay === 10_000 && new Error().stack?.includes('PageActivity') ? ms : delay)) as typeof setTimeout);
 }
 
 async function clickAndSettle(settleMs?: number) {
@@ -368,6 +379,54 @@ it('keeps the full settle delay outside Chromium, where timer ids are not verifi
   await open('/quiet', { browserName: 'firefox' });
 
   expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('keeps the full settle delay when the page\'s browser is not Chromium although the configuration says Chromium', async () => {
+  await open('/quiet');
+  vi.spyOn(browser, 'browserType').mockReturnValue(firefox);
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('keeps the full settle delay when the page\'s browser cannot be determined', async () => {
+  await open('/quiet');
+  vi.spyOn(browserContext, 'browser').mockReturnValue(null);
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it('returns before the settle delay in a persistent Chromium context', async () => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'settle-persistent-'));
+  try {
+    await open('/quiet', { userDataDir });
+
+    expect(await clickAndSettle()).toBeLessThan(300);
+  } finally {
+    await browserContext.close();
+    await fs.rm(userDataDir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the full settle delay when the action outlasts the activity monitor', async () => {
+  await open('/late-fetch');
+  shortenActivityMonitor(100);
+
+  await waitForCompletion(tab, async () => {
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await page.click('#go');
+  });
+
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('waits the whole navigation delay when the activity monitor stops before the probe ends', async () => {
+  await open('/quiet', { settleMode: 'adaptive-audits' });
+  shortenActivityMonitor(1);
+
+  const startedAt = performance.now();
+  await Promise.all([waitUnlessQuiet(tab, 500), page.evaluate(() => void fetch('/slow'))]);
+
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(490);
 });
 
 it('keeps the full settle delay on a hidden document', async () => {

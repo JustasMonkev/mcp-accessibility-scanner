@@ -68,6 +68,7 @@ const maxCurrentPageRequests = 200;
 const maxRetainedConsoleMessages = 200;
 const maxDownloadErrorBytes = 2000;
 const maxFileNameBytes = 255;
+export const unavailableSnapshotPrefix = '# Page snapshot unavailable:';
 
 function uniqueDownloadFileName(suggestedFilename: string): string {
   const suggested = suggestedFilename.replace(/[. ]+$/, '') || 'download';
@@ -145,6 +146,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       this._addRequest(request);
     });
     listen('response', response => this._handleResponse(response));
+    listen('requestfinished', this._onRequestSettled);
+    listen('requestfailed', this._onRequestSettled);
     listen('websocket', (socket: playwright.WebSocket) => {
       this._openWebSockets.add(socket);
       socket.once('close', this._onWebSocketClose);
@@ -280,6 +283,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _onClose() {
     pageDefaultTimeouts.delete(this.page);
+    this.page.off('requestfinished', this._onRequestSettled);
+    this.page.off('requestfailed', this._onRequestSettled);
     this._requests.clear();
     this._openRequests.clear();
     this._forgetWebSockets();
@@ -436,6 +441,10 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._openRequestsScanSize = 2 * this._openRequests.size;
   }
 
+  private _onRequestSettled = (request: Request) => {
+    this._openRequests.delete(request);
+  };
+
   private _onWebSocketClose = (socket: playwright.WebSocket) => {
     this._forgetWebSocket(socket);
   };
@@ -497,7 +506,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
             if (snapshotGeneration === this._ariaSnapshotGeneration)
               this._invalidateAriaSnapshot();
           }
-          return `# Page snapshot unavailable: ${errorMessage(error)}`;
+          return `${unavailableSnapshotPrefix} ${errorMessage(error)}`;
         }),
         this.withPageStateTimeout(
             this.page.title(),

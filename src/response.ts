@@ -19,7 +19,7 @@ import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import debug from 'debug';
 
-import { renderModalStates } from './tab.js';
+import { renderModalStates, unavailableSnapshotPrefix } from './tab.js';
 import { compressAriaSnapshot } from './utils/ariaCompression.js';
 import { diffAriaSnapshots, elideAriaSnapshot } from './utils/ariaTree.js';
 import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
@@ -46,7 +46,6 @@ type ProgressUpdate = {
 };
 
 const errorsDebug = debug('pw:mcp:errors');
-const unavailableSnapshotPrefix = '# Page snapshot unavailable:';
 
 export class Response {
   private _result: string[] = [];

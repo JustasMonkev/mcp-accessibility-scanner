@@ -58,6 +58,7 @@ class PageActivity {
   private _sawRequest = false;
   private _mainFrameNavigated = false;
   private _sawActivity = false;
+  private _watching = true;
   private _waitingForIdle = false;
   private readonly _idle = Promise.withResolvers<void>();
   private readonly _firstActivity = Promise.withResolvers<void>();
@@ -91,7 +92,7 @@ class PageActivity {
   }
 
   untouched(): boolean {
-    return !this._sawActivity;
+    return this._watching && !this._sawActivity;
   }
 
   endFirstActivityWindow(): void {
@@ -99,6 +100,7 @@ class PageActivity {
   }
 
   dispose(): void {
+    this._watching = false;
     this._tab.page.off('request', this._onRequest);
     this._tab.page.off('requestfinished', this._onRequestSettled);
     this._tab.page.off('requestfailed', this._onRequestSettled);
@@ -168,7 +170,7 @@ export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {
 
 function mayBeQuiet(tab: Tab, audit: boolean): boolean {
   const config = tab.context.config;
-  return config.browser?.browserName === 'chromium' && (config.timeouts.settleMode === 'adaptive-audits' || (config.timeouts.settleMode === 'adaptive' && !audit)) && tab.documentLoadObserved() && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !tab.hasOpenRequest();
+  return config.browser?.browserName === 'chromium' && (config.timeouts.settleMode === 'adaptive-audits' || (config.timeouts.settleMode === 'adaptive' && !audit)) && tab.page.context().browser()?.browserType().name() === 'chromium' && tab.documentLoadObserved() && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !tab.hasOpenRequest();
 }
 
 async function framesAreQuiet(tab: Tab, activity: PageActivity, budgetMs: number): Promise<boolean> {

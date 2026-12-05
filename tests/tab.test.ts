@@ -1657,6 +1657,37 @@ describe('Tab', () => {
       expect(timingCalls).toBeLessThan(4100);
     });
 
+    it('forgets each request as soon as it finishes or fails, without a later wait', () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      let timingCalls = 0;
+      const requests = Array.from({ length: 2000 }, () => ({
+        timing: () => {
+          ++timingCalls;
+          return { responseEnd: -1 };
+        },
+        failure: () => null,
+      }));
+      for (const request of requests)
+        mockPage.emit('request', request);
+      requests.forEach((request, i) => mockPage.emit(i % 2 ? 'requestfinished' : 'requestfailed', request));
+      timingCalls = 0;
+
+      expect(tab.hasOpenRequest()).toBe(false);
+      expect(timingCalls).toBe(0);
+    });
+
+    it.each(['close', 'dispose'])('removes its request settle listeners on %s', action => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      expect(mockPage.listenerCount('requestfinished') + mockPage.listenerCount('requestfailed')).toBe(2);
+      if (action === 'dispose') {
+        tab.dispose();
+      } else {
+        mockPage.isClosed.mockReturnValue(true);
+        mockPage.emit('close');
+      }
+      expect(mockPage.listenerCount('requestfinished') + mockPage.listenerCount('requestfailed')).toBe(0);
+    });
+
     it.each(['close', 'dispose'])('releases WebSockets that are still open on %s', action => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
       const socket = new EventEmitter();
