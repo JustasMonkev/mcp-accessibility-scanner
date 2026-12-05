@@ -297,6 +297,63 @@ it('starts no page wait after an early return in adaptive-audits settle mode, wh
   expect(waitStarts.filter(start => start >= probeEnds[0])).toEqual([]);
 });
 
+const delayQuietProbe = () => page.evaluate(() => {
+  const post = scheduler.postTask.bind(scheduler);
+  scheduler.postTask = (callback, options) => post(callback, { ...options, delay: 260 });
+});
+
+it.each([
+  ['fixed', 'waits in full with the base page wait', 1],
+  ['adaptive', 'keeps the full page wait of an early return running until it ends', 1],
+  ['adaptive-audits', 'leaves no wait running after an early return', 0],
+] as const)('in %s settle mode, %s', async (settleMode, _, outstandingAfterReturn) => {
+  await open('/quiet', { settleMode });
+  await delayQuietProbe();
+  let outstandingPageWaits = 0;
+  const realWait = tab.waitForTimeout.bind(tab);
+  const pageWait = vi.spyOn(tab, 'waitForTimeout').mockImplementation(async time => {
+    ++outstandingPageWaits;
+    try {
+      await realWait(time);
+    } finally {
+      --outstandingPageWaits;
+    }
+  });
+  const timers = trackSettleTimers();
+
+  const elapsed = await clickAndSettle(earlyExitSettleMs);
+  await new Promise(resolve => setImmediate(resolve));
+
+  if (settleMode === 'fixed') {
+    expect(elapsed).toBeGreaterThanOrEqual(earlyExitSettleMs);
+    expect(outstandingPageWaits).toBe(0);
+  } else {
+    expect(elapsed).toBeLessThan(earlyExitBoundMs);
+    expect(outstandingPageWaits).toBe(outstandingAfterReturn);
+  }
+  await tab.settleWaitsEnded();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(outstandingPageWaits).toBe(0);
+  expect(timers.size).toBe(0);
+  expect(pageWait.mock.calls).toEqual(outstandingAfterReturn ? [[earlyExitSettleMs]] : []);
+}, 15_000);
+
+it('in adaptive-audits settle mode, ends the wait when the page closes during it', async () => {
+  await open('/quiet', { settleMode: 'adaptive-audits' });
+  await delayQuietProbe();
+  const timers = trackSettleTimers();
+
+  const startedAt = performance.now();
+  await waitForCompletion(tab, async () => {
+    await page.click('#go');
+    setTimeout(() => void page.close(), 200);
+  }, earlyExitSettleMs);
+
+  expect(performance.now() - startedAt).toBeLessThan(earlyExitBoundMs);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(timers.size).toBe(0);
+});
+
 it('ends the full wait running after an early return when the page closes or the tab is disposed, and leaves nothing behind', async () => {
   await open('/quiet');
   const listenersBefore = listenerCounts();

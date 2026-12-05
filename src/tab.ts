@@ -192,9 +192,17 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     void wait.finally(() => this._settleWaits.delete(wait));
   }
 
+  hasSettleWaits(): boolean {
+    return this._settleWaits.size > 0;
+  }
+
   async settleWaitsEnded(signal?: AbortSignal): Promise<void> {
-    if (this._settleWaits.size)
-      await rejectOnAbort(() => Promise.all(this._settleWaits.keys()), signal);
+    if (this._settleWaits.size) {
+      await rejectOnAbort(async () => {
+        while (this._settleWaits.size)
+          await Promise.all(this._settleWaits.keys());
+      }, signal);
+    }
   }
 
   private _endSettleWaits() {

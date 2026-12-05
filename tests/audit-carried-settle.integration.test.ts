@@ -265,3 +265,47 @@ it('in adaptive settle mode, releases the claim of a cancelled scan that is wait
     backend.serverClosed();
   }
 });
+
+it('in adaptive settle mode, starts an audit only after the full wait of a fast action that registered its wait while the audit was already waiting', async () => {
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode: 'adaptive', timeoutSettle: 1400 });
+  const backend = new BrowserServerBackend(config, contextFactory(config));
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'audit-carried-settle-late', version: '1' });
+  const text = (result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) => result.content.map(part => part.type === 'text' ? part.text : '').join('\n');
+  const carried: { registered: number, end?: number }[] = [];
+  const continueSettleWait = Tab.prototype.continueSettleWait;
+  const carry = vi.spyOn(Tab.prototype, 'continueSettleWait').mockImplementation(function(this: Tab, wait: Promise<void>, end: () => void) {
+    const entry: { registered: number, end?: number } = { registered: performance.now() };
+    carried.push(entry);
+    void wait.then(() => entry.end = performance.now());
+    return continueSettleWait.call(this, wait, end);
+  });
+  const settleWaitsEnded = Tab.prototype.settleWaitsEnded;
+  const auditWaiting = Promise.withResolvers<number>();
+  const waiting = vi.spyOn(Tab.prototype, 'settleWaitsEnded').mockImplementation(function(this: Tab, ...args: Parameters<Tab['settleWaitsEnded']>) {
+    auditWaiting.resolve(performance.now());
+    return settleWaitsEnded.apply(this, args);
+  });
+  try {
+    const snapshot = text(await backend.callTool('browser_navigate', { url: origin }));
+    const ref = snapshot.match(/button "Quiet" \[ref=([^\]]+)\]/)?.[1];
+    await backend.callTool('browser_click', { ref, element: 'Quiet' });
+    expect(carried).toHaveLength(1);
+    auditStarts.length = 0;
+    const audit = backend.callTool('audit_screen_reader', { checkReadingOrder: false });
+    const auditWaitingAt = await auditWaiting.promise;
+    await backend.callTool('browser_click', { ref, element: 'Quiet' });
+    expect((await audit).isError).not.toBe(true);
+
+    expect(carried).toHaveLength(2);
+    expect(carried[1].registered).toBeGreaterThan(auditWaitingAt);
+    expect(auditStarts).toHaveLength(1);
+    const registeredBefore = carried.filter(wait => wait.registered < auditStarts[0]);
+    expect(registeredBefore).toHaveLength(2);
+    for (const wait of registeredBefore)
+      expect(auditStarts[0]).toBeGreaterThanOrEqual(wait.end ?? Infinity);
+  } finally {
+    carry.mockRestore();
+    waiting.mockRestore();
+    backend.serverClosed();
+  }
+});

@@ -38,7 +38,7 @@ type SnapshotView =
   | { kind: 'compressed', yaml: string }
   | { kind: 'elided', yaml: string, file: string }
   | { kind: 'incremental', changed: string, removed: string[] }
-  | { kind: 'superseded' };
+  | { kind: 'superseded', reason: 'newer' | 'tab' };
 
 type ProgressUpdate = {
   progress: number;
@@ -264,18 +264,29 @@ export class Response {
   }
 
   private async _refreshStaleSnapshotView() {
-    const published = this._snapshotTab && this._snapshotBaselines?.get(this._snapshotTab);
-    if (published && published.captureOrder > this._captureOrder && this._context.config.snapshot?.mode !== 'full') {
-      if (this._snapshotView.kind === 'elided')
-        await this._discardElidedFile(this._snapshotView.file);
-      this._snapshotView = { kind: 'superseded' };
+    const tab = this._snapshotTab;
+    const snapshot = this._tabSnapshot;
+    if (!tab || !snapshot)
       return;
-    }
-    while (this._snapshotTab && this._tabSnapshot && this._choosesSnapshotForm() && this._baselineFor(this._snapshotTab) !== this._viewBaseline) {
+    for (;;) {
+      const supersededBy = this._supersededBy(tab);
+      if (!supersededBy && (!this._choosesSnapshotForm() || this._baselineFor(tab) === this._viewBaseline))
+        return;
       if (this._snapshotView.kind === 'elided')
         await this._discardElidedFile(this._snapshotView.file);
-      this._snapshotView = await this._snapshotViewFor(this._snapshotTab, this._tabSnapshot);
+      if (supersededBy) {
+        this._snapshotView = { kind: 'superseded', reason: supersededBy };
+        return;
+      }
+      this._snapshotView = await this._snapshotViewFor(tab, snapshot);
     }
+  }
+
+  private _supersededBy(tab: Tab): 'newer' | 'tab' | undefined {
+    if (!tab.isCurrentTab())
+      return 'tab';
+    const published = this._snapshotBaselines?.get(tab);
+    return published && published.captureOrder > this._captureOrder && this._context.config.snapshot?.mode !== 'full' ? 'newer' : undefined;
   }
 
   private _choosesSnapshotForm(): boolean {
@@ -489,6 +500,8 @@ function renderSnapshotBody(tabSnapshot: TabSnapshot, view: SnapshotView, format
       lines.push('- Removed since the previous snapshot:', '```yaml', view.removed.join('\n'), '```');
     return lines;
   }
+  if (view.kind === 'superseded' && view.reason === 'tab')
+    return ['- Page Snapshot: omitted; this tab is no longer the current tab. Select it with browser_tabs, then browser_snapshot returns its tree.'];
   if (view.kind === 'superseded')
     return ['- Page Snapshot: omitted; a newer snapshot of this page was already sent. browser_snapshot returns the current tree.'];
   if (view.kind === 'elided')

@@ -92,8 +92,25 @@ class PageActivity {
     if (!this._inFlightRequests.size && !this._mainFrameNavigated)
       this._idle.resolve();
     await this._idle.promise;
-    if (!this._hasEnded)
+    if (this._hasEnded)
+      return;
+    if (this._tab.context.config.timeouts.settleMode === 'adaptive-audits')
+      await this._waitUntilEndedOrClosed(settleMs);
+    else
       await Promise.race([waitForDomOnlyWork(this._tab, settleMs), this._ended.promise]);
+  }
+
+  private async _waitUntilEndedOrClosed(settleMs: number): Promise<void> {
+    const page = this._tab.page;
+    if (settleMs <= 0 || page.isClosed())
+      return;
+    const onClose = () => this._ended.resolve();
+    page.once('close', onClose);
+    try {
+      await settleWithin(this._ended.promise, settleMs);
+    } finally {
+      page.off('close', onClose);
+    }
   }
 
   untouched(): boolean {

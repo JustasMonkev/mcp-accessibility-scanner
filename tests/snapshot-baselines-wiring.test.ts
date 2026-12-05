@@ -61,13 +61,13 @@ afterEach(async () => {
   inProcess = undefined;
 });
 
-async function startInProcess(html: string) {
+async function startInProcess(html: string, snapshotMode?: 'incremental' | 'full') {
   const site = http.createServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(html);
   });
   await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve));
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-wiring-')) });
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, snapshotMode, outputDir: fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-wiring-')) });
   const backend = new BrowserServerBackend(config, contextFactory(config));
   inProcess = {
     close: () => {
@@ -257,6 +257,57 @@ it.each(['browser_navigate', 'browser_snapshot'])('never sends or keeps the tree
   expect(third).toContain('button "Third"');
   expect(third).not.toContain('Current');
   expect(third).not.toContain('Old');
+}, 60_000);
+
+it.each(['incremental', 'full'] as const)('in %s snapshot mode, omits a tree captured in a tab that is no longer current when its response goes out, and keeps each tab\'s comparison point', async snapshotMode => {
+  const { url, call } = await startInProcess(`<main><button id="a">First</button><button id="b">Second</button>${Array.from({ length: 80 }, (_, index) => `<button>Filler ${index}</button>`).join('')}</main>`, snapshotMode);
+  await call('browser_navigate', { url });
+  await call('browser_tabs', { action: 'new' });
+  await call('browser_navigate', { url });
+  await call('browser_tabs', { action: 'select', index: 0 });
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const capture = Tab.prototype.captureSnapshot;
+  let held = false;
+  const spy = vi.spyOn(Tab.prototype, 'captureSnapshot').mockImplementation(async function(this: Tab, ...args: Parameters<Tab['captureSnapshot']>) {
+    const snapshot = await capture.apply(this, args);
+    if (!held) {
+      held = true;
+      captured.resolve();
+      await release.promise;
+    }
+    return snapshot;
+  });
+  let heldText: string;
+  try {
+    const pending = call('browser_evaluate', { function: '() => { a.textContent = "Updated in zero"; }' });
+    await captured.promise;
+    expect(await call('browser_tabs', { action: 'select', index: 1 })).toContain('- 1: (current)');
+    release.resolve();
+    heldText = await pending;
+  } finally {
+    spy.mockRestore();
+  }
+  expect(heldText).toContain('- 1: (current)');
+  expect(heldText).toContain('- Page Snapshot: omitted; this tab is no longer the current tab. Select it with browser_tabs, then browser_snapshot returns its tree.');
+  expect(heldText).not.toContain('button "Updated in zero"');
+  expect(heldText).not.toContain('[ref=');
+
+  const inOne = await call('browser_evaluate', { function: '() => { b.textContent = "Changed in one"; }' });
+  expect(inOne).toContain('button "Changed in one"');
+  expect(inOne).not.toContain('button "Updated in zero"');
+  if (snapshotMode === 'incremental') {
+    expect(inOne).toContain('(incremental)');
+    expect(inOne).toMatch(/Removed since the previous snapshot:\n```yaml\n- button "Second" \[ref=\w+\]\n```/);
+  }
+
+  const backInZero = await call('browser_tabs', { action: 'select', index: 0 });
+  expect(backInZero).toContain('button "Updated in zero"');
+  expect(backInZero).not.toContain('button "Changed in one"');
+  if (snapshotMode === 'incremental') {
+    expect(backInZero).toContain('(incremental)');
+    expect(backInZero).toMatch(/Removed since the previous snapshot:\n```yaml\n- button "First"/);
+  }
 }, 60_000);
 
 it('shows a changed link in the incremental snapshot exactly as browser_snapshot shows it', async () => {

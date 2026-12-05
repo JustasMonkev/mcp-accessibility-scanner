@@ -265,7 +265,7 @@ export class BrowserServerBackend implements ServerBackend {
         }
         if (/^(?:scan|audit)_/.test(name)) {
           let awaitedTab: Tab | undefined;
-          while (awaitedTab !== context.currentTab()) {
+          while (awaitedTab !== context.currentTab() || awaitedTab?.hasSettleWaits()) {
             awaitedTab = context.currentTab();
             await awaitedTab?.settleWaitsEnded(requestContext?.signal);
           }

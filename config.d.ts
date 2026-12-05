@@ -222,7 +222,8 @@ export type Config = {
      * are sent, and on large pages long runs of same-structure siblings are elided, with the complete tree saved to
      * the output directory. "full" always sends the complete tree, and so does "incremental" when blockedTools
      * includes browser_snapshot. browser_snapshot never sends a change list or an automatically elided tree; its
-     * explicit compress option still collapses nodes.
+     * explicit compress option still collapses nodes. In both modes, a response whose tab is no longer the current
+     * tab when it goes out sends one "omitted" line instead of that tab's tree.
      */
     mode?: 'incremental' | 'full';
   };
