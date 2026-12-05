@@ -47,6 +47,11 @@ const pages: Record<string, string> = {
     + button(`box.ontransitionend = () => ${late}; box.classList.add('on')`),
   '/animation': `<style>@keyframes fade { to { opacity: 0 } } .on { animation: fade 250ms }</style><div id="box">Box</div>`
     + button(`box.onanimationend = () => ${late}; box.classList.add('on')`),
+  '/shadow-animation': `<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<span>Pending</span>'</script>`
+    + button(`host.shadowRoot.firstElementChild.animate([{ opacity: 1 }, { opacity: 0.5 }], 350).onfinish = () => ${late}`),
+  '/nested-shadow-animation': `<div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<div></div>';
+host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' }).innerHTML = '<style>@keyframes fade { to { opacity: 0 } } .on { animation: fade 350ms }</style><span>Pending</span>'</script>`
+    + button(`const span = host.shadowRoot.firstElementChild.shadowRoot.querySelector('span'); span.onanimationend = () => ${late}; span.classList.add('on')`),
   '/interval': `<script>let clickedAt; setInterval(() => { if (clickedAt && performance.now() - clickedAt > 200) ${late}; }, 20)</script>`
     + button(`clickedAt = performance.now()`),
   '/message-loop': button(`const end = performance.now() + 250; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => performance.now() < end ? port2.postMessage(0) : ${late}; port2.postMessage(0)`),
@@ -181,6 +186,8 @@ it.each([
   '/raf-chain',
   '/transition',
   '/animation',
+  '/shadow-animation',
+  '/nested-shadow-animation',
   '/interval',
   '/message-loop',
   '/worker',
@@ -261,6 +268,21 @@ it('does not count a failed request as open', async () => {
   await expect.poll(() => [...tab.requests().values()].some(request => request.failure())).toBe(true);
 
   expect(await clickAndSettle()).toBeLessThan(300);
+});
+
+it('keeps the probe timer accounting intact when two waits overlap', async () => {
+  await open('/quiet');
+  const settle = async () => {
+    const startedAt = performance.now();
+    await waitForCompletion(tab, () => page.evaluate(() => {}));
+    return performance.now() - startedAt;
+  };
+  expect(await settle()).toBeLessThan(300);
+
+  await Promise.all([settle(), settle()]);
+
+  for (let i = 0; i < 3; i++)
+    expect(await settle()).toBeLessThan(300);
 });
 
 it('removes the probe observer and listener and keeps the full wait when the probe throws', async () => {

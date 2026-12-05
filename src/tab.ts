@@ -103,6 +103,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _pageGeneration = 0;
   private _openWebSockets = new Set<playwright.WebSocket>();
   private _openRequests = new Set<Request>();
+  private _openRequestsScanSize = 0;
   private _documentResponse: { response: Response, earlierWebSockets: playwright.WebSocket[] } | undefined;
   private _committedDocumentWebSockets: playwright.WebSocket[] | undefined;
   private _documentLoadObserved = false;
@@ -131,21 +132,22 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (!this._committedDocumentWebSockets)
         return;
       for (const socket of this._committedDocumentWebSockets)
-        this._openWebSockets.delete(socket);
+        this._forgetWebSocket(socket);
       this._committedDocumentWebSockets = undefined;
       this._documentLoadObserved = true;
     });
     listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
     listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
     listen('request', (request: Request) => {
-      this._forgetSettledRequests();
+      if (this._openRequests.size >= this._openRequestsScanSize)
+        this._forgetSettledRequests();
       this._openRequests.add(request);
       this._addRequest(request);
     });
     listen('response', response => this._handleResponse(response));
     listen('websocket', (socket: playwright.WebSocket) => {
       this._openWebSockets.add(socket);
-      socket.once('close', () => this._openWebSockets.delete(socket));
+      socket.once('close', this._onWebSocketClose);
     });
     listen('close', () => this._onClose());
     listen('filechooser', chooser => {
@@ -174,6 +176,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._pageListeners = [];
     this._requests.clear();
     this._openRequests.clear();
+    this._forgetWebSockets();
   }
 
   modalStates(): ModalState[] {
@@ -279,6 +282,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     pageDefaultTimeouts.delete(this.page);
     this._requests.clear();
     this._openRequests.clear();
+    this._forgetWebSockets();
     this._clearCollectedArtifacts();
     this._onPageClose(this);
   }
@@ -429,6 +433,23 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (request.timing().responseEnd >= 0 || request.failure())
         this._openRequests.delete(request);
     }
+    this._openRequestsScanSize = 2 * this._openRequests.size;
+  }
+
+  private _onWebSocketClose = (socket: playwright.WebSocket) => {
+    this._forgetWebSocket(socket);
+  };
+
+  private _forgetWebSocket(socket: playwright.WebSocket) {
+    socket.off('close', this._onWebSocketClose);
+    this._openWebSockets.delete(socket);
+  }
+
+  private _forgetWebSockets() {
+    for (const socket of this._openWebSockets)
+      this._forgetWebSocket(socket);
+    this._documentResponse = undefined;
+    this._committedDocumentWebSockets = undefined;
   }
 
   documentLoadObserved(): boolean {

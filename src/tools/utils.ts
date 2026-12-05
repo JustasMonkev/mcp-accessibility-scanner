@@ -183,11 +183,19 @@ async function framesAreQuiet(tab: Tab, activity: PageActivity, budgetMs: number
 
 type ProbeTimerIds = { timeOrigin: number, used: number };
 const probeTimerIds = new WeakMap<playwright.Frame, ProbeTimerIds>();
+const probingFrames = new WeakSet<playwright.Frame>();
 
 async function frameIsQuiet(frame: playwright.Frame, budgetMs: number): Promise<boolean> {
-  const { quiet, ...timerIds } = await frame.evaluate(quietProbe, { ...probeTimerIds.get(frame) ?? { timeOrigin: 0, used: 0 }, budgetMs });
-  probeTimerIds.set(frame, timerIds);
-  return quiet;
+  if (probingFrames.has(frame))
+    return false;
+  probingFrames.add(frame);
+  try {
+    const { quiet, ...timerIds } = await frame.evaluate(quietProbe, { ...probeTimerIds.get(frame) ?? { timeOrigin: 0, used: 0 }, budgetMs });
+    probeTimerIds.set(frame, timerIds);
+    return quiet;
+  } finally {
+    probingFrames.delete(frame);
+  }
 }
 
 async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budgetMs: number }): Promise<ProbeTimerIds & { quiet: boolean }> {
@@ -198,7 +206,20 @@ async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budg
     window.clearTimeout(id);
     return id;
   };
-  const animating = () => document.getAnimations().some(animation => animation.pending || animation.playState === 'running');
+  const animating = () => {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (const root of roots) {
+      if (root.getAnimations().some(animation => animation.pending || animation.playState === 'running'))
+        return true;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      while (walker.nextNode()) {
+        const shadowRoot = (walker.currentNode as Element).shadowRoot;
+        if (shadowRoot)
+          roots.push(shadowRoot);
+      }
+    }
+    return false;
+  };
   if (document.visibilityState !== 'visible' || typeof scheduler === 'undefined')
     return verdict(false, 0);
   if (nextTimerId() !== ownTimers + 1 || animating())

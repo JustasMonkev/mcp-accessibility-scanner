@@ -1634,6 +1634,44 @@ describe('Tab', () => {
       expect(tab.requests(true).size).toBe(0);
     });
 
+    it('checks each open request a bounded number of times and forgets finished ones without a wait', () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      let timingCalls = 0;
+      const request = (responseEnd: number) => ({
+        timing: () => {
+          ++timingCalls;
+          return { responseEnd };
+        },
+      });
+      for (let i = 0; i < 2000; i++)
+        mockPage.emit('request', request(-1));
+      expect(timingCalls).toBeLessThan(8000);
+
+      tab.hasOpenRequest();
+      timingCalls = 0;
+      for (let i = 0; i < 2000; i++)
+        mockPage.emit('request', request(1));
+      expect(timingCalls).toBeLessThan(8000);
+      timingCalls = 0;
+      expect(tab.hasOpenRequest()).toBe(true);
+      expect(timingCalls).toBeLessThan(4100);
+    });
+
+    it.each(['close', 'dispose'])('releases WebSockets that are still open on %s', action => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const socket = new EventEmitter();
+      mockPage.emit('websocket', socket);
+      expect(tab.hasOpenWebSocket()).toBe(true);
+      if (action === 'dispose') {
+        tab.dispose();
+      } else {
+        mockPage.isClosed.mockReturnValue(true);
+        mockPage.emit('close');
+      }
+      expect(tab.hasOpenWebSocket()).toBe(false);
+      expect(socket.listenerCount('close')).toBe(0);
+    });
+
     it('retains responses for requests that started before the tab was attached', async () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
       const request = { isNavigationRequest: () => true, redirectedTo: () => null };
