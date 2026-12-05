@@ -1580,8 +1580,8 @@ build before them (`c1b3184`):
 | Server settings | Total time | Total response bytes |
 | --- | ---: | ---: |
 | Before | 17,632.3 ms | 616,244 |
-| Default | 15,263.5 ms (1.16x faster) | 200,858 (3.07x smaller) |
-| `--settle-mode adaptive-audits` | 6,873.1 ms (2.57x faster) | 200,857 (3.07x smaller) |
+| Default | 15,133.0 ms (1.17x faster) | 200,858 (3.07x smaller) |
+| `--settle-mode adaptive-audits` | 6,818.4 ms (2.59x faster) | 200,857 (3.07x smaller) |
 
 Sizes are UTF-8 bytes of the serialized results, not model tokens. The largest
 cuts are the three responses that send a diff instead of the tree: `browser_click`
@@ -1589,15 +1589,15 @@ cuts are the three responses that send a diff instead of the tree: `browser_clic
 (60,234 to 612). `browser_snapshot` still returns the full 59,098-byte tree, and
 scans and audits spend their time in the browser, so they changed little: in the
 default mode `audit_keyboard` (12 tabs) stays at about 7.4 s and `audit_site` at
-about 1.0 s and 1.9 s, and they drop to about 0.8 s, 0.41 s and 0.65 s only with
+about 1.0 s and 1.8 s, and they drop to about 0.8 s, 0.40 s and 0.65 s only with
 `--settle-mode adaptive-audits`. The interactive tools `browser_click`,
-`browser_type`, `browser_hover` and `browser_press_key` take 76 to 124 ms instead of
+`browser_type`, `browser_hover` and `browser_press_key` take 76 to 127 ms instead of
 627 to 692 ms in both adaptive modes. The early exit waits on the browser's frame
 clock, so these times move with the machine: other runs of the same build on the
 same machine measured 90 to 222 ms for the four tools and 7.6 s (2.3x) for the
 `adaptive-audits` total. The bench page creates no timers; on a document that has
 created one, or that was just scanned, the wait runs in full, as the
-`browser_press_key (after scan_page)` row shows (643 ms before, 646 ms after). A scan or audit that starts within the full settle delay of an interactive action whose wait ended early first waits out the rest of that delay; the bench calls tools back to back, but here that happens only in two unmeasured warmup steps (the `scan_page` in the setup of `browser_press_key (after scan_page)`, about 440 ms, and the first `scan_page (axe)` call, about 450 ms, each following a fast `browser_press_key` or `browser_type` and a `browser_navigate`), so measured totals did not change (15,152.3 ms before and 15,157.3 ms after on the same machine).
+`browser_press_key (after scan_page)` row shows (643 ms before, 633 ms after). A scan or audit that starts within the full settle delay of an interactive action whose wait ended early first waits out the rest of that delay; the bench calls tools back to back, but here that happens only in two unmeasured warmup steps (the `scan_page` in the setup of `browser_press_key (after scan_page)`, about 440 ms, and the first `scan_page (axe)` call, about 450 ms, each following a fast `browser_press_key` or `browser_type` and a `browser_navigate`), so measured totals did not change (15,152.3 ms before and 15,157.3 ms after on the same machine).
 
 The two `audit_site` scenarios verify that 5 and 11 pages were scanned. Their
 crawl caps are still 6 and 12; the depth limits of 2 and 5 stop the crawl first.
