@@ -25,6 +25,7 @@ import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveCLIConfig } from '../src/config.js';
 import { wrapInProcess } from '../src/mcp/server.js';
 import { Tab } from '../src/tab.js';
+import { allTools } from '../src/tools.js';
 
 const insertImage = (delay: number) => `scheduler.postTask(() => document.querySelector('main').append(Object.assign(document.createElement('img'), { src: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' })), { delay: ${delay} })`;
 const page = `<!doctype html><html lang="en"><title>Carried settle</title><body><main><h1>Carried settle</h1>
@@ -41,6 +42,14 @@ const clients = new Map<SettleMode | undefined, Client>();
 const realWait = Tab.prototype.waitForTimeout;
 const waits = vi.spyOn(Tab.prototype, 'waitForTimeout');
 const waitEnds: number[] = [];
+const auditStarts: number[] = [];
+for (const tool of allTools.filter(tool => /^(?:scan|audit)_/.test(tool.schema.name))) {
+  const handle = tool.handle;
+  tool.handle = (...args) => {
+    auditStarts.push(performance.now());
+    return handle(...args);
+  };
+}
 let directory: string;
 let origin: string;
 
@@ -59,6 +68,7 @@ beforeEach(() => {
     return realWait.call(this, time);
   });
   waitEnds.length = 0;
+  auditStarts.length = 0;
 });
 
 afterAll(async () => {
@@ -111,13 +121,14 @@ async function scanImageAlt(settleMode?: SettleMode) {
 
 it('scans content from scheduler work an interactive action started just before the scan', async () => {
   await openPage();
+  const clickStartedAt = performance.now();
   await click(undefined, 'Late');
 
   expect(await scanImageAlt()).toBe(true);
-  expect(waits).toHaveBeenCalledTimes(1);
+  expect(auditStarts[0]).toBeGreaterThanOrEqual(clickStartedAt + 600);
 });
 
-it('waits for the full settle delay of the latest action when fast actions follow each other', async () => {
+it('waits for the full wait of every earlier fast action, including the latest one', async () => {
   await openPage();
   await click(undefined, 'Quiet');
   const lateClickStartedAt = performance.now();
@@ -125,8 +136,7 @@ it('waits for the full settle delay of the latest action when fast actions follo
 
   await scanImageAlt();
 
-  expect(waits).toHaveBeenCalledTimes(1);
-  expect(waitEnds[0]).toBeGreaterThanOrEqual(lateClickStartedAt + 500);
+  expect(auditStarts[0]).toBeGreaterThanOrEqual(lateClickStartedAt + 600);
 });
 
 it('adds no wait to a scan that starts after the settle delay of the last action has passed', async () => {
@@ -156,7 +166,8 @@ it('lets an audit sample the page early after a fast action in adaptive-audits s
   expect(waits).not.toHaveBeenCalled();
 });
 
-it.each([
+const auditArgs: Record<string, Record<string, unknown>> = Object.fromEntries([
+  ['scan_page', { withRules: ['image-alt'] }],
   ['scan_page_matrix', { variants: [{ name: 'baseline' }], withRules: ['image-alt'] }],
   ['audit_site', { strategy: 'provided', urls: ['/'], maxPages: 1, reportFile: 'site.json' }],
   ['audit_keyboard', { maxTabs: 1, settleAfterKeyMs: 0, reportFile: 'keyboard.json' }],
@@ -164,15 +175,30 @@ it.each([
   ['audit_text_spacing', {}],
   ['audit_keyboard_operation', { steps: [{ key: 'Tab', expect: [{ selector: '#quiet', focused: true }] }], timeoutMs: 0, reportFile: 'operation.json' }],
   ['audit_form_validation', { fields: [{ selector: '#name', value: 'x' }], submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }], timeoutMs: 100, interactionMode: 'direct', reportFile: 'form.json' }],
-])('waits out the settle delay of a fast action before %s samples the page', async (name, args) => {
+]);
+
+it.each(allTools.map(tool => tool.schema.name).filter(name => /^(?:scan|audit)_/.test(name)))('waits out the full wait of a fast action before %s samples the page', async name => {
+  expect(auditArgs, `add a case for ${name}`).toHaveProperty([name]);
   await openPage();
   const clickStartedAt = performance.now();
   await click(undefined, 'Late');
-  waits.mockClear();
-  waitEnds.length = 0;
+  auditStarts.length = 0;
 
-  await call(undefined, name, args);
+  await call(undefined, name, auditArgs[name]);
 
-  expect(waits).toHaveBeenCalled();
-  expect(waitEnds[0]).toBeGreaterThanOrEqual(clickStartedAt + 500);
+  expect(auditStarts[0]).toBeGreaterThanOrEqual(clickStartedAt + 600);
+});
+
+it('lets get_scan_findings read stored results without waiting for a fast action', async () => {
+  await openPage();
+  await click(undefined, 'Late');
+  const scanId = (await call(undefined, 'scan_page', { withRules: ['image-alt'], retainFindings: true })).match(/Retained scan: (scan_[\w-]+)/)?.[1];
+  expect(scanId).toEqual(expect.any(String));
+  await click(undefined, 'Late');
+  const settleWaitsEnded = vi.spyOn(Tab.prototype, 'settleWaitsEnded');
+
+  expect(await call(undefined, 'get_scan_findings', { scanId, ruleId: 'image-alt', outcome: 'violation' })).toContain('image-alt');
+
+  expect(settleWaitsEnded).not.toHaveBeenCalled();
+  settleWaitsEnded.mockRestore();
 });

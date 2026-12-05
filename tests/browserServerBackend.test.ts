@@ -356,6 +356,37 @@ describe('BrowserServerBackend snapshot baselines', () => {
     }
   });
 
+  it.each([
+    [140, 'the full tree', 'Button 139'],
+    [400, 'the elided tree', 'more button elided'],
+  ])('chooses the form of an implicit snapshot of %i buttons again against the baseline published before it, also when it first chose %s', async (count, _form, firstForm) => {
+    const instance = await backend();
+    await text(instance, 'browser_navigate', { url: page });
+    const buttons = `data:text/html,${encodeURIComponent(Array.from({ length: count }, (_, index) => `<button>Button ${index}</button>`).join(''))}`;
+    const finish = Response.prototype.finish;
+    const holds = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const finished = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    let calls = 0;
+    vi.spyOn(Response.prototype, 'finish').mockImplementation(async function(this: Response) {
+      const index = calls++;
+      await finish.call(this);
+      finished[index].resolve();
+      await holds[index].promise;
+    });
+    const navigated = instance.callTool('browser_navigate', { url: buttons });
+    await finished[0].promise;
+    const pressed = instance.callTool('browser_press_key', { key: 'Shift' });
+    await finished[1].promise;
+    const bodyOf = (result: Awaited<typeof navigated>) => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    holds[0].resolve();
+    expect(bodyOf(await navigated)).toContain(firstForm);
+    holds[1].resolve();
+    const second = await pressed;
+    expect(bodyOf(second)).toContain('no changes since the previous snapshot');
+    expect(bodyOf(second)).not.toContain(firstForm);
+    expect(second.content.some(item => item.type === 'resource_link')).toBe(false);
+  });
+
   it('gives a WebMCP call the same snapshot baselines as a built-in tool call', async () => {
     const setBaselines = vi.spyOn(Response.prototype, 'setSnapshotBaselines');
     const instance = await backend();

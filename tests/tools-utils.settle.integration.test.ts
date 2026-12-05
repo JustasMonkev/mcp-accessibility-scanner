@@ -237,6 +237,75 @@ it('returns before the settle delay on a quiet page and leaves nothing in the pa
   expect(await pageState()).toEqual(stateBefore);
 });
 
+const activityEvents = ['request', 'requestfinished', 'requestfailed', 'framenavigated', 'frameattached', 'websocket', 'worker'] as const;
+const listenerCounts = () => [...activityEvents.map(event => page.listenerCount(event)), browserContext.listenerCount('serviceworker')];
+function trackSettleTimers() {
+  const pending = new Set<unknown>();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (!/PageActivity|settleWithin|waitForTimeout/.test(new Error().stack ?? ''))
+      return realSetTimeout(callback, delay, ...args);
+    const handle = realSetTimeout(() => {
+      pending.delete(handle);
+      callback(...args);
+    }, delay);
+    pending.add(handle);
+    return handle;
+  }) as typeof setTimeout);
+  vi.spyOn(globalThis, 'clearTimeout').mockImplementation(handle => {
+    pending.delete(handle);
+    realClearTimeout(handle);
+  });
+  return pending;
+}
+
+it.each([
+  ['adaptive', true],
+  ['adaptive-audits', false],
+] as const)('in %s settle mode, keeps the full wait of an early return running after it only when audits await it, and then removes every listener and timer it added', async (settleMode, continues) => {
+  await open('/quiet', { settleMode });
+  const listenersBefore = listenerCounts();
+  const timers = trackSettleTimers();
+
+  expect(await clickAndSettle()).toBeLessThan(500);
+
+  expect(listenerCounts()).toEqual(continues ? listenersBefore.map(count => count + 1) : listenersBefore);
+  await tab.settleWaitsEnded();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(listenerCounts()).toEqual(listenersBefore);
+  expect(timers.size).toBe(0);
+});
+
+it('ends the full wait running after an early return when the page closes or the tab is disposed, and leaves nothing behind', async () => {
+  await open('/quiet');
+  const listenersBefore = listenerCounts();
+  await clickAndSettle();
+  expect(listenerCounts()).not.toEqual(listenersBefore);
+
+  tab.dispose();
+
+  expect(page.listenerCount('request')).toBe(0);
+  expect(browserContext.listenerCount('serviceworker')).toBe(0);
+  await tab.settleWaitsEnded();
+
+  tab = new Tab(tab.context, page, () => {});
+  await page.goto(origin + '/quiet');
+  const listenersWithTab = listenerCounts();
+  const timers = trackSettleTimers();
+  await clickAndSettle();
+  expect(listenerCounts()).not.toEqual(listenersWithTab);
+  expect(timers.size).toBeGreaterThan(0);
+
+  await page.close();
+
+  await tab.settleWaitsEnded();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(page.listenerCount('request')).toBe(listenersWithTab[0]);
+  expect([page.listenerCount('frameattached'), page.listenerCount('worker'), browserContext.listenerCount('serviceworker')]).toEqual([0, 0, 0]);
+  expect(timers.size).toBe(0);
+});
+
 it('returns before the settle delay after a long task when the page is quiet again', async () => {
   await open('/long-task');
 
@@ -584,8 +653,16 @@ it('keeps the full settle delay on a hidden document', async () => {
 it('counts a slow probe against the activity window and settle delay instead of adding it', async () => {
   await open('/slow-frames');
   let callbackEndedAt = 0;
-  const remainingWait = vi.spyOn(tab, 'waitForTimeout');
-  const readings = recordClockReadings('waitForCompletion');
+  const settleWaitStarts: number[] = [];
+  const realWait = tab.waitForTimeout.bind(tab);
+  const settleWait = vi.spyOn(tab, 'waitForTimeout').mockImplementation(time => {
+    settleWaitStarts.push(performance.now());
+    return realWait(time);
+  });
+  const frame = page.mainFrame();
+  const realEvaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>;
+  const probeEnds: number[] = [];
+  vi.spyOn(frame, 'evaluate').mockImplementation(((...args: unknown[]) => realEvaluate(...args).finally(() => probeEnds.push(performance.now()))) as typeof frame.evaluate);
 
   await waitForCompletion(tab, async () => {
     await page.click('#go');
@@ -593,9 +670,9 @@ it('counts a slow probe against the activity window and settle delay instead of 
   });
 
   expect(performance.now() - callbackEndedAt).toBeGreaterThanOrEqual(590);
-  expect(readings).toHaveLength(2);
-  const unspentMs = 500 - (readings[1] - readings[0]);
-  expect(remainingWait.mock.calls).toEqual(unspentMs > 0 ? [[unspentMs]] : []);
+  expect(settleWait.mock.calls).toEqual([[500]]);
+  await vi.waitFor(() => expect(probeEnds).toHaveLength(1));
+  expect(settleWaitStarts[0]).toBeLessThan(probeEnds[0]);
 });
 
 it('stops waiting for a probe once the settle delay has passed since the action went idle, before the probe budget ends', async () => {

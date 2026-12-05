@@ -112,6 +112,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _committedDocumentWebSockets: Set<playwright.WebSocket> | undefined;
   private _documentLoadObserved = false;
   private _mainFrameEvents: FrameWithNavigationEvents['_eventEmitter'] | undefined;
+  private _settleWaits = new Map<Promise<void>, () => void>();
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
 
@@ -183,6 +184,21 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._requests.clear();
     this._openRequests.clear();
     this._forgetWebSockets();
+    this._endSettleWaits();
+  }
+
+  continueSettleWait(wait: Promise<void>, end: () => void) {
+    this._settleWaits.set(wait, end);
+    void wait.finally(() => this._settleWaits.delete(wait));
+  }
+
+  async settleWaitsEnded(): Promise<void> {
+    await Promise.all(this._settleWaits.keys());
+  }
+
+  private _endSettleWaits() {
+    for (const end of this._settleWaits.values())
+      end();
   }
 
   modalStates(): ModalState[] {
@@ -295,6 +311,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _onClose() {
     pageDefaultTimeouts.delete(this.page);
+    this._endSettleWaits();
     this._mainFrameEvents?.off('navigated', this._onMainFrameNavigated);
     this.page.off('requestfinished', this._onRequestSettled);
     this.page.off('requestfailed', this._onRequestSettled);

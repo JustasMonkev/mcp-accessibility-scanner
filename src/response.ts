@@ -46,7 +46,7 @@ type ProgressUpdate = {
 };
 
 const errorsDebug = debug('pw:mcp:errors');
-const snapshotPublications = new WeakMap<Tab, Promise<unknown>>();
+const snapshotPublications = new WeakMap<Tab, Promise<void>>();
 
 export class Response {
   private _result: string[] = [];
@@ -255,21 +255,38 @@ export class Response {
       await this._refreshStaleSnapshotView();
       return this.serialize(beforePublish);
     });
-    snapshotPublications.set(tab, published.catch(() => {}));
+    snapshotPublications.set(tab, published.then(() => {}, () => {}));
     return await published;
   }
 
   private async _refreshStaleSnapshotView() {
-    while (this._snapshotView.kind === 'incremental' && this._snapshotTab && this._tabSnapshot && this._snapshotBaselines?.get(this._snapshotTab) !== this._viewBaseline)
+    while (this._snapshotTab && this._tabSnapshot && this._choosesSnapshotForm() && this._baselineFor(this._snapshotTab) !== this._viewBaseline) {
+      if (this._snapshotView.kind === 'elided')
+        await this._discardElidedFile(this._snapshotView.file);
       this._snapshotView = await this._snapshotViewFor(this._snapshotTab, this._tabSnapshot);
+    }
+  }
+
+  private _choosesSnapshotForm(): boolean {
+    return this._context.config.snapshot?.mode !== 'full' && !this._includeSnapshotComplete;
+  }
+
+  private _baselineFor(tab: Tab): DeliveredSnapshot | undefined {
+    return this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
+  }
+
+  private async _discardElidedFile(file: string) {
+    const uri = pathToFileURL(file).toString();
+    this._resourceLinks = this._resourceLinks.filter(link => link.uri !== uri);
+    await fs.promises.rm(file, { force: true }).catch(error => errorsDebug('Failed to remove the unsent full page snapshot %s: %o', file, error));
   }
 
   private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<SnapshotView> {
     const compressed = this._includeSnapshotCompress ? compressAriaSnapshot(snapshot.ariaSnapshot).output : snapshot.ariaSnapshot;
     const full: SnapshotView = compressed === snapshot.ariaSnapshot ? { kind: 'full' } : { kind: 'compressed', yaml: compressed };
-    if (this._context.config.snapshot?.mode === 'full' || this._includeSnapshotComplete)
+    if (!this._choosesSnapshotForm())
       return full;
-    this._viewBaseline = this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
+    this._viewBaseline = this._baselineFor(tab);
     const fullBytes = this._snapshotBytes(snapshot, full);
     const best = this._incrementalView(snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
     if (!this._elideSnapshot || (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length))

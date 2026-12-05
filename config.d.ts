@@ -248,9 +248,11 @@ export type Config = {
      * How the settle wait and audit waits end. Defaults to "adaptive": in Chromium the post-action wait of the
      * interactive browser_* tools ends early when the page shows no sign of pending work, which can miss late work
      * that gives no sign (see the README); audit waits (audit_site's waitAfterNavigationMs, audit_keyboard's
-     * settleAfterKeyMs) always run in full, and a scan or audit first waits until the full post-action wait of the
-     * last interactive action would have ended. "adaptive-audits" also ends those audit waits early and lets an
-     * audit start right after an action. "fixed" always waits the full time and never probes the page.
+     * settleAfterKeyMs) always run in full. An action whose wait ends early keeps running its full "fixed" wait in
+     * the background, and every scan_* and audit_* tool first waits for all of those on its tab, so an audit never
+     * starts earlier than it would have had those actions run in "fixed" mode. "adaptive-audits" also ends those
+     * audit waits early and carries nothing, so an audit can start right after an action. "fixed" always waits the
+     * full time and never probes the page.
      */
     settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed';
 

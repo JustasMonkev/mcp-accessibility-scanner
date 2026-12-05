@@ -16,6 +16,7 @@
 
 import { setImmediate } from 'node:timers/promises';
 import { settleWithin } from '../utils/timeout.js';
+import { logUnhandledError } from '../utils/log.js';
 
 import type * as playwright from 'playwright';
 import type { Request } from 'playwright';
@@ -26,37 +27,28 @@ const scheduledWorkWindowMs = 100;
 const zeroSettleDeliveryGraceMs = 2;
 const pageActivityTimeoutMs = 10_000;
 const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
-const carriedSettleDeadlines = new WeakMap<Tab, number>();
 
 export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500, audit = false): Promise<R> {
   const activity = new PageActivity(tab);
+  let continuesInBackground = false;
   try {
     const result = await callback();
     const firstActivityWindowMs = Math.min(scheduledWorkWindowMs, settleMs);
-    const quiet = settleMs > 0 && activity.untouched() && mayBeQuiet(tab, audit) && framesAreQuiet(tab, activity, firstActivityWindowMs + settleMs).then(isQuiet => {
-      if (isQuiet)
-        activity.endFirstActivityWindow();
-      return isQuiet;
-    });
-    await activity.waitUntilIdle(firstActivityWindowMs);
-    let remainingSettleMs = settleMs;
-    if (quiet) {
-      const windowEndedAt = performance.now();
-      let isQuiet = false;
-      await settleWithin(quiet.then(verdict => {
-        isQuiet = verdict;
-      }), settleMs);
-      if (isQuiet) {
-        if (tab.context.config.timeouts.settleMode === 'adaptive')
-          carriedSettleDeadlines.set(tab, Math.max(carriedSettleDeadlines.get(tab) ?? 0, windowEndedAt + settleMs));
-        return result;
-      }
-      remainingSettleMs -= performance.now() - windowEndedAt;
-    }
-    await waitForDomOnlyWork(tab, remainingSettleMs);
+    const quiet = settleMs > 0 && activity.untouched() && mayBeQuiet(tab, audit) && framesAreQuiet(tab, activity, firstActivityWindowMs + settleMs);
+    const settled = activity.settle(firstActivityWindowMs, settleMs);
+    const finished = settled.then(() => false);
+    if (!await (quiet ? Promise.race([finished, quiet.then(isQuiet => isQuiet || finished)]) : finished))
+      return result;
+    continuesInBackground = true;
+    const background = settled.catch(logUnhandledError).finally(() => activity.dispose());
+    if (tab.context.config.timeouts.settleMode === 'adaptive')
+      tab.continueSettleWait(background, () => activity.end());
+    else
+      activity.end();
     return result;
   } finally {
-    activity.dispose();
+    if (!continuesInBackground)
+      activity.dispose();
   }
 }
 
@@ -71,6 +63,7 @@ class PageActivity {
   private _waitingForIdle = false;
   private readonly _idle = Promise.withResolvers<void>();
   private readonly _firstActivity = Promise.withResolvers<void>();
+  private readonly _ended = Promise.withResolvers<void>();
   private readonly _timeout: ReturnType<typeof setTimeout>;
 
   constructor(tab: Tab) {
@@ -88,7 +81,7 @@ class PageActivity {
     }, pageActivityTimeoutMs);
   }
 
-  async waitUntilIdle(firstActivityWindowMs: number): Promise<void> {
+  async settle(firstActivityWindowMs: number, settleMs: number): Promise<void> {
     const zeroSettle = firstActivityWindowMs <= 0;
     if (zeroSettle)
       await setImmediate();
@@ -98,6 +91,7 @@ class PageActivity {
     if (!this._inFlightRequests.size && !this._mainFrameNavigated)
       this._idle.resolve();
     await this._idle.promise;
+    await Promise.race([waitForDomOnlyWork(this._tab, settleMs), this._ended.promise]);
   }
 
   untouched(): boolean {
@@ -109,8 +103,11 @@ class PageActivity {
     this._browserContext.on('serviceworker', this._onActivity);
   }
 
-  endFirstActivityWindow(): void {
+  end(): void {
+    this.dispose();
     this._firstActivity.resolve();
+    this._idle.resolve();
+    this._ended.resolve();
   }
 
   dispose(): void {
@@ -165,10 +162,6 @@ async function waitForDomOnlyWork(tab: Tab, settleMs: number): Promise<void> {
     if (!pageClosedWhileSettling)
       throw error;
   }
-}
-
-export async function waitForCarriedSettle(tab: Tab): Promise<void> {
-  await waitForDomOnlyWork(tab, (carriedSettleDeadlines.get(tab) ?? 0) - performance.now());
 }
 
 export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {

@@ -24,7 +24,6 @@ import { Response } from './response.js';
 import { SessionLog } from './sessionLog.js';
 import { allTools, filteredTools } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
-import { waitForCarriedSettle } from './tools/utils.js';
 import { assertToolNotBlocked } from './mcp/toolPolicy.js';
 import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
@@ -40,7 +39,6 @@ import type { ServerBackend } from './mcp/server.js';
 
 const sessionManagementTools = new Set(['browser_session_open', 'browser_session_close']);
 const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTools]);
-const auditTools = new Set(['scan_page', 'scan_page_matrix', 'audit_site', 'audit_keyboard', 'audit_screen_reader', 'audit_text_spacing', 'audit_keyboard_operation', 'audit_form_validation']);
 
 type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
 
@@ -265,9 +263,8 @@ export class BrowserServerBackend implements ServerBackend {
           if (idleNotice)
             response.addNotice(idleNotice);
         }
-        const auditedTab = auditTools.has(name) ? context.currentTab() : undefined;
-        if (auditedTab)
-          await waitForCarriedSettle(auditedTab);
+        if (/^(?:scan|audit)_/.test(name))
+          await context.currentTab()?.settleWaitsEnded();
         await tool.handle(context, parsedArguments, response, requestContext?.signal);
         if (!tool.browserless)
           await response.finish();

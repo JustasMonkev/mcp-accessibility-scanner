@@ -892,6 +892,28 @@ describe('snapshot delivery', () => {
     expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
   });
 
+  it('keeps no serialized result in the publication queue after a response is published', async () => {
+    const tails: unknown[] = [];
+    const response = new Response(context, 'browser_click', {});
+    response.setSnapshotBaselines(new WeakMap());
+    response.setIncludeSnapshot();
+    await response.finish();
+    const set = WeakMap.prototype.set;
+    WeakMap.prototype.set = function(this: WeakMap<WeakKey, unknown>, key: WeakKey, value: unknown) {
+      if (key === tab && value instanceof Promise)
+        tails.push(value);
+      return set.call(this, key, value);
+    };
+    try {
+      expect((await response.serializeFresh()).content).not.toEqual([]);
+    } finally {
+      WeakMap.prototype.set = set;
+    }
+
+    expect(tails).toHaveLength(1);
+    expect(await tails[0]).toBeUndefined();
+  });
+
   it('sends the complete tree when it is not larger than the incremental text', async () => {
     const baselines = new WeakMap<Tab, DeliveredSnapshot>();
     page.ariaSnapshot = '- button "OK" [ref=e2]';
