@@ -1018,6 +1018,49 @@ describe('Config', () => {
     });
   });
 
+  describe('snapshot mode', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('applies config file, environment, and CLI precedence without dropping snapshot.boxes from another layer', async () => {
+      const configFile = await writeConfigFile({ snapshot: { mode: 'full' } });
+      expect((await resolveCLIConfig({ config: configFile, snapshotBoxes: true })).snapshot).toEqual({ mode: 'full', boxes: true });
+
+      vi.stubEnv('PLAYWRIGHT_MCP_SNAPSHOT_MODE', 'incremental');
+      expect((await resolveCLIConfig({ config: configFile })).snapshot?.mode).toBe('incremental');
+      expect((await resolveCLIConfig({ config: configFile, snapshotMode: 'full' })).snapshot?.mode).toBe('full');
+    });
+
+    it('rejects modes other than incremental and full', async () => {
+      await expect(resolveCLIConfig({ snapshotMode: 'none' })).rejects.toThrow('snapshot.mode must be "incremental" or "full".');
+      await expect(resolveConfig({ snapshot: { mode: 'diff' as 'full' } })).rejects.toThrow('snapshot.mode must be "incremental" or "full".');
+    });
+  });
+
+  describe('settle mode', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it('defaults to adaptive and applies config file, environment, and CLI precedence without dropping the settle delay', async () => {
+      expect((await resolveCLIConfig({})).timeouts.settleMode).toBe('adaptive');
+      const configFile = await writeConfigFile({ timeouts: { settleMode: 'fixed', settle: 250 } });
+      expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'fixed', settle: 250 });
+
+      vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'adaptive');
+      expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'adaptive', settle: 250 });
+      expect((await resolveCLIConfig({ config: configFile, settleMode: 'fixed' })).timeouts.settleMode).toBe('fixed');
+      expect((await resolveCLIConfig({ config: configFile, settleMode: 'adaptive-audits' })).timeouts.settleMode).toBe('adaptive-audits');
+      vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'adaptive-audits');
+      expect((await resolveCLIConfig({ config: configFile })).timeouts.settleMode).toBe('adaptive-audits');
+    });
+
+    it('rejects modes other than adaptive, adaptive-audits and fixed', async () => {
+      const message = 'timeouts.settleMode must be "adaptive", "adaptive-audits" or "fixed".';
+      await expect(resolveCLIConfig({ settleMode: 'none' })).rejects.toThrow(message);
+      await expect(resolveConfig({ timeouts: { settleMode: 'quick' as 'fixed' } })).rejects.toThrow(message);
+      vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'audits');
+      await expect(resolveCLIConfig({})).rejects.toThrow(message);
+    });
+  });
+
   describe('resolveCLIConfig browser.profileDirName', () => {
     const saved = process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME;
 

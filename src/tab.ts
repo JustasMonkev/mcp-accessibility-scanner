@@ -42,6 +42,7 @@ export type TabSnapshot = {
   title: string;
   mainDocumentStatus?: { status: number, statusText: string };
   ariaSnapshot: string;
+  pageGeneration: number;
   modalStates: ModalState[];
   consoleMessages: ConsoleMessage[];
   /** Console messages since the previous snapshot that were dropped to keep `consoleMessages` bounded. */
@@ -67,6 +68,7 @@ const maxCurrentPageRequests = 200;
 const maxRetainedConsoleMessages = 200;
 const maxDownloadErrorBytes = 2000;
 const maxFileNameBytes = 255;
+export const unavailableSnapshotPrefix = '# Page snapshot unavailable:';
 
 function uniqueDownloadFileName(suggestedFilename: string): string {
   const suggested = suggestedFilename.replace(/[. ]+$/, '') || 'download';
@@ -100,6 +102,12 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _lastAriaSnapshot: string | undefined;
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
+  private _openWebSockets = new Set<playwright.WebSocket>();
+  private _openRequests = new Set<Request>();
+  private _openRequestsScanSize = 0;
+  private _documentResponse: { response: Response, earlierWebSockets: Set<playwright.WebSocket> } | undefined;
+  private _committedDocumentWebSockets: Set<playwright.WebSocket> | undefined;
+  private _documentLoadObserved = false;
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
 
@@ -116,12 +124,34 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (!frame.parentFrame()) {
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
+        if (this._documentResponse && frame.url().split('#')[0] === this._documentResponse.response.url())
+          this._committedDocumentWebSockets = this._documentResponse.earlierWebSockets;
+        this._documentResponse = undefined;
       }
+    });
+    listen('domcontentloaded', () => {
+      if (!this._committedDocumentWebSockets)
+        return;
+      for (const socket of this._committedDocumentWebSockets)
+        this._forgetWebSocket(socket);
+      this._committedDocumentWebSockets = undefined;
+      this._documentLoadObserved = true;
     });
     listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
     listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
-    listen('request', request => this._addRequest(request));
+    listen('request', (request: Request) => {
+      if (this._openRequests.size >= this._openRequestsScanSize)
+        this._forgetSettledRequests();
+      this._openRequests.add(request);
+      this._addRequest(request);
+    });
     listen('response', response => this._handleResponse(response));
+    listen('requestfinished', this._onRequestSettled);
+    listen('requestfailed', this._onRequestSettled);
+    listen('websocket', (socket: playwright.WebSocket) => {
+      this._openWebSockets.add(socket);
+      socket.once('close', this._onWebSocketClose);
+    });
     listen('close', () => this._onClose());
     listen('filechooser', chooser => {
       this.setModalState({
@@ -148,6 +178,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       this.page.off(event as any, listener);
     this._pageListeners = [];
     this._requests.clear();
+    this._openRequests.clear();
+    this._forgetWebSockets();
   }
 
   modalStates(): ModalState[] {
@@ -243,13 +275,19 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       return;
     const request = response.request();
     const id = this._requestIds.get(request) ?? this._addRequest(request);
-    if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo())
+    if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo()) {
       this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
+      this._documentResponse = { response, earlierWebSockets: new Set(this._openWebSockets) };
+    }
   }
 
   private _onClose() {
     pageDefaultTimeouts.delete(this.page);
+    this.page.off('requestfinished', this._onRequestSettled);
+    this.page.off('requestfailed', this._onRequestSettled);
     this._requests.clear();
+    this._openRequests.clear();
+    this._forgetWebSockets();
     this._clearCollectedArtifacts();
     this._onPageClose(this);
   }
@@ -381,6 +419,49 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return entries;
   }
 
+  hasOpenWebSocket(): boolean {
+    return this._openWebSockets.size > 0;
+  }
+
+  hasOpenRequest(): boolean {
+    this._forgetSettledRequests();
+    return this._openRequests.size > 0;
+  }
+
+  private _forgetSettledRequests() {
+    for (const request of this._openRequests) {
+      if (request.timing().responseEnd >= 0 || request.failure())
+        this._openRequests.delete(request);
+    }
+    this._openRequestsScanSize = 2 * this._openRequests.size;
+  }
+
+  private _onRequestSettled = (request: Request) => {
+    this._openRequests.delete(request);
+  };
+
+  private _onWebSocketClose = (socket: playwright.WebSocket) => {
+    this._forgetWebSocket(socket);
+  };
+
+  private _forgetWebSocket(socket: playwright.WebSocket) {
+    socket.off('close', this._onWebSocketClose);
+    this._openWebSockets.delete(socket);
+    this._documentResponse?.earlierWebSockets.delete(socket);
+    this._committedDocumentWebSockets?.delete(socket);
+  }
+
+  private _forgetWebSockets() {
+    for (const socket of this._openWebSockets)
+      this._forgetWebSocket(socket);
+    this._documentResponse = undefined;
+    this._committedDocumentWebSockets = undefined;
+  }
+
+  documentLoadObserved(): boolean {
+    return this._documentLoadObserved;
+  }
+
   /** Requests in `requests(all, afterId)` (up to `throughId`, if bounded) that were issued in this tab but are no longer retained. */
   omittedRequests(all = false, afterId = 0, throughId?: number): number {
     const first = Math.max(afterId + 1, all ? 1 : this._navigationRequestId + 1);
@@ -409,6 +490,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     let tabSnapshot: TabSnapshot | undefined;
     const capture = { valid: true };
     const snapshotGeneration = this._ariaSnapshotGeneration;
+    const pageGeneration = this._pageGeneration;
+    const url = this.page.url();
     const modalStates = await this._raceAgainstModalStates(async () => {
       const [snapshot, title] = await Promise.all([
         this.withPageStateTimeout(
@@ -421,7 +504,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
             if (snapshotGeneration === this._ariaSnapshotGeneration)
               this._invalidateAriaSnapshot();
           }
-          return `# Page snapshot unavailable: ${errorMessage(error)}`;
+          return `${unavailableSnapshotPrefix} ${errorMessage(error)}`;
         }),
         this.withPageStateTimeout(
             this.page.title(),
@@ -433,10 +516,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       ]);
       this._lastTitle = title;
       tabSnapshot = {
-        url: this.page.url(),
+        url,
         title,
         mainDocumentStatus: this._mainDocumentStatus,
         ariaSnapshot: snapshot,
+        pageGeneration,
         modalStates: [],
         consoleMessages: [],
         downloads: this._downloads,
@@ -450,6 +534,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         title: '',
         mainDocumentStatus: this._mainDocumentStatus,
         ariaSnapshot: '',
+        pageGeneration,
         modalStates,
         consoleMessages: [],
         downloads: [],
@@ -484,8 +569,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     }
   }
 
-  async waitForCompletion(callback: () => Promise<unknown>, settleMs?: number) {
-    await this._raceAgainstModalStates(() => waitForCompletion(this, callback, settleMs));
+  async waitForCompletion(callback: () => Promise<unknown>, settleMs?: number, audit?: boolean) {
+    await this._raceAgainstModalStates(() => waitForCompletion(this, callback, settleMs, audit));
   }
 
   async refLocator(params: { element: string, ref: string }): Promise<playwright.Locator> {

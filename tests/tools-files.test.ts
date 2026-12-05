@@ -67,6 +67,7 @@ describe('browser_file_upload completion', () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.array(fc.string({ minLength: 1 }), { maxLength: 4 }), async (attempts, names) => {
       const { context, tab: harness, modalState, setFiles } = await createHarness();
       const tab = new Tab(context as Context, harness.page as Page, () => {});
+      const tabListeners = harness.page.listenerCount('requestfinished');
       context.currentTabOrDie.mockReturnValue(tab);
       harness.page.emit('filechooser', modalState.fileChooser);
       const [chooser] = tab.modalStates();
@@ -77,7 +78,7 @@ describe('browser_file_upload completion', () => {
           setFiles.mockRejectedValueOnce(new Error('no file'));
           await expect(upload()).rejects.toThrow('no file');
           expect(tab.modalStates()).toEqual([chooser]);
-          expect(harness.page.listenerCount('requestfinished')).toBe(0);
+          expect(harness.page.listenerCount('requestfinished')).toBe(tabListeners);
         }
         const retry = upload();
         await vi.runAllTimersAsync();

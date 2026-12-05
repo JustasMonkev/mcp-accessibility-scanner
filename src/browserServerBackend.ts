@@ -29,6 +29,7 @@ import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 
+import type { DeliveredSnapshot } from './response.js';
 import type { Tab } from './tab.js';
 import type { Tool } from './tools/tool.js';
 import type { BrowserContextFactory } from './browserContextFactory.js';
@@ -43,7 +44,7 @@ type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
 
 const browserSessionIdProperty = {
   type: 'string',
-  description: 'Browser session to run this tool in, as returned by browser_session_open. Omit to use the default session.',
+  description: 'Optional browser session id; omit to use the default session.',
 };
 
 function toBrowserMcpTool(tool: Tool): mcpServer.Tool {
@@ -72,12 +73,15 @@ export class BrowserServerBackend implements ServerBackend {
   private _browserContextFactory: BrowserContextFactory;
   private _sharedSessionRegistry: BrowserSessionRegistry | undefined;
   private _ephemeralDefaultContext: boolean;
+  private _snapshotBaselines: WeakMap<Tab, DeliveredSnapshot> | undefined;
+  private readonly _snapshotToolCallable: boolean;
   private _notifyToolListChanged: (() => Promise<void>) | undefined;
   private _webmcpObserver: WebMCPObserver | undefined;
   private _closed = false;
 
   constructor(config: FullConfig, factory: BrowserContextFactory, sharedSessionRegistry?: BrowserSessionRegistry, options?: {
     ephemeralDefaultContext?: boolean;
+    sharedAcrossClients?: boolean;
   }) {
     this._config = config;
     this._browserContextFactory = factory;
@@ -85,6 +89,8 @@ export class BrowserServerBackend implements ServerBackend {
     this._ephemeralDefaultContext = options?.ephemeralDefaultContext ?? false;
     this._tools = filteredTools(config);
     this._toolsByName = new Map(this._tools.map(tool => [tool.schema.name, tool]));
+    this._snapshotToolCallable = this._toolsByName.has('browser_snapshot');
+    this._snapshotBaselines = this._ephemeralDefaultContext || options?.sharedAcrossClients || !this._snapshotToolCallable ? undefined : new WeakMap();
   }
 
   async initialize(serverContext: mcpServer.ServerBackendContext, clientVersion: mcpServer.ClientVersion): Promise<void> {
@@ -189,6 +195,10 @@ export class BrowserServerBackend implements ServerBackend {
     const context = this._contextFor(id);
     const params = { ...(rawArguments ?? {}) };
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
+    if (this._snapshotBaselines)
+      response.setSnapshotBaselines(this._snapshotBaselines);
+    if (!this._snapshotToolCallable || (this._ephemeralDefaultContext && id === undefined))
+      response.disableSnapshotElision();
     let endToolCall: (() => void) | undefined;
     try {
       endToolCall = context.beginToolCall(name);
@@ -222,6 +232,7 @@ export class BrowserServerBackend implements ServerBackend {
         this._sessionRegistry?.touch(id);
       void this._webmcpObserver?.refresh();
     }
+    await response.refreshStaleSnapshotView();
     return response.serialize();
   }
 
@@ -238,6 +249,10 @@ export class BrowserServerBackend implements ServerBackend {
     const responseArguments = routedSessionId !== undefined ? { browserSessionId: routedSessionId, ...parsedArguments } : parsedArguments;
     const closingSessionContext = name === 'browser_session_close' ? this._sessionContextOrUndefined(parsedArguments.browserSessionId) : undefined;
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
+    if (this._snapshotBaselines)
+      response.setSnapshotBaselines(this._snapshotBaselines);
+    if (!this._snapshotToolCallable || (this._ephemeralDefaultContext && routedSessionId === undefined))
+      response.disableSnapshotElision();
     let sessionLog: SessionLog | undefined;
     let endToolCall: (() => void) | undefined;
     try {
@@ -267,6 +282,7 @@ export class BrowserServerBackend implements ServerBackend {
     }
     if (!tool.browserless)
       void this._webmcpObserver?.refresh();
+    await response.refreshStaleSnapshotView();
     return response.serialize(() => sessionLog?.logResponse(response));
   }
 

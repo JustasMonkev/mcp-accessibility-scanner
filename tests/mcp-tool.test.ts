@@ -16,11 +16,10 @@
 
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import type { JSONSchema7 } from 'json-schema';
 import { toMcpTool } from '../src/mcp/tool.js';
 
 describe('mcp/tool', () => {
-  it('toMcpTool converts readOnly tools with annotations', () => {
+  it('toMcpTool emits a read-only tool without default hints or a $schema dialect', () => {
     const tool = toMcpTool({
       name: 'test_read',
       title: 'Test Read',
@@ -31,20 +30,21 @@ describe('mcp/tool', () => {
       type: 'readOnly',
     });
 
-    expect(tool.name).toBe('test_read');
-    expect(tool.title).toBe('Test Read');
-    expect(tool.description).toBe('Read-only tool');
-    expect(tool.annotations?.title).toBe('Test Read');
-    expect(tool.annotations?.readOnlyHint).toBe(true);
-    expect(tool.annotations?.destructiveHint).toBe(false);
-    expect(tool.annotations?.openWorldHint).toBe(true);
-
-    const jsonSchema = tool.inputSchema as JSONSchema7;
-    expect(jsonSchema.type).toBe('object');
-    expect((jsonSchema.properties?.url as JSONSchema7)?.type).toBe('string');
+    expect(tool).toEqual({
+      name: 'test_read',
+      title: 'Test Read',
+      description: 'Read-only tool',
+      inputSchema: {
+        type: 'object',
+        properties: { url: { type: 'string' } },
+        required: ['url'],
+        additionalProperties: false,
+      },
+      annotations: { title: 'Test Read', readOnlyHint: true, destructiveHint: false },
+    });
   });
 
-  it('toMcpTool sets destructiveHint for destructive tools', () => {
+  it('toMcpTool emits a destructive tool with every hint left at its MCP default', () => {
     const tool = toMcpTool({
       name: 'test_write',
       title: 'Test Write',
@@ -55,8 +55,7 @@ describe('mcp/tool', () => {
       type: 'destructive',
     });
 
-    expect(tool.annotations?.readOnlyHint).toBe(false);
-    expect(tool.annotations?.destructiveHint).toBe(true);
+    expect(tool.annotations).toEqual({ title: 'Test Write' });
   });
 
   it('maps stateChanging to non-readonly, non-destructive, non-idempotent annotations', () => {
@@ -71,9 +70,7 @@ describe('mcp/tool', () => {
       type: 'stateChanging',
     });
 
-    expect(tool.annotations?.readOnlyHint).toBe(false);
-    expect(tool.annotations?.destructiveHint).toBe(false);
-    expect(tool.annotations?.idempotentHint).toBe(false);
+    expect(tool.annotations).toEqual({ title: 'State changing', destructiveHint: false });
   });
 
   it('allows a state-changing tool to declare idempotent retries', () => {
@@ -86,7 +83,6 @@ describe('mcp/tool', () => {
       idempotent: true,
     });
 
-    expect(tool.annotations?.readOnlyHint).toBe(false);
-    expect(tool.annotations?.idempotentHint).toBe(true);
+    expect(tool.annotations).toEqual({ title: 'Idempotent state change', destructiveHint: false, idempotentHint: true });
   });
 });

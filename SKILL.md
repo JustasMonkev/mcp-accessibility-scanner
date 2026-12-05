@@ -83,6 +83,8 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless --browser chrome
 | `--save-session` | Save session to output directory |
 | `--save-trace` | Save Playwright trace to output directory |
 | `--snapshot-boxes` | Include viewport-relative `[box=x,y,width,height]` metadata in snapshots |
+| `--snapshot-mode <mode>` | `"incremental"` (default) sends only what changed since the last snapshot of the same page after actions; `"full"` always sends the complete tree, as does `"incremental"` when `browser_snapshot` is blocked |
+| `--settle-mode <mode>` | `"adaptive"` (default) ends the post-action waits of interactive `browser_*` tools early in Chromium when the page shows no sign of pending work, which can miss late work that gives no sign; audit waits (`audit_site` navigation, `audit_keyboard` keypress) always run in full; `"adaptive-audits"` also ends those audit waits early; `"fixed"` always waits the full time |
 | `--no-sandbox` | Disable browser sandboxing |
 | `--image-responses <mode>` | `"allow"` (default), `"omit"`, or `"only"`. `only` removes text from successful MCP responses containing images while retaining errors, browser lifecycle notices, structured content and resource links; interactive mode rejects it because the REPL prints text only. `"auto"` aliases `"allow"`. |
 

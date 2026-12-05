@@ -95,15 +95,8 @@ describe('Recorder tools', () => {
     expect(recorderTools.every(tool => tool.capability === 'devtools')).toBe(true);
     expect(startTool.schema.type).toBe('stateChanging');
     expect(stopTool.schema.type).toBe('destructive');
-    expect(toMcpTool(startTool.schema).annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-    });
-    expect(toMcpTool(stopTool.schema).annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: true,
-    });
+    expect(toMcpTool(startTool.schema).annotations).toEqual({ title: startTool.schema.title, destructiveHint: false });
+    expect(toMcpTool(stopTool.schema).annotations).toEqual({ title: stopTool.schema.title });
   });
 });
 

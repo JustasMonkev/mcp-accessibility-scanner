@@ -17,6 +17,7 @@ import { isHttpUrl } from '../utils/httpUrl.js';
 import { isUrlAllowedByOriginPolicy } from '../utils/originPolicy.js';
 import { extractSitemapPages } from '../utils/sitemap.js';
 import { selectRepresentativeUrls } from '../utils/representativeUrls.js';
+import { waitUnlessQuiet } from './utils.js';
 import {
   assertRuleOptionsValid,
   axeRuleSchemaShape,
@@ -133,7 +134,7 @@ const auditSiteSchema = z.object({
   excludePathPatterns: z.array(z.string()).default(defaultExcludePathPatterns).describe('Regex patterns applied to pathname+query. Avoid complex nested quantifiers to prevent performance issues.'),
   ignoreQueryParams: z.array(z.string()).default(defaultIgnoreQueryParams).describe('Query parameters dropped during URL normalization.'),
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
-  waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Extra wait after navigation before scanning.'),
+  waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Extra wait after navigation before scanning. Runs in full unless settle mode is adaptive-audits, which in Chromium can end it early when the page shows no sign of pending work; 0 skips it.'),
   concurrency: z.number().int().min(1).max(8).default(4).describe('Pages audited at the same time, each in its own temporary tab. Discovered links are queued in visit order, so the same pages are chosen as with 1. Use 1 when pages depend on sessionStorage set by earlier crawled pages, or to pin a lost session cookie on exactly one page.'),
   ...axeScanSchemaShape,
   ...axeScopeSchemaShape,
@@ -704,7 +705,7 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
     report.skipReason = downloadSkipReason;
     return null;
   }
-  await rejectOnAbort(() => dialogWatch.guard(tab.waitForTimeout(params.waitAfterNavigationMs)), signal);
+  await rejectOnAbort(() => dialogWatch.guard(waitUnlessQuiet(tab, params.waitAfterNavigationMs)), signal);
 
   const reachedUrl = tab.page.url();
   if (!scope.admit(reachedUrl))

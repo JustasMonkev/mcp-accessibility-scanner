@@ -27,21 +27,20 @@ export type ToolSchema<Input extends z.Schema> = {
 };
 
 export function toMcpTool(tool: ToolSchema<z.Schema>): mcpServer.Tool {
-  const annotations: NonNullable<mcpServer.Tool['annotations']> = {
-    title: tool.title,
-    readOnlyHint: tool.type === 'readOnly',
-    destructiveHint: tool.type === 'destructive',
-    openWorldHint: true,
-  };
-  if (tool.idempotent !== undefined)
-    annotations.idempotentHint = tool.idempotent;
-  else if (tool.type === 'stateChanging')
-    annotations.idempotentHint = false;
+  const annotations: NonNullable<mcpServer.Tool['annotations']> = { title: tool.title };
+  if (tool.type === 'readOnly')
+    annotations.readOnlyHint = true;
+  if (tool.type !== 'destructive')
+    annotations.destructiveHint = false;
+  if (tool.idempotent)
+    annotations.idempotentHint = true;
+  const inputSchema = z.toJSONSchema(tool.inputSchema);
+  delete inputSchema.$schema;
   return {
     name: tool.name,
     title: tool.title,
     description: tool.description,
-    inputSchema: z.toJSONSchema(tool.inputSchema) as mcpServer.Tool['inputSchema'],
+    inputSchema: inputSchema as mcpServer.Tool['inputSchema'],
     annotations,
   };
 }

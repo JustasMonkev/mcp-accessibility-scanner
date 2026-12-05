@@ -18,18 +18,23 @@ describe('screen-reader DOM reads', () => {
     await browser?.close();
   });
 
-  it('returns facts even when the page defines Array.prototype.toJSON', async () => {
+  it('returns the untampered facts when the page defines toJSON or wraps JSON.stringify', async () => {
     const page = await browser.newPage();
     try {
-      await page.setContent('<button>Save</button>');
-      const handles = await page.$$('button');
+      await page.setContent('<button>Save</button><a href="/next">Next</a>');
+      const read = async () => readElementFacts(page, { elements: await page.$$('button, a'), measureNames: false });
+      const untampered = await read();
       await page.evaluate(() => {
         Object.defineProperty(Array.prototype, 'toJSON', { value: () => 'page-controlled' });
+        Object.defineProperty(Object.prototype, 'toJSON', { value: () => 'page-controlled' });
+        const stringify = JSON.stringify;
+        JSON.stringify = (value: unknown) => stringify(value)?.replaceAll('Save', 'Forged');
       });
 
-      const facts = await readElementFacts(page, { elements: handles, measureNames: false });
+      const facts = await read();
 
-      expect(facts).toMatchObject([{ tagName: 'button', visibleText: 'Save' }]);
+      expect(untampered).toMatchObject([{ tagName: 'button', visibleText: 'Save' }, { tagName: 'a', visibleText: 'Next' }]);
+      expect(facts).toEqual(untampered);
     } finally {
       await page.close();
     }

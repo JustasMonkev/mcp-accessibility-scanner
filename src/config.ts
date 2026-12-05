@@ -65,6 +65,7 @@ export type CLIOptions = {
     saveSession?: boolean;
     saveTrace?: boolean;
     snapshotBoxes?: boolean;
+    snapshotMode?: string;
     storageState?: string;
     userAgent?: string;
     userDataDir?: string;
@@ -72,6 +73,7 @@ export type CLIOptions = {
     navigationTimeout?: number;
     defaultTimeout?: number;
     timeoutSettle?: number;
+    settleMode?: string;
     timeoutIdle?: number;
 };
 
@@ -97,11 +99,14 @@ const defaultConfig: FullConfig = {
     navigationTimeout: 60000,
     defaultTimeout: 5000,
     settle: 500,
+    settleMode: 'adaptive',
     idle: 0,
   },
 };
 
 type BrowserUserConfig = NonNullable<Config['browser']>;
+type SnapshotMode = NonNullable<NonNullable<Config['snapshot']>['mode']>;
+type SettleMode = NonNullable<NonNullable<Config['timeouts']>['settleMode']>;
 
 export type FullConfig = Config & {
     browser: Omit<BrowserUserConfig, 'browserName'> & {
@@ -146,6 +151,10 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   validateAuthToken(config.server.authToken);
   if (config.filePaths !== undefined && config.filePaths !== 'relative' && config.filePaths !== 'absolute')
     throw new Error('filePaths must be "relative" or "absolute".');
+  if (config.snapshot?.mode !== undefined && config.snapshot.mode !== 'incremental' && config.snapshot.mode !== 'full')
+    throw new Error('snapshot.mode must be "incremental" or "full".');
+  if (config.timeouts.settleMode !== 'adaptive' && config.timeouts.settleMode !== 'adaptive-audits' && config.timeouts.settleMode !== 'fixed')
+    throw new Error('timeouts.settleMode must be "adaptive", "adaptive-audits" or "fixed".');
   applyProxyToClientCertificates(config);
   validateIdleTimeout(config.timeouts.idle);
   validateNumericSettings(config);
@@ -432,7 +441,7 @@ function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = fa
     tabGroup: cliOptions.tabGroup === false ? false : undefined,
     saveSession: cliOptions.saveSession,
     saveTrace: cliOptions.saveTrace,
-    snapshot: cliOptions.snapshotBoxes !== undefined ? { boxes: cliOptions.snapshotBoxes } : undefined,
+    snapshot: { boxes: cliOptions.snapshotBoxes, mode: cliOptions.snapshotMode as SnapshotMode },
     outputDir: cliOptions.outputDir,
     filePaths: cliOptions.filePaths as Config['filePaths'],
     imageResponses: cliOptions.imageResponses,
@@ -440,6 +449,7 @@ function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = fa
       navigationTimeout: cliOptions.navigationTimeout,
       defaultTimeout: cliOptions.defaultTimeout,
       settle: cliOptions.timeoutSettle,
+      settleMode: cliOptions.settleMode as SettleMode,
       idle: cliOptions.timeoutIdle,
     }
   };
@@ -484,6 +494,7 @@ function cliOptionsFromEnv(): CLIOptions {
   options.proxyServer = envToString(process.env.PLAYWRIGHT_MCP_PROXY_SERVER);
   options.saveTrace = envToBoolean(process.env.PLAYWRIGHT_MCP_SAVE_TRACE);
   options.snapshotBoxes = envToBoolean(process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES);
+  options.snapshotMode = envToString(process.env.PLAYWRIGHT_MCP_SNAPSHOT_MODE);
   options.storageState = envToString(process.env.PLAYWRIGHT_MCP_STORAGE_STATE);
   options.userAgent = envToString(process.env.PLAYWRIGHT_MCP_USER_AGENT);
   options.userDataDir = envToString(process.env.PLAYWRIGHT_MCP_USER_DATA_DIR);
@@ -492,6 +503,7 @@ function cliOptionsFromEnv(): CLIOptions {
   options.navigationTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_NAVIGATION_TIMEOUT);
   options.defaultTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_DEFAULT_TIMEOUT);
   options.timeoutSettle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE);
+  options.settleMode = envToString(process.env.PLAYWRIGHT_MCP_SETTLE_MODE);
   options.timeoutIdle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_IDLE?.trim());
   return options;
 }
@@ -627,10 +639,15 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       ...pickDefined(base.server),
       ...pickDefined(overrides.server),
     },
+    snapshot: {
+      ...pickDefined(base.snapshot),
+      ...pickDefined(overrides.snapshot),
+    },
     timeouts: {
       navigationTimeout: overrides.timeouts?.navigationTimeout !== undefined ? overrides.timeouts.navigationTimeout : base.timeouts.navigationTimeout,
       defaultTimeout: overrides.timeouts?.defaultTimeout !== undefined ? overrides.timeouts.defaultTimeout : base.timeouts.defaultTimeout,
       settle: overrides.timeouts?.settle !== undefined ? overrides.timeouts.settle : base.timeouts.settle,
+      settleMode: overrides.timeouts?.settleMode !== undefined ? overrides.timeouts.settleMode : base.timeouts.settleMode,
       idle: overrides.timeouts?.idle !== undefined ? overrides.timeouts.idle : base.timeouts.idle,
     },
   } as FullConfig;

@@ -19,9 +19,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Response } from '../src/response.js';
+import { elideAriaSnapshot } from '../src/utils/ariaTree.js';
 import type { Context } from '../src/context.js';
+import type { DeliveredSnapshot } from '../src/response.js';
 import type { Tab, TabSnapshot } from '../src/tab.js';
 import type { ImageContent, ResourceLink, TextContent } from '@modelcontextprotocol/server';
+
+vi.mock('../src/utils/ariaTree.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/utils/ariaTree.js')>();
+  return { ...actual, elideAriaSnapshot: vi.fn(actual.elideAriaSnapshot) };
+});
 
 function expectTextContent(content: TextContent | ImageContent): TextContent {
   if (content.type !== 'text')
@@ -665,3 +672,439 @@ describe('Response', () => {
 function repeatedListSnapshot(count: number): string {
   return Array.from({ length: count }, (_, index) => `- listitem: Item ${index + 1}`).join('\n');
 }
+
+describe('snapshot delivery', () => {
+  const smallPage = (button: string) => [
+    '- main [ref=e1]:',
+    '  - heading "Shop" [level=1] [ref=e2]',
+    `  - ${button}`,
+    '  - list [ref=e4]:',
+    ...Array.from({ length: 12 }, (_, index) => `    - listitem [ref=e${index + 5}]: Item ${index + 5}`),
+  ].join('\n');
+  const before = smallPage('button "Menu" [ref=e3]');
+  const after = smallPage('button "Menu" [expanded] [ref=e3]');
+  const largePage = (token: string) => [
+    '- main [ref=e1]:',
+    `  - link "Account" [ref=e2]:`,
+    `    - /url: /account?token=${token}`,
+    '  - list [ref=e3]:',
+    ...Array.from({ length: 150 }, (_, index) => [
+      `    - listitem [ref=i${index}]:`,
+      `      - link "Product ${index}" [ref=l${index}] [cursor=pointer]:`,
+      `        - /url: /products/${index}`,
+    ]).flat(),
+  ].join('\n');
+
+  let outputDir: string;
+  let page: { ariaSnapshot: string, pageGeneration: number };
+  let tab: Tab;
+  let context: Context;
+
+  beforeEach(() => {
+    outputDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'snapshot-delivery-'));
+    page = { ariaSnapshot: before, pageGeneration: 1 };
+    tab = {
+      page: { url: () => 'https://shop.example/' },
+      lastTitle: () => 'Shop',
+      isCurrentTab: () => true,
+      modalStates: () => [],
+      captureSnapshot: vi.fn(async () => ({ url: 'https://shop.example/', title: 'Shop', ...page, modalStates: [], consoleMessages: [], downloads: [] })),
+      updateTitle: vi.fn(),
+    } as unknown as Tab;
+    context = {
+      currentTab: () => tab,
+      tabs: () => [tab],
+      takeDownloadErrors: () => [],
+      outputFile: async (name: string) => path.join(outputDir, name),
+      config: { imageResponses: 'allow', redactUrlParams: ['token'] },
+    } as unknown as Context;
+  });
+
+  async function deliver(baselines: WeakMap<Tab, DeliveredSnapshot> | undefined, toolName = 'browser_click', options: { initialModalStates?: TabSnapshot['modalStates'], error?: boolean, signal?: AbortSignal, image?: boolean, complete?: boolean, compress?: boolean } = {}) {
+    const requestContext = options.signal ? { signal: options.signal, requestId: 1, sendNotification: vi.fn() } : undefined;
+    const response = new Response(context, toolName, {}, requestContext, options.initialModalStates);
+    if (baselines)
+      response.setSnapshotBaselines(baselines);
+    response.setIncludeSnapshot(options.compress, undefined, options.complete);
+    response.addCode('await page.click();');
+    if (options.image)
+      response.addImage({ contentType: 'image/png', data: Buffer.from('png') });
+    await response.finish();
+    if (options.error)
+      response.addError('Error: failed');
+    const serialized = response.serialize();
+    const [text, ...links] = serialized.content;
+    return { text: text?.type === 'text' ? text.text : '', links: links.filter(item => item.type === 'resource_link'), bytes: Buffer.byteLength(JSON.stringify(serialized.content)) };
+  }
+
+  it('sends only the changed nodes with their ancestors after an action, and says so when nothing changed', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    expect((await deliver(baselines, 'browser_navigate')).text).toContain('- Page Snapshot:\n```yaml\n' + before + '\n```');
+
+    page.ariaSnapshot = after.replace('\n    - listitem [ref=e8]: Item 8', '');
+    const { text } = await deliver(baselines);
+    expect(text).toContain('### Ran Playwright code');
+    expect(text).toContain('- Page URL: https://shop.example/');
+    expect(text).toContain([
+      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with text lines is shown with all of them. browser_snapshot returns the full tree.',
+      '```yaml',
+      '- main [ref=e1]:',
+      '  - button "Menu" [expanded] [ref=e3]',
+      '  - list [ref=e4]:',
+      '```',
+      '- Removed since the previous snapshot:',
+      '```yaml',
+      '- listitem [ref=e8]: Item 8',
+      '```',
+    ].join('\n'));
+    expect(text).not.toContain('listitem [ref=e5]');
+
+    expect((await deliver(baselines)).text).toContain('- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.');
+  });
+
+  it('sends the full tree for a new document, after a modal state, and when the tool asks for the complete view, which becomes the new baseline', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    page = { ariaSnapshot: after, pageGeneration: 2 };
+    expect((await deliver(baselines)).text).toContain('- Page Snapshot:\n```yaml\n' + after + '\n```');
+
+    page.ariaSnapshot = before;
+    const dialog = [{ type: 'dialog', description: 'confirm', dialog: {} }] as TabSnapshot['modalStates'];
+    expect((await deliver(baselines, 'browser_handle_dialog', { initialModalStates: dialog })).text).toContain('- Page Snapshot:\n```yaml\n' + before + '\n```');
+
+    page.ariaSnapshot = after;
+    expect((await deliver(baselines, 'browser_click', { complete: true })).text).toContain('- Page Snapshot:\n```yaml\n' + after + '\n```');
+    expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
+  });
+
+  it('advances the baseline when an error response carries the snapshot, but not when the response is cancelled or omits its text', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = after;
+    const failed = await deliver(baselines, 'browser_click', { error: true });
+    expect(failed.text).toContain('Error: failed');
+    expect(failed.text).toContain('  - button "Menu" [expanded] [ref=e3]');
+    page.ariaSnapshot = before;
+    const controller = new AbortController();
+    controller.abort();
+    await deliver(baselines, 'browser_click', { signal: controller.signal });
+    context.config.imageResponses = 'only';
+    expect((await deliver(baselines, 'browser_click', { image: true })).text).toBe('');
+    context.config.imageResponses = 'allow';
+    const { text } = await deliver(baselines);
+    expect(text).toContain('- Page Snapshot (incremental)');
+    expect(text).toContain('  - button "Menu" [ref=e3]');
+  });
+
+  it('sends the complete tree, elided, when it takes fewer bytes than the change list', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = largePage('secret');
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = largePage('secret').replaceAll('Product', 'Item');
+    const { text } = await deliver(baselines);
+    expect(text).not.toContain('(incremental)');
+    expect(text).toContain('      - link "Item 9" [ref=l9] [cursor=pointer]:');
+    expect(text).toContain('    # 140 more listitem elided (same structure as above); see the full snapshot file');
+  });
+
+  it('truncates data URLs in incremental and elided snapshots and in the saved complete tree', async () => {
+    const payload = 'A'.repeat(120);
+    const image = `  - img "data:image/png;base64,${payload}" [ref=e30]`;
+    const truncated = '- img "data:image/png;base64,..." [ref=e30]';
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = before.replace('  - list [ref=e4]:', `${image}\n  - list [ref=e4]:`);
+    const added = await deliver(baselines);
+    expect(added.text).toContain(`(incremental)`);
+    expect(added.text).toContain(`  ${truncated}`);
+    page.ariaSnapshot = before;
+    const removed = await deliver(baselines);
+    expect(removed.text).toContain(`- Removed since the previous snapshot:\n\`\`\`yaml\n${truncated}\n\`\`\``);
+
+    page.ariaSnapshot = largePage('secret').replace('  - list [ref=e3]:', `${image}\n  - list [ref=e3]:`);
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('more listitem elided');
+    expect(elided.text).toContain(`  ${truncated}`);
+    const saved = fs.readFileSync(new URL(elided.links[0].uri).pathname, 'utf8');
+    expect(saved).toContain(`  ${truncated}`);
+    for (const text of [added.text, removed.text, elided.text, saved])
+      expect(text).not.toContain(payload);
+  });
+
+  it('restores the always-full output when snapshot.mode is full', async () => {
+    const reference = await deliver(undefined, 'browser_navigate');
+    context.config.snapshot = { mode: 'full' };
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    expect(await deliver(baselines, 'browser_navigate')).toEqual(reference);
+    expect(await deliver(baselines)).toEqual(reference);
+
+    page.ariaSnapshot = largePage('secret');
+    const { text, links } = await deliver(baselines);
+    expect(text).toContain('```yaml\n' + largePage('secret') + '\n```');
+    expect(links).toEqual([]);
+  });
+
+  it('elides long sibling runs of a large implicit snapshot and saves the complete redacted tree', async () => {
+    page.ariaSnapshot = largePage('secret');
+    const { text, links } = await deliver(new WeakMap(), 'browser_navigate');
+
+    expect(text).toContain('    - listitem [ref=i9]:');
+    expect(text).not.toContain('[ref=i10]');
+    expect(text).toContain('    # 140 more listitem elided (same structure as above); see the full snapshot file');
+    const [link] = links as ResourceLink[];
+    expect(link.type).toBe('resource_link');
+    const file = new URL(link.uri).pathname;
+    expect(text).toContain(`- Full snapshot (elided nodes included): ${file}`);
+    expect(fs.readFileSync(file, 'utf8')).toBe(largePage('REDACTED'));
+
+    const explicit = await deliver(new WeakMap(), 'browser_snapshot', { complete: true });
+    expect(explicit.text).toContain('```yaml\n' + largePage('secret') + '\n```');
+    expect(explicit.links).toEqual([]);
+
+    Object.assign(context, { outputFile: async () => path.join(outputDir, 'missing', 'page.yml') });
+    const unsaved = await deliver(new WeakMap(), 'browser_navigate');
+    expect(unsaved.text).toContain('```yaml\n' + largePage('secret') + '\n```');
+    expect(unsaved.links).toEqual([]);
+  });
+
+  it('diffs each overlapping response against the snapshot published right before it', async () => {
+    const unchecked = smallPage('checkbox "Agree" [ref=e3]');
+    const checked = smallPage('checkbox "Agree" [checked] [ref=e3]');
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = unchecked;
+    await deliver(baselines, 'browser_navigate');
+    const finished = async (ariaSnapshot: string) => {
+      page.ariaSnapshot = ariaSnapshot;
+      const response = new Response(context, 'browser_click', {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot();
+      response.addCode('await page.click();');
+      await response.finish();
+      return response;
+    };
+    const first = await finished(checked);
+    const second = await finished(unchecked);
+    const textOf = (response: Response) => (response.serialize().content[0] as { text: string }).text;
+    expect(textOf(first)).toContain('  - checkbox "Agree" [checked] [ref=e3]');
+    const secondText = textOf(second);
+    expect(secondText).not.toContain('no changes');
+    expect(secondText).toContain('  - checkbox "Agree" [ref=e3]');
+    expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
+  });
+
+  it('sends the complete tree when it is not larger than the incremental text', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = '- button "OK" [ref=e2]';
+    const full = await deliver(baselines, 'browser_navigate');
+    const again = await deliver(baselines);
+    expect(again.text).not.toContain('(incremental)');
+    expect(again.text).toBe(full.text);
+  });
+
+  it('never diffs against a compressed snapshot whose collapsed nodes the client never received', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = smallPage('button "Menu" [ref=e3]');
+    await deliver(baselines, 'browser_snapshot', { complete: true, compress: true });
+    page.ariaSnapshot = after;
+    expect((await deliver(baselines)).text).toContain('(incremental)');
+
+    const list = ['- list [ref=e0]:', ...Array.from({ length: 120 }, (_, index) => `  - listitem [ref=e${index + 1}]: Item ${index + 1}`)].join('\n');
+    page.ariaSnapshot = list;
+    const sample = await deliver(baselines, 'browser_snapshot', { complete: true, compress: true });
+    expect(sample.text).not.toContain('[ref=e107]');
+    expect(sample.links).toEqual([]);
+    page.ariaSnapshot = list.replace('  - listitem [ref=e108]', '  - listitem [ref=e121]: New\n  - listitem [ref=e108]');
+    const next = await deliver(baselines);
+    expect(next.text).not.toContain('(incremental)');
+    expect(next.text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+    page.ariaSnapshot = list;
+    expect((await deliver(baselines)).text).toContain('- Removed since the previous snapshot:\n```yaml\n- listitem [ref=e121]: New\n```');
+  });
+
+  it('chooses the incremental or elided form only when its UTF-8 bytes, notices and link included, are fewer than the full one', async () => {
+    const paragraph = `- paragraph [ref=e20]: ${'x'.repeat(650)}`;
+    page.ariaSnapshot = `- button "${'猫'.repeat(230)}" [ref=e1]\n${paragraph}`;
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = paragraph;
+    const removal = await deliver(baselines);
+    expect(removal.text).not.toContain('(incremental)');
+    expect(removal.text).toContain('- Page Snapshot:\n```yaml\n' + paragraph + '\n```');
+
+    page.ariaSnapshot = [`- paragraph [ref=e90]: ${'x'.repeat(8100)}`, ...Array.from({ length: 12 }, (_, index) => `- button "X" [ref=e${index + 1}]`)].join('\n');
+    const small = await deliver(new WeakMap(), 'browser_navigate');
+    expect(small.text).not.toContain('elided');
+    expect(small.text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+    expect(small.links).toEqual([]);
+
+    page.ariaSnapshot = largePage('secret');
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('more listitem elided');
+    expect(elided.bytes).toBeLessThan((await deliver(new WeakMap(), 'browser_snapshot', { complete: true })).bytes);
+  });
+
+  it('reports every failed capture as unavailable and keeps diffing the next capture against the last delivered tree', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    const unavailable = '# Page snapshot unavailable: Timed out after 1000ms while capturing page accessibility snapshot.';
+    page.ariaSnapshot = unavailable;
+    for (let call = 0; call < 2; call++) {
+      const { text } = await deliver(baselines, 'browser_press_key');
+      expect(text).not.toContain('(incremental)');
+      expect(text).toContain('- Page Snapshot:\n```yaml\n' + unavailable + '\n```');
+    }
+    page.ariaSnapshot = after;
+    const { text } = await deliver(baselines, 'browser_press_key');
+    expect(text).toContain('- Page Snapshot (incremental)');
+    expect(text).toContain('  - button "Menu" [expanded] [ref=e3]');
+  });
+
+  it('chooses between the full and incremental forms by their size after URL redaction', async () => {
+    const withButton = (button: string) => ['- generic [ref=e1]:', '  - link "Item" [ref=e2] [cursor=pointer]:', `    - /url: /shop?token=${'a'.repeat(1000)}`, `  - ${button}`].join('\n');
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = withButton('button "Buy" [ref=e3]');
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = withButton('button "Buy" [active] [ref=e3]');
+    const { text } = await deliver(baselines, 'browser_press_key');
+    expect(text).not.toContain('(incremental)');
+    expect(text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+  });
+
+  it('reports no changes for an identical tree whose elements carry no refs', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = ['- main:', ...Array.from({ length: 80 }, (_, index) => `  - heading "Heading ${index}" [level=2]`)].join('\n');
+    await deliver(baselines, 'browser_navigate');
+    expect((await deliver(baselines, 'browser_press_key')).text).toContain('no changes since the previous snapshot');
+  });
+
+  it('reports no changes when the trees differ only where redaction hides it, and never rejects a change list that is smaller as delivered', async () => {
+    const account = (token: string, firstHeading = 'Heading 0') => [
+      '- main [ref=e1]:',
+      ...Array.from({ length: 100 }, (_, index) => `  - heading "${index ? `Heading ${index}` : firstHeading}" [level=2] [ref=h${index}]`),
+      '  - link "Account" [ref=e2] [cursor=pointer]:',
+      `    - /url: /account?token=${token}`,
+    ].join('\n');
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = account('A'.repeat(12000));
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = account('B'.repeat(12000));
+    const hidden = await deliver(baselines);
+    expect(hidden.text).toContain('no changes since the previous snapshot');
+    expect(hidden.bytes).toBe((await deliver(baselines)).bytes);
+
+    page.ariaSnapshot = account('C'.repeat(12000), 'Welcome');
+    const changed = await deliver(baselines);
+    expect(changed.text).toContain('(incremental)');
+    expect(changed.text).toContain('  - heading "Welcome" [level=2] [ref=h0]');
+    expect(changed.text).not.toContain('Heading 50');
+  });
+
+  it('decides an unchanged large tree without eliding it or reserving a file, and reserves none when the change list is smaller than any elided view', async () => {
+    const outputFile = vi.fn(async (name: string) => path.join(outputDir, name));
+    Object.assign(context, { outputFile });
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = ['- list [ref=e0]:', ...Array.from({ length: 20000 }, (_, index) => `  - listitem [ref=e${index + 1}]: Item ${index + 1}`)].join('\n');
+    expect((await deliver(baselines, 'browser_navigate')).text).toContain('more listitem elided');
+    expect(outputFile).toHaveBeenCalledTimes(1);
+    outputFile.mockClear();
+    vi.mocked(elideAriaSnapshot).mockClear();
+    for (let call = 0; call < 3; call++)
+      expect((await deliver(baselines)).text).toContain('no changes since the previous snapshot');
+    expect(elideAriaSnapshot).not.toHaveBeenCalled();
+    expect(outputFile).not.toHaveBeenCalled();
+
+    page.ariaSnapshot = page.ariaSnapshot.replace('Item 500\n', 'Item 500 sold out\n');
+    const changed = await deliver(baselines);
+    expect(changed.text).toContain('  - listitem [ref=e500]: Item 500 sold out');
+    expect(changed.links).toEqual([]);
+    expect(outputFile).not.toHaveBeenCalled();
+  });
+
+  it('measures the elided form as the serialized content array, separator included, and sends the full tree on a tie', async () => {
+    const file = path.join(outputDir, 'judge4-byte-boundary.yml');
+    Object.assign(context, { outputFile: async () => file });
+    const buttons = (last: string) => [`- paragraph [ref=e90]: ${'x'.repeat(8000)}`, ...Array.from({ length: 12 }, (_, index) => `- button "${index < 11 ? 'A' : last}" [ref=e${index + 1}]`)].join('\n');
+    page.ariaSnapshot = buttons('');
+    const fullBytes = (await deliver(new WeakMap(), 'browser_snapshot', { complete: true })).bytes;
+    page.ariaSnapshot = buttons('z'.repeat(2000));
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('# 2 more button elided');
+    const tie = elided.bytes - fullBytes;
+
+    page.ariaSnapshot = buttons('z'.repeat(tie));
+    const atTie = await deliver(new WeakMap(), 'browser_navigate');
+    expect(atTie.text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+    expect(atTie.links).toEqual([]);
+    expect(atTie.bytes).toBe(elided.bytes);
+
+    page.ariaSnapshot = buttons('z'.repeat(tie + 1));
+    const smaller = await deliver(new WeakMap(), 'browser_navigate');
+    expect(smaller.text).toContain('# 2 more button elided');
+    expect(smaller.bytes).toBe(elided.bytes);
+  });
+
+  it('computes the change list from the redacted tree, so a change hidden by redaction adds nothing to a visible change', async () => {
+    const links = (button: string, token: string) => [
+      '- main [ref=e1]:',
+      `  - ${button}`,
+      '  - list [ref=e3]:',
+      ...Array.from({ length: 65 }, (_, index) => [
+        `    - listitem [ref=i${index}]:`,
+        `      - link "Product ${index}" [ref=l${index}] [cursor=pointer]:`,
+        `        - /url: /products/${index}?token=${token}${index}`,
+      ]).flat(),
+    ].join('\n');
+    const changeFrom = async (token: string) => {
+      const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+      page.ariaSnapshot = links('button "Menu" [ref=e2]', 'first');
+      await deliver(baselines, 'browser_navigate');
+      page.ariaSnapshot = links('button "Menu" [expanded] [ref=e2]', token);
+      return await deliver(baselines);
+    };
+    const visibleOnly = await changeFrom('first');
+    expect(visibleOnly.text).toContain('(incremental)');
+    expect(visibleOnly.text).toContain('  - button "Menu" [expanded] [ref=e2]');
+    const rotated = await changeFrom('rotated');
+    expect(rotated.text).toBe(visibleOnly.text);
+    expect(rotated.bytes).toBe(visibleOnly.bytes);
+  });
+
+  it('sends the change list when it takes exactly as many bytes as the elided tree, and the elided tree when the change list is one byte larger', async () => {
+    Object.assign(context, { outputFile: async () => path.join(outputDir, 'tie-incremental-elided.yml') });
+    const list = (text: string) => ['- list [ref=e0]:', ...Array.from({ length: 300 }, (_, index) => `  - listitem [ref=e${index + 1}]: ${index === 200 ? text : `Item ${index + 1}`}`)].join('\n');
+    const changed = async (text: string) => {
+      const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+      page.ariaSnapshot = list('Item 201');
+      await deliver(baselines, 'browser_navigate');
+      page.ariaSnapshot = list(text);
+      return await deliver(baselines);
+    };
+    const probe = await changed('x');
+    expect(probe.text).toContain('(incremental)');
+    page.ariaSnapshot = list('x');
+    const elided = await deliver(new WeakMap(), 'browser_navigate');
+    expect(elided.text).toContain('more listitem elided');
+    const tie = 1 + elided.bytes - probe.bytes;
+
+    const atTie = await changed('x'.repeat(tie));
+    expect(atTie.text).toContain('(incremental)');
+    expect(atTie.bytes).toBe(elided.bytes);
+    const larger = await changed('x'.repeat(tie + 1));
+    expect(larger.text).toContain('more listitem elided');
+    expect(larger.bytes).toBe(elided.bytes);
+  });
+
+  it('never diffs one recipient against a snapshot only another recipient received', async () => {
+    const first = new WeakMap<Tab, DeliveredSnapshot>();
+    const second = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(first, 'browser_navigate');
+    page.ariaSnapshot = after;
+    expect((await deliver(second)).text).toContain('- Page Snapshot:\n```yaml\n' + after + '\n```');
+    expect((await deliver(first)).text).toContain('  - button "Menu" [expanded] [ref=e3]');
+
+    page.ariaSnapshot = after.replace('Item 8', 'Item 8 sold out');
+    const { text } = await deliver(second);
+    expect(text).toContain('    - listitem [ref=e8]: Item 8 sold out');
+    expect(text).not.toContain('button "Menu"');
+  });
+});

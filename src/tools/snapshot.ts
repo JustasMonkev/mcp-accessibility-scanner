@@ -24,10 +24,11 @@ import { generateLocator } from './utils.js';
 import { prepareUploadFiles } from './files.js';
 import { axeRuleSchemaShape, axeScanOptions, axeScopeSchemaShape, axeTagValues, defaultAxeTags, prepareAxeResults, runAxeScan, unscannedFrameLines } from './axe.js';
 import { stageScanFindings } from './scanFindings.js';
+import { parentIndices } from '../utils/ariaTree.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../utils/fileUtils.js';
 
-import type { AxeViolation } from './axe.js';
+import type { AxeNode, AxeViolation } from './axe.js';
 import type { Response } from '../response.js';
 import type { Tab } from '../tab.js';
 import type * as playwright from 'playwright';
@@ -133,9 +134,22 @@ function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, { kind, nod
       `${kind} rule: ${rule.id} (${rule.impact ?? 'unknown'}) — ${rule.help}`,
       `Help: ${rule.helpUrl}`,
       ...(showTags ? [`Tags : ${rule.tags}`] : []),
-      `${nodesLabel}${countSuffix}: ${JSON.stringify(rule.nodes, null, 2)}`,
+      `${nodesLabel}${countSuffix}:`,
+      ...renderAxeNodes(rule.nodes),
     ].join('\n');
   });
+}
+
+function renderAxeNodes(nodes: AxeNode[]): string[] {
+  const summaryNumbers = new Map<string | null, number>();
+  for (const node of nodes) {
+    if (!summaryNumbers.has(node.failureSummary))
+      summaryNumbers.set(node.failureSummary, summaryNumbers.size + 1);
+  }
+  return [
+    ...[...summaryNumbers].map(([summary, number]) => `failureSummary #${number}: ${JSON.stringify(summary)}`),
+    ...nodes.map(node => `- ${JSON.stringify(node.target)} ${JSON.stringify(node.html)} #${summaryNumbers.get(node.failureSummary)}`),
+  ];
 }
 
 type AnnotationMark = { path: string[], labels: string[] };
@@ -315,7 +329,7 @@ const snapshot = defineTool({
 
   handle: async (context, params, response) => {
     await context.ensureTab();
-    response.setIncludeSnapshot(params.compress, params.boxes);
+    response.setIncludeSnapshot(params.compress, params.boxes, true);
   },
 });
 
@@ -430,19 +444,6 @@ function isValidRegex(source: string): boolean {
   } catch {
     return false;
   }
-}
-
-function parentIndices(lines: string[], indents: number[]): number[] {
-  const parents = new Array<number>(lines.length).fill(-1);
-  const stack: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    while (stack.length && indents[stack[stack.length - 1]] >= indents[i])
-      stack.pop();
-    parents[i] = stack[stack.length - 1] ?? -1;
-    if (lines[i].trim())
-      stack.push(i);
-  }
-  return parents;
 }
 
 function ancestorIndices(parents: number[], index: number): number[] {

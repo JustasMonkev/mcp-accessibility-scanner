@@ -215,6 +215,16 @@ export type Config = {
      * Coordinates are viewport-relative CSS pixels.
      */
     boxes?: boolean;
+
+    /**
+     * How snapshots that a tool includes after its action are sent. Defaults to "incremental": when the client
+     * already received a snapshot of the same document, only changed nodes (with their ancestors) and removed nodes
+     * are sent, and on large pages long runs of same-structure siblings are elided, with the complete tree saved to
+     * the output directory. "full" always sends the complete tree, and so does "incremental" when blockedTools
+     * includes browser_snapshot. browser_snapshot never sends a change list or an automatically elided tree; its
+     * explicit compress option still collapses nodes.
+     */
+    mode?: 'incremental' | 'full';
   };
 
   timeouts?: {
@@ -229,9 +239,19 @@ export type Config = {
     defaultTimeout?: number;
 
     /**
-     * How long to wait after each action for triggered work to settle before responding. Defaults to 500ms.
+     * Longest wait after each action for triggered work to settle before responding. Defaults to 500ms.
+     * With settleMode "adaptive" or "adaptive-audits", Chromium can end it early after interactive browser_* tools; 0 skips it.
      */
     settle?: number;
+
+    /**
+     * How the settle wait and audit waits end. Defaults to "adaptive": in Chromium the post-action wait of the
+     * interactive browser_* tools ends early when the page shows no sign of pending work, which can miss late work
+     * that gives no sign (see the README); audit waits (audit_site's waitAfterNavigationMs, audit_keyboard's
+     * settleAfterKeyMs) always run in full. "adaptive-audits" also ends those audit waits early. "fixed" always
+     * waits the full time and never probes the page.
+     */
+    settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed';
 
     /**
      * Release the default browser context after this many idle milliseconds. Zero (the default) disables it.
