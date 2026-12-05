@@ -42,7 +42,7 @@ EventTarget.prototype.removeEventListener = function (type, ...args) { scrollLis
 ${postTask ? `scheduler.postTask = () => ${postTask};` : ''}</script><div id="host"></div><script>host.attachShadow({ mode: 'open' }).innerHTML = '<div></div>';
 host.shadowRoot.firstElementChild.attachShadow({ mode: 'open' })</script>`;
 const scroller = '<div style="height: 100px; overflow: auto"><div style="height: 3000px"></div></div>';
-const scrollSmoothly = (scroller: string) => button(`const scroller = ${scroller}; scroller.onscrollend = () => ${late}; scroller.scrollTo({ top: 500, behavior: 'smooth' })`);
+const scrollSmoothly = (scroller: string) => button(`const scroller = ${scroller}; scroller.onscrollend = () => ${late}; scroller.scrollTo({ top: 150, behavior: 'smooth' })`);
 const pages: Record<string, string> = {
   '/quiet': button(late),
   '/long-task': button(`${late}; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const start = performance.now(); while (performance.now() - start < 150); }; port2.postMessage(0)`),
