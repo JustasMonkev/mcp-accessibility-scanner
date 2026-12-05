@@ -1575,29 +1575,29 @@ bytes and their end-to-end total.
 
 Measured with `--iterations 3` on macOS arm64 (Apple M4 Pro, Chromium headless),
 the adaptive settle wait, incremental snapshots and compact audit text against the
-build before them (`fc8fd91`):
+build before them (`c1b3184`):
 
 | Server settings | Total time | Total response bytes |
 | --- | ---: | ---: |
-| Before | 17,679.1 ms | 616,244 |
-| Default | 15,419.6 ms (1.15x faster) | 200,817 (3.07x smaller) |
-| `--settle-mode adaptive-audits` | 7,588.9 ms (2.33x faster) | 200,816 (3.07x smaller) |
+| Before | 17,632.3 ms | 616,244 |
+| Default | 15,238.7 ms (1.16x faster) | 200,818 (3.07x smaller) |
+| `--settle-mode adaptive-audits` | 6,419.0 ms (2.75x faster) | 200,816 (3.07x smaller) |
 
-No total is near 100x. Only three responses are about 100x smaller on the bench
-page: `browser_click` (60,267 to 663 bytes), `browser_hover` (60,256 to 359) and
-`browser_press_key` (60,234 to 612), because they send a diff instead of the tree.
-`browser_snapshot` still returns the full 59,098-byte tree, and scans and audits
-spend their time in the browser, so they changed little: in the default mode
-`audit_keyboard` (12 tabs) stays at about 7.4 s and `audit_site` at about 1.0 s and
-1.8 s, and they drop to about 1.2 s, 0.46 s and 0.76 s only with
+Sizes are UTF-8 bytes of the serialized results, not model tokens. The largest
+cuts are the three responses that send a diff instead of the tree: `browser_click`
+(60,267 to 663 bytes), `browser_hover` (60,256 to 359) and `browser_press_key`
+(60,234 to 612). `browser_snapshot` still returns the full 59,098-byte tree, and
+scans and audits spend their time in the browser, so they changed little: in the
+default mode `audit_keyboard` (12 tabs) stays at about 7.4 s and `audit_site` at
+about 1.0 s and 1.9 s, and they drop to about 0.6 s, 0.35 s and 0.55 s only with
 `--settle-mode adaptive-audits`. The interactive tools `browser_click`,
-`browser_type`, `browser_hover` and `browser_press_key` take 90 to 222 ms instead of
-621 to 739 ms in both adaptive modes. The early exit waits on the browser's frame
-clock, so these times move with the machine: an earlier run of the same build on the
-same machine measured 62 to 112 ms for the four tools and 5.7 s (2.96x) for the
+`browser_type`, `browser_hover` and `browser_press_key` take 59 to 108 ms instead of
+627 to 692 ms in both adaptive modes. The early exit waits on the browser's frame
+clock, so these times move with the machine: other runs of the same build on the
+same machine measured 90 to 222 ms for the four tools and 7.6 s (2.3x) for the
 `adaptive-audits` total. The bench page creates no timers; on a document that has
 created one, or that was just scanned, the wait runs in full, as the
-`browser_press_key (after scan_page)` row shows (643 ms before, 645 ms after).
+`browser_press_key (after scan_page)` row shows (643 ms before, 646 ms after).
 
 The two `audit_site` scenarios verify that 5 and 11 pages were scanned. Their
 crawl caps are still 6 and 12; the depth limits of 2 and 5 stop the crawl first.
