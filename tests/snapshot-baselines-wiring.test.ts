@@ -161,7 +161,11 @@ it('sends the full tree inline to a stateless HTTP request without a browser ses
 
 it('elides long sibling runs for a stateful client, tells it browser_snapshot returns the full tree, and names an actionable ref for a later change inside the elided run', async () => {
   const client = new Client({ name: 'vitest', version: '1' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(rootDir, 'cli.js'), '--browser', 'chromium', '--headless', '--timeout-settle', '50'] }));
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(rootDir, 'cli.js'), '--browser', 'chromium', '--headless', '--timeout-settle', '50'],
+    env: Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+  }));
   try {
     const call = async (name: string, args: Record<string, unknown>) => {
       const result = await client.callTool({ name, arguments: args });
