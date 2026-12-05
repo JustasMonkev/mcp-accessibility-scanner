@@ -377,14 +377,14 @@ function compare(beforePath, afterPath) {
     const baseline = byName.get(name);
     if (!baseline)
       continue;
+    const sized = baseline.responseBytes !== undefined && entry.responseBytes !== undefined;
     if (!entry.micro && !baseline.micro) {
       beforeTotal += baseline.median;
       afterTotal += entry.median;
-    }
-    const sized = baseline.responseBytes !== undefined && entry.responseBytes !== undefined;
-    if (sized) {
-      beforeBytes += baseline.responseBytes;
-      afterBytes += entry.responseBytes;
+      if (sized) {
+        beforeBytes += baseline.responseBytes;
+        afterBytes += entry.responseBytes;
+      }
     }
     const change = (entry.median - baseline.median) / baseline.median * 100;
     rows.push([

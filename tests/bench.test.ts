@@ -65,6 +65,36 @@ it('compares totals over only the shared end-to-end scenarios', () => {
   }), { numRuns: 12 });
 });
 
+it('sums response bytes over only the sized end-to-end scenarios', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
+  temporaryDirectories.push(directory);
+  const before = path.join(directory, 'before.json');
+  const after = path.join(directory, 'after.json');
+  fs.writeFileSync(before, JSON.stringify({ label: 'before', scenarios: [
+    { name: 'tool', median: 10, micro: false, responseBytes: 200 },
+    { name: 'unsized', median: 10, micro: false },
+    { name: 'micro', median: 10, micro: true, responseBytes: 500 },
+  ] }));
+  fs.writeFileSync(after, JSON.stringify({ label: 'after', scenarios: [
+    { name: 'tool', median: 10, micro: false, responseBytes: 100 },
+    { name: 'unsized', median: 10, micro: false, responseBytes: 40 },
+    { name: 'micro', median: 10, micro: true, responseBytes: 500 },
+  ] }));
+
+  const output = execFileSync(process.execPath, ['bench/mcp-bench.mjs', '--compare', before, after], {
+    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8',
+  });
+
+  const sizes = Object.fromEntries(output.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').map(cell => cell.trim())).map(cells => [cells[1], cells.slice(6, 9)]));
+  expect(sizes).toMatchObject({
+    'Scenario': ['before (bytes)', 'after (bytes)', 'Smaller'],
+    'tool': ['200', '100', '2.00x'],
+    'unsized': ['-', '-', '-'],
+    'micro': ['500', '500', '1.00x'],
+    'TOTAL (end-to-end tool calls)': ['200', '100', '2.00x'],
+  });
+});
+
 it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
   const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '/tmp/revision'], {
     cwd: path.resolve(import.meta.dirname, '..'),
