@@ -246,48 +246,53 @@ export class Response {
     const full: SnapshotView = compressed === snapshot.ariaSnapshot ? { kind: 'full' } : { kind: 'compressed', yaml: compressed };
     if (this._context.config.snapshot?.mode === 'full' || this._includeSnapshotComplete)
       return full;
-    const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
     this._viewBaseline = this._initialModalStates.size ? undefined : this._snapshotBaselines?.get(tab);
-    let complete: { view: SnapshotView, bytes: number, file?: string } = { view: full, bytes: this._snapshotBytes(snapshot, full) };
-    if (elided.elided) {
-      try {
-        const file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
-        const view: SnapshotView = { kind: 'elided', yaml: elided.yaml, file };
-        const bytes = this._snapshotBytes(snapshot, view, fileResourceLink(file));
-        if (bytes < complete.bytes)
-          complete = { view, bytes, file };
-      } catch (error) {
-        errorsDebug('Failed to reserve the full page snapshot file, sending it inline instead: %o', error);
-      }
-    }
-    const incremental = this._incrementalView(snapshot, elided.yaml, this._viewBaseline, complete.bytes);
-    if (incremental)
-      return incremental;
-    if (!complete.file)
-      return complete.view;
+    const fullBytes = this._snapshotBytes(snapshot, full);
+    const best = this._incrementalView(snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
+    if (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length)
+      return best.view;
+    const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
+    if (!elided.elided || this._snapshotBytes(snapshot, { kind: 'compressed', yaml: elided.yaml }) >= best.bytes)
+      return best.view;
     try {
-      const text = truncateDataUrls(snapshot.ariaSnapshot);
-      await fs.promises.writeFile(complete.file, createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text);
-      this.addFileResourceLink(complete.file);
-      return complete.view;
+      const file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
+      const view: SnapshotView = { kind: 'elided', yaml: elided.yaml, file };
+      if (this._snapshotBytes(snapshot, view, fileResourceLink(file)) >= best.bytes)
+        return best.view;
+      await fs.promises.writeFile(file, this._deliveredTree(snapshot.ariaSnapshot));
+      this.addFileResourceLink(file);
+      return view;
     } catch (error) {
       errorsDebug('Failed to save the full page snapshot, sending it inline instead: %o', error);
-      return full;
+      return best.view;
     }
   }
 
-  private _incrementalView(snapshot: TabSnapshot, elidedYaml: string, baseline: DeliveredSnapshot | undefined, completeBytes: number): SnapshotView | undefined {
-    const delta = baseline && baseline.pageGeneration === snapshot.pageGeneration ? diffAriaSnapshots(baseline.ariaSnapshot, snapshot.ariaSnapshot) : undefined;
-    if (!delta || 2 * (delta.changed.length + delta.removed.join('\n').length) >= elidedYaml.length)
+  private _incrementalView(snapshot: TabSnapshot, baseline: DeliveredSnapshot | undefined, limit: number): { view: SnapshotView, bytes: number } | undefined {
+    if (!baseline || baseline.pageGeneration !== snapshot.pageGeneration)
+      return undefined;
+    const delta = baseline.ariaSnapshot === snapshot.ariaSnapshot || this._deliveredTree(baseline.ariaSnapshot) === this._deliveredTree(snapshot.ariaSnapshot) ? { changed: '', removed: [] } : diffAriaSnapshots(baseline.ariaSnapshot, snapshot.ariaSnapshot);
+    if (!delta)
       return undefined;
     const view: SnapshotView = { kind: 'incremental', ...delta };
-    return this._snapshotBytes(snapshot, view) < completeBytes ? view : undefined;
+    const bytes = this._snapshotBytes(snapshot, view);
+    return bytes < limit ? { view, bytes } : undefined;
+  }
+
+  private _deliveredTree(ariaSnapshot: string): string {
+    return this._redacted(truncateDataUrls(ariaSnapshot));
+  }
+
+  private _redacted(text: string): string {
+    return createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text;
   }
 
   private _snapshotBytes(snapshot: TabSnapshot, view: SnapshotView, link?: ResourceLink): number {
     const text = renderSnapshotBody(snapshot, view, file => this.formatFilePath(file)).join('\n');
-    const delivered = createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text;
-    return Buffer.byteLength(JSON.stringify(delivered)) + (link ? Buffer.byteLength(JSON.stringify(link)) : 0);
+    const content: CallToolResult['content'] = [{ type: 'text', text: this._redacted(text) }];
+    if (link)
+      content.push(link);
+    return Buffer.byteLength(JSON.stringify(content));
   }
 
   private _tabsNeedingTitleRefresh(currentTab: Tab | undefined): Tab[] {
@@ -317,7 +322,7 @@ export class Response {
     }
     const publishedBaseline = this._snapshotTab && this._snapshotBaselines?.get(this._snapshotTab);
     if (this._snapshotView.kind === 'incremental' && this._tabSnapshot && publishedBaseline !== this._viewBaseline)
-      this._snapshotView = this._incrementalView(this._tabSnapshot, elideAriaSnapshot(this._tabSnapshot.ariaSnapshot).yaml, publishedBaseline, this._snapshotBytes(this._tabSnapshot, { kind: 'full' })) ?? { kind: 'full' };
+      this._snapshotView = this._incrementalView(this._tabSnapshot, publishedBaseline, this._snapshotBytes(this._tabSnapshot, { kind: 'full' }))?.view ?? { kind: 'full' };
     const response: string[] = [];
 
     if (this._result.length) {
