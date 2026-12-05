@@ -277,6 +277,26 @@ it.each([
   expect(timers.size).toBe(0);
 });
 
+it('starts no page wait after an early return in adaptive-audits settle mode, where nothing awaits the full wait', async () => {
+  await open('/quiet', { settleMode: 'adaptive-audits' });
+  const waitStarts: number[] = [];
+  const realWait = tab.waitForTimeout.bind(tab);
+  vi.spyOn(tab, 'waitForTimeout').mockImplementation(time => {
+    waitStarts.push(performance.now());
+    return realWait(time);
+  });
+  const frame = page.mainFrame();
+  const realEvaluate = frame.evaluate.bind(frame) as (...args: unknown[]) => Promise<unknown>;
+  const probeEnds: number[] = [];
+  vi.spyOn(frame, 'evaluate').mockImplementation(((...args: unknown[]) => realEvaluate(...args).finally(() => probeEnds.push(performance.now()))) as typeof frame.evaluate);
+
+  expect(await clickAndSettle()).toBeLessThan(500);
+  await new Promise(resolve => setImmediate(resolve));
+
+  expect(probeEnds).toHaveLength(1);
+  expect(waitStarts.filter(start => start >= probeEnds[0])).toEqual([]);
+});
+
 it('ends the full wait running after an early return when the page closes or the tab is disposed, and leaves nothing behind', async () => {
   await open('/quiet');
   const listenersBefore = listenerCounts();

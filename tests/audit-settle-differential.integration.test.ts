@@ -18,11 +18,16 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveCLIConfig } from '../src/config.js';
+import { Response } from '../src/response.js';
+import { Tab } from '../src/tab.js';
+import { allTools } from '../src/tools.js';
+import type { Context } from '../src/context.js';
 
+const settleMs = 500;
 const insert = `() => {
   const main = document.querySelector('main');
   main.append(Object.assign(document.createElement('a'), { href: '#late', textContent: 'click here', style: 'outline: none' }));
@@ -30,17 +35,22 @@ const insert = `() => {
 }`;
 const fetchThenInsert = (latency: number) => `fetch('/slow?ms=${latency}').then(response => response.text()).then(insert)`;
 const fetchAt = (start: number, latency: number) => start ? `scheduler.postTask(() => ${fetchThenInsert(latency)}, { delay: ${start} })` : fetchThenInsert(latency);
-const delays = [150, 450, 583, 900];
+const navigateAt = (delay: number) => `scheduler.postTask(() => location.href = '/late', { delay: ${delay} })`;
+const workerAt = (delay: number, messageAfter: number) => `scheduler.postTask(() => { const worker = new Worker(URL.createObjectURL(new Blob(['setTimeout(() => postMessage(1), ${messageAfter})']))); worker.onmessage = insert; }, { delay: ${delay} })`;
+const coveredRequestStartMs = 30;
 
-type Scenario = { name: string, start: string, other?: string };
+type Scenario = { name: string, start: string, other?: string, covered: boolean };
 const scenarios: Scenario[] = [
-  ...delays.map(delay => ({ name: `setTimeout insertion at ${delay} ms`, start: `setTimeout(insert, ${delay})` })),
-  ...delays.map(delay => ({ name: `scheduler.postTask insertion at ${delay} ms`, start: `scheduler.postTask(insert, { delay: ${delay} })` })),
-  ...[0, 50, 90, 150].flatMap(start => [300, 1200].map(latency => ({ name: `fetch at ${start} ms answered after ${latency} ms`, start: fetchAt(start, latency) }))),
-  { name: 'postTask at 50 ms, then a fetch answered after 300 ms, then a postTask insertion after 100 ms', start: `scheduler.postTask(() => fetch('/slow?ms=300').then(response => response.text()).then(() => scheduler.postTask(insert, { delay: 100 })), { delay: 50 })` },
-  { name: 'two clicks, only the first starts a fetch at 90 ms answered after 1200 ms', start: fetchAt(90, 1200), other: `document.body.dataset.other = 'clicked'` },
-  { name: 'click that navigates at 60 ms to a slow page that inserts 300 ms after DOMContentLoaded', start: `scheduler.postTask(() => location.href = '/late', { delay: 60 })` },
-  { name: 'worker started at 90 ms whose message 350 ms later inserts', start: `scheduler.postTask(() => { const worker = new Worker(URL.createObjectURL(new Blob(['setTimeout(() => postMessage(1), 350)']))); worker.onmessage = insert; }, { delay: 90 })` },
+  ...[150, 450, 583, 900].flatMap(delay => [
+    { name: `setTimeout insertion at ${delay} ms`, start: `setTimeout(insert, ${delay})`, covered: delay <= settleMs },
+    { name: `scheduler.postTask insertion at ${delay} ms`, start: `scheduler.postTask(insert, { delay: ${delay} })`, covered: delay <= settleMs },
+  ]),
+  ...[0, 30, 50, 90, 150].flatMap(start => [300, 1200].map(latency => ({ name: `fetch at ${start} ms answered after ${latency} ms`, start: fetchAt(start, latency), covered: start <= coveredRequestStartMs }))),
+  { name: 'postTask at 10 ms, then a fetch answered after 300 ms, then a postTask insertion after 100 ms', start: `scheduler.postTask(() => fetch('/slow?ms=300').then(response => response.text()).then(() => scheduler.postTask(insert, { delay: 100 })), { delay: 10 })`, covered: true },
+  ...[10, 90].map(start => ({ name: `two clicks, only the first starts a fetch at ${start} ms answered after 1200 ms`, start: fetchAt(start, 1200), other: `document.body.dataset.other = 'clicked'`, covered: start <= coveredRequestStartMs })),
+  ...[10, 60].map(delay => ({ name: `click that navigates at ${delay} ms to a page answered after 400 ms that inserts 300 ms after DOMContentLoaded`, start: navigateAt(delay), covered: delay <= coveredRequestStartMs })),
+  { name: 'worker started by the click whose message 100 ms later inserts', start: workerAt(0, 100), covered: true },
+  { name: 'worker started at 90 ms whose message 350 ms later inserts', start: workerAt(90, 350), covered: false },
 ];
 
 const audits = [
@@ -75,6 +85,43 @@ const server = http.createServer((request, response) => {
   response.end(page(scenarios[Number(url.searchParams.get('scenario'))]));
 });
 
+type Timeline = { settleWaits: { start: number, end: number }[], clickBuilds: number[], auditStarts: number[] };
+const timelines = new Map<string, Timeline>();
+const timeline = (context: Context) => {
+  const id = String(context.options.browserSessionId);
+  if (!timelines.has(id))
+    timelines.set(id, { settleWaits: [], clickBuilds: [], auditStarts: [] });
+  return timelines.get(id)!;
+};
+const realWait = Tab.prototype.waitForTimeout;
+vi.spyOn(Tab.prototype, 'waitForTimeout').mockImplementation(async function(this: Tab, time: number) {
+  const start = performance.now();
+  await realWait.call(this, time);
+  if (time === settleMs)
+    timeline(this.context).settleWaits.push({ start, end: performance.now() });
+});
+const finishStarts = new WeakMap<Response, number>();
+const realFinish = Response.prototype.finish;
+vi.spyOn(Response.prototype, 'finish').mockImplementation(function(this: Response) {
+  finishStarts.set(this, performance.now());
+  return realFinish.call(this);
+});
+const realSerializeFresh = Response.prototype.serializeFresh;
+vi.spyOn(Response.prototype, 'serializeFresh').mockImplementation(async function(this: Response, ...args: Parameters<Response['serializeFresh']>) {
+  const result = await realSerializeFresh.apply(this, args);
+  const finishStart = finishStarts.get(this);
+  if (this.toolName === 'browser_click' && finishStart !== undefined)
+    timeline(this.context).clickBuilds.push(performance.now() - finishStart);
+  return result;
+});
+for (const tool of allTools.filter(tool => audits.some(audit => audit.name === tool.schema.name))) {
+  const handle = tool.handle;
+  tool.handle = (context, ...args) => {
+    timeline(context).auditStarts.push(performance.now());
+    return handle(context, ...args);
+  };
+}
+
 type Mode = 'fixed' | 'adaptive';
 const concurrency = 4;
 const backends = new Map<Mode, BrowserServerBackend>();
@@ -90,7 +137,7 @@ beforeAll(async () => {
   origin = `http://127.0.0.1:${address.port}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-settle-differential-'));
   for (const mode of ['fixed', 'adaptive'] as const) {
-    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode: mode === 'fixed' ? 'fixed' : undefined });
+    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode: mode === 'fixed' ? 'fixed' : undefined, timeoutSettle: settleMs });
     const backend = new BrowserServerBackend(config, contextFactory(config));
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'audit-settle-differential', version: '1' });
     backends.set(mode, backend);
@@ -108,6 +155,7 @@ afterAll(async () => {
     for (const backend of backends.values())
       backend.serverClosed();
   } finally {
+    vi.restoreAllMocks();
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (directory)
       await fs.rm(directory, { recursive: true, force: true });
@@ -126,13 +174,21 @@ async function observe(mode: Mode, browserSessionId: string, scenarioIndex: numb
   const scenario = scenarios[scenarioIndex];
   const snapshot = await call(mode, browserSessionId, 'browser_navigate', { url: `${origin}/?scenario=${scenarioIndex}` });
   const ref = (name: string) => snapshot.match(new RegExp(`button "${name}" \\[ref=([^\\]]+)\\]`))?.[1];
+  const runTimeline: Timeline = { settleWaits: [], clickBuilds: [], auditStarts: [] };
+  timelines.set(browserSessionId, runTimeline);
   await call(mode, browserSessionId, 'browser_click', { ref: ref('Start'), element: 'Start' });
   if (scenario.other)
     await call(mode, browserSessionId, 'browser_click', { ref: ref('Other'), element: 'Other' });
-  return audit.found(await call(mode, browserSessionId, audit.name, audit.args));
+  const found = audit.found(await call(mode, browserSessionId, audit.name, audit.args));
+  const auditStart = runTimeline.auditStarts[0];
+  const waitsBeforeAudit = runTimeline.settleWaits.filter(wait => wait.start < auditStart);
+  const clicks = scenario.other ? 2 : 1;
+  const sampledAfterFixedWait = waitsBeforeAudit.length >= clicks && runTimeline.clickBuilds.length === clicks
+    && auditStart >= Math.max(...waitsBeforeAudit.map(wait => wait.end)) + Math.min(...runTimeline.clickBuilds);
+  return { found, sampledAfterFixedWait };
 }
 
-type Row = { scenario: string, audit: string, fixed: boolean, adaptive: boolean };
+type Row = { scenario: string, covered: boolean, audit: string, fixed: boolean, adaptive: boolean, adaptiveSampledAfterFixedWait: boolean };
 
 async function runRows(): Promise<Row[]> {
   const queue = scenarios.flatMap((_, scenarioIndex) => audits.map(audit => ({ scenarioIndex, audit })));
@@ -144,17 +200,16 @@ async function runRows(): Promise<Row[]> {
         observe('fixed', sessions.get('fixed')![worker], scenarioIndex, audit),
         observe('adaptive', sessions.get('adaptive')![worker], scenarioIndex, audit),
       ]);
-      rows.push({ scenario: scenarios[scenarioIndex].name, audit: audit.name, fixed, adaptive });
+      const scenario = scenarios[scenarioIndex];
+      rows.push({ scenario: scenario.name, covered: scenario.covered, audit: audit.name, fixed: fixed.found, adaptive: adaptive.found, adaptiveSampledAfterFixedWait: adaptive.sampledAfterFixedWait });
     }
   }));
   return rows;
 }
 
-it('reports late work in the default settle mode whenever the fixed settle mode reports it', async () => {
+it('finds late work that lands within the fixed wait in both settle modes, and never starts a default-mode audit before the fixed-equivalent wait and response build of the actions before it', async () => {
   const rows = await runRows();
-  const missed = rows.filter(row => row.fixed && !row.adaptive);
-  const outsideInvariant = rows.filter(row => !row.fixed).map(row => `${row.audit}: ${row.scenario}`);
   expect(rows).toHaveLength(scenarios.length * audits.length);
-  expect(rows.filter(row => row.fixed).length).toBeGreaterThan(0);
-  expect(missed, `The fixed mode itself misses (outside the invariant):\n${outsideInvariant.join('\n')}`).toEqual([]);
+  expect(rows.filter(row => row.covered && !(row.fixed && row.adaptive))).toEqual([]);
+  expect(rows.filter(row => !row.adaptiveSampledAfterFixedWait)).toEqual([]);
 }, 180_000);

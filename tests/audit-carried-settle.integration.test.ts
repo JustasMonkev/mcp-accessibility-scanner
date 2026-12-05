@@ -24,6 +24,7 @@ import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveCLIConfig } from '../src/config.js';
 import { wrapInProcess } from '../src/mcp/server.js';
+import { Response } from '../src/response.js';
 import { Tab } from '../src/tab.js';
 import { allTools } from '../src/tools.js';
 
@@ -126,6 +127,72 @@ it('scans content from scheduler work an interactive action started just before 
 
   expect(await scanImageAlt()).toBe(true);
   expect(auditStarts[0]).toBeGreaterThanOrEqual(clickStartedAt + 600);
+});
+
+it('starts a scan no earlier than the full wait of a fast action plus the time its early response took to build', async () => {
+  await openPage();
+  const settleEnds: number[] = [];
+  waits.mockImplementation(async function(this: Tab, time: number) {
+    await realWait.call(this, time);
+    settleEnds.push(performance.now());
+  });
+  const realFinish = Response.prototype.finish;
+  const realSerializeFresh = Response.prototype.serializeFresh;
+  let buildStartedAt = 0;
+  let buildMs = 0;
+  const finish = vi.spyOn(Response.prototype, 'finish').mockImplementation(async function(this: Response) {
+    buildStartedAt = performance.now();
+    await realFinish.call(this);
+    await new Promise(resolve => setTimeout(resolve, 300));
+  });
+  const serializeFresh = vi.spyOn(Response.prototype, 'serializeFresh').mockImplementation(async function(this: Response, ...args: Parameters<Response['serializeFresh']>) {
+    const result = await realSerializeFresh.apply(this, args);
+    buildMs = performance.now() - buildStartedAt;
+    return result;
+  });
+  await click(undefined, 'Late');
+  finish.mockRestore();
+  serializeFresh.mockRestore();
+  auditStarts.length = 0;
+
+  expect(await scanImageAlt()).toBe(true);
+
+  expect(buildMs).toBeGreaterThanOrEqual(300);
+  expect(settleEnds).toHaveLength(1);
+  expect(auditStarts[0]).toBeGreaterThanOrEqual(settleEnds[0] + buildMs);
+});
+
+it('waits for the background waits of the tab it samples when a tab selection changes the current tab while it waits', async () => {
+  await openPage();
+  await call(undefined, 'browser_tabs', { action: 'new' });
+  await openPage();
+  await click(undefined, 'Late');
+  await call(undefined, 'browser_tabs', { action: 'select', index: 0 });
+  const realSettleWaitsEnded = Tab.prototype.settleWaitsEnded;
+  const awaitedTabs: Tab[] = [];
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const settleWaitsEnded = vi.spyOn(Tab.prototype, 'settleWaitsEnded').mockImplementation(async function(this: Tab) {
+    awaitedTabs.push(this);
+    if (awaitedTabs.length === 1) {
+      entered.resolve();
+      await release.promise;
+    }
+    return realSettleWaitsEnded.call(this);
+  });
+  try {
+    const scan = scanImageAlt();
+    await entered.promise;
+    await call(undefined, 'browser_tabs', { action: 'select', index: 1 });
+    release.resolve();
+
+    expect(await scan).toBe(true);
+    expect(awaitedTabs).toHaveLength(2);
+    expect(awaitedTabs[1]).not.toBe(awaitedTabs[0]);
+  } finally {
+    settleWaitsEnded.mockRestore();
+    await call(undefined, 'browser_tabs', { action: 'close', index: 1 });
+  }
 });
 
 it('waits for the full wait of every earlier fast action, including the latest one', async () => {

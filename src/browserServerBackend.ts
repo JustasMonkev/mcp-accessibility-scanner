@@ -24,6 +24,7 @@ import { Response } from './response.js';
 import { SessionLog } from './sessionLog.js';
 import { allTools, filteredTools } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
+import { runWithResponseBuild } from './tools/utils.js';
 import { assertToolNotBlocked } from './mcp/toolPolicy.js';
 import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
@@ -254,36 +255,51 @@ export class BrowserServerBackend implements ServerBackend {
       response.disableSnapshotElision();
     let sessionLog: SessionLog | undefined;
     let endToolCall: (() => void) | undefined;
+    const responseBuild = Promise.withResolvers<number>();
+    let handlerEndedAt: number | undefined;
     try {
-      endToolCall = context.beginToolCall(name, tool.exclusive);
-      await context.runToolCall(endToolCall, async () => {
-        const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
-        if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup) {
-          const idleNotice = await context.resumeAfterIdle();
-          if (idleNotice)
-            response.addNotice(idleNotice);
-        }
-        if (/^(?:scan|audit)_/.test(name))
-          await context.currentTab()?.settleWaitsEnded();
-        await tool.handle(context, parsedArguments, response, requestContext?.signal);
-        if (!tool.browserless)
-          await response.finish();
-      });
-      if (name === 'browser_session_close')
-        await this._logClosedSession(closingSessionContext, response);
-      else
-        sessionLog = await this._sessionLogFor(context, routedSessionId);
-    } catch (error) {
-      await response.cleanupFilesOnError().catch(logUnhandledError);
-      response.addError(String(error));
+      try {
+        endToolCall = context.beginToolCall(name, tool.exclusive);
+        await context.runToolCall(endToolCall, async () => {
+          const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
+          if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup) {
+            const idleNotice = await context.resumeAfterIdle();
+            if (idleNotice)
+              response.addNotice(idleNotice);
+          }
+          if (/^(?:scan|audit)_/.test(name)) {
+            let awaitedTab: Tab | undefined;
+            while (awaitedTab !== context.currentTab()) {
+              awaitedTab = context.currentTab();
+              await awaitedTab?.settleWaitsEnded();
+            }
+          }
+          try {
+            await runWithResponseBuild(responseBuild.promise, () => tool.handle(context, parsedArguments, response, requestContext?.signal));
+          } finally {
+            handlerEndedAt = performance.now();
+          }
+          if (!tool.browserless)
+            await response.finish();
+        });
+        if (name === 'browser_session_close')
+          await this._logClosedSession(closingSessionContext, response);
+        else
+          sessionLog = await this._sessionLogFor(context, routedSessionId);
+      } catch (error) {
+        await response.cleanupFilesOnError().catch(logUnhandledError);
+        response.addError(String(error));
+      } finally {
+        endToolCall?.();
+        if (routedSessionId !== undefined)
+          this._sessionRegistry?.touch(routedSessionId);
+      }
+      if (!tool.browserless)
+        void this._webmcpObserver?.refresh();
+      return await response.serializeFresh(() => sessionLog?.logResponse(response));
     } finally {
-      endToolCall?.();
-      if (routedSessionId !== undefined)
-        this._sessionRegistry?.touch(routedSessionId);
+      responseBuild.resolve(handlerEndedAt === undefined ? 0 : performance.now() - handlerEndedAt);
     }
-    if (!tool.browserless)
-      void this._webmcpObserver?.refresh();
-    return await response.serializeFresh(() => sessionLog?.logResponse(response));
   }
 
   private _sessionLogFor(context: Context, browserSessionId: string | undefined): Promise<SessionLog | undefined> {

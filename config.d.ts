@@ -249,8 +249,9 @@ export type Config = {
      * interactive browser_* tools ends early when the page shows no sign of pending work, which can miss late work
      * that gives no sign (see the README); audit waits (audit_site's waitAfterNavigationMs, audit_keyboard's
      * settleAfterKeyMs) always run in full. An action whose wait ends early keeps running its full "fixed" wait in
-     * the background, and every scan_* and audit_* tool first waits for all of those on its tab, so an audit never
-     * starts earlier than it would have had those actions run in "fixed" mode. "adaptive-audits" also ends those
+     * the background, and every scan_* and audit_* tool first waits for all of those on its tab, plus the time each
+     * action's response took to build, so an audit never starts earlier than it would have had those actions run in
+     * "fixed" mode, apart from the client's round trip. "adaptive-audits" also ends those
      * audit waits early and carries nothing, so an audit can start right after an action. "fixed" always waits the
      * full time and never probes the page.
      */
