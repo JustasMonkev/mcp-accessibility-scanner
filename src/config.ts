@@ -724,9 +724,9 @@ function parseSnapshotMode(value: unknown): SnapshotMode | undefined {
 }
 
 function parseSettleMode(value: unknown): SettleMode {
-  if (value === 'adaptive' || value === 'fixed')
+  if (value === 'adaptive' || value === 'adaptive-audits' || value === 'fixed')
     return value;
-  throw new Error('timeouts.settleMode must be "adaptive" or "fixed".');
+  throw new Error('timeouts.settleMode must be "adaptive", "adaptive-audits" or "fixed".');
 }
 
 function proxySettingsFromString(proxy: string): NonNullable<LaunchOptions['proxy']> {

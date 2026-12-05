@@ -1047,11 +1047,17 @@ describe('Config', () => {
       vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'adaptive');
       expect((await resolveCLIConfig({ config: configFile })).timeouts).toMatchObject({ settleMode: 'adaptive', settle: 250 });
       expect((await resolveCLIConfig({ config: configFile, settleMode: 'fixed' })).timeouts.settleMode).toBe('fixed');
+      expect((await resolveCLIConfig({ config: configFile, settleMode: 'adaptive-audits' })).timeouts.settleMode).toBe('adaptive-audits');
+      vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'adaptive-audits');
+      expect((await resolveCLIConfig({ config: configFile })).timeouts.settleMode).toBe('adaptive-audits');
     });
 
-    it('rejects modes other than adaptive and fixed', async () => {
-      await expect(resolveCLIConfig({ settleMode: 'none' })).rejects.toThrow('timeouts.settleMode must be "adaptive" or "fixed".');
-      await expect(resolveConfig({ timeouts: { settleMode: 'quick' as 'fixed' } })).rejects.toThrow('timeouts.settleMode must be "adaptive" or "fixed".');
+    it('rejects modes other than adaptive, adaptive-audits and fixed', async () => {
+      const message = 'timeouts.settleMode must be "adaptive", "adaptive-audits" or "fixed".';
+      await expect(resolveCLIConfig({ settleMode: 'none' })).rejects.toThrow(message);
+      await expect(resolveConfig({ timeouts: { settleMode: 'quick' as 'fixed' } })).rejects.toThrow(message);
+      vi.stubEnv('PLAYWRIGHT_MCP_SETTLE_MODE', 'audits');
+      await expect(resolveCLIConfig({})).rejects.toThrow(message);
     });
   });
 

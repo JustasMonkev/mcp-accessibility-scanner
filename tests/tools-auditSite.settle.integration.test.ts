@@ -28,12 +28,15 @@ import { wrapInProcess } from '../src/mcp/server.js';
 const pages: Record<string, string> = {
   '/quiet': '<main><h1>Quiet</h1></main>',
   '/late': `<main><h1>Late</h1></main><script>setTimeout(() => document.querySelector('main').insertAdjacentHTML('beforeend', '<img src="/missing.png">'), 300)</script>`,
+  '/late-task': `<main><h1>Late task</h1></main><script>scheduler.postTask(() => document.querySelector('main').insertAdjacentHTML('beforeend', '<img src="/missing.png">'), { delay: 200 })</script>`,
+  '/buttons': '<main><h1>Buttons</h1><button>One</button><button>Two</button><button>Three</button><button>Four</button></main>',
 };
 const server = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html' });
   response.end(`<!doctype html><html lang="en"><title>${request.url}</title>${pages[request.url!] ?? ''}</html>`);
 });
-let client: Client;
+type SettleMode = 'adaptive' | 'adaptive-audits' | 'fixed';
+const clients = new Map<SettleMode | undefined, Client>();
 let directory: string;
 let origin: string;
 
@@ -44,44 +47,82 @@ beforeAll(async () => {
     throw new Error('Expected a TCP fixture server');
   origin = `http://127.0.0.1:${address.port}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-site-settle-'));
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory });
-  client = new Client({ name: 'audit-site-settle-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
-  const navigated = await client.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/quiet` } });
-  expect(navigated.isError, JSON.stringify(navigated.content)).not.toBe(true);
 });
 
 afterAll(async () => {
   try {
-    await client?.callTool({ name: 'browser_close', arguments: {} });
+    for (const client of clients.values()) {
+      try {
+        await client.callTool({ name: 'browser_close', arguments: {} });
+      } finally {
+        await client.close();
+      }
+    }
   } finally {
-    await client?.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (directory)
       await fs.rm(directory, { recursive: true, force: true });
   }
 });
 
-async function audit(url: string, waitAfterNavigationMs: number) {
-  const reportFile = `${path.basename(url)}.json`;
-  const result = await client.callTool({ name: 'audit_site', arguments: {
-    strategy: 'provided', urls: [url], concurrency: 1, waitAfterNavigationMs, reportFile,
-  } });
+async function connect(settleMode?: SettleMode) {
+  let client = clients.get(settleMode);
+  if (!client) {
+    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, settleMode });
+    client = new Client({ name: 'audit-site-settle-test', version: '1' });
+    clients.set(settleMode, client);
+    await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  }
+  return client;
+}
+
+async function call(settleMode: SettleMode | undefined, name: string, args: Record<string, unknown>) {
+  const result = await (await connect(settleMode)).callTool({ name, arguments: args });
   expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  return result;
+}
+
+async function audit(url: string, { waitAfterNavigationMs, settleMode }: { waitAfterNavigationMs?: number, settleMode?: SettleMode } = {}) {
+  const reportFile = `${path.basename(url)}-${settleMode ?? 'default'}.json`;
+  await call(settleMode, 'browser_navigate', { url: `${origin}/quiet` });
+  await call(settleMode, 'audit_site', { strategy: 'provided', urls: [url], concurrency: 1, waitAfterNavigationMs, reportFile });
   return JSON.parse(await fs.readFile(path.join(directory, reportFile), 'utf8'));
 }
 
-it('ends the navigation wait early on a quiet page', async () => {
+const imageAltPages = (report: { summary: { violations: { id: string, pagesAffected: string[] }[] } }) =>
+  report.summary.violations.find(violation => violation.id === 'image-alt')?.pagesAffected;
+
+it('ends the navigation wait early on a quiet page in adaptive-audits settle mode', async () => {
   const startedAt = performance.now();
-  const report = await audit(`${origin}/quiet`, 5000);
+  const report = await audit(`${origin}/quiet`, { waitAfterNavigationMs: 5000, settleMode: 'adaptive-audits' });
 
   expect(performance.now() - startedAt).toBeLessThan(5000);
   expect(report.summary.totals).toMatchObject({ scannedPages: 1, erroredPages: 0 });
 });
 
 it('still scans content a page renders from a timer during the navigation wait', async () => {
-  const report = await audit(`${origin}/late`, 1000);
+  const report = await audit(`${origin}/late`, { waitAfterNavigationMs: 1000, settleMode: 'adaptive-audits' });
 
-  const imageAlt = report.summary.violations.find((violation: { id: string }) => violation.id === 'image-alt');
-  expect(imageAlt?.pagesAffected).toEqual([`${origin}/late`]);
+  expect(imageAltPages(report)).toEqual([`${origin}/late`]);
+});
+
+it.each([undefined, 'fixed'] as const)('takes the full navigation wait and scans content from a delayed scheduler task in %s settle mode', async settleMode => {
+  const report = await audit(`${origin}/late-task`, { settleMode });
+
+  expect(imageAltPages(report)).toEqual([`${origin}/late-task`]);
+});
+
+async function auditKeyboard(settleMode: SettleMode | undefined) {
+  await call(settleMode, 'browser_navigate', { url: `${origin}/buttons` });
+  const startedAt = performance.now();
+  await call(settleMode, 'audit_keyboard', { maxTabs: 3, settleAfterKeyMs: 400, reportFile: `keyboard-${settleMode ?? 'default'}.json` });
+  return performance.now() - startedAt;
+}
+
+it('takes the full wait after each audit_keyboard keypress in the default settle mode', async () => {
+  expect(await auditKeyboard(undefined)).toBeGreaterThanOrEqual(1200);
+});
+
+it('ends the audit_keyboard keypress wait early on a quiet page in adaptive-audits settle mode', async () => {
+  expect(await auditKeyboard('adaptive-audits')).toBeLessThan(1200);
 });

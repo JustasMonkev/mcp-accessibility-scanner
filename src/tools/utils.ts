@@ -27,12 +27,12 @@ const zeroSettleDeliveryGraceMs = 2;
 const pageActivityTimeoutMs = 10_000;
 const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
 
-export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500): Promise<R> {
+export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500, audit = false): Promise<R> {
   const activity = new PageActivity(tab);
   try {
     const result = await callback();
     const firstActivityWindowMs = Math.min(scheduledWorkWindowMs, settleMs);
-    const quiet = settleMs > 0 && activity.untouched() && mayBeQuiet(tab) && framesAreQuiet(tab, activity, firstActivityWindowMs + settleMs).then(isQuiet => {
+    const quiet = settleMs > 0 && activity.untouched() && mayBeQuiet(tab, audit) && framesAreQuiet(tab, activity, firstActivityWindowMs + settleMs).then(isQuiet => {
       if (isQuiet)
         activity.endFirstActivityWindow();
       return isQuiet;
@@ -152,7 +152,7 @@ async function waitForDomOnlyWork(tab: Tab, settleMs: number): Promise<void> {
 
 export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {
   let remainingMs = ms;
-  if (ms > 0 && mayBeQuiet(tab)) {
+  if (ms > 0 && mayBeQuiet(tab, true)) {
     const startedAt = performance.now();
     const activity = new PageActivity(tab);
     try {
@@ -166,40 +166,31 @@ export async function waitUnlessQuiet(tab: Tab, ms: number): Promise<void> {
   await tab.waitForTimeout(remainingMs);
 }
 
-function mayBeQuiet(tab: Tab): boolean {
-  return tab.context.config.browser?.browserName === 'chromium' && tab.context.config.timeouts.settleMode === 'adaptive' && tab.documentLoadObserved() && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !hasOpenRequest(tab);
+function mayBeQuiet(tab: Tab, audit: boolean): boolean {
+  const config = tab.context.config;
+  return config.browser?.browserName === 'chromium' && (config.timeouts.settleMode === 'adaptive-audits' || (config.timeouts.settleMode === 'adaptive' && !audit)) && tab.documentLoadObserved() && !tab.page.workers().length && !tab.page.context().serviceWorkers().length && !tab.hasOpenWebSocket() && !tab.hasOpenRequest();
 }
 
 async function framesAreQuiet(tab: Tab, activity: PageActivity, budgetMs: number): Promise<boolean> {
   const page = tab.page;
   let framesQuiet = false;
-  await settleWithin(callOnPageNoTrace(page, () => Promise.all(page.frames().map(frameIsQuiet))).then(verdicts => {
+  await settleWithin(callOnPageNoTrace(page, () => Promise.all(page.frames().map(frame => frameIsQuiet(frame, budgetMs)))).then(verdicts => {
     framesQuiet = verdicts.every(Boolean);
   }), budgetMs);
   await setImmediate();
   return framesQuiet && activity.untouched();
 }
 
-function hasOpenRequest(tab: Tab): boolean {
-  if (tab.omittedRequests())
-    return true;
-  for (const request of tab.requests().values()) {
-    if (request.timing().responseEnd < 0 && !request.failure())
-      return true;
-  }
-  return false;
-}
-
 type ProbeTimerIds = { timeOrigin: number, used: number };
 const probeTimerIds = new WeakMap<playwright.Frame, ProbeTimerIds>();
 
-async function frameIsQuiet(frame: playwright.Frame): Promise<boolean> {
-  const { quiet, ...timerIds } = await frame.evaluate(quietProbe, probeTimerIds.get(frame) ?? { timeOrigin: 0, used: 0 });
+async function frameIsQuiet(frame: playwright.Frame, budgetMs: number): Promise<boolean> {
+  const { quiet, ...timerIds } = await frame.evaluate(quietProbe, { ...probeTimerIds.get(frame) ?? { timeOrigin: 0, used: 0 }, budgetMs });
   probeTimerIds.set(frame, timerIds);
   return quiet;
 }
 
-async function quietProbe({ timeOrigin, used }: ProbeTimerIds): Promise<ProbeTimerIds & { quiet: boolean }> {
+async function quietProbe({ timeOrigin, used, budgetMs }: ProbeTimerIds & { budgetMs: number }): Promise<ProbeTimerIds & { quiet: boolean }> {
   const ownTimers = performance.timeOrigin === timeOrigin ? used : 0;
   const verdict = (quiet: boolean, timersUsed: number) => ({ timeOrigin: performance.timeOrigin, used: ownTimers + timersUsed, quiet });
   const nextTimerId = () => {
@@ -212,31 +203,40 @@ async function quietProbe({ timeOrigin, used }: ProbeTimerIds): Promise<ProbeTim
     return verdict(false, 0);
   if (nextTimerId() !== ownTimers + 1 || animating())
     return verdict(false, 1);
-  const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
-  let firstFrameId = 0;
-  await new Promise<void>(resolve => {
-    firstFrameId = requestAnimationFrame(() => resolve());
+  let deadlineId = 0;
+  const deadline = new Promise<never>((_, reject) => {
+    deadlineId = window.setTimeout(reject, budgetMs);
   });
+  const beforeDeadline = <T>(promise: Promise<T>) => Promise.race([promise, deadline]);
+  const nextFrame = () => beforeDeadline(new Promise<number>(resolve => requestAnimationFrame(resolve)));
   let changed = false;
   const onChange = () => {
     changed = true;
   };
   const observer = new MutationObserver(onChange);
-  observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-  document.addEventListener('scroll', onChange, { capture: true, passive: true });
-  let lastFrameId: number;
+  let firstFrameId = 0;
+  let lastFrameId = 0;
   try {
+    await beforeDeadline(new Promise<void>(resolve => {
+      firstFrameId = requestAnimationFrame(() => resolve());
+    }));
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    document.addEventListener('scroll', onChange, { capture: true, passive: true });
     await nextFrame();
     await nextFrame();
-    await scheduler.postTask(() => {}, { priority: 'background' });
+    await beforeDeadline(scheduler.postTask(() => {}, { priority: 'background' }));
     lastFrameId = requestAnimationFrame(() => {});
     cancelAnimationFrame(lastFrameId);
     changed ||= observer.takeRecords().length > 0;
+  } catch {
+    return verdict(false, 2);
   } finally {
+    window.clearTimeout(deadlineId);
     observer.disconnect();
     document.removeEventListener('scroll', onChange, { capture: true });
   }
-  return verdict(!changed && lastFrameId === firstFrameId + 3 && nextTimerId() === ownTimers + 2 && !animating(), 2);
+  const timerIdsUnused = nextTimerId() === ownTimers + 3;
+  return verdict(!changed && lastFrameId === firstFrameId + 3 && timerIdsUnused && !animating(), 3);
 }
 
 export async function generateLocator(locator: playwright.Locator): Promise<string> {

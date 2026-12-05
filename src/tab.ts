@@ -102,6 +102,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
   private _openWebSockets = new Set<playwright.WebSocket>();
+  private _openRequests = new Set<Request>();
   private _documentResponse: { response: Response, earlierWebSockets: playwright.WebSocket[] } | undefined;
   private _committedDocumentWebSockets: playwright.WebSocket[] | undefined;
   private _documentLoadObserved = false;
@@ -136,7 +137,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     });
     listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
     listen('pageerror', error => this._handleConsoleMessage(pageErrorToConsoleMessage(error)));
-    listen('request', request => this._addRequest(request));
+    listen('request', (request: Request) => {
+      this._forgetSettledRequests();
+      this._openRequests.add(request);
+      this._addRequest(request);
+    });
     listen('response', response => this._handleResponse(response));
     listen('websocket', (socket: playwright.WebSocket) => {
       this._openWebSockets.add(socket);
@@ -168,6 +173,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       this.page.off(event as any, listener);
     this._pageListeners = [];
     this._requests.clear();
+    this._openRequests.clear();
   }
 
   modalStates(): ModalState[] {
@@ -272,6 +278,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _onClose() {
     pageDefaultTimeouts.delete(this.page);
     this._requests.clear();
+    this._openRequests.clear();
     this._clearCollectedArtifacts();
     this._onPageClose(this);
   }
@@ -412,6 +419,18 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return this._openWebSockets.size > 0;
   }
 
+  hasOpenRequest(): boolean {
+    this._forgetSettledRequests();
+    return this._openRequests.size > 0;
+  }
+
+  private _forgetSettledRequests() {
+    for (const request of this._openRequests) {
+      if (request.timing().responseEnd >= 0 || request.failure())
+        this._openRequests.delete(request);
+    }
+  }
+
   documentLoadObserved(): boolean {
     return this._documentLoadObserved;
   }
@@ -522,8 +541,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     }
   }
 
-  async waitForCompletion(callback: () => Promise<void>, settleMs?: number) {
-    await this._raceAgainstModalStates(() => waitForCompletion(this, callback, settleMs));
+  async waitForCompletion(callback: () => Promise<void>, settleMs?: number, audit?: boolean) {
+    await this._raceAgainstModalStates(() => waitForCompletion(this, callback, settleMs, audit));
   }
 
   async refLocator(params: { element: string, ref: string }): Promise<playwright.Locator> {

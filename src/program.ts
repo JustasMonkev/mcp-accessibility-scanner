@@ -158,7 +158,7 @@ function configureBaseProgram() {
       .option('--navigation-timeout <ms>', 'maximum time in milliseconds for page navigation. Defaults to 60000ms (60 seconds).', cliNumber)
       .option('--default-timeout <ms>', 'default timeout for all Playwright operations (clicks, fills, etc). Defaults to 5000ms (5 seconds).', cliNumber)
       .option('--timeout-settle <ms>', 'longest wait after each action for triggered work to settle, in milliseconds. Defaults to 500ms; see --settle-mode.', cliNumber)
-      .option('--settle-mode <adaptive|fixed>', 'how the settle wait and audit_site\'s navigation wait end: "adaptive" (default) ends early in Chromium when the page shows no sign of pending work, which can miss late work that gives no sign; "fixed" always waits the full time.')
+      .option('--settle-mode <adaptive|adaptive-audits|fixed>', 'how the settle wait and audit waits end: "adaptive" (default) ends the post-action wait of interactive browser_* tools early in Chromium when the page shows no sign of pending work, which can miss late work that gives no sign, and always runs audit waits (audit_site navigation, audit_keyboard keypress) in full; "adaptive-audits" also ends those audit waits early; "fixed" always waits the full time.')
       .option('--timeout-idle <ms>', 'release the default browser context after inactivity, in milliseconds. Defaults to 0 (disabled).', cliNumber)
       .addOption(new Option('--connect-tool', 'Allow to switch between different browser connection methods.').hideHelp())
       .addOption(new Option('--vscode', 'VS Code tools.').hideHelp());

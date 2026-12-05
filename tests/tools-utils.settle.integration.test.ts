@@ -28,14 +28,14 @@ import type { Context } from '../src/context.js';
 const late = `document.body.dataset.late = 'done'`;
 const button = (onclick: string) => `<!doctype html><body><button id="go" onclick="${onclick}">Go</button>`;
 const afterSignal = (signal: string) => button(`scheduler.postTask(() => { ${signal}; scheduler.postTask(() => ${late}, { delay: 250 }) }, { delay: 20 })`);
-const countProbeHooks = `<script>let observing = 0, scrollListeners = 0;
+const countProbeHooks = (postTask: string) => `<script>let observing = 0, scrollListeners = 0;
 const { observe, disconnect } = MutationObserver.prototype;
 MutationObserver.prototype.observe = function (...args) { ++observing; return observe.apply(this, args); };
 MutationObserver.prototype.disconnect = function () { --observing; return disconnect.call(this); };
 const { addEventListener, removeEventListener } = EventTarget.prototype;
 EventTarget.prototype.addEventListener = function (type, ...args) { scrollListeners += type === 'scroll'; return addEventListener.call(this, type, ...args); };
 EventTarget.prototype.removeEventListener = function (type, ...args) { scrollListeners -= type === 'scroll'; return removeEventListener.call(this, type, ...args); };
-scheduler.postTask = () => Promise.reject(new Error('rejected'));</script>`;
+scheduler.postTask = () => ${postTask};</script>`;
 const pages: Record<string, string> = {
   '/quiet': button(late),
   '/long-task': button(`${late}; const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const start = performance.now(); while (performance.now() - start < 150); }; port2.postMessage(0)`),
@@ -62,7 +62,11 @@ const pages: Record<string, string> = {
   '/late-worker': afterSignal(`new Worker('data:text/javascript,')`),
   '/late-frame': `<div id="host"></div><script>host.attachShadow({ mode: 'open' })</script>` + afterSignal(`host.shadowRoot.append(Object.assign(document.createElement('iframe'), { src: 'javascript:0' }))`),
   '/late-same-document-navigation': afterSignal(`history.pushState(null, '', '?late')`),
-  '/rejecting-post-task': countProbeHooks + button(late),
+  '/rejecting-post-task': countProbeHooks(`Promise.reject(new Error('rejected'))`) + button(late),
+  '/pending-post-task': countProbeHooks('new Promise(() => {})') + button(late),
+  '/raf-chain-then-timer': `<button id="chain" onclick="let frames = 0; const tick = () => ++frames < 8 && requestAnimationFrame(tick); requestAnimationFrame(tick)">Chain</button>`
+    + button(`setTimeout(() => ${late}, 250)`),
+  '/hanging-fetch': `<script>fetch('/hang')</script>` + button(''),
   '/earlier-fetch': `<script>fetch('/slow')</script>` + button(''),
   '/navigation': button(`location.href = '/slow-page'`),
   '/slow-page': `<!doctype html><body data-late="done">Next</body>`,
@@ -93,6 +97,8 @@ beforeAll(async () => {
       response.writeHead(204).end();
       return;
     }
+    if (request.url === '/hang')
+      return;
     if (request.url === '/events') {
       response.writeHead(200, { 'content-type': 'text/event-stream' }).flushHeaders();
       return;
@@ -127,7 +133,7 @@ afterEach(async () => {
   await browserContext?.close();
 });
 
-async function open(path: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'fixed', attachAfter?: (page: Page) => Promise<unknown> } = {}) {
+async function open(path: string, { browserName = 'chromium', settleMode = 'adaptive', attachAfter }: { browserName?: 'chromium' | 'firefox', settleMode?: 'adaptive' | 'adaptive-audits' | 'fixed', attachAfter?: (page: Page) => Promise<unknown> } = {}) {
   browserContext = await browser.newContext();
   page = await browserContext.newPage();
   const context = { config: await resolveConfig({ browser: { browserName }, timeouts: { settle: 500, settleMode } }) } as Context;
@@ -264,6 +270,25 @@ it('removes the probe observer and listener and keeps the full wait when the pro
   expect(await page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
 });
 
+it('keeps the full settle delay for timer work that follows a busy probe', async () => {
+  await open('/raf-chain-then-timer');
+  await waitForCompletion(tab, () => page.click('#chain'));
+
+  await clickAndSettle();
+
+  expect(await lateOutcome()).toBe('done');
+});
+
+it('removes the probe observer and listener and keeps the full wait when the probe never settles', async () => {
+  await open('/pending-post-task', { settleMode: 'adaptive-audits' });
+
+  const startedAt = performance.now();
+  await waitUnlessQuiet(tab, 250);
+
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(250);
+  await expect.poll(() => page.evaluate('[observing, scrollListeners]')).toEqual([0, 0]);
+});
+
 it('keeps the exact fixed wait and never probes the page in fixed settle mode', async () => {
   await open('/quiet', { settleMode: 'fixed' });
 
@@ -287,6 +312,15 @@ it('keeps the full settle delay after an earlier request finished during the act
 
 it('keeps the full settle delay while an earlier EventSource stays open', async () => {
   await open('/event-source');
+
+  expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
+});
+
+it.each(['/event-source', '/hanging-fetch'])('keeps the full settle delay while a request from %s stays open across a same-document navigation', async path => {
+  await open(path);
+  await expect.poll(() => tab.requests().size).toBe(2);
+
+  await tab.navigate(origin + path + '#section');
 
   expect(await clickAndSettle()).toBeGreaterThanOrEqual(500);
 });
@@ -336,7 +370,7 @@ it('counts a slow probe against the activity window and settle delay instead of 
 });
 
 it('counts a slow probe against the navigation delay instead of adding it', async () => {
-  await open('/slow-frames');
+  await open('/slow-frames', { settleMode: 'adaptive-audits' });
   await page.click('#go');
 
   const startedAt = performance.now();
@@ -356,8 +390,18 @@ it('does not probe the page when the settle or navigation delay is zero', async 
   expect(await nextTimerId()).toBe(1);
 });
 
-it('waits the whole navigation delay on a busy page and returns early on a quiet one', async () => {
+it('waits the whole navigation delay in the default settle mode', async () => {
   await open('/quiet');
+
+  const startedAt = performance.now();
+  await waitUnlessQuiet(tab, 300);
+
+  expect(performance.now() - startedAt).toBeGreaterThanOrEqual(300);
+  expect(await nextTimerId()).toBe(1);
+});
+
+it('waits the whole navigation delay on a busy page and returns early on a quiet one', async () => {
+  await open('/quiet', { settleMode: 'adaptive-audits' });
   let startedAt = performance.now();
   await waitUnlessQuiet(tab, 500);
   expect(performance.now() - startedAt).toBeLessThan(300);

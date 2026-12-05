@@ -34,6 +34,14 @@ describe('Tab', () => {
 
   beforeEach(() => {
     mockPage = new EventEmitter();
+    const emit = mockPage.emit.bind(mockPage);
+    mockPage.emit = (event: string, ...args: any[]) => {
+      if (event === 'request') {
+        args[0].timing ??= () => ({ responseEnd: -1 });
+        args[0].failure ??= () => null;
+      }
+      return emit(event, ...args);
+    };
     mockPage.url = vi.fn().mockReturnValue('https://example.com');
     mockPage.title = vi.fn().mockResolvedValue('Example Page');
     mockPage.mainFrame = vi.fn().mockReturnValue('main-frame');
