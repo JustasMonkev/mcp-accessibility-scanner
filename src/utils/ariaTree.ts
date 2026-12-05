@@ -88,6 +88,8 @@ function parentKeyOf(tree: RefTree, index: number): string {
 }
 
 export function diffAriaSnapshots(previous: string, current: string): { changed: string, removed: string[] } | undefined {
+  if (previous === current)
+    return { changed: '', removed: [] };
   const before = parseRefTree(previous);
   const after = parseRefTree(current);
   if (!before || !after)

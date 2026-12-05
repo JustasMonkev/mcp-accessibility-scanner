@@ -21,7 +21,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright';
-import type { Browser } from 'playwright';
+import type { Browser, BrowserContext } from 'playwright';
 import type { JSONSchema7 } from 'json-schema';
 import { getScanFindings } from '../src/tools/scanFindings.js';
 import snapshotTools from '../src/tools/snapshot.js';
@@ -30,6 +30,7 @@ import * as axe from '../src/tools/axe.js';
 import { Tab } from '../src/tab.js';
 import { Response } from '../src/response.js';
 import { outputFile, resolveConfig } from '../src/config.js';
+import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import type { CallToolRequestContext } from '../src/mcp/server.js';
 import type { Context } from '../src/context.js';
 
@@ -1537,5 +1538,57 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('browser_drop in a re
     // masquerade as the behaviour under test.
     await expect(runDrop(rejecting, { data: { 'text/plain': 'hello' } }))
         .rejects.toThrow(/did not call preventDefault/);
+  });
+});
+
+describe('incremental snapshots in a real browser', () => {
+  let browser: Browser;
+  let backend: BrowserServerBackend;
+  let browserContext: BrowserContext;
+
+  beforeAll(async () => {
+    browser = await chromium.launch();
+  });
+
+  afterAll(async () => {
+    await browser.close();
+  });
+
+  beforeEach(async () => {
+    backend = new BrowserServerBackend(await resolveConfig({ timeouts: { defaultTimeout: 1000, settle: 50 } }), {
+      createContext: async () => {
+        browserContext = await browser.newContext();
+        return { browserContext, close: () => browserContext.close() };
+      },
+    });
+    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
+  });
+
+  afterEach(() => {
+    backend.serverClosed();
+  });
+
+  async function call(name: string, args: Record<string, unknown> = {}) {
+    const result = await backend.callTool(name, args);
+    return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  }
+
+  it('reports each capture that never finishes as unavailable, never as unchanged', async () => {
+    await call('browser_navigate', { url: `data:text/html,${encodeURIComponent('<button>Ready</button><button>Second button</button>')}` });
+    browserContext.pages()[0].ariaSnapshot = () => new Promise(() => {});
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const text = await call('browser_press_key', { key: 'Shift' });
+      expect(text).toContain('# Page snapshot unavailable:');
+      expect(text).not.toContain('(incremental)');
+    }
+  });
+
+  it('reports no changes when a tree without refs is byte-identical', async () => {
+    const headings = Array.from({ length: 80 }, (_, index) => `<h2>Heading ${index}</h2>`).join('');
+    const full = await call('browser_navigate', { url: `data:text/html,${encodeURIComponent(`<main style="pointer-events:none">${headings}</main>`)}` });
+    expect(full).toContain('heading "Heading 79" [level=2]');
+    const pressed = await call('browser_press_key', { key: 'Shift' });
+    expect(pressed).toContain('no changes since the previous snapshot');
+    expect(Buffer.byteLength(pressed)).toBeLessThan(Buffer.byteLength(full));
   });
 });

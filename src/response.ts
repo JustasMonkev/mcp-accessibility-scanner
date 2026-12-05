@@ -46,6 +46,7 @@ type ProgressUpdate = {
 };
 
 const errorsDebug = debug('pw:mcp:errors');
+const unavailableSnapshotPrefix = '# Page snapshot unavailable:';
 
 export class Response {
   private _result: string[] = [];
@@ -233,7 +234,7 @@ export class Response {
       Promise.allSettled(tabsToUpdate.map(tab => tab.updateTitle())),
     ]);
     this._tabSnapshot = snapshot;
-    if (snapshot && currentTab && !snapshot.modalStates.length) {
+    if (snapshot && currentTab && !snapshot.modalStates.length && !snapshot.ariaSnapshot.startsWith(unavailableSnapshotPrefix)) {
       this._snapshotTab = currentTab;
       this._snapshotView = await this._snapshotViewFor(currentTab, snapshot);
     }
@@ -286,7 +287,8 @@ export class Response {
 
   private _snapshotBytes(snapshot: TabSnapshot, view: SnapshotView, link?: ResourceLink): number {
     const text = renderSnapshotBody(snapshot, view, file => this.formatFilePath(file)).join('\n');
-    return Buffer.byteLength(JSON.stringify(text)) + (link ? Buffer.byteLength(JSON.stringify(link)) : 0);
+    const delivered = createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text;
+    return Buffer.byteLength(JSON.stringify(delivered)) + (link ? Buffer.byteLength(JSON.stringify(link)) : 0);
   }
 
   private _tabsNeedingTitleRefresh(currentTab: Tab | undefined): Tab[] {

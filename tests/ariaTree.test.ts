@@ -81,6 +81,8 @@ describe('diffAriaSnapshots', () => {
 
   it('reports no changes for an identical tree', () => {
     expect(diffAriaSnapshots(before, before)).toEqual({ changed: '', removed: [] });
+    const inert = ['- main:', ...Array.from({ length: 80 }, (_, index) => `  - heading "Heading ${index}" [level=2]`)].join('\n');
+    expect(diffAriaSnapshots(inert, inert)).toEqual({ changed: '', removed: [] });
   });
 
   it('shows the sibling right before an added node so its position can be read off the previous snapshot', () => {

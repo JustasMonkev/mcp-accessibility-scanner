@@ -1176,6 +1176,40 @@ describe('snapshot delivery', () => {
     expect(elided.bytes).toBeLessThan((await deliver(new WeakMap(), 'browser_snapshot', { complete: true })).bytes);
   });
 
+  it('reports every failed capture as unavailable and keeps diffing the next capture against the last delivered tree', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    await deliver(baselines, 'browser_navigate');
+    const unavailable = '# Page snapshot unavailable: Timed out after 1000ms while capturing page accessibility snapshot.';
+    page.ariaSnapshot = unavailable;
+    for (let call = 0; call < 2; call++) {
+      const { text } = await deliver(baselines, 'browser_press_key');
+      expect(text).not.toContain('(incremental)');
+      expect(text).toContain('- Page Snapshot:\n```yaml\n' + unavailable + '\n```');
+    }
+    page.ariaSnapshot = after;
+    const { text } = await deliver(baselines, 'browser_press_key');
+    expect(text).toContain('- Page Snapshot (incremental)');
+    expect(text).toContain('  - button "Menu" [expanded] [ref=e3]');
+  });
+
+  it('chooses between the full and incremental forms by their size after URL redaction', async () => {
+    const withButton = (button: string) => ['- generic [ref=e1]:', '  - link "Item" [ref=e2] [cursor=pointer]:', `    - /url: /shop?token=${'a'.repeat(1000)}`, `  - ${button}`].join('\n');
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = withButton('button "Buy" [ref=e3]');
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = withButton('button "Buy" [active] [ref=e3]');
+    const { text } = await deliver(baselines, 'browser_press_key');
+    expect(text).not.toContain('(incremental)');
+    expect(text).toContain('- Page Snapshot:\n```yaml\n' + page.ariaSnapshot + '\n```');
+  });
+
+  it('reports no changes for an identical tree whose elements carry no refs', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    page.ariaSnapshot = ['- main:', ...Array.from({ length: 80 }, (_, index) => `  - heading "Heading ${index}" [level=2]`)].join('\n');
+    await deliver(baselines, 'browser_navigate');
+    expect((await deliver(baselines, 'browser_press_key')).text).toContain('no changes since the previous snapshot');
+  });
+
   it('never diffs one recipient against a snapshot only another recipient received', async () => {
     const first = new WeakMap<Tab, DeliveredSnapshot>();
     const second = new WeakMap<Tab, DeliveredSnapshot>();
