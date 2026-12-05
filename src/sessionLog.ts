@@ -237,71 +237,67 @@ export class SessionLog {
 
   private _flushEntries(): void {
     try {
-      this._writeEntries();
+      clearTimeout(this._flushEntriesTimeout);
+      this._flushEntriesTimeout = undefined;
+      this._batchStartedAt = undefined;
+      const entries = this._pendingEntries;
+      if (!entries.length)
+        return;
+      this._pendingEntries = [];
+      const lines: string[] = [''];
+
+      for (const entry of entries) {
+        const ordinal = (++this._ordinal).toString().padStart(3, '0');
+        if (entry.toolCall) {
+          lines.push(`### Tool call: ${entry.toolCall.toolName}`);
+          if (entry.toolCall.meta)
+            lines.push(`- Metadata`, '```json', JSON.stringify(entry.toolCall.meta, null, 2), '```');
+          lines.push(
+              `- Args`,
+              '```json',
+              JSON.stringify(entry.toolCall.toolArgs, null, 2),
+              '```',
+          );
+          if (entry.toolCall.result) {
+            lines.push(
+                entry.toolCall.isError ? `- Error` : `- Result`,
+                '```',
+                entry.toolCall.result,
+                '```',
+            );
+          }
+        }
+
+        if (entry.userAction)
+          lines.push(...renderUserAction(entry.userAction, entry.browserSessionId, entry.code));
+        else if (entry.code)
+          lines.push(`- Code`, '```js', entry.code, '```');
+
+        if (entry.tabSnapshot) {
+          const fileName = `${ordinal}.snapshot.yml`;
+          void this._track(this._storage.writeFile(path.join(this._folder, fileName), this._redactSecrets?.(entry.tabSnapshot.ariaSnapshot) ?? entry.tabSnapshot.ariaSnapshot).catch(logUnhandledError));
+          const marker = `- Snapshot: ${fileName}`;
+          lines.push(marker);
+          if (entry.userAction && entry.tab) {
+            this._lastFlushedAction.set(entry.tab, {
+              action: entry.userAction,
+              browserSessionId: entry.browserSessionId,
+              code: entry.code,
+              marker,
+            });
+          }
+        }
+
+        lines.push('', '');
+      }
+
+      this._sessionFileQueue = this._track(this._sessionFileQueue
+          .catch(logUnhandledError)
+          .then(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))))
+          .catch(logUnhandledError));
     } catch (error) {
       logUnhandledError(error);
     }
-  }
-
-  private _writeEntries(): void {
-    clearTimeout(this._flushEntriesTimeout);
-    this._flushEntriesTimeout = undefined;
-    this._batchStartedAt = undefined;
-    const entries = this._pendingEntries;
-    if (!entries.length)
-      return;
-    this._pendingEntries = [];
-    const lines: string[] = [''];
-
-    for (const entry of entries) {
-      const ordinal = (++this._ordinal).toString().padStart(3, '0');
-      if (entry.toolCall) {
-        lines.push(`### Tool call: ${entry.toolCall.toolName}`);
-        if (entry.toolCall.meta)
-          lines.push(`- Metadata`, '```json', JSON.stringify(entry.toolCall.meta, null, 2), '```');
-        lines.push(
-            `- Args`,
-            '```json',
-            JSON.stringify(entry.toolCall.toolArgs, null, 2),
-            '```',
-        );
-        if (entry.toolCall.result) {
-          lines.push(
-              entry.toolCall.isError ? `- Error` : `- Result`,
-              '```',
-              entry.toolCall.result,
-              '```',
-          );
-        }
-      }
-
-      if (entry.userAction)
-        lines.push(...renderUserAction(entry.userAction, entry.browserSessionId, entry.code));
-      else if (entry.code)
-        lines.push(`- Code`, '```js', entry.code, '```');
-
-      if (entry.tabSnapshot) {
-        const fileName = `${ordinal}.snapshot.yml`;
-        void this._track(this._storage.writeFile(path.join(this._folder, fileName), this._redactSecrets?.(entry.tabSnapshot.ariaSnapshot) ?? entry.tabSnapshot.ariaSnapshot).catch(logUnhandledError));
-        const marker = `- Snapshot: ${fileName}`;
-        lines.push(marker);
-        if (entry.userAction && entry.tab) {
-          this._lastFlushedAction.set(entry.tab, {
-            action: entry.userAction,
-            browserSessionId: entry.browserSessionId,
-            code: entry.code,
-            marker,
-          });
-        }
-      }
-
-      lines.push('', '');
-    }
-
-    this._sessionFileQueue = this._track(this._sessionFileQueue
-        .catch(logUnhandledError)
-        .then(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))))
-        .catch(logUnhandledError));
   }
 
   private _redact(text: string): string {

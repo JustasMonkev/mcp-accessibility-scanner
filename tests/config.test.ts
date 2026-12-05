@@ -1248,13 +1248,6 @@ describe('Config', () => {
       }
     });
 
-    it('uses a Chromium mobile device by default', async () => {
-      const config = await resolveCLIConfig({ mobile: true });
-
-      expect(config.browser.contextOptions.isMobile).toBe(true);
-      expect(config.browser.contextOptions.userAgent).toContain('Pixel 10');
-    });
-
     it('selects mobile emulation from the effective browser and only for local launches', async () => {
       const config = await writeConfigFile({});
       const engine = fc.constantFrom('chromium', 'firefox', 'webkit');
@@ -1268,32 +1261,34 @@ describe('Config', () => {
               cdpLaunchCommand: provider === 'cdpLaunch' ? 'test-browser' : undefined,
             });
             const effective = cliEngine ?? fileEngine;
-            if (effective === 'firefox' || provider !== 'local') {
-              await expect(resolved).rejects.toThrow(/mobile/i);
+            const expectedError = provider === 'extension' ? 'Mobile emulation is not supported with --extension.'
+              : effective === 'firefox' ? '--mobile is not supported with the Firefox browser.'
+              : provider === 'cdpEndpoint' ? 'Mobile emulation is not supported with cdpEndpoint.'
+              : provider === 'remoteEndpoint' ? 'Mobile emulation is not supported with remoteEndpoint.'
+              : provider === 'cdpLaunch' ? 'Mobile emulation is not supported with --cdp-launch-command.'
+              : undefined;
+            if (expectedError) {
+              await expect(resolved).rejects.toThrow(expectedError);
             } else {
               const { browser } = await resolved;
               expect(browser.browserName).toBe(effective);
               expect(browser.contextOptions.isMobile).toBe(true);
-              expect(browser.contextOptions.userAgent).toContain(effective === 'webkit' ? 'iPhone' : 'Pixel');
+              expect(browser.contextOptions.userAgent).toContain(effective === 'webkit' ? 'iPhone' : 'Pixel 10');
+              if (effective === 'webkit')
+                expect(browser.contextOptions.viewport).toEqual({ width: 402, height: 681 });
             }
-          }), { numRuns: 35, examples: [['firefox', 'webkit', 'local'], ['chromium', undefined, 'remoteEndpoint']] });
-    });
-
-    it('uses a WebKit mobile device for WebKit', async () => {
-      const config = await resolveCLIConfig({ mobile: true, browser: 'webkit' });
-
-      expect(config.browser.contextOptions.isMobile).toBe(true);
-      expect(config.browser.contextOptions.viewport).toEqual({ width: 402, height: 681 });
-    });
-
-    it('uses the config-file browser when selecting the mobile device', async () => {
-      const configFile = await writeConfigFile({ browser: { browserName: 'webkit' } });
-
-      const config = await resolveCLIConfig({ config: configFile, mobile: true });
-
-      expect(config.browser.browserName).toBe('webkit');
-      expect(config.browser.contextOptions.isMobile).toBe(true);
-      expect(config.browser.contextOptions.userAgent).toContain('iPhone');
+          }), {
+        numRuns: 35,
+        examples: [
+          ['firefox', 'webkit', 'local'],
+          ['webkit', undefined, 'local'],
+          ['chromium', 'firefox', 'local'],
+          ['firefox', undefined, 'local'],
+          ['chromium', undefined, 'remoteEndpoint'],
+          ['chromium', undefined, 'cdpLaunch'],
+          ['chromium', undefined, 'extension'],
+        ],
+      });
     });
 
     it('leaves the shared Playwright device descriptor untouched when CLI options override it', async () => {
@@ -1321,18 +1316,6 @@ describe('Config', () => {
 
       expect(config.browser.contextOptions.isMobile).toBe(true);
       expect(config.browser.contextOptions.userAgent).toContain('Pixel 10');
-    });
-
-    it('rejects mobile emulation with Firefox', async () => {
-      await expect(resolveCLIConfig({ mobile: true, browser: 'firefox' }))
-          .rejects.toThrow('--mobile is not supported with the Firefox browser.');
-    });
-
-    it('rejects mobile emulation with a config-file Firefox browser', async () => {
-      const configFile = await writeConfigFile({ browser: { browserName: 'firefox' } });
-
-      await expect(resolveCLIConfig({ config: configFile, mobile: true }))
-          .rejects.toThrow('--mobile is not supported with the Firefox browser.');
     });
 
     it('rejects unknown device names', async () => {
@@ -1392,23 +1375,6 @@ describe('Config', () => {
 
       await expect(resolveCLIConfig({ mobile: true }))
           .rejects.toThrow('Mobile emulation is not supported with cdpEndpoint.');
-    });
-
-    it('rejects mobile emulation with a config-file remote endpoint', async () => {
-      const configFile = await writeConfigFile({ browser: { remoteEndpoint: 'ws://127.0.0.1:3000' } });
-
-      await expect(resolveCLIConfig({ config: configFile, mobile: true }))
-          .rejects.toThrow('Mobile emulation is not supported with remoteEndpoint.');
-    });
-
-    it('rejects mobile emulation with CDP launch', async () => {
-      await expect(resolveCLIConfig({ mobile: true, cdpLaunchCommand: 'echo' }))
-          .rejects.toThrow('Mobile emulation is not supported with --cdp-launch-command.');
-    });
-
-    it('rejects mobile emulation with extension mode', async () => {
-      await expect(resolveCLIConfig({ mobile: true, extension: true }))
-          .rejects.toThrow('Mobile emulation is not supported with --extension.');
     });
   });
 

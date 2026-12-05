@@ -22,7 +22,7 @@ const alwaysShownRoles = new Set([
   'log', 'main', 'marquee', 'navigation', 'region', 'search', 'status', 'timer',
 ]);
 
-export function indentOf(line: string): number {
+function indentOf(line: string): number {
   return line.length - line.trimStart().length;
 }
 
@@ -39,7 +39,7 @@ export function parentIndices(lines: string[], indents: number[]): number[] {
   return parents;
 }
 
-export function addPath(path: Set<number>, parents: number[], index: number) {
+function addPath(path: Set<number>, parents: number[], index: number) {
   for (let current = index; current !== -1 && !path.has(current); current = parents[current])
     path.add(current);
 }

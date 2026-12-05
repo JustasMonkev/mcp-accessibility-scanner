@@ -67,8 +67,8 @@ const mouseClick = defineTabTool({
       clickCount: params.clickCount,
       delay: params.delay,
     };
-    const formatted = javascript.formatObjectOrVoid(options);
-    const optionsArg = formatted ? `, ${formatted}` : '';
+    const formatted = javascript.formatObject(options);
+    const optionsArg = formatted === '{}' ? '' : `, ${formatted}`;
 
     response.addCode(`// Click mouse at coordinates (${params.x}, ${params.y})`);
     response.addCode(`await page.mouse.click(${params.x}, ${params.y}${optionsArg});`);

@@ -160,58 +160,21 @@ function normalizeWhitespace(value: string): string {
   return value.replace(/\s+/g, ' ').trim();
 }
 
-function isAllowedByOrigin(candidate: URL, startUrl: URL, sameOriginOnly: boolean, includeSubdomains: boolean): boolean {
-  if (!sameOriginOnly)
-    return true;
-  if (!includeSubdomains)
-    return candidate.origin === startUrl.origin;
-  const hostMatch = candidate.hostname === startUrl.hostname || candidate.hostname.endsWith(`.${startUrl.hostname}`);
-  return hostMatch && candidate.protocol === startUrl.protocol;
-}
-
-function buildExcludePathPatterns(patterns: string[]): RE2[] {
-  return patterns.map((pattern, index) => {
-    if (pattern.length > maxExcludeRegexPatternLength)
-      throw new Error(`excludePathPatterns[${index}] is too long (${pattern.length}). Maximum supported length is ${maxExcludeRegexPatternLength}.`);
-    try {
-      return new RE2(pattern, 'i');
-    } catch (error) {
-      throw new Error(`Invalid regex in excludePathPatterns[${index}] ("${pattern}"): ${errorMessage(error)}`, { cause: error });
+function resolveStartUrl(params: AuditSiteParams, activeTabUrl: string): URL {
+  if (params.startUrl === undefined && params.strategy === 'provided') {
+    for (const rawUrl of params.urls ?? []) {
+      const candidate = URL.parse(rawUrl);
+      if (candidate && isHttpUrl(candidate))
+        return candidate;
     }
-  });
-}
-
-function parseStartUrl(startUrlInput: string | undefined, activeTabUrl: string): URL {
-  const startUrlValue = startUrlInput ?? activeTabUrl;
+  }
+  const startUrlValue = params.startUrl ?? activeTabUrl;
   const startUrl = URL.parse(startUrlValue);
   if (!startUrl)
     throw new Error(`Invalid start URL "${startUrlValue}". Provide params.startUrl with an absolute http(s) URL or navigate the active tab (currently "${activeTabUrl}") first.`);
   if (!isHttpUrl(startUrl))
     throw new Error(`Start URL must use http:// or https://. Received "${startUrlValue}" (active tab: "${activeTabUrl}").`);
   return startUrl;
-}
-
-function inferStartUrlFromProvidedUrls(urls: string[] | undefined): string | undefined {
-  for (const rawUrl of urls ?? []) {
-    const candidate = URL.parse(rawUrl);
-    if (candidate && isHttpUrl(candidate))
-      return candidate.toString();
-  }
-  return undefined;
-}
-
-function normalizeUrl(rawUrl: string, baseUrl: URL, ignoredParams: Set<string>): URL | null {
-  const url = URL.parse(rawUrl, baseUrl);
-  if (!url || !isHttpUrl(url))
-    return null;
-
-  url.hash = '';
-  for (const key of [...url.searchParams.keys()]) {
-    if (ignoredParams.has(key.toLowerCase()))
-      url.searchParams.delete(key);
-  }
-  url.searchParams.sort();
-  return url;
 }
 
 type CrawlCookie = { name: string, expires: number };
@@ -469,11 +432,24 @@ class CrawlScope {
     this.startUrl = startUrl;
     this._params = params;
     this._ignoredParams = new Set(params.ignoreQueryParams.map(param => param.toLowerCase()));
-    this._excludePatterns = buildExcludePathPatterns(params.excludePathPatterns);
+    this._excludePatterns = params.excludePathPatterns.map((pattern, index) => {
+      if (pattern.length > maxExcludeRegexPatternLength)
+        throw new Error(`excludePathPatterns[${index}] is too long (${pattern.length}). Maximum supported length is ${maxExcludeRegexPatternLength}.`);
+      try {
+        return new RE2(pattern, 'i');
+      } catch (error) {
+        throw new Error(`Invalid regex in excludePathPatterns[${index}] ("${pattern}"): ${errorMessage(error)}`, { cause: error });
+      }
+    });
   }
 
   allowsOrigin(candidate: URL): boolean {
-    return isAllowedByOrigin(candidate, this.startUrl, this._params.sameOriginOnly, this._params.includeSubdomains);
+    if (!this._params.sameOriginOnly)
+      return true;
+    if (!this._params.includeSubdomains)
+      return candidate.origin === this.startUrl.origin;
+    const hostMatch = candidate.hostname === this.startUrl.hostname || candidate.hostname.endsWith(`.${this.startUrl.hostname}`);
+    return hostMatch && candidate.protocol === this.startUrl.protocol;
   }
 
   excludesPath(candidate: URL): boolean {
@@ -482,10 +458,18 @@ class CrawlScope {
   }
 
   admit(rawUrl: string): string | null {
-    const normalizedUrl = normalizeUrl(rawUrl, this.startUrl, this._ignoredParams);
-    if (!normalizedUrl || !this.allowsOrigin(normalizedUrl) || this.excludesPath(normalizedUrl))
+    const url = URL.parse(rawUrl, this.startUrl);
+    if (!url || !isHttpUrl(url))
       return null;
-    return normalizedUrl.toString();
+    url.hash = '';
+    for (const key of [...url.searchParams.keys()]) {
+      if (this._ignoredParams.has(key.toLowerCase()))
+        url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    if (!this.allowsOrigin(url) || this.excludesPath(url))
+      return null;
+    return url.toString();
   }
 }
 
@@ -898,12 +882,6 @@ function renderSiteSummary(report: SiteReport, pagesWithUnscannedFrames: PageRep
   ].join('\n');
 }
 
-function requestedStartUrl(params: AuditSiteParams): string | undefined {
-  if (params.startUrl !== undefined || params.strategy !== 'provided')
-    return params.startUrl;
-  return inferStartUrlFromProvidedUrls(params.urls);
-}
-
 type CrawlSetup = {
   context: Tab['context'];
   params: AuditSiteParams;
@@ -1104,7 +1082,7 @@ const auditSite = defineTabTool({
     const context = tab.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'audit-site');
     const scanStartedAt = Date.now();
-    const startUrl = parseStartUrl(requestedStartUrl(params), tab.page.url());
+    const startUrl = resolveStartUrl(params, tab.page.url());
     const scope = new CrawlScope(startUrl, params);
     const frontier = new CrawlFrontier(scope, params.maxPages);
     await seedFrontier(frontier, scope, params, context, signal);

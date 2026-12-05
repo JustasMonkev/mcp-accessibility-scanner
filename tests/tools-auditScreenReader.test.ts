@@ -1792,20 +1792,20 @@ describe('collectElementFacts in a real page', () => {
           const html = '<div id="label" style="box-sizing:content-box;height:40px;width:' + width + 'px;padding:' + padding +
               'px;border:4px solid;margin:8px;transform:scale(' + scale + ');clip-path:inset(0 ' + inset + 'px) ' + reference + '">Send</div>';
           expect(await measureVisibleText(html, ['#label'])).toEqual([delta < 0 ? 'Send' : null]);
-        }), { numRuns: 16, examples: [['content-box', 80, 12, 0, 2], ['margin-box', 64, 8, -1, 0.5]] });
+        }), { numRuns: 16, examples: [['content-box', 80, 12, 0, 2], ['content-box', 80, 12, -1, 2], ['padding-box', 60, 10, -1, 1], ['margin-box', 64, 8, -1, 0.5]] });
   });
 
   it('property: absolute and fixed text escape only collapsed clips outside their containing block', async () => {
-    await fc.assert(fc.asyncProperty(fc.constantFrom('static', 'absolute', 'fixed'), fc.boolean(), fc.boolean(), fc.nat(3),
-        async (position, relative, transformed, depth) => {
-          const clip = 'overflow:hidden;width:1px;height:1px;' + (relative ? 'position:relative;' : '') +
+    await fc.assert(fc.asyncProperty(fc.constantFrom('static', 'absolute', 'fixed'), fc.constantFrom('static', 'relative', 'absolute'), fc.boolean(), fc.nat(3),
+        async (position, clipPosition, transformed, depth) => {
+          const clip = 'overflow:hidden;width:1px;height:1px;' + (clipPosition !== 'static' ? `position:${clipPosition};` : '') +
               (transformed ? 'transform:translateX(0)' : '');
           const inner = '<div>'.repeat(depth) + '<button id="label" style="position:' + position + ';left:0;top:0">Send</button>' +
               '</div>'.repeat(depth);
           const html = '<main style="position:relative"><div style="' + clip + '">' + inner + '</div></main>';
-          const escapes = position !== 'static' && !transformed && (position === 'fixed' || !relative);
+          const escapes = position !== 'static' && !transformed && (position === 'fixed' || clipPosition === 'static');
           expect(await measureVisibleText(html, ['#label'])).toEqual([escapes ? 'Send' : null]);
-        }), { numRuns: 16, examples: [['absolute', false, false, 2], ['fixed', true, false, 1], ['fixed', true, true, 1]] });
+        }), { numRuns: 16, examples: [['absolute', 'static', false, 2], ['absolute', 'relative', false, 0], ['absolute', 'absolute', false, 0], ['static', 'static', false, 0], ['fixed', 'relative', false, 1], ['fixed', 'relative', true, 1]] });
   });
 
   it('property: slot assignment and ancestor paint state both determine which text reaches the visible label', async () => {
@@ -2307,22 +2307,6 @@ describe('collectElementFacts in a real page', () => {
     expect(visibleText).toEqual(['Send', null, null]);
   });
 
-  it('measures inset clips against the geometry box the clip-path names', async () => {
-    const visibleText = await measureVisibleText(`
-      <div id="content-swallowed" style="width:100px;padding:50px;clip-path:inset(0 60px) content-box">Send</div>
-      <div id="content-partial" style="width:100px;padding:50px;clip-path:inset(0 30px) content-box">Send</div>
-      <div id="margin-partial" style="width:100px;height:40px;margin:50px;clip-path:inset(0 60px) margin-box">Send</div>
-      <div id="padding-partial" style="width:100px;padding:50px;border:10px solid;clip-path:inset(0 90px) padding-box">Send</div>`,
-    ['#content-swallowed', '#content-partial', '#margin-partial', '#padding-partial']);
-
-    // A geometry-box suffix changes what the insets resolve against:
-    // inset(0 60px) content-box on a 100px content box (200px border box)
-    // paints nothing — measured against the border box it would look like an
-    // 80px strip — while the same insets against the 200px margin box, and
-    // 90px insets against the 200px padding box, leave painted slivers.
-    expect(visibleText).toEqual([null, 'Send', 'Send', 'Send']);
-  });
-
   it('keeps perspective projections visible while flat edge-on planes hide', async () => {
     const visibleText = await measureVisibleText(`
       <button id="persp" style="transform: perspective(500px) translateX(100px) rotateY(90deg)" aria-label="Submit">Send</button>
@@ -2334,29 +2318,6 @@ describe('collectElementFacts in a real page', () => {
     // all the same, so the determinant test alone would wrongly hide it.
     // Without perspective the projection is orthographic and the edge-on
     // plane really paints nothing.
-    expect(visibleText).toEqual(['Send', null]);
-  });
-
-  it('keeps edge-on transforms visible when an ancestor supplies perspective', async () => {
-    const visibleText = await measureVisibleText(`
-      <div style="perspective:500px;perspective-origin:0 0">
-        <button id="projected" style="margin-left:100px;transform:rotateY(90deg)" aria-label="Submit">Send</button>
-      </div>`,
-    ['#projected']);
-
-    expect(visibleText).toEqual(['Send']);
-  });
-
-  it('keeps near-singular transforms visible when a descendant can counter them', async () => {
-    const visibleText = await measureVisibleText(`
-      <div style="transform: scale(0.0001)"><button id="counter" style="transform: scale(10000)" aria-label="Submit">Send</button></div>
-      <div style="transform: scale(0)"><button id="zero" style="transform: scale(10000)" aria-label="Submit">Send</button></div>`,
-    ['#counter', '#zero']);
-
-    // A determinant of 1e-8 is small but not singular: the counter-scaled
-    // button composes back to identity and paints at full size, so the label
-    // really shows. Only the exact-zero parent — singular under every
-    // descendant transform — hides its subtree.
     expect(visibleText).toEqual(['Send', null]);
   });
 
@@ -2372,52 +2333,6 @@ describe('collectElementFacts in a real page', () => {
             '"><button id="edge" style="margin-left:100px;margin-top:100px;transform:rotate' + axis + '(90deg)">Plane</button></div>';
           expect(await measureVisibleText(html, ['#small', '#zero', '#counter', '#edge'])).toEqual(['Scaled', null, 'Turned', perspective ? 'Plane' : null]);
         }), { numRuns: 7, examples: [[4, 'Y', true], [4, 'Y', false]] });
-  });
-
-  it('keeps counter-rotated descendants visible in preserved 3-D', async () => {
-    const visibleText = await measureVisibleText(`
-      <div style="transform-style:preserve-3d;transform:rotateY(90deg)">
-        <button id="counter-rotated" style="transform:rotateY(-90deg)" aria-label="Submit">Send</button>
-      </div>`,
-    ['#counter-rotated']);
-
-    expect(visibleText).toEqual(['Send']);
-  });
-
-  it('lets an out-of-flow control escape a collapsed clip box that is not its containing block', async () => {
-    const visibleText = await measureVisibleText(`
-      <div style="position:relative">
-        <div style="width:1px;height:1px;overflow:hidden">
-          <button id="escaped" style="position:absolute;top:0;left:0" aria-label="Submit">Send</button>
-        </div>
-      </div>
-      <div style="position:absolute;width:1px;height:1px;overflow:hidden">
-        <button id="contained" style="position:absolute;top:0;left:0" aria-label="Submit">Send</button>
-      </div>
-      <div style="width:1px;height:1px;overflow:hidden">
-        <button id="inflow" aria-label="Submit">Send</button>
-      </div>`,
-    ['#escaped', '#contained', '#inflow']);
-
-    // Overflow clips bind only descendants whose containing block sits at or
-    // below the clipping box: #escaped is positioned by the wrapper OUTSIDE
-    // the 1px box and renders in full, while #contained's containing block IS
-    // the clipping box (sr-only behavior stands) and in-flow #inflow is
-    // clipped by any collapsed ancestor.
-    expect(visibleText).toEqual(['Send', null, null]);
-  });
-
-  it('does not bind fixed controls to merely positioned clip ancestors', async () => {
-    const visibleText = await measureVisibleText(`
-      <div style="position:relative;width:1px;height:1px;overflow:hidden">
-        <button id="fixed" style="position:fixed;top:20px;left:20px" aria-label="Submit">Send</button>
-      </div>
-      <div style="transform:translateZ(0);width:1px;height:1px;overflow:hidden">
-        <button id="bound-fixed" style="position:fixed;top:20px;left:20px" aria-label="Submit">Send</button>
-      </div>`,
-    ['#fixed', '#bound-fixed']);
-
-    expect(visibleText).toEqual(['Send', null]);
   });
 
   it('treats aria-hidden on a shadow host as hiding the host\'s shadow content', async () => {

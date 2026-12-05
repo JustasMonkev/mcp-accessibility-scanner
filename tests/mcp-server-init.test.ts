@@ -88,100 +88,6 @@ describe('mcp server lazy initialization', () => {
     }
   });
 
-  it('serves tools/list without any handshake instead of hanging', async () => {
-    const backend = createBackend();
-    const { transport, sendRequest } = await startRawClient(backend);
-    try {
-      const response = await sendRequest(1, 'tools/list');
-      expect(response.result).toMatchObject({ tools: [] });
-      expect(backend.initialize).toHaveBeenCalledTimes(1);
-    } finally {
-      await transport.close();
-    }
-  });
-
-  it('shares one backend initialization across concurrent first requests', async () => {
-    let releaseInitialize = () => {};
-    const initializeGate = new Promise<void>(resolve => releaseInitialize = resolve);
-    const backend = createBackend();
-    backend.initialize.mockImplementation(() => initializeGate);
-
-    const { transport, sendRequest } = await startRawClient(backend);
-    try {
-      const firstCall = sendRequest(1, 'tools/call', { name: 'some_tool', arguments: {} });
-      const secondCall = sendRequest(2, 'tools/call', { name: 'some_tool', arguments: {} });
-      const listCall = sendRequest(3, 'tools/list');
-
-      // All three requests are now blocked on the same in-flight initialization.
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(backend.initialize).toHaveBeenCalledTimes(1);
-      releaseInitialize();
-
-      const [first, second, list] = await Promise.all([firstCall, secondCall, listCall]);
-      expect(first.result).toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
-      expect(second.result).toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
-      expect(list.result).toMatchObject({ tools: [] });
-      expect(backend.initialize).toHaveBeenCalledTimes(1);
-      expect(backend.callTool).toHaveBeenCalledTimes(2);
-    } finally {
-      await transport.close();
-    }
-  });
-
-  it('retries backend initialization after a failed attempt instead of memoizing the failure', async () => {
-    const backend = createBackend();
-    backend.initialize.mockRejectedValueOnce(new Error('backend offline'));
-
-    const { transport, sendRequest } = await startRawClient(backend);
-    try {
-      // The first request observes the initialization failure.
-      const failed = await sendRequest(1, 'tools/call', { name: 'some_tool', arguments: {} });
-      expect(failed.result).toBeUndefined();
-      expect((failed as unknown as { error: { message: string } }).error.message).toContain('backend offline');
-      expect(backend.initialize).toHaveBeenCalledTimes(1);
-      expect(backend.callTool).not.toHaveBeenCalled();
-
-      // The backend has recovered: the next request initializes again.
-      const recovered = await sendRequest(2, 'tools/call', { name: 'some_tool', arguments: {} });
-      expect(recovered.result).toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
-      expect(backend.initialize).toHaveBeenCalledTimes(2);
-
-      // Success stays memoized: no third initialization.
-      const list = await sendRequest(3, 'tools/list');
-      expect(list.result).toMatchObject({ tools: [] });
-      expect(backend.initialize).toHaveBeenCalledTimes(2);
-    } finally {
-      await transport.close();
-    }
-  });
-
-  it('rejects all concurrent requests awaiting the same failed initialization', async () => {
-    let failInitialize = (_: Error) => {};
-    const initializeGate = new Promise<void>((_, reject) => failInitialize = reject);
-    const backend = createBackend();
-    backend.initialize.mockImplementationOnce(() => initializeGate);
-
-    const { transport, sendRequest } = await startRawClient(backend);
-    try {
-      const firstCall = sendRequest(1, 'tools/call', { name: 'some_tool', arguments: {} });
-      const secondCall = sendRequest(2, 'tools/list');
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(backend.initialize).toHaveBeenCalledTimes(1);
-
-      failInitialize(new Error('backend offline'));
-      const [first, second] = await Promise.all([firstCall, secondCall]);
-      expect((first as unknown as { error: { message: string } }).error.message).toContain('backend offline');
-      expect((second as unknown as { error: { message: string } }).error.message).toContain('backend offline');
-
-      // A later request still retries.
-      const recovered = await sendRequest(3, 'tools/list');
-      expect(recovered.result).toMatchObject({ tools: [] });
-      expect(backend.initialize).toHaveBeenCalledTimes(2);
-    } finally {
-      await transport.close();
-    }
-  });
-
   it('still initializes from the handshake with the client identity', async () => {
     const backend = createBackend();
     const server = createServer('Test', '1.0.0', backend as any, false);
@@ -198,38 +104,40 @@ describe('mcp server lazy initialization', () => {
       await client.close();
     }
   });
-});
 
-it('shares each lazy-init attempt across a mixed burst and retries only failed attempts', async () => {
-  const burst = fc.array(fc.constantFrom('tools/list', 'tools/call'), { minLength: 1, maxLength: 7 });
-  await fc.assert(fc.asyncProperty(burst, fc.integer({ min: 0, max: 3 }), async (methods, failures) => {
-    const backend = createBackend();
-    const { transport, sendRequest } = await startRawClient(backend);
-    let id = 0;
-    try {
-      for (let attempt = 0; attempt <= failures; attempt++) {
-        const gate = Promise.withResolvers<undefined>();
-        backend.initialize.mockImplementationOnce(() => gate.promise);
-        const responses = methods.map(method => sendRequest(++id, method, method === 'tools/call' ? { name: 'some_tool', arguments: {} } : undefined));
-        await new Promise(resolve => setImmediate(resolve));
-        expect(backend.initialize).toHaveBeenCalledTimes(attempt + 1);
-        if (attempt < failures)
-          gate.reject(new Error('backend offline'));
-        else
-          gate.resolve(undefined);
-        const results = await Promise.all(responses);
-        for (const [index, result] of results.entries()) {
+  it('shares each lazy-init attempt across a mixed burst and retries only failed attempts', async () => {
+    const burst = fc.array(fc.constantFrom('tools/list', 'tools/call'), { minLength: 1, maxLength: 7 });
+    await fc.assert(fc.asyncProperty(burst, fc.integer({ min: 0, max: 3 }), async (methods, failures) => {
+      const backend = createBackend();
+      const { transport, sendRequest } = await startRawClient(backend);
+      let id = 0;
+      try {
+        for (let attempt = 0; attempt <= failures; attempt++) {
+          const gate = Promise.withResolvers<undefined>();
+          backend.initialize.mockImplementationOnce(() => gate.promise);
+          const responses = methods.map(method => sendRequest(++id, method, method === 'tools/call' ? { name: 'some_tool', arguments: {} } : undefined));
+          await new Promise(resolve => setImmediate(resolve));
+          expect(backend.initialize).toHaveBeenCalledTimes(attempt + 1);
           if (attempt < failures)
-            expect(result).toMatchObject({ error: { message: expect.stringContaining('backend offline') } });
+            gate.reject(new Error('backend offline'));
           else
-            expect(result.result).toHaveProperty(methods[index] === 'tools/list' ? 'tools' : 'content');
+            gate.resolve(undefined);
+          const results = await Promise.all(responses);
+          for (const [index, result] of results.entries()) {
+            if (attempt < failures) {
+              expect(result.result).toBeUndefined();
+              expect(result).toMatchObject({ error: { message: expect.stringContaining('backend offline') } });
+            } else {
+              expect(result.result).toEqual(methods[index] === 'tools/list' ? { tools: [] } : { content: [{ type: 'text', text: 'ok' }] });
+            }
+          }
         }
+        expect((await sendRequest(++id, 'tools/list')).result).toEqual({ tools: [] });
+        expect(backend.initialize).toHaveBeenCalledTimes(failures + 1);
+        expect(backend.callTool).toHaveBeenCalledTimes(methods.filter(method => method === 'tools/call').length);
+      } finally {
+        await transport.close();
       }
-      await sendRequest(++id, 'tools/list');
-      expect(backend.initialize).toHaveBeenCalledTimes(failures + 1);
-      expect(backend.callTool).toHaveBeenCalledTimes(methods.filter(method => method === 'tools/call').length);
-    } finally {
-      await transport.close();
-    }
-  }), { numRuns: 24, examples: [[['tools/list', 'tools/call'], 1]] });
+    }), { numRuns: 24, examples: [[['tools/list'], 0], [['tools/call', 'tools/call', 'tools/list'], 0], [['tools/list', 'tools/call'], 1]] });
+  });
 });

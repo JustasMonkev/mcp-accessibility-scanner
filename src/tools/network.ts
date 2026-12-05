@@ -102,9 +102,6 @@ async function requestDetailsLines(tab: Tab, index: number, request: Request): P
   const readHeaders = (source: Request | Response, kind: string) =>
     readOrDescribeFailure(tab, () => source.allHeaders(), `reading the ${kind} headers`);
   const requestHeaders = await readHeaders(request, 'request');
-  const responseHeaders = response ? await readHeaders(response, 'response') : undefined;
-  const responseHeaderValues = responseHeaders?.value ?? {};
-  const body = response ? await readResponseBody(tab, request, response, responseHeaderValues) : undefined;
   const result = [
     `### ${requestLine(index, request)}`,
     ...section('Request headers', renderHeaderSection(requestHeaders)),
@@ -114,17 +111,22 @@ async function requestDetailsLines(tab: Tab, index: number, request: Request): P
   if (postData?.length)
     result.push(...section('Request body', summarizeBody(postData, contentTypeOf(requestHeaders.value ?? {}))));
 
-  const failure = request.failure();
-  if (!response)
+  if (!response) {
+    const failure = request.failure();
     return [...result, ...section('Response', [failure ? `The request failed: ${failure.errorText}` : 'The request has not completed yet.'])];
+  }
 
+  const responseHeaders = await readHeaders(response, 'response');
+  const responseHeaderValues = responseHeaders.value ?? {};
+  const body = await readResponseBody(tab, request, response, responseHeaderValues);
+  const failure = request.failure();
   result.push(
       ...section('Response', [
         `[${response.status()}] ${response.statusText()}`,
         ...(failure ? [`The transfer then failed: ${failure.errorText}`] : []),
       ]),
       ...section('Response headers', renderHeaderSection(responseHeaders)),
-      ...section('Response body', renderResponseBody(body, contentTypeOf(responseHeaderValues))),
+      ...section('Response body', body.error !== undefined ? [`<body unavailable: ${body.error}>`] : summarizeBody(body.value, contentTypeOf(responseHeaderValues))),
   );
   return result;
 }
@@ -163,10 +165,10 @@ const sensitiveHeaderNames = new Set([
   'x-auth-token',
 ]);
 
-function renderHeaderSection(read: Read<Record<string, string>> | undefined): string[] {
-  if (read?.error !== undefined)
+function renderHeaderSection(read: Read<Record<string, string>>): string[] {
+  if (read.error !== undefined)
     return [`<headers unavailable: ${read.error}>`];
-  const headers = read?.value ?? {};
+  const headers = read.value;
   const names = Object.keys(headers).sort();
   if (!names.length)
     return ['<none>'];
@@ -181,12 +183,6 @@ function renderHeaderSection(read: Read<Record<string, string>> | undefined): st
 function contentTypeOf(headers: Record<string, string>): string {
   const firstOfRepeatedHeaders = (headers['content-type'] ?? '').split(',')[0];
   return firstOfRepeatedHeaders.split(';')[0].trim().toLowerCase();
-}
-
-function renderResponseBody(read: Read<Buffer> | undefined, mimeType: string): string[] {
-  if (!read)
-    return ['<empty>'];
-  return read.error !== undefined ? [`<body unavailable: ${read.error}>`] : summarizeBody(read.value, mimeType);
 }
 
 function summarizeBody(body: Buffer, mimeType: string): string[] {

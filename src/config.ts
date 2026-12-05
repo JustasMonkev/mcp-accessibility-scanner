@@ -149,9 +149,12 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
     validateToolPolicy(config);
   }
   validateAuthToken(config.server.authToken);
-  parseFilePaths(config.filePaths);
-  parseSnapshotMode(config.snapshot?.mode);
-  parseSettleMode(config.timeouts.settleMode);
+  if (config.filePaths !== undefined && config.filePaths !== 'relative' && config.filePaths !== 'absolute')
+    throw new Error('filePaths must be "relative" or "absolute".');
+  if (config.snapshot?.mode !== undefined && config.snapshot.mode !== 'incremental' && config.snapshot.mode !== 'full')
+    throw new Error('snapshot.mode must be "incremental" or "full".');
+  if (config.timeouts.settleMode !== 'adaptive' && config.timeouts.settleMode !== 'adaptive-audits' && config.timeouts.settleMode !== 'fixed')
+    throw new Error('timeouts.settleMode must be "adaptive", "adaptive-audits" or "fixed".');
   applyProxyToClientCertificates(config);
   validateIdleTimeout(config.timeouts.idle);
   validateNumericSettings(config);
@@ -709,24 +712,6 @@ function envToBoolean(value: string | undefined): boolean | undefined {
   if (value === 'false' || value === '0')
     return false;
   return undefined;
-}
-
-function parseFilePaths(value: unknown): Config['filePaths'] {
-  if (value === undefined || value === 'relative' || value === 'absolute')
-    return value;
-  throw new Error('filePaths must be "relative" or "absolute".');
-}
-
-function parseSnapshotMode(value: unknown): SnapshotMode | undefined {
-  if (value === undefined || value === 'incremental' || value === 'full')
-    return value;
-  throw new Error('snapshot.mode must be "incremental" or "full".');
-}
-
-function parseSettleMode(value: unknown): SettleMode {
-  if (value === 'adaptive' || value === 'adaptive-audits' || value === 'fixed')
-    return value;
-  throw new Error('timeouts.settleMode must be "adaptive", "adaptive-audits" or "fixed".');
 }
 
 function proxySettingsFromString(proxy: string): NonNullable<LaunchOptions['proxy']> {

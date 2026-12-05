@@ -50,6 +50,7 @@ describe('Response', () => {
       page: { url: () => 'https://example.com' },
       lastTitle: () => 'Example Page',
       isCurrentTab: () => true,
+      modalStates: () => [],
       captureSnapshot: vi.fn().mockResolvedValue({
         url: 'https://example.com',
         title: 'Example Page',
@@ -73,33 +74,60 @@ describe('Response', () => {
   });
 
   it('keeps lifecycle notices, late download errors, links and evidence under each image response policy', async () => {
-    await fc.assert(fc.asyncProperty(fc.constantFrom('only', 'allow', 'omit'), fc.array(fc.uint8Array({ minLength: 1 }), { maxLength: 5 }),
-        fc.boolean(), fc.boolean(), async (mode, captures, notice, lateFailure) => {
+    await fc.assert(fc.asyncProperty(fc.constantFrom('only', 'allow', 'auto', 'omit', undefined), fc.array(fc.uint8Array({ minLength: 1 }), { maxLength: 5 }),
+        fc.boolean(), fc.boolean(), fc.boolean(), async (mode, captures, notice, lateFailure, withResult) => {
           const response = new Response(mockContext, 'browser_take_screenshot', {});
           mockContext.config.imageResponses = mode;
-          response.addResult('capture result');
+          if (withResult) {
+            response.addResult('capture result');
+            response.addCode('await page.screenshot()');
+          }
           response.addFileResourceLink('/tmp/report.json');
           response.setStructuredContent({ count: captures.length });
           if (notice)
             response.addNotice('browser reopened');
-          for (const capture of captures)
-            response.addImage({ contentType: 'image/png', data: Buffer.from(capture) });
+          const contentTypes = captures.map((_, index) => index % 2 === 0 ? 'image/png' : 'image/webp');
+          for (const [index, capture] of captures.entries())
+            response.addImage({ contentType: contentTypes[index], data: Buffer.from(capture) });
           vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce([]);
           await response.finish();
           vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce(lateFailure ? ['failed to download'] : []);
           const serialized = response.serialize();
-          const text = serialized.content.filter(item => item.type === 'text').map(item => item.text).join('');
-          expect(text.includes('capture result')).toBe(mode !== 'only' || !captures.length || lateFailure);
+          const textItems = serialized.content.filter(item => item.type === 'text');
+          const text = textItems.map(item => item.text).join('');
+          const expectText = mode !== 'only' || !captures.length || notice || lateFailure;
+          expect(textItems.length > 0).toBe(expectText);
+          expect(text.includes('capture result')).toBe(withResult && (mode !== 'only' || !captures.length || lateFailure));
           expect(text.includes('browser reopened')).toBe(notice);
+          expect(response.result().includes('browser reopened')).toBe(notice);
+          if (mode === 'only' && captures.length && notice && !lateFailure)
+            expect(serialized.content[0]).toEqual({ type: 'text', text: 'browser reopened' });
           expect(text.includes('failed to download')).toBe(lateFailure);
           expect(Boolean(serialized.isError)).toBe(lateFailure);
           expect(serialized.structuredContent).toEqual({ count: captures.length });
-          expect(serialized.content.filter(item => item.type !== 'text').map(item => item.type)).toEqual([
-            'resource_link', ...(mode === 'omit' ? [] : captures.map(() => 'image')),
+          expect(serialized.content.map(item => item.type)).toEqual([
+            ...(expectText ? ['text'] : []),
+            'resource_link',
+            ...(mode === 'omit' ? [] : captures.map(() => 'image')),
           ]);
-          expect(serialized.content.filter(item => item.type === 'image').map(item => item.data))
-              .toEqual(mode === 'omit' ? [] : captures.map(capture => Buffer.from(capture).toString('base64')));
-        }));
+          expect(serialized.content.filter(item => item.type === 'image').map(item => ({ mimeType: item.mimeType, data: item.data })))
+              .toEqual(mode === 'omit' ? [] : captures.map((capture, index) => ({
+                mimeType: contentTypes[index],
+                data: Buffer.from(capture).toString('base64'),
+              })));
+        }), {
+      examples: [
+        ['only', [new Uint8Array([1]), new Uint8Array([2])], false, false, true],
+        ['only', [], false, false, true],
+        ['only', [new Uint8Array([1])], true, false, true],
+        ['only', [new Uint8Array([1])], false, true, true],
+        ['allow', [new Uint8Array([1])], true, false, true],
+        ['auto', [new Uint8Array([1])], false, false, true],
+        [undefined, [new Uint8Array([1])], false, false, true],
+        ['omit', [new Uint8Array([1])], true, false, true],
+        ['omit', [new Uint8Array([1])], false, false, false],
+      ],
+    });
   });
 
   it('adds filechooser setup only to the action that opened it, not intervening waits or uploads', async () => {
@@ -141,7 +169,13 @@ describe('Response', () => {
       const text = response.serialize().content[0];
       expect(text).toMatchObject({ type: 'text', text: expect.stringContaining('- img "data:image/png;base64,..." [ref=e1]') });
       expect(response.tabSnapshot()?.ariaSnapshot).toBe('- img "' + uri + '" [ref=e1]');
-    }), { numRuns: 32 });
+    }), {
+      numRuns: 32,
+      examples: [
+        [2, 1, true, new Uint8Array([1, 2, 3])],
+        [2, 0, false, new Uint8Array([1, 2, 3])],
+      ],
+    });
   });
 
   it('retrying artifact cleanup removes only failed paths and never drops unrelated resource links', async () => {
@@ -165,6 +199,7 @@ describe('Response', () => {
           await expect(cleanup).rejects.toThrow('busy');
         else
           await cleanup;
+        expect(remove.mock.calls.map(([file]) => file)).toEqual(files.filter((_, i) => dispositions[i] !== 'retain'));
         expect(result.resourceLinks().map(link => link.name)).toEqual(files.filter((_, i) => dispositions[i] !== 'delete'));
         remove.mockClear();
         await result.cleanupFilesOnError();
@@ -173,26 +208,7 @@ describe('Response', () => {
       } finally {
         remove.mockRestore();
       }
-    }));
-  });
-
-  it('removes only successfully deleted resource links and can retry failed deletions', async () => {
-    const response = new Response(mockContext, 'test', {});
-    for (const file of ['removed.json', 'busy.json', 'unrelated.json'])
-      response.addFileResourceLink(file);
-    response.deleteFileOnError('removed.json');
-    response.deleteFileOnError('busy.json');
-    const remove = vi.spyOn(fs.promises, 'rm').mockResolvedValueOnce(undefined)
-        .mockRejectedValueOnce(new Error('file busy')).mockResolvedValue(undefined);
-    try {
-      await expect(response.cleanupFilesOnError()).rejects.toThrow('file busy');
-      expect(response.resourceLinks().map(link => link.name)).toEqual(['busy.json', 'unrelated.json']);
-      await response.cleanupFilesOnError();
-      expect(response.resourceLinks().map(link => link.name)).toEqual(['unrelated.json']);
-      expect(remove.mock.calls.map(([file]) => file)).toEqual(['removed.json', 'busy.json', 'busy.json']);
-    } finally {
-      remove.mockRestore();
-    }
+    }), { examples: [[['delete', 'fail once', 'retain']]] });
   });
 
   it.each([undefined, 'relative', 'absolute'] as const)('renders completed downloads with policy %s without changing stored paths', async filePaths => {
@@ -216,18 +232,6 @@ describe('Response', () => {
       expect(text.text.split('\n')).toContain(`- Downloaded file file.txt to ${rendered}`);
     }
     expect(downloads.map(entry => entry.outputFile)).toEqual(storedPaths);
-  });
-
-  it('marks a download failure arriving after finish as an error during serialization', async () => {
-    const errors: string[] = [];
-    vi.mocked(mockContext.takeDownloadErrors).mockImplementation(() => errors.splice(0));
-    const response = new Response(mockContext, 'browser_click', {});
-    await response.finish();
-    errors.push('Failed to save download "report.txt": canceled');
-    const result = response.serialize();
-    expect(result.isError).toBe(true);
-    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Failed to save download "report.txt": canceled') });
-    expect(errors).toEqual([]);
   });
 
   it('renders failed download history without claiming a saved artifact or ongoing download', async () => {
@@ -399,72 +403,9 @@ describe('Response', () => {
       expect(mockTab.updateTitle).toHaveBeenCalled();
       expect(otherTab.updateTitle).toHaveBeenCalled();
     });
-
-    it('should not refresh the current tab title after capturing its snapshot', async () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-
-      await response.finish();
-
-      expect(mockTab.captureSnapshot).toHaveBeenCalled();
-      expect(mockTab.updateTitle).not.toHaveBeenCalled();
-    });
-
-    it('should refresh non-current tab titles when rendering tabs after a snapshot', async () => {
-      const otherTab = {
-        page: { url: () => 'https://other.example.com' },
-        lastTitle: () => 'Other Page',
-        isCurrentTab: () => false,
-        updateTitle: vi.fn().mockResolvedValue(undefined),
-      } as any;
-      mockContext.tabs = () => [mockTab, otherTab];
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      response.setIncludeTabs();
-
-      await response.finish();
-
-      expect(mockTab.captureSnapshot).toHaveBeenCalled();
-      expect(mockTab.updateTitle).not.toHaveBeenCalled();
-      expect(otherTab.updateTitle).toHaveBeenCalled();
-    });
-
-    it('does not fail the response when a tab title update fails', async () => {
-      mockTab.updateTitle = vi.fn().mockRejectedValue(new Error('title unavailable'));
-      const response = new Response(mockContext, 'test_tool', {});
-
-      await expect(response.finish()).resolves.toBeUndefined();
-      expect(mockTab.updateTitle).toHaveBeenCalled();
-    });
   });
 
   describe('reportProgress', () => {
-    it('should send progress notifications when request context includes a progress token', async () => {
-      const sendNotification = vi.fn().mockResolvedValue(undefined);
-      const response = new Response(mockContext, 'test_tool', {}, {
-        _meta: { progressToken: 'progress-1' },
-        sendNotification,
-        signal: new AbortController().signal,
-        requestId: 1,
-      });
-
-      await response.reportProgress({
-        progress: 2,
-        total: 5,
-        message: 'Working',
-      });
-
-      expect(sendNotification).toHaveBeenCalledWith({
-        method: 'notifications/progress',
-        params: {
-          progressToken: 'progress-1',
-          progress: 2,
-          total: 5,
-          message: 'Working',
-        },
-      });
-    });
-
     it('preserves falsy progress tokens, skips absent tokens and tolerates transport failures', async () => {
       await fc.assert(fc.asyncProperty(fc.oneof(fc.string(), fc.integer(), fc.constant(undefined)), fc.nat(80), fc.boolean(), async (progressToken, progress, fails) => {
         const sendNotification = vi.fn(async () => {
@@ -477,50 +418,7 @@ describe('Response', () => {
         });
         await result.reportProgress(update);
         expect(sendNotification.mock.calls).toEqual(progressToken === undefined ? [] : [[{ method: 'notifications/progress', params: { progressToken, ...update } }]]);
-      }), { examples: [[0, 1, false], ['', 0, true]] });
-    });
-
-    it('should no-op when request context has no progress token', async () => {
-      const sendNotification = vi.fn().mockResolvedValue(undefined);
-      const response = new Response(mockContext, 'test_tool', {}, {
-        _meta: {},
-        sendNotification,
-        signal: new AbortController().signal,
-        requestId: 1,
-      });
-
-      await response.reportProgress({
-        progress: 1,
-        total: 1,
-      });
-
-      expect(sendNotification).not.toHaveBeenCalled();
-    });
-
-    it('should swallow notification send failures', async () => {
-      const sendNotification = vi.fn().mockRejectedValue(new Error('transport failed'));
-      const response = new Response(mockContext, 'test_tool', {}, {
-        _meta: { progressToken: 'progress-1' },
-        sendNotification,
-        signal: new AbortController().signal,
-        requestId: 1,
-      });
-
-      await expect(response.reportProgress({
-        progress: 1,
-        total: 2,
-        message: 'Working',
-      })).resolves.toBeUndefined();
-
-      expect(sendNotification).toHaveBeenCalledWith({
-        method: 'notifications/progress',
-        params: {
-          progressToken: 'progress-1',
-          progress: 1,
-          total: 2,
-          message: 'Working',
-        },
-      });
+      }), { examples: [[0, 1, false], ['', 0, true], [undefined, 1, false], ['progress-1', 2, false]] });
     });
   });
 
@@ -540,121 +438,6 @@ describe('Response', () => {
       const textContent = expectTextContent(serialized.content[0]);
       expect(textContent.text).toContain('Ran Playwright code');
       expect(textContent.text).toContain('await page.click("button")');
-    });
-
-    it.each(['allow', 'auto', undefined] as const)('should include text and images in mode %s', mode => {
-      mockContext.config.imageResponses = mode;
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addImage({ contentType: 'image/png', data: Buffer.from('test') });
-      const serialized = response.serialize();
-      expect(serialized.content).toHaveLength(2);
-      expect(serialized.content[0].type).toBe('text');
-      const imageContent = expectImageContent(serialized.content[1]);
-      expect(imageContent.mimeType).toBe('image/png');
-    });
-
-    it('should omit images when configured', () => {
-      mockContext.config.imageResponses = 'omit';
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addImage({ contentType: 'image/png', data: Buffer.from('test') });
-      const serialized = response.serialize();
-      expect(serialized.content).toHaveLength(1);
-      expect(serialized.content[0].type).toBe('text');
-    });
-
-    it('returns all images without text in only mode', () => {
-      mockContext.config.imageResponses = 'only';
-      const response = new Response(mockContext, 'browser_take_screenshot', {});
-      response.addResult('Screenshot saved');
-      response.addCode('await page.screenshot()');
-      response.addImage({ contentType: 'image/png', data: Buffer.from('first') });
-      response.addImage({ contentType: 'image/webp', data: Buffer.from('second') });
-
-      expect(response.serialize().content).toEqual([
-        { type: 'image', mimeType: 'image/png', data: Buffer.from('first').toString('base64') },
-        { type: 'image', mimeType: 'image/webp', data: Buffer.from('second').toString('base64') },
-      ]);
-    });
-
-    it('keeps text when only mode has no images', () => {
-      mockContext.config.imageResponses = 'only';
-      const response = new Response(mockContext, 'browser_take_screenshot', { fullPage: true });
-      response.addResult('Full-page screenshot saved');
-
-      expect(response.serialize().content).toEqual([
-        { type: 'text', text: expect.stringContaining('Full-page screenshot saved') },
-      ]);
-    });
-
-    it.each(['allow', 'only', 'omit'] as const)('preserves browser lifecycle notices in %s mode', mode => {
-      mockContext.config.imageResponses = mode;
-      const response = new Response(mockContext, 'browser_take_screenshot', {});
-      response.addNotice('Browser reopened; previous element references are invalid.');
-      response.addResult('Screenshot saved');
-      response.addImage({ contentType: 'image/png', data: Buffer.from('capture') });
-      const content = response.serialize().content;
-      expect(content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Browser reopened') });
-      expect(content.some(item => item.type === 'image')).toBe(mode !== 'omit');
-      if (mode === 'only')
-        expect(content[0]).toEqual({ type: 'text', text: 'Browser reopened; previous element references are invalid.' });
-      expect(response.result()).toContain('Browser reopened');
-    });
-
-    it('keeps errors and images in only mode', () => {
-      mockContext.config.imageResponses = 'only';
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addImage({ contentType: 'image/png', data: Buffer.from('partial') });
-      response.addError('Capture failed');
-
-      expect(response.serialize()).toMatchObject({
-        isError: true,
-        content: [
-          { type: 'text', text: expect.stringContaining('Capture failed') },
-          { type: 'image', mimeType: 'image/png' },
-        ],
-      });
-    });
-
-    it('preserves structured findings and resource links in only mode', () => {
-      mockContext.config.imageResponses = 'only';
-      const response = new Response(mockContext, 'scan_page', {});
-      const findings = { violations: [{ id: 'image-alt', impact: 'critical' }] };
-      response.setStructuredContent(findings);
-      response.addResult('One accessibility violation');
-      response.addFileResourceLink('/tmp/report.json', { name: 'report', mimeType: 'application/json' });
-      response.addImage({ contentType: 'image/png', data: Buffer.from('annotated') });
-
-      expect(response.serialize()).toMatchObject({
-        structuredContent: findings,
-        content: [
-          { type: 'resource_link', uri: 'file:///tmp/report.json', name: 'report', mimeType: 'application/json' },
-          { type: 'image', mimeType: 'image/png' },
-        ],
-      });
-    });
-
-    it('should include error flag when error occurred', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addError('Error message');
-      const serialized = response.serialize();
-      expect(serialized.isError).toBe(true);
-    });
-
-    it('should include structured content when provided', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setStructuredContent({
-        kind: 'audit_site',
-        totals: {
-          scannedPages: 2,
-        },
-      });
-      const serialized = response.serialize();
-      expect(serialized.structuredContent).toEqual({
-        kind: 'audit_site',
-        totals: {
-          scannedPages: 2,
-        },
-      });
     });
 
     it('should include resource links before image attachments', () => {
@@ -855,28 +638,6 @@ describe('Response', () => {
   });
 
   describe('tabSnapshot', () => {
-    it('should send progress notifications for a defined falsy progress token', async () => {
-      const sendNotification = vi.fn().mockResolvedValue(undefined);
-      const response = new Response(mockContext, 'test_tool', {}, {
-        _meta: { progressToken: 0 },
-        sendNotification,
-        signal: new AbortController().signal,
-        requestId: 1,
-      });
-
-      await response.reportProgress({ progress: 1, total: 2, message: 'Working' });
-
-      expect(sendNotification).toHaveBeenCalledWith(expect.objectContaining({
-        method: 'notifications/progress',
-        params: expect.objectContaining({
-          progressToken: 0,
-          progress: 1,
-          total: 2,
-          message: 'Working',
-        }),
-      }));
-    });
-
     it('should return undefined before finish', () => {
       const response = new Response(mockContext, 'test_tool', {});
       expect(response.tabSnapshot()).toBeUndefined();

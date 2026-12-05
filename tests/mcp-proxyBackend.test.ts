@@ -161,7 +161,7 @@ describe('ProxyBackend', () => {
         } finally {
           backend.serverClosed?.();
         }
-      }), { numRuns: 20, examples: [[[true, false, true]], [[false, false]]] });
+      }), { numRuns: 20, examples: [[[true, false, true]], [[false, false]], [[false, true]]] });
     });
 
     it('keeps the working client when the replacement handshake fails', async () => {
@@ -267,26 +267,6 @@ describe('ProxyBackend', () => {
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
       backend.serverClosed?.();
       await vi.waitFor(() => expect(alternate.closed).toBe(1));
-    });
-
-    it('keeps the working client when an overlapping switch fails, and applies the one that succeeds', async () => {
-      const second = makeInnerBackend('tool_second');
-      const { backend, defaultInner } = await makeBackend({
-        broken: async () => refusingTransport(),
-        second: async () => wrapInProcess(second),
-      });
-
-      const [failed, succeeded] = await Promise.all([
-        backend.callTool('browser_connect', { name: 'broken' }),
-        backend.callTool('browser_connect', { name: 'second' }),
-      ]);
-
-      expect(failed.isError).toBe(true);
-      expect(succeeded.isError).not.toBe(true);
-      const after = await backend.callTool('tool_second', {});
-      expect((after.content?.[0] as any).text).toBe('tool_second');
-      expect(defaultInner.closed).toBe(1);
-      backend.serverClosed?.();
     });
 
     it('does not connect a replacement once the connection closes', async () => {
@@ -927,74 +907,6 @@ describe('ProxyBackend', () => {
         return { shared, alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend };
       }
 
-      it('releases the replacement a switch publishes after its request closed', async () => {
-        // serverClosed() used to release whatever was current at close time;
-        // the switch then published the replacement with a lease nobody
-        // released, so switching back to default retired it forever.
-        const { alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend, shared } = makeGatedSetup();
-
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = holdHandshake();
-        const switching = request1.callTool('browser_connect', { name: 'alternate' });
-        await vi.waitFor(() => expect(handshake.entered).toBe(1));
-        request1.serverClosed?.();
-        releaseHandshake();
-        // The switch still applies process-wide.
-        expect((await switching).isError).not.toBe(true);
-
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.listTools()).map(tool => tool.name)).toContain('tool_alternate');
-        expect((await request2.callTool('browser_connect', { name: 'default' })).isError).not.toBe(true);
-        await vi.waitFor(() => expect(alternates[0].closed).toBe(1));
-        request2.serverClosed?.();
-        await shared.slot.dispose();
-        expect(alternates.map(inner => inner.closed)).toEqual([1]);
-      });
-
-      it('does not drop another request\'s lease when a closed request\'s switch settles', async () => {
-        // serverClosed() released the adopted client, and the switch, which
-        // had captured it as the client it replaces, released it again: the
-        // second release took another request's lease and closed the client
-        // under it.
-        const { alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend, shared } = makeGatedSetup();
-
-        const request0 = makeRequestBackend();
-        await request0.initialize(backendContext, clientVersion);
-        await request0.callTool('browser_connect', { name: 'alternate' });
-
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = holdHandshake();
-        const switching = request1.callTool('browser_connect', { name: 'alternate' });
-        await vi.waitFor(() => expect(handshake.entered).toBe(2));
-        request1.serverClosed?.();
-        releaseHandshake();
-        expect((await switching).isError).not.toBe(true);
-        expect(alternates).toHaveLength(2);
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        // request0 still holds its lease on the retired client and can use it.
-        expect(alternates[0].closed).toBe(0);
-        const result = await request0.callTool('tool_alternate', {});
-        expect(result.isError).not.toBe(true);
-        expect(alternates[0].calls).toContain('tool_alternate');
-        request0.serverClosed?.();
-        await vi.waitFor(() => expect(alternates[0].closed).toBe(1));
-
-        // The replacement stayed published without a leftover lease: the next
-        // switch back to default closes it.
-        expect(alternates[1].closed).toBe(0);
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.callTool('browser_connect', { name: 'default' })).isError).not.toBe(true);
-        await vi.waitFor(() => expect(alternates[1].closed).toBe(1));
-        request2.serverClosed?.();
-        await shared.slot.dispose();
-        expect(alternates.map(inner => inner.closed)).toEqual([1, 1]);
-      });
-
       it('only runs queued switches whose requests survive and preserves the outgoing observer lease', async () => {
         await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), fc.boolean(), async (closed, closeConnecting) => {
           const { shared, alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend } = makeGatedSetup();
@@ -1037,15 +949,19 @@ describe('ProxyBackend', () => {
           observer.serverClosed?.();
           first.serverClosed?.();
           waiting.forEach(request => request.serverClosed?.());
+          await vi.waitFor(() => expect(alternates[0].closed).toBe(1), { interval: 1 });
+          expect(alternates.at(-1)!.closed).toBe(0);
 
           // Retire the final selection *before disposal* to detect orphaned leases.
           const reset = makeRequestBackend();
           await reset.initialize(backendContext, clientVersion);
+          expect((await reset.callTool('tool_alternate', {})).isError).not.toBe(true);
+          expect(alternates.at(-1)!.calls).toContain('tool_alternate');
           expect((await reset.callTool('browser_connect', { name: 'default' })).isError).not.toBe(true);
           await vi.waitFor(() => expect(alternates.map(inner => inner.closed)).toEqual(alternates.map(() => 1)), { interval: 1 });
           reset.serverClosed?.();
           await shared.slot.dispose();
-        }), { numRuns: 10, examples: [[[true], false], [[true, false, true], true], [[false, false], false]] });
+        }), { numRuns: 10, examples: [[[true], false], [[true], true], [[true, false, true], true], [[false, false], false]] });
       });
 
       it('keeps the shared selection when a queued switch back to the default belongs to a closed request', async () => {

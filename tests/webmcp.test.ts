@@ -218,12 +218,12 @@ describe('WebMCP discovery and identity', () => {
 
   it('publishes the same bounded title in both MCP metadata formats regardless of the page title length', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 1024 }), async length => {
-      const title = 'T'.repeat(length);
+      const title = 'Prepare Audit State '.repeat(Math.ceil(length / 20)).slice(0, length);
       const h = harness([{ ...registration(), title }]);
       const [tool] = await listWebMCPTools(h.tab);
       assert.equal(tool.schema.title, title.slice(0, 256));
       assert.equal(tool.schema.annotations?.title, tool.schema.title);
-    }), { numRuns: 12, examples: [[0], [255], [256], [257]] });
+    }), { numRuns: 12, examples: [[0], [19], [255], [256], [257]] });
   });
 
   it('does not promote page claims to machine-readable safety annotations', async () => {

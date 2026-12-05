@@ -126,12 +126,44 @@ describe('Utils', () => {
   });
 
   describe('data URL truncation', () => {
-    it('should truncate direct data URL payloads', () => {
-      expect(truncateDataUrls('data:text/html;base64,PHAgLz4=')).toBe('data:text/html;base64,...');
-    });
+    const base64Payload = Buffer.from('<p>hello</p>').toString('base64');
+    const encodedPayload = encodeURIComponent(base64Payload);
+    const largeParameter = 'a'.repeat(1024);
 
-    it('should not truncate ordinary prose that starts with data:', () => {
-      expect(truncateDataUrls('data: total, average')).toBe('data: total, average');
+    it.each([
+      ['direct data URL payloads', 'data:text/html;base64,PHAgLz4=', 'data:text/html;base64,...'],
+      ['ordinary prose starting with data:', 'data: total, average', 'data: total, average'],
+      ['direct strings without a data URL prefix', '12345image/png,payload', '12345image/png,payload'],
+      ['raw SVG data URL payloads without leaking markup', '- /url: data:image/svg+xml,<svg viewBox="0 0 10 10"><text>&Hello</text></svg>\n- button "Next"', '- /url: data:image/svg+xml,...\n- button "Next"'],
+      ['uppercase data URL scheme', '- /url: DATA:TEXT/HTML;BASE64,PHAgLz4=', '- /url: DATA:TEXT/HTML;BASE64,...'],
+      ['mixed-case percent-encoded scheme', '?src=Data%3Atext/html;base64%2CPHAgLz4=', '?src=Data%3Atext/html;base64%2C...'],
+      // "İ".toLowerCase() is two code units, so matching against a lower-cased copy would shift every later offset by one.
+      ['offsets when preceding text lower-cases to a different length', 'İ data:text/html;base64,PHAgLz4=', 'İ data:text/html;base64,...'],
+      ['data URLs embedded in query strings', `https://api.example/upload?src=data:text/html;base64,${base64Payload}&id=123`, 'https://api.example/upload?src=data:text/html;base64,...&id=123'],
+      ['literal prefixes with encoded commas', `https://api.example/upload?src=data:text/html;base64%2C${encodedPayload}&id=123`, 'https://api.example/upload?src=data:text/html;base64%2C...&id=123'],
+      ['literal prefixes with encoded metadata', `https://api.example/upload?src=data:text%2Fhtml%3Bbase64%2C${encodedPayload}&id=123`, 'https://api.example/upload?src=data:text%2Fhtml%3Bbase64%2C...&id=123'],
+      ['metadata across query boundaries', 'https://api.example/search?type=data:text/html;base64&tags=a,b', 'https://api.example/search?type=data:text/html;base64&tags=a,b'],
+      ['query params after raw embedded data URLs', 'https://api.example/upload?src=data:image/svg+xml,<svg><text>Hello</text></svg>&id=123', 'https://api.example/upload?src=data:image/svg+xml,...&id=123'],
+      ['query-like ampersands in raw data URL payloads', 'https://api.example/upload?src=data:text/html,<a href="/?a=1&b=2">link</a>&id=123', 'https://api.example/upload?src=data:text/html,...&id=123'],
+      ['percent-encoded data URLs in query strings', `https://api.example/upload?src=data%3Atext%2Fhtml%3Bbase64%2C${encodedPayload}&id=123`, 'https://api.example/upload?src=data%3Atext%2Fhtml%3Bbase64%2C...&id=123'],
+      ['data URLs inside encoded wrappers', `https://api.example/upload?src=%22data%3Atext%2Fhtml%3Bbase64%2C${encodedPayload}%22&id=123`, 'https://api.example/upload?src=%22data%3Atext%2Fhtml%3Bbase64%2C...%22&id=123'],
+      ['encoded wrappers around non-markup raw data URLs', 'https://api.example/upload?src=%22data%3Atext%2Fplain%2Chello%22&id=123', 'https://api.example/upload?src=%22data%3Atext%2Fplain%2C...%22&id=123'],
+      ['suffix text after unquoted raw data URLs', '[LOG] data:image/svg+xml,<svg></svg> done @ app.js:7', '[LOG] data:image/svg+xml,... done @ app.js:7'],
+      ['suffix text after unquoted raw text data URLs', '[LOG] data:text/plain,hello done @ app.js:7', '[LOG] data:text/plain,... done @ app.js:7'],
+      ['suffix text after quoted raw data URLs', '[LOG] "data:image/svg+xml,<svg></svg>" done @ app.js:7', '[LOG] "data:image/svg+xml,..." done @ app.js:7'],
+      ['source locations after unquoted raw data URLs', '[LOG] Test @ data:image/svg+xml,<svg></svg>:1', '[LOG] Test @ data:image/svg+xml,...:1'],
+      ['source-like colons inside raw markup payloads', '[LOG] Test @ data:image/svg+xml,<svg><text>1:2</text></svg>:1', '[LOG] Test @ data:image/svg+xml,...:1'],
+      ['source-like colons inside raw text payloads', '[LOG] data:text/plain,secret:1<large-tail> done @ app.js:7', '[LOG] data:text/plain,... done @ app.js:7'],
+      ['escaped spaces in metadata', `data:text/plain;name=hello%20world;base64,${base64Payload}`, 'data:text/plain;name=hello%20world;base64,...'],
+      ['oversized raw data URL metadata', `data:text/html;name=${largeParameter},x`, 'data:text/html,...'],
+      ['oversized base64 data URL metadata', `data:text/html;name=${largeParameter};base64,eA==`, 'data:text/html;base64,...'],
+      ['snapshot refs after raw data URLs in accessible names', '- button "data:image/svg+xml,<svg></svg>" [ref=e1]', '- button "data:image/svg+xml,..." [ref=e1]'],
+      ['query-like ampersands in quoted raw data URL payloads', '- link "data:text/html,<a href="/?a=1&b=2">link</a>" [ref=e1]', '- link "data:text/html,..." [ref=e1]'],
+      ['wrappers around raw data URLs', '- img "url(data:image/svg+xml,<svg></svg>)" [ref=e1]', '- img "url(data:image/svg+xml,...)" [ref=e1]'],
+      ['refs after encoded raw markup data URLs', '- button "data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E" [ref=e1]', '- button "data:image/svg+xml,..." [ref=e1]'],
+      ['wrappers around non-markup raw data URLs', '[LOG] url(data:text/plain,hello) done', '[LOG] url(data:text/plain,...) done'],
+    ])('handles %s', (_description, input, expected) => {
+      expect(truncateDataUrls(input)).toBe(expected);
     });
 
     it.each([' ', '\t', '\n', '\r', '\v', '\f', '\u00a0', '\u1680', '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff', '"', "'", '<', '>', '(', ')', '[', ']', '{', '}'])('preserves invalid metadata containing %j and still finds later URLs', character => {
@@ -151,22 +183,6 @@ describe('Utils', () => {
       expect(truncateDataUrls(`${prose}data:text/plain,hello`)).toBe(`${prose}data:text/plain,...`);
     });
 
-    it('should not truncate direct strings without a data URL prefix', () => {
-      expect(truncateDataUrls('12345image/png,payload')).toBe('12345image/png,payload');
-    });
-
-    it('should truncate raw SVG data URL payloads without leaking markup', () => {
-      const payload = '<svg viewBox="0 0 10 10"><text>&Hello</text></svg>';
-      const text = `- /url: data:image/svg+xml,${payload}\n- button "Next"`;
-
-      const result = truncateDataUrls(text);
-
-      expect(result).toContain('data:image/svg+xml,...\n- button "Next"');
-      expect(result).not.toContain(payload);
-      expect(result).not.toContain('<svg');
-      expect(result).not.toContain('<text>');
-    });
-
     it.each(['"', "'", '<', '>', ')', ']', '}', '`', ':', '&', '\u2028', '%22', '%27', '%29', '%5D', '%7d', '%60'])(
       'preserves a base64 payload boundary %j and the following reference', boundary => {
         const prefix = 'data:image/png;base64,';
@@ -174,176 +190,6 @@ describe('Utils', () => {
         expect(truncateDataUrls(`${prefix}AAAA%2B%2F%3D${suffix}`)).toBe(`${prefix}...${suffix}`);
       }
     );
-
-    it('should truncate data URLs whatever the case of the scheme', () => {
-      expect(truncateDataUrls('- /url: DATA:TEXT/HTML;BASE64,PHAgLz4=')).toBe('- /url: DATA:TEXT/HTML;BASE64,...');
-      expect(truncateDataUrls('?src=Data%3Atext/html;base64%2CPHAgLz4=')).toBe('?src=Data%3Atext/html;base64%2C...');
-    });
-
-    it('should keep offsets correct when text before the URL lower-cases to a different length', () => {
-      // "İ".toLowerCase() is two code units, so matching against a lower-cased
-      // copy of the text would shift every later offset by one.
-      expect(truncateDataUrls('İ data:text/html;base64,PHAgLz4=')).toBe('İ data:text/html;base64,...');
-    });
-
-    it('should truncate data URLs embedded in query strings', () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      const text = `https://api.example/upload?src=data:text/html;base64,${payload}&id=123`;
-
-      expect(truncateDataUrls(text)).toBe('https://api.example/upload?src=data:text/html;base64,...&id=123');
-    });
-
-    it('should truncate data URLs with literal prefixes and encoded commas', () => {
-      const payload = encodeURIComponent(Buffer.from('<p>hello</p>').toString('base64'));
-      const text = `https://api.example/upload?src=data:text/html;base64%2C${payload}&id=123`;
-
-      expect(truncateDataUrls(text)).toBe('https://api.example/upload?src=data:text/html;base64%2C...&id=123');
-    });
-
-    it('should truncate data URLs with literal prefixes and encoded metadata', () => {
-      const payload = encodeURIComponent(Buffer.from('<p>hello</p>').toString('base64'));
-      const text = `https://api.example/upload?src=data:text%2Fhtml%3Bbase64%2C${payload}&id=123`;
-
-      expect(truncateDataUrls(text)).toBe('https://api.example/upload?src=data:text%2Fhtml%3Bbase64%2C...&id=123');
-    });
-
-    it('should not parse data URL metadata across query boundaries', () => {
-      const text = 'https://api.example/search?type=data:text/html;base64&tags=a,b';
-
-      expect(truncateDataUrls(text)).toBe(text);
-    });
-
-    it('should preserve query params after raw data URLs embedded in query strings', () => {
-      const payload = '<svg><text>Hello</text></svg>';
-      const text = `https://api.example/upload?src=data:image/svg+xml,${payload}&id=123`;
-
-      expect(truncateDataUrls(text)).toBe('https://api.example/upload?src=data:image/svg+xml,...&id=123');
-    });
-
-    it('should keep raw data URL payload query-like ampersands redacted', () => {
-      const text = 'https://api.example/upload?src=data:text/html,<a href="/?a=1&b=2">link</a>&id=123';
-
-      const result = truncateDataUrls(text);
-
-      expect(result).toBe('https://api.example/upload?src=data:text/html,...&id=123');
-      expect(result).not.toContain('&b=2');
-      expect(result).not.toContain('link</a>');
-    });
-
-    it('should truncate percent-encoded data URLs embedded in query strings', () => {
-      const payload = encodeURIComponent(Buffer.from('<p>hello</p>').toString('base64'));
-      const text = `https://api.example/upload?src=data%3Atext%2Fhtml%3Bbase64%2C${payload}&id=123`;
-
-      expect(truncateDataUrls(text)).toBe('https://api.example/upload?src=data%3Atext%2Fhtml%3Bbase64%2C...&id=123');
-    });
-
-    it('should truncate data URLs inside encoded wrappers', () => {
-      const payload = encodeURIComponent(Buffer.from('<p>hello</p>').toString('base64'));
-      const text = `https://api.example/upload?src=%22data%3Atext%2Fhtml%3Bbase64%2C${payload}%22&id=123`;
-
-      const result = truncateDataUrls(text);
-
-      expect(result).toBe('https://api.example/upload?src=%22data%3Atext%2Fhtml%3Bbase64%2C...%22&id=123');
-      expect(result).not.toContain(payload);
-    });
-
-    it('should preserve encoded wrappers around non-markup raw data URLs', () => {
-      const text = 'https://api.example/upload?src=%22data%3Atext%2Fplain%2Chello%22&id=123';
-
-      expect(truncateDataUrls(text)).toBe('https://api.example/upload?src=%22data%3Atext%2Fplain%2C...%22&id=123');
-    });
-
-    it('should preserve suffix text after unquoted raw data URLs', () => {
-      const text = '[LOG] data:image/svg+xml,<svg></svg> done @ app.js:7';
-
-      expect(truncateDataUrls(text)).toBe('[LOG] data:image/svg+xml,... done @ app.js:7');
-    });
-
-    it('should preserve suffix text after unquoted raw text data URLs', () => {
-      const text = '[LOG] data:text/plain,hello done @ app.js:7';
-
-      expect(truncateDataUrls(text)).toBe('[LOG] data:text/plain,... done @ app.js:7');
-    });
-
-    it('should preserve suffix text after quoted raw data URLs', () => {
-      const text = '[LOG] "data:image/svg+xml,<svg></svg>" done @ app.js:7';
-
-      expect(truncateDataUrls(text)).toBe('[LOG] "data:image/svg+xml,..." done @ app.js:7');
-    });
-
-    it('should preserve source locations after unquoted raw data URLs', () => {
-      const text = '[LOG] Test @ data:image/svg+xml,<svg></svg>:1';
-
-      expect(truncateDataUrls(text)).toBe('[LOG] Test @ data:image/svg+xml,...:1');
-    });
-
-    it('should keep source-like colons inside raw markup payloads redacted', () => {
-      const text = '[LOG] Test @ data:image/svg+xml,<svg><text>1:2</text></svg>:1';
-
-      const result = truncateDataUrls(text);
-
-      expect(result).toBe('[LOG] Test @ data:image/svg+xml,...:1');
-      expect(result).not.toContain('1:2');
-      expect(result).not.toContain('</text>');
-    });
-
-    it('should keep source-like colons inside raw text payloads redacted', () => {
-      const text = '[LOG] data:text/plain,secret:1<large-tail> done @ app.js:7';
-
-      const result = truncateDataUrls(text);
-
-      expect(result).toBe('[LOG] data:text/plain,... done @ app.js:7');
-      expect(result).not.toContain('secret');
-      expect(result).not.toContain('large-tail');
-    });
-
-    it('should truncate data URLs with escaped spaces in metadata', () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      const text = `data:text/plain;name=hello%20world;base64,${payload}`;
-
-      expect(truncateDataUrls(text)).toBe('data:text/plain;name=hello%20world;base64,...');
-    });
-
-    it('should cap oversized data URL metadata before the ellipsis', () => {
-      const largeParameter = 'a'.repeat(1024);
-
-      expect(truncateDataUrls(`data:text/html;name=${largeParameter},x`)).toBe('data:text/html,...');
-      expect(truncateDataUrls(`data:text/html;name=${largeParameter};base64,eA==`)).toBe('data:text/html;base64,...');
-    });
-
-    it('should preserve snapshot refs after raw data URLs in accessible names', () => {
-      const text = '- button "data:image/svg+xml,<svg></svg>" [ref=e1]';
-
-      expect(truncateDataUrls(text)).toBe('- button "data:image/svg+xml,..." [ref=e1]');
-    });
-
-    it('should redact query-like ampersands in quoted raw data URL payloads', () => {
-      const text = '- link "data:text/html,<a href="/?a=1&b=2">link</a>" [ref=e1]';
-
-      const result = truncateDataUrls(text);
-
-      expect(result).toBe('- link "data:text/html,..." [ref=e1]');
-      expect(result).not.toContain('&b=2');
-      expect(result).not.toContain('link</a>');
-    });
-
-    it('should preserve wrappers around raw data URLs', () => {
-      const text = '- img "url(data:image/svg+xml,<svg></svg>)" [ref=e1]';
-
-      expect(truncateDataUrls(text)).toBe('- img "url(data:image/svg+xml,...)" [ref=e1]');
-    });
-
-    it('should preserve refs after encoded raw markup data URLs', () => {
-      const text = '- button "data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E" [ref=e1]';
-
-      expect(truncateDataUrls(text)).toBe('- button "data:image/svg+xml,..." [ref=e1]');
-    });
-
-    it('should preserve wrappers around non-markup raw data URLs', () => {
-      const text = '[LOG] url(data:text/plain,hello) done';
-
-      expect(truncateDataUrls(text)).toBe('[LOG] url(data:text/plain,...) done');
-    });
   });
 
   describe('ARIA snapshot compression', () => {
