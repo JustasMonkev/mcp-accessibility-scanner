@@ -128,6 +128,14 @@ const scenarios = [
     run: () => call('browser_press_key', { key: 'Tab' }),
   },
   {
+    name: 'browser_press_key (after scan_page)',
+    setup: async () => {
+      await call('browser_navigate', { url: `${origin}/heavy.html` });
+      await call('scan_page', {});
+    },
+    run: () => call('browser_press_key', { key: 'Tab' }),
+  },
+  {
     name: 'browser_find',
     setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
     run: () => call('browser_find', { text: 'Item 200 link' }),
