@@ -267,7 +267,7 @@ export class Response {
     for (;;) {
       const supersededBy = this._supersededBy(tab);
       const staged = this._snapshotView;
-      if (supersededBy ? staged.kind === 'superseded' && staged.reason === supersededBy : staged.kind !== 'superseded' && (!this._choosesSnapshotForm() || this._baselineFor(tab) === this._viewBaseline))
+      if (supersededBy ? staged.kind === 'superseded' && staged.reason === supersededBy : staged.kind !== 'superseded' && (staged.kind !== 'elided' || this._publishesSnapshot()) && (!this._choosesSnapshotForm() || this._baselineFor(tab) === this._viewBaseline))
         return this.serialize(beforePublish);
       this._snapshotView = supersededBy ? { kind: 'superseded', reason: supersededBy } : await this._snapshotViewFor(tab, snapshot);
       if (staged.kind === 'elided')
@@ -284,8 +284,16 @@ export class Response {
     return published && published.captureOrder > this._captureOrder && this._context.config.snapshot?.mode !== 'full' ? 'newer' : undefined;
   }
 
+  private _publishesSnapshot(): boolean {
+    return !this._imagesOnly() && !this._requestContext?.signal.aborted;
+  }
+
+  private _imagesOnly(): boolean {
+    return this._context.config.imageResponses === 'only' && this._images.length > 0 && !this._isError;
+  }
+
   private _choosesSnapshotForm(): boolean {
-    return this._context.config.snapshot?.mode !== 'full' && !this._includeSnapshotComplete;
+    return this._context.config.snapshot?.mode !== 'full' && !this._includeSnapshotComplete && (!!this._snapshotBaselines || this._elideSnapshot);
   }
 
   private _baselineFor(tab: Tab): DeliveredSnapshot | undefined {
@@ -306,13 +314,14 @@ export class Response {
     this._viewBaseline = this._baselineFor(tab);
     const fullBytes = this._snapshotBytes(snapshot, full);
     const best = this._incrementalView(snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
-    if (!this._elideSnapshot || (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length))
+    if (!this._elideSnapshot || !this._publishesSnapshot() || (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length))
       return best.view;
     const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
     if (!elided.elided || this._snapshotBytes(snapshot, { kind: 'compressed', yaml: elided.yaml }) >= best.bytes)
       return best.view;
+    let file: string | undefined;
     try {
-      const file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
+      file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
       const view: TreeView = { kind: 'elided', yaml: elided.yaml, file };
       if (this._snapshotBytes(snapshot, view, fileResourceLink(file)) >= best.bytes)
         return best.view;
@@ -321,6 +330,8 @@ export class Response {
       return view;
     } catch (error) {
       errorsDebug('Failed to save the full page snapshot, sending it inline instead: %o', error);
+      if (file)
+        await this._discardElidedFile(file);
       return best.view;
     }
   }
@@ -409,7 +420,7 @@ ${this.code()}
       response.push('');
     }
 
-    const imagesOnly = this._context.config.imageResponses === 'only' && this._images.length > 0 && !this._isError;
+    const imagesOnly = this._imagesOnly();
     const text = imagesOnly ? this._notices.join('\n') : response.join('\n');
     const content: CallToolResult['content'] = !imagesOnly || text ? [{ type: 'text', text }] : [];
 
@@ -423,7 +434,7 @@ ${this.code()}
 
     beforePublish?.();
     staged?.publish();
-    if (this._snapshotTab && this._tabSnapshot && this._snapshotView.kind !== 'superseded' && !imagesOnly && !this._requestContext?.signal.aborted) {
+    if (this._snapshotTab && this._tabSnapshot && this._snapshotView.kind !== 'superseded' && this._publishesSnapshot()) {
       this._snapshotBaselines?.set(this._snapshotTab, {
         captureOrder: this._captureOrder,
         pageGeneration: this._tabSnapshot.pageGeneration,

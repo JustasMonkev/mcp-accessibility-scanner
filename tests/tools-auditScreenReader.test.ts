@@ -440,8 +440,8 @@ describe('analyzeScreenReader reading order', () => {
     ]);
 
     expect(result.countByCheck['reading-order-mismatch']).toBe(1);
-    expect(result.findings[0].problem).toContain('Playwright ARIA snapshot order is [paragraph showing "First in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "Last in DOM" (div)]');
-    expect(result.findings[0].problem).toContain('visual order is [paragraph showing "Last in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "First in DOM" (div)]');
+    expect(result.findings[0].problem).toContain('Playwright ARIA snapshot order is [paragraph showing "First in DOM" (div) [ref=e2] -> paragraph showing "Second in DOM" (div) [ref=e3] -> paragraph showing "Last in DOM" (div) [ref=e4]]');
+    expect(result.findings[0].problem).toContain('visual order is [paragraph showing "Last in DOM" (div) [ref=e4] -> paragraph showing "Second in DOM" (div) [ref=e3] -> paragraph showing "First in DOM" (div) [ref=e2]]');
   });
 
   it.each(['ltr', 'rtl'] as const)('matches reading order on seeded %s rows without mutating geometry', direction => {
@@ -494,7 +494,7 @@ describe('analyzeScreenReader reading order', () => {
     ]);
 
     expect(result.countByCheck['reading-order-mismatch']).toBe(1);
-    expect(result.findings[0].problem).toContain('visual order is [paragraph showing "First" (div) -> paragraph showing "Second" (div) -> paragraph showing "Fourth" (div) -> paragraph showing "Third" (div)]');
+    expect(result.findings[0].problem).toContain('visual order is [paragraph showing "First" (div) [ref=e2] -> paragraph showing "Second" (div) [ref=e3] -> paragraph showing "Fourth" (div) [ref=e5] -> paragraph showing "Third" (div) [ref=e4]]');
   });
 
   it.each(['ltr', 'rtl', 'vertical'] as const)('finds non-adjacent inversions among unequal overlapping %s boxes', layout => {
@@ -1597,7 +1597,7 @@ describe('audit_screen_reader tool measurement', () => {
 
     const result = await run(harness, 3);
 
-    expect(result).toContain('- heading "Release details" (#e1) [ref=e1]: snapshot order [strong showing "Text" (#e2) -> emphasis showing "Text" (#e3)]; visual order [emphasis showing "Text" (#e3) -> strong showing "Text" (#e2)]');
+    expect(result).toContain('- heading "Release details" (#e1) [ref=e1]: snapshot order [strong showing "Text" (#e2) [ref=e2] -> emphasis showing "Text" (#e3) [ref=e3]]; visual order [emphasis showing "Text" (#e3) [ref=e3] -> strong showing "Text" (#e2) [ref=e2]]');
     expect(JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string).findings[0].problem).toContain('Inside heading "Release details" (#e1)');
     expect(result).toContain('reading-order-mismatch | 1');
     expect(result).not.toContain('WARNING: accessible names could not be measured');
@@ -1755,7 +1755,7 @@ describe('audit_screen_reader tool measurement', () => {
     const { text, structured } = await respond(harness);
 
     const duplicateDetail = '2 siblings, targets: /a.pdf, /b.pdf';
-    const orderDetail = 'snapshot order [link "Download" (a#first) -> link "Download" (a#second)]; right-to-left visual order [link "Download" (a#second) -> link "Download" (a#first)]';
+    const orderDetail = 'snapshot order [link "Download" (a#first) [ref=e2] -> link "Download" (a#second) [ref=e3]]; right-to-left visual order [link "Download" (a#second) [ref=e3] -> link "Download" (a#first) [ref=e2]]';
     expect(structured.findings).toEqual([
       { check: 'duplicate-accessible-name', ref: 'e2', role: 'link', name: 'Download', selector: 'a#first', detail: duplicateDetail },
       { check: 'reading-order-mismatch', ref: 'e1', role: 'list', name: null, selector: 'ul', detail: orderDetail },

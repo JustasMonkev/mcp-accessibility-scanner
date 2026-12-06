@@ -930,6 +930,81 @@ describe('snapshot delivery', () => {
     expect(unsaved.links).toEqual([]);
   });
 
+  it('measures no form when neither a baseline nor elision gives it a choice, and sends the full-mode text', async () => {
+    page.ariaSnapshot = largePage('secret');
+    const sent = async () => {
+      const response = new Response(context, 'browser_click', {});
+      response.disableSnapshotElision();
+      response.setIncludeSnapshot();
+      await response.finish();
+      return (await response.serializeFresh()).content;
+    };
+    const measure = vi.spyOn(Response.prototype as any, '_snapshotBytes');
+    try {
+      const single = await sent();
+      expect(measure).not.toHaveBeenCalled();
+      context.config.snapshot = { mode: 'full' };
+      expect(single).toEqual(await sent());
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
+  it('keeps the full snapshot file only when a published response links it', async () => {
+    page.ariaSnapshot = largePage('secret');
+    const files = () => fs.readdirSync(outputDir);
+    const elidedResponse = (requestContext?: { signal: AbortSignal, requestId: number, sendNotification: () => Promise<void> }) => {
+      const response = new Response(context, 'browser_navigate', {}, requestContext);
+      response.setSnapshotBaselines(new WeakMap());
+      response.setIncludeSnapshot();
+      return response;
+    };
+
+    const delivered = elidedResponse();
+    await delivered.finish();
+    const [, link] = (await delivered.serializeFresh()).content;
+    expect(files()).toEqual([path.basename(new URL(expectResourceLink(link).uri).pathname)]);
+    fs.rmSync(path.join(outputDir, files()[0]));
+
+    const write = fs.promises.writeFile;
+    const controller = new AbortController();
+    const held = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, data) => {
+      await write(file, data);
+      controller.abort();
+    });
+    try {
+      const cancelled = elidedResponse({ signal: controller.signal, requestId: 1, sendNotification: async () => {} });
+      await cancelled.finish();
+      expect(files()).toHaveLength(1);
+      await cancelled.serializeFresh();
+    } finally {
+      held.mockRestore();
+    }
+    expect(files()).toEqual([]);
+
+    const partial = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, data) => {
+      await write(file, String(data).slice(0, 128));
+      throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+    });
+    try {
+      const failed = elidedResponse();
+      await failed.finish();
+      const [text, ...links] = (await failed.serializeFresh()).content;
+      expect(expectTextContent(text as TextContent).text).toContain('```yaml\n' + largePage('secret') + '\n```');
+      expect(links).toEqual([]);
+    } finally {
+      partial.mockRestore();
+    }
+    expect(files()).toEqual([]);
+
+    context.config.imageResponses = 'only';
+    const imagesOnly = elidedResponse();
+    imagesOnly.addImage({ contentType: 'image/png', data: Buffer.from('png') });
+    await imagesOnly.finish();
+    expect((await imagesOnly.serializeFresh()).content.filter(item => item.type === 'resource_link')).toEqual([]);
+    expect(files()).toEqual([]);
+  });
+
   it('diffs each overlapping response against the snapshot published right before it', async () => {
     const unchecked = smallPage('checkbox "Agree" [ref=e3]');
     const checked = smallPage('checkbox "Agree" [checked] [ref=e3]');

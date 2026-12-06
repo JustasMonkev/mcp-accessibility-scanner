@@ -423,14 +423,14 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
       continue;
 
     const visualOrder = [...siblings].sort((a, b) => axis.sortKey(a.rect) - axis.sortKey(b.rect));
-    const label = (list: ScreenReaderNode[], quote = reportQuote) => list.slice(0, 6).map(node => describe(node, quote)).join(' -> ')
+    const label = (list: ScreenReaderNode[], quote = reportQuote) => list.slice(0, 6).map(node => `${describe(node, quote)} [ref=${node.ref}]`).join(' -> ')
         + (list.length > 6 ? ` -> ... (+${list.length - 6})` : '');
     const parentText = parent ? shownTextDetail(parent) : undefined;
     const direction = rtl ? 'right-to-left ' : '';
     push({
       check: 'reading-order-mismatch',
       wcag: checkGuidance['reading-order-mismatch'].wcag,
-      ref: parent?.ref ?? siblings[0].ref,
+      ref: parent?.ref ?? null,
       role: parent?.role ?? 'generic',
       name: parent?.name ?? null,
       selector: parent?.selector ?? null,
