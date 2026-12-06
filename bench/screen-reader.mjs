@@ -3,7 +3,7 @@ import fs from 'node:fs';
 
 export function verifyScreenReader(result, fixture, origin) {
   assert.notEqual(result.isError, true);
-  const { summary, findings, report: resource, reportUri, page, kind } = result.structuredContent;
+  const { summary, checks, findings, report: resource, reportUri, page, kind } = result.structuredContent;
   const expectedSelectors = Object.fromEntries(Object.entries(fixture.expected.selectors)
     .map(([check, selectors]) => [check, (check === 'reading-order-mismatch' ? fixture.options.checkReadingOrder : fixture.options.checkNames) ? selectors : []]));
   const countByCheck = Object.fromEntries(Object.entries(expectedSelectors).map(([check, selectors]) => [check, selectors.length]));
@@ -26,12 +26,8 @@ export function verifyScreenReader(result, fixture, origin) {
     const actual = findings.filter(finding => finding.check === check);
     assert.deepEqual(actual.map(finding => finding.selector), selectors.slice(0, cap));
     assert.equal(new Set(actual.map(finding => finding.ref)).size, actual.length);
-    for (const finding of actual) {
+    for (const finding of actual)
       assert.ok(finding.ref);
-      assert.ok(finding.problem);
-      assert.ok(finding.fix);
-      assert.ok(finding.wcag);
-    }
   }
   assert.equal(findings.length, Object.values(countByCheck).reduce((sum, count) => sum + Math.min(count, cap), 0));
   assert.equal(resource.mimeType, 'application/json');
@@ -52,5 +48,23 @@ export function verifyScreenReader(result, fixture, origin) {
   assert.deepEqual(report.countByCheck, countByCheck);
   assert.equal(report.totalFindings, totalFindings);
   assert.deepEqual(report.truncatedChecks, truncatedChecks);
-  assert.deepEqual(report.findings, findings);
+  if (checks) {
+    assert.deepEqual(Object.keys(checks), Object.keys(expectedSelectors).filter(check => expectedSelectors[check].length), 'checks are exactly the checks with findings');
+    for (const guidance of Object.values(checks)) {
+      assert.ok(guidance.wcag);
+      assert.ok(guidance.problem);
+      assert.ok(guidance.fix);
+    }
+    const identity = ({ check, ref, role, name, selector }) => ({ check, ref, role, name, selector });
+    assert.deepEqual(findings.map(identity), report.findings.map(identity));
+  } else {
+    assert.deepEqual(report.findings, findings);
+  }
+  for (const finding of report.findings) {
+    assert.ok(finding.wcag);
+    assert.ok(finding.problem, 'report finding has its problem');
+    assert.ok(finding.fix);
+    if (checks)
+      assert.equal(finding.wcag, checks[finding.check].wcag, 'report finding has its check WCAG');
+  }
 }

@@ -159,15 +159,14 @@ const cachedInstallers = new WeakMap<Frame, JSHandle<AxeInstaller>>();
 const installerVersions = new WeakMap<Frame, number>();
 const watchedPages = new WeakSet<Page>();
 
-// Return `{ install }` instead of bare `install` so Playwright's remote-object
+// Evaluate to `{ install }` instead of bare `install` so Playwright's remote-object
 // description stays tiny instead of serializing the full axe source.
 const installerSource = [
-  '(function install(token) {',
+  '({ install(token) {',
   axe.source,
   axeConfigureSource,
   `window[${JSON.stringify(axeReadyMarker)}] = token;`,
-  'return { install };',
-  '})',
+  '} })',
 ].join('\n');
 
 function disposeHandle(handle: JSHandle<AxeInstaller> | undefined): void {
@@ -189,12 +188,16 @@ function watchPageFrames(page: Page): void {
   page.on('framedetached', invalidateInstaller);
 }
 
+async function runInstaller(frame: Frame, installer: JSHandle<AxeInstaller>, token: string): Promise<void> {
+  await frame.evaluate(({ installer, token }) => { installer.install(token); }, { installer, token });
+}
+
 async function tryReuseInstaller(frame: Frame, token: string): Promise<boolean> {
   const handle = cachedInstallers.get(frame);
   if (!handle)
     return false;
   try {
-    await frame.evaluate(({ installer, token }) => { installer.install(token); }, { installer: handle, token });
+    await runInstaller(frame, handle, token);
     return true;
   } catch (error) {
     // Probe the handle without running install() so engine errors propagate
@@ -214,14 +217,19 @@ async function installAxe(frame: Frame, token: string): Promise<void> {
 
   const version = (installerVersions.get(frame) ?? 0) + 1;
   installerVersions.set(frame, version);
-  const handle = await frame.evaluateHandle<AxeInstaller>(`${installerSource}(${JSON.stringify(token)})`);
-  if (installerVersions.get(frame) !== version || frame.isDetached()) {
-    disposeHandle(handle);
-    return;
+  const handle = await frame.evaluateHandle<AxeInstaller>(installerSource);
+  const isCurrent = installerVersions.get(frame) === version && !frame.isDetached();
+  if (isCurrent) {
+    const previous = cachedInstallers.get(frame);
+    cachedInstallers.set(frame, handle);
+    disposeHandle(previous);
   }
-  const previous = cachedInstallers.get(frame);
-  cachedInstallers.set(frame, handle);
-  disposeHandle(previous);
+  try {
+    await runInstaller(frame, handle, token);
+  } finally {
+    if (!isCurrent)
+      disposeHandle(handle);
+  }
 }
 
 const axeForNamesGlobal = '__mcpAccessibilityScannerAxe';

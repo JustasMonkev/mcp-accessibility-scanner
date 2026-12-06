@@ -215,6 +215,18 @@ export type Config = {
      * Coordinates are viewport-relative CSS pixels.
      */
     boxes?: boolean;
+
+    /**
+     * How snapshots that a tool includes after its action are sent. Defaults to "incremental": when the client
+     * already received a snapshot of the same document, only changed nodes (with their ancestors) and removed nodes
+     * are sent, and on large pages long runs of same-structure siblings are elided, with the complete tree saved to
+     * the output directory. "full" always sends the complete tree, and so does "incremental" when blockedTools
+     * includes browser_snapshot. browser_snapshot never sends a change list or an automatically elided tree; its
+     * explicit compress option still collapses nodes. In both modes, a response whose tab is no longer the current
+     * tab, or was closed, when it goes out sends one "omitted" line instead of that tab's tree; the line names
+     * browser_tabs and browser_snapshot only when this server lets the client call them.
+     */
+    mode?: 'incremental' | 'full';
   };
 
   timeouts?: {
@@ -229,9 +241,27 @@ export type Config = {
     defaultTimeout?: number;
 
     /**
-     * How long to wait after each action for triggered work to settle before responding. Defaults to 500ms.
+     * Longest wait after each action for triggered work to settle before responding. Defaults to 500ms.
+     * With settleMode "adaptive" or "adaptive-audits", Chromium can end it early after interactive browser_* tools; 0 skips it.
      */
     settle?: number;
+
+    /**
+     * How the settle wait and audit waits end. Defaults to "fixed": every wait runs its full length and no probe runs
+     * in the page. It runs the same waits in the server as earlier versions, but does not promise that the next call
+     * samples the page at the same moment: responses are smaller and reach the client sooner, and each client paces
+     * its calls differently. To audit a change that lands late, wait for it first (browser_wait_for) or audit again.
+     * "adaptive" is opt-in: in Chromium the post-action wait of the interactive browser_* tools ends early when the
+     * page shows no sign of pending work, so an action can return before late page work; audit waits (audit_site's
+     * waitAfterNavigationMs, audit_keyboard's settleAfterKeyMs) run in full, and a scan_* or audit_* tool first waits
+     * for the unfinished full waits of earlier fast actions on the same tab of the same server. That narrows the gap
+     * but does not close it: an audit can still sample earlier than in "fixed" mode and miss a late change after
+     * several fast actions in a row, when late work lands after the full wait but before "fixed" mode would have
+     * finished building a large response, when another MCP server or client drives the same page, or for work the
+     * probe cannot see (see the README). "adaptive-audits" also ends those audit waits early and carries nothing, so
+     * an audit can start right after an action.
+     */
+    settleMode?: 'fixed' | 'adaptive' | 'adaptive-audits';
 
     /**
      * Release the default browser context after this many idle milliseconds. Zero (the default) disables it.

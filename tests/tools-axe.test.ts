@@ -46,10 +46,9 @@ function makeFrame(
         },
       dispose: async () => undefined,
     }),
-    evaluateHandle: async (source: string) => {
+    evaluateHandle: async (_source: string) => {
       if (!injectable)
         throw new Error('Execution context was destroyed');
-      readyToken = /\}\)\("([^"]+)"\);?\s*$/.exec(source)?.[1];
       return { dispose: async () => undefined };
     },
     evaluate: async (_script: unknown, arg?: unknown) => {
@@ -697,6 +696,32 @@ describe('axe helpers', () => {
     expect({ maxCoverage, maxScope }).toEqual({ maxCoverage: 4, maxScope: 4 });
   });
 
+  it('compiles the same installer source for every fresh document and hands the readiness token to install', async () => {
+    resetScan();
+    const page = pageWithSelectorCounts();
+    const frame = page.mainFrame();
+    const compile = vi.spyOn(frame, 'evaluateHandle');
+    const tokens: string[] = [];
+    const evaluate = frame.evaluate;
+    frame.evaluate = async (script: unknown, arg?: unknown) => {
+      if (arg && typeof arg === 'object' && 'installer' in arg && 'token' in arg)
+        tokens.push(String(arg.token));
+      return evaluate(script, arg);
+    };
+
+    await runAxeScan(page);
+    page.emit('framenavigated', frame);
+    await runAxeScan(page);
+
+    const [first, second] = compile.mock.calls.map(([source]) => source);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(second).toBe(first);
+    expect(tokens).toHaveLength(2);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    for (const token of tokens)
+      expect(first).not.toContain(token);
+  });
+
   it('reuses a live installer without retrying errors thrown by the engine', async () => {
     resetScan();
     const page = pageWithSelectorCounts();
@@ -715,7 +740,7 @@ describe('axe helpers', () => {
     await runAxeScan(page);
 
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(handle.install).toHaveBeenCalledTimes(3);
+    expect(handle.install).toHaveBeenCalledTimes(4);
     expect(handle.dispose).not.toHaveBeenCalled();
   });
 
@@ -726,20 +751,22 @@ describe('axe helpers', () => {
     const stale = makeInstallerHandle();
     const fresh = makeInstallerHandle();
     const compile = vi.spyOn(frame, 'evaluateHandle').mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
+    let staleIsGone = false;
     frame.evaluate = async (callback: (value: unknown) => unknown, arg: typeof stale | { installer: typeof stale }) => {
-      if (arg === stale || ('installer' in arg && arg.installer === stale))
+      if (staleIsGone && (arg === stale || ('installer' in arg && arg.installer === stale)))
         throw new Error('Object reference is no longer available');
       return callback(arg);
     };
 
     await runAxeScan(page);
+    staleIsGone = true;
     await runAxeScan(page);
     await runAxeScan(page);
 
     expect(compile).toHaveBeenCalledTimes(2);
-    expect(stale.install).not.toHaveBeenCalled();
+    expect(stale.install).toHaveBeenCalledTimes(1);
     expect(stale.dispose).toHaveBeenCalledTimes(1);
-    expect(fresh.install).toHaveBeenCalledTimes(1);
+    expect(fresh.install).toHaveBeenCalledTimes(2);
     expect(fresh.dispose).not.toHaveBeenCalled();
   });
 
@@ -750,8 +777,9 @@ describe('axe helpers', () => {
     const stale = makeInstallerHandle();
     const fresh = makeInstallerHandle();
     const compile = vi.spyOn(frame, 'evaluateHandle').mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
+    let navigatesAway = false;
     frame.evaluate = async (callback: (value: unknown) => unknown, arg: typeof stale | { installer: typeof stale }) => {
-      if (arg === stale || ('installer' in arg && arg.installer === stale)) {
+      if (navigatesAway && (arg === stale || ('installer' in arg && arg.installer === stale))) {
         page.emit('framenavigated', frame);
         throw new Error('Execution context was destroyed');
       }
@@ -759,13 +787,14 @@ describe('axe helpers', () => {
     };
 
     await runAxeScan(page);
+    navigatesAway = true;
     await runAxeScan(page);
     await runAxeScan(page);
 
     expect(compile).toHaveBeenCalledTimes(2);
     expect(stale.dispose).toHaveBeenCalledTimes(1);
     expect(fresh.dispose).not.toHaveBeenCalled();
-    expect(fresh.install).toHaveBeenCalledTimes(1);
+    expect(fresh.install).toHaveBeenCalledTimes(2);
   });
 
   it('disposes child installers on navigation and detachment without accumulating listeners', async () => {
@@ -822,7 +851,7 @@ describe('axe helpers', () => {
       await runAxeScan(page);
       expect(compile).toHaveBeenCalledTimes(handles.length + Number(navigate));
       const winner = navigate ? next : handles.at(-1)!;
-      expect(winner.install).toHaveBeenCalledTimes(1);
+      expect(winner.install).toHaveBeenCalledTimes(2);
       expect(winner.dispose).not.toHaveBeenCalled();
       for (const [i, handle] of handles.entries())
         expect(handle.dispose).toHaveBeenCalledTimes(navigate || i < handles.length - 1 ? 1 : 0);
@@ -835,14 +864,16 @@ describe('axe helpers', () => {
     resetScan();
     const stale = makeFrame({}, 'https://example.com/widget');
     const evaluate = stale.evaluate;
+    let installHangs = false;
     stale.evaluate = async (script: unknown, arg?: unknown) => {
-      if (arg && typeof arg === 'object' && 'installer' in arg)
+      if (installHangs && arg && typeof arg === 'object' && 'installer' in arg)
         return new Promise(() => {});
       return evaluate(script, arg);
     };
     const page = pageWithSelectorCounts({}, [stale]);
 
     expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
+    installHangs = true;
     expect((await runAxeScan(page)).unscannedFrames).toEqual(['https://example.com/widget']);
   });
 
@@ -1192,6 +1223,28 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
         })],
       })]);
       expect(result.incomplete[0].nodes[0]).not.toHaveProperty('any');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('returns the same findings when the page alters JSON serialization', async () => {
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
+    try {
+      const page = await browser.newPage();
+      const fixture = (script: string) => `<html lang="en"><head><title>T</title><script>${script}</script></head><body><main><h1>Scan</h1><img src="a.png"><button></button><a href="/x">x</a></main></body></html>`;
+      await page.setContent(fixture(''));
+      const untampered = await runAxeScan(page);
+      await page.setContent(fixture([
+        'Array.prototype.toJSON = function () { return []; };',
+        `Object.defineProperty(Object.prototype, 'toJSON', { value: function () { return {}; }, configurable: true, writable: true });`,
+        'const stringify = JSON.stringify; JSON.stringify = function (value, ...rest) { return stringify.call(JSON, value && Array.isArray(value.violations) ? { ...value, violations: [] } : value, ...rest); };',
+      ].join('\n')));
+
+      const tampered = await runAxeScan(page);
+
+      expect(untampered.violations.map(rule => rule.id)).toEqual(expect.arrayContaining(['button-name', 'image-alt']));
+      expect(tampered).toEqual(untampered);
     } finally {
       await browser.close();
     }

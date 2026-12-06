@@ -36,7 +36,8 @@ import { logUnhandledError } from './utils/log.js';
 import { createUrlRedactor, redactToolResult } from './utils/urlRedaction.js';
 
 import { runVSCodeTools } from './vscode/host.js';
-import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
+import { connectToolProviders } from './connectToolProviders.js';
+import type { SharedProxySelection } from './mcp/proxyBackend.js';
 import type { FullConfig } from './config.js';
 import type { BrowserContextFactory } from './browserContextFactory.js';
 import { printToStderr, printToStdout } from './utils/terminal.js';
@@ -150,13 +151,15 @@ function configureBaseProgram() {
       .option('--save-session', 'Whether to save the Playwright MCP session into the output directory.')
       .option('--save-trace', 'Whether to save the Playwright Trace of the session into the output directory.')
       .option('--snapshot-boxes', 'include each element\'s bounding box as [box=x,y,width,height] in snapshots. Coordinates are viewport-relative, in CSS pixels.')
+      .option('--snapshot-mode <incremental|full>', 'how snapshots included after tool actions are sent: "incremental" (default) sends only what changed since the last snapshot of the same page and elides long runs of same-structure siblings on large pages, saving the full tree to the output directory; "full" always sends the complete tree; in both modes a response whose tab is no longer current, or was closed, when it goes out says its snapshot was omitted.')
       .option('--storage-state <path>', 'path to the storage state file for a fresh context; existing CDP/VS Code contexts and --extension reject imports. Use --isolated with CDP.')
       .option('--user-agent <ua string>', 'specify user agent string')
       .option('--user-data-dir <path>', 'path to the user data directory. If not specified, a temporary directory will be created.')
       .option('--viewport-size <size>', 'specify browser viewport size in pixels, for example "1280, 720"')
       .option('--navigation-timeout <ms>', 'maximum time in milliseconds for page navigation. Defaults to 60000ms (60 seconds).', cliNumber)
       .option('--default-timeout <ms>', 'default timeout for all Playwright operations (clicks, fills, etc). Defaults to 5000ms (5 seconds).', cliNumber)
-      .option('--timeout-settle <ms>', 'how long to wait after each action for triggered work to settle, in milliseconds. Defaults to 500ms.', cliNumber)
+      .option('--timeout-settle <ms>', 'longest wait after each action for triggered work to settle, in milliseconds. Defaults to 500ms; see --settle-mode.', cliNumber)
+      .option('--settle-mode <fixed|adaptive|adaptive-audits>', 'how the settle wait and audit waits end: "fixed" (default) runs the same full waits in the server as earlier versions, though smaller responses reach the client sooner, so the next call can sample the page earlier (wait for a late change with browser_wait_for before auditing it); "adaptive" ends the post-action wait of interactive browser_* tools early in Chromium when the page shows no sign of pending work, runs audit waits (audit_site navigation, audit_keyboard keypress) in full, and makes each scan_* and audit_* tool first wait for the unfinished full waits of earlier fast actions on the same tab, which narrows the gap but does not close it: an audit can still sample earlier than in "fixed" mode and miss late work, for example after several fast actions in a row, when another client drives the same page, or for work the probe cannot see; "adaptive-audits" also ends those audit waits early and carries nothing, so audits can start right after an action.')
       .option('--timeout-idle <ms>', 'release the default browser context after inactivity, in milliseconds. Defaults to 0 (disabled).', cliNumber)
       .addOption(new Option('--connect-tool', 'Allow to switch between different browser connection methods.').hideHelp())
       .addOption(new Option('--vscode', 'VS Code tools.').hideHelp());
@@ -192,24 +195,8 @@ configureBaseProgram()
       }
 
       if (options.connectTool) {
-        const sessionRegistry = new BrowserSessionRegistry();
-        const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => [
-          {
-            name: 'default',
-            description: 'Starts standalone browser',
-            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext })),
-          },
-          {
-            name: 'extension',
-            description: 'Connect to a browser using the Playwright MCP extension',
-            validate: () => {
-              assertNetworkPolicySupported(config, false);
-              assertStorageStateSupported(config, extensionContextFactory, 'The "extension" method works through the browser you are already running and uses the context it already has. Stay on the "default" method, or restart without the storage state and sign in in that browser.');
-            },
-            connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, extensionContextFactory, sessionRegistry, { ephemeralDefaultContext })),
-          },
-        ];
-        const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false) };
+        const makeProviders = connectToolProviders(config, browserContextFactory, extensionContextFactory);
+        const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false, true) };
         exitCleanups.push(() => sharedSelection.slot.dispose());
         const factory: mcpServer.ServerBackendFactory = {
           name: 'Playwright w/ switch',

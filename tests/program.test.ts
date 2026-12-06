@@ -467,7 +467,9 @@ describe('CLI command dispatch contract', () => {
       expect(help).toContain('--mobile');
       expect(help).toContain('--no-tab-group');
       expect(help).toContain('--snapshot-boxes');
+      expect(help).toContain('--snapshot-mode <incremental|full>');
       expect(help).toContain('--timeout-settle');
+      expect(help).toContain('--settle-mode <fixed|adaptive|adaptive-audits>');
       expect(help).toContain('--timeout-idle');
     });
 

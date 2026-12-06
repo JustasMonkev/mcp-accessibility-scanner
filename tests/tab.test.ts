@@ -23,6 +23,8 @@ import type { Context } from '../src/context.js';
 import { EventEmitter } from 'events';
 import navigateTools from '../src/tools/navigate.js';
 import { Response } from '../src/response.js';
+import snapshotTools from '../src/tools/snapshot.js';
+import type { DeliveredSnapshot } from '../src/response.js';
 
 describe('Tab', () => {
   let mockContext: Context;
@@ -32,6 +34,14 @@ describe('Tab', () => {
 
   beforeEach(() => {
     mockPage = new EventEmitter();
+    const emit = mockPage.emit.bind(mockPage);
+    mockPage.emit = (event: string, ...args: any[]) => {
+      if (event === 'request') {
+        args[0].timing ??= () => ({ responseEnd: -1 });
+        args[0].failure ??= () => null;
+      }
+      return emit(event, ...args);
+    };
     mockPage.url = vi.fn().mockReturnValue('https://example.com');
     mockPage.title = vi.fn().mockResolvedValue('Example Page');
     mockPage.mainFrame = vi.fn().mockReturnValue('main-frame');
@@ -256,6 +266,28 @@ describe('Tab', () => {
       const otherTab = {} as any;
       mockContext.currentTab = vi.fn().mockReturnValue(otherTab);
       expect(tab.isCurrentTab()).toBe(false);
+    });
+  });
+
+  describe('settleWaitsEnded', () => {
+    it('leaves a cancelled caller subscribed to no wait registered after it returned, while a live caller waits for that wait too', async () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const first = Promise.withResolvers<void>();
+      const later = Promise.withResolvers<void>();
+      tab.continueSettleWait(first.promise, () => {});
+      const controller = new AbortController();
+      const cancelled = Array.from({ length: 8 }, () => tab.settleWaitsEnded(controller.signal).catch((error: Error) => error.name));
+      const live = tab.settleWaitsEnded();
+      controller.abort();
+      expect(await Promise.all(cancelled)).toEqual(Array.from({ length: 8 }, () => 'AbortError'));
+      tab.continueSettleWait(later.promise, () => {});
+      const subscriptions = vi.spyOn(later.promise, 'then');
+      first.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(subscriptions).toHaveBeenCalledTimes(1);
+      later.resolve();
+      await live;
+      expect(tab.hasSettleWaits()).toBe(false);
     });
   });
 
@@ -632,6 +664,23 @@ describe('Tab', () => {
       expect(snapshot.title).toBe('Example Page');
       expect(snapshot.ariaSnapshot).toBe('button "Submit" [ref=1]');
       expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined });
+    });
+
+    it('pairs the URL with the tree and page generation it captured when a new document commits while the title is read', async () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const { pageGeneration } = await tab.captureSnapshot();
+      mockPage.title = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        mockPage.url.mockReturnValue('https://example.com/next');
+        mockPage.emit('framenavigated', { parentFrame: () => null, url: () => 'https://example.com/next' });
+        return 'Next';
+      });
+
+      const snapshot = await tab.captureSnapshot();
+
+      expect(snapshot.ariaSnapshot).toBe('button "Submit" [ref=1]');
+      expect(snapshot.pageGeneration).toBe(pageGeneration);
+      expect(snapshot.url).toBe('https://example.com');
     });
 
     it('should include element boxes when requested', async () => {
@@ -1227,6 +1276,96 @@ describe('Tab', () => {
       expect(tab.requests(true).size).toBe(0);
     });
 
+    it('checks each open request a bounded number of times and forgets finished ones without a wait', () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      let timingCalls = 0;
+      const request = (responseEnd: number) => ({
+        timing: () => {
+          ++timingCalls;
+          return { responseEnd };
+        },
+      });
+      for (let i = 0; i < 2000; i++)
+        mockPage.emit('request', request(-1));
+      expect(timingCalls).toBeLessThan(8000);
+
+      tab.hasOpenRequest();
+      timingCalls = 0;
+      for (let i = 0; i < 2000; i++)
+        mockPage.emit('request', request(1));
+      expect(timingCalls).toBeLessThan(8000);
+      timingCalls = 0;
+      expect(tab.hasOpenRequest()).toBe(true);
+      expect(timingCalls).toBeLessThan(4100);
+    });
+
+    it('forgets each request as soon as it finishes or fails, without a later wait', () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      let timingCalls = 0;
+      const requests = Array.from({ length: 2000 }, () => ({
+        timing: () => {
+          ++timingCalls;
+          return { responseEnd: -1 };
+        },
+        failure: () => null,
+      }));
+      for (const request of requests)
+        mockPage.emit('request', request);
+      requests.forEach((request, i) => mockPage.emit(i % 2 ? 'requestfinished' : 'requestfailed', request));
+      timingCalls = 0;
+
+      expect(tab.hasOpenRequest()).toBe(false);
+      expect(timingCalls).toBe(0);
+    });
+
+    it.each(['close', 'dispose'])('removes its request settle listeners on %s', action => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      expect(mockPage.listenerCount('requestfinished') + mockPage.listenerCount('requestfailed')).toBe(2);
+      if (action === 'dispose') {
+        tab.dispose();
+      } else {
+        mockPage.isClosed.mockReturnValue(true);
+        mockPage.emit('close');
+      }
+      expect(mockPage.listenerCount('requestfinished') + mockPage.listenerCount('requestfailed')).toBe(0);
+    });
+
+    it.each(['close', 'dispose'])('releases WebSockets that are still open on %s', action => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const socket = new EventEmitter();
+      mockPage.emit('websocket', socket);
+      expect(tab.hasOpenWebSocket()).toBe(true);
+      if (action === 'dispose') {
+        tab.dispose();
+      } else {
+        mockPage.isClosed.mockReturnValue(true);
+        mockPage.emit('close');
+      }
+      expect(tab.hasOpenWebSocket()).toBe(false);
+      expect(socket.listenerCount('close')).toBe(0);
+    });
+
+    it('drops closed WebSockets from a navigation that has not committed', () => {
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const sockets = Array.from({ length: 12 }, () => new EventEmitter());
+      for (const socket of sockets)
+        mockPage.emit('websocket', socket);
+      mockPage.emit('response', {
+        request: () => ({ isNavigationRequest: () => true, redirectedTo: () => null }),
+        frame: () => mockPage.mainFrame(),
+        url: () => 'https://example.com/no-content',
+        status: () => 204,
+        statusText: () => 'No Content',
+      });
+
+      for (const socket of sockets)
+        socket.emit('close', socket);
+
+      expect(tab.hasOpenWebSocket()).toBe(false);
+      const pendingNavigation = (tab as unknown as { _documentResponse: { earlierWebSockets: Iterable<EventEmitter> } })._documentResponse;
+      expect([...pendingNavigation.earlierWebSockets]).toEqual([]);
+    });
+
     it('retains responses for requests that started before the tab was attached', async () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
       const request = { isNavigationRequest: () => true, redirectedTo: () => null };
@@ -1303,6 +1442,48 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
       const capturesBeforeValidation = snapshotSpy.mock.calls.length;
       await tab.refLocators([{ element: 'Hidden subtree', ref: hiddenBoundary![1] }]);
       expect(snapshotSpy).toHaveBeenCalledTimes(capturesBeforeValidation);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('acts on a ref that only the earlier full snapshot showed after an incremental snapshot', async () => {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <button onclick="this.setAttribute('aria-expanded', 'true')">Menu</button>
+      <ul>${Array.from({ length: 20 }, (_, index) => `<li><button onclick="this.setAttribute('aria-pressed', 'true')">Pick ${index}</button></li>`).join('')}</ul>
+    `);
+    const context = {
+      config: { imageResponses: 'allow', timeouts: { navigationTimeout: 30000, defaultTimeout: 6000, settle: 0 } },
+      tools: [],
+      takeDownloadErrors: () => [],
+    } as unknown as Context;
+    const tab = new Tab(context, page, () => {});
+    Object.assign(context, { currentTab: () => tab, currentTabOrDie: () => tab, tabs: () => [tab] });
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    const click = snapshotTools.find(tool => tool.schema.name === 'browser_click')!;
+    const respond = async (toolName: string, act?: (response: Response) => Promise<void>) => {
+      const response = new Response(context, toolName, {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot();
+      await act?.(response);
+      await response.finish();
+      return (response.serialize().content[0] as { text: string }).text;
+    };
+    const refFor = (text: string, name: string) => new RegExp(`button "${name}" \\[ref=([^\\]]+)\\]`).exec(text)![1];
+
+    try {
+      const full = await respond('browser_navigate');
+      const pickRef = refFor(full, 'Pick 7');
+
+      const menu = await respond('browser_click', response => click.handle(context, { element: 'Menu', ref: refFor(full, 'Menu') }, response));
+      expect(menu).toContain('- Page Snapshot (incremental)');
+      expect(menu).toMatch(/button "Menu" \[expanded\]/);
+      expect(menu).not.toContain('Pick 7');
+
+      const picked = await respond('browser_click', response => click.handle(context, { element: 'Pick 7', ref: pickRef }, response));
+      expect(picked).toContain('- Page Snapshot (incremental)');
+      expect(picked).toMatch(new RegExp(`button "Pick 7" .*\\[pressed\\] \\[ref=${pickRef}\\]`));
     } finally {
       await page.close();
     }

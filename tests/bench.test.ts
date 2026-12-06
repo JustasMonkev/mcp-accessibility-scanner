@@ -65,6 +65,36 @@ it('compares totals over only the shared end-to-end scenarios', () => {
   }), { numRuns: 12 });
 });
 
+it('sums response bytes over only the sized end-to-end scenarios', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
+  temporaryDirectories.push(directory);
+  const before = path.join(directory, 'before.json');
+  const after = path.join(directory, 'after.json');
+  fs.writeFileSync(before, JSON.stringify({ label: 'before', scenarios: [
+    { name: 'tool', median: 10, micro: false, responseBytes: 200 },
+    { name: 'unsized', median: 10, micro: false },
+    { name: 'micro', median: 10, micro: true, responseBytes: 500 },
+  ] }));
+  fs.writeFileSync(after, JSON.stringify({ label: 'after', scenarios: [
+    { name: 'tool', median: 10, micro: false, responseBytes: 100 },
+    { name: 'unsized', median: 10, micro: false, responseBytes: 40 },
+    { name: 'micro', median: 10, micro: true, responseBytes: 500 },
+  ] }));
+
+  const output = execFileSync(process.execPath, ['bench/mcp-bench.mjs', '--compare', before, after], {
+    cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8',
+  });
+
+  const sizes = Object.fromEntries(output.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').map(cell => cell.trim())).map(cells => [cells[1], cells.slice(6, 9)]));
+  expect(sizes).toMatchObject({
+    'Scenario': ['before (bytes)', 'after (bytes)', 'Smaller'],
+    'tool': ['200', '100', '2.00x'],
+    'unsized': ['-', '-', '-'],
+    'micro': ['500', '500', '1.00x'],
+    'TOTAL (end-to-end tool calls)': ['200', '100', '2.00x'],
+  });
+});
+
 it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
   const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '/tmp/revision'], {
     cwd: path.resolve(import.meta.dirname, '..'),
@@ -75,7 +105,7 @@ it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
   expect(result.stderr).toContain('--server and --lib must be provided together.');
 });
 
-it.each(['--out', '--server', '--lib', '--only'])('rejects a blank %s value', flag => {
+it.each(['--out', '--server', '--lib', '--only', '--settle-mode'])('rejects a blank %s value', flag => {
   const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '  '], {
     cwd: path.resolve(import.meta.dirname, '..'),
     encoding: 'utf8',
@@ -142,7 +172,7 @@ it('rejects an unmatched scenario prefix without launching the MCP server', () =
   expect(result.stderr).not.toContain('MODULE_NOT_FOUND');
 });
 
-function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
+function screenReaderRun(checkNames = true, check = 'missing-accessible-name', perFinding = false) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
   temporaryDirectories.push(directory);
   const reportPath = path.join(directory, 'screen-reader.json');
@@ -154,10 +184,9 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
   };
   const enabled = check === 'reading-order-mismatch' || checkNames;
   const countByCheck = { [check]: enabled ? 3 : 0 };
-  const findings = enabled ? ['a', 'b'].map(id => ({
-    check, selector: `button#${id}`, ref: id,
-    role: 'button', name: null, problem: 'No accessible name', fix: 'Add a name', wcag: '4.1.2',
-  })) : [];
+  const findings = enabled ? ['a', 'b'].map(id => ({ check, selector: `button#${id}`, ref: id, role: 'button', name: null })) : [];
+  const checks = enabled ? { [check]: { wcag: '4.1.2', problem: 'No accessible name', fix: 'Add a name' } } : {};
+  const reportFindings = findings.map(finding => ({ ...finding, problem: 'No accessible name', fix: 'Add a name', wcag: '4.1.2' }));
   const truncatedChecks = enabled ? [check] : [];
   const origin = 'http://127.0.0.1:1234';
   const totalFindings = enabled ? 3 : 0;
@@ -165,7 +194,7 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
     version: 'v1',
     metadata: { url: `${origin}${fixture.path}`, options: fixture.options, generatedAt: '2026-01-01T00:00:00.000Z' },
     elements: { total: 4, analyzed: 4, unresolved: 0, unmeasuredNames: 0, truncated: false },
-    countByCheck, totalFindings, truncatedChecks, findings,
+    countByCheck, totalFindings, truncatedChecks, findings: reportFindings,
   };
   fs.writeFileSync(reportPath, JSON.stringify(report));
   const result = {
@@ -180,7 +209,8 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
         elementsWithoutMeasuredName: 0, elementsTruncated: 0,
         totalFindings, countByCheck, truncatedChecks,
       },
-      findings,
+      checks: perFinding ? undefined : checks,
+      findings: perFinding ? reportFindings : findings,
     },
   };
   return { result, report, reportPath, fixture, origin };
@@ -189,6 +219,19 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
 it.each([true, false])('verifies full coverage, capped findings and persisted report with names %s', checkNames => {
   const { result, fixture, origin } = screenReaderRun(checkNames);
   expect(() => verifyScreenReader(result, fixture, origin)).not.toThrow();
+});
+
+it('verifies the per-finding result of a revision without check guidance', () => {
+  const { result, fixture, origin } = screenReaderRun(true, 'missing-accessible-name', true);
+  expect(() => verifyScreenReader(result, fixture, origin)).not.toThrow();
+});
+
+it('rejects a per-finding result whose findings lack their guidance', () => {
+  const { result, fixture, origin, report, reportPath } = screenReaderRun(true, 'missing-accessible-name', true);
+  for (const finding of report.findings)
+    finding.problem = '';
+  fs.writeFileSync(reportPath, JSON.stringify(report));
+  expect(() => verifyScreenReader(result, fixture, origin)).toThrow('finding has its problem');
 });
 
 it('verifies reading-order findings independently of name checks', () => {
@@ -208,6 +251,16 @@ it.each([
   const run = screenReaderRun();
   mutate(run);
   expect(() => verifyScreenReader(run.result, run.fixture, run.origin)).toThrow();
+});
+
+it.each([
+  ['finding detached from its check', 'checks are exactly the checks with findings', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.checks = {}; }],
+  ['stale extra checks entry', 'checks are exactly the checks with findings', (run: ReturnType<typeof screenReaderRun>) => { Object.assign(run.result.structuredContent.checks!, { 'reading-order-mismatch': { wcag: '1.3.2', problem: 'p', fix: 'f' } }); }],
+  ['check guidance that disagrees with the report', 'report finding has its check WCAG', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.checks!['missing-accessible-name'].wcag = '1.1.1'; }],
+])('rejects %s', (_, reason, mutate) => {
+  const run = screenReaderRun();
+  mutate(run);
+  expect(() => verifyScreenReader(run.result, run.fixture, run.origin)).toThrow(reason);
 });
 
 it('rejects persisted report contents that disagree with the MCP result', () => {

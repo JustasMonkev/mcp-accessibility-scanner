@@ -834,7 +834,7 @@ function createSkipLinkNavigation(tab: Tab, pressKey: (key: PressableKey) => Pro
       await tab.waitForCompletion(async () => {
         await tab.page.evaluate(url => window.location.replace(url), urlBefore);
         await tab.page.waitForURL(url => url.href === urlBefore, { waitUntil: 'domcontentloaded' });
-      });
+      }, undefined, true);
     },
   };
 }
@@ -887,7 +887,7 @@ function renderKeyboardSummary(result: KeyboardAuditResult, checkFocusTrap: bool
 }
 
 const auditKeyboardSchema = z.object({
-  settleAfterKeyMs: z.number().int().min(0).max(5000).optional().describe('Delay after each audit keypress. Defaults to the server settle timeout. Set to 0 for synchronous focus changes; delayed UI updates can be missed.'),
+  settleAfterKeyMs: z.number().int().min(0).max(5000).optional().describe('Delay after each audit keypress. Defaults to the server settle timeout. Runs in full unless settle mode is adaptive-audits, which in Chromium can end it early when the page shows no sign of pending work. Set to 0 for synchronous focus changes; delayed UI updates can be missed.'),
   maxTabs: z.number().int().min(1).max(200).default(50).describe('Maximum number of Tab keypresses.'),
   includeShiftTab: z.boolean().default(false).describe('Alternate with Shift+Tab during the sequence.'),
   stopOnCycle: z.boolean().default(true).describe('Stop once a possible focus cycle/trap is detected.'),
@@ -938,7 +938,7 @@ const auditKeyboard = defineTabTool({
     const reportPath = await reserveReportPath(tab.context, response, reportFile, 'audit-keyboard');
     const focusReader = createFocusReader(tab, auditOptions);
     const pressKey = async (key: PressableKey) => {
-      await tab.waitForCompletion(() => tab.page.keyboard.press(key), settleAfterKeyMs);
+      await tab.waitForCompletion(() => tab.page.keyboard.press(key), settleAfterKeyMs, true);
     };
     const captureScreenshot = async (label: string): Promise<string> => {
       const fileName = await tab.context.outputFile(`${sanitizeForFilePath(label)}-${safeIsoTimestampForFileName()}.png`);

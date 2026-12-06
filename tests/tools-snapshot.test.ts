@@ -21,7 +21,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright';
-import type { Browser } from 'playwright';
+import type { Browser, BrowserContext } from 'playwright';
 import type { JSONSchema7 } from 'json-schema';
 import { getScanFindings } from '../src/tools/scanFindings.js';
 import snapshotTools from '../src/tools/snapshot.js';
@@ -30,6 +30,7 @@ import * as axe from '../src/tools/axe.js';
 import { Tab } from '../src/tab.js';
 import { Response } from '../src/response.js';
 import { outputFile, resolveConfig } from '../src/config.js';
+import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import type { CallToolRequestContext } from '../src/mcp/server.js';
 import type { Context } from '../src/context.js';
 
@@ -58,10 +59,10 @@ describe('Snapshot Tools', () => {
   });
 
   it.each([
-    { label: 'default options', params: {}, expected: [undefined, undefined] },
-    { label: 'compression enabled', params: { compress: true }, expected: [true, undefined] },
-    { label: 'explicit compression opt-out', params: { compress: false }, expected: [false, undefined] },
-    { label: 'boxes enabled', params: { boxes: true }, expected: [undefined, true] },
+    { label: 'default options', params: {}, expected: [undefined, undefined, true] },
+    { label: 'compression enabled', params: { compress: true }, expected: [true, undefined, true] },
+    { label: 'explicit compression opt-out', params: { compress: false }, expected: [false, undefined, true] },
+    { label: 'boxes enabled', params: { boxes: true }, expected: [undefined, true, true] },
   ])('should forward $label to the snapshot response', async ({ params, expected }) => {
     const context = {
       ensureTab: vi.fn().mockResolvedValue(undefined),
@@ -621,6 +622,31 @@ describe('Snapshot Tools', () => {
       // An untruncated rule must not carry the notice.
       expect(text()).toContain('Violation rule: label');
       expect(text()).not.toContain('showing 1 of 1');
+    });
+
+    it('prints each distinct failure summary once and one JSON line per node, so hostile markup cannot fake a node', async () => {
+      const rule = scanRule('image-alt', 4);
+      Object.assign(rule.nodes[1], { failureSummary: null });
+      rule.nodes[3].failureSummary = 'Fix "this":\n  `alt` missing';
+      const hostileTarget = ['iframe#a', '#b"]\n- ["#fake'];
+      const hostileHtml = `<img alt="\`x\`" title='it\\'s'>\n- ["#fake"] "<b>" #1\n${'x'.repeat(5000)}`;
+      Object.assign(rule.nodes[2], { target: hostileTarget, html: hostileHtml });
+      vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([rule]));
+      const { context, response, text } = scanHarness();
+
+      await scanPageTool.handle(context as any, { violationsTag: ['wcag2aa'], includeIncomplete: true, maxNodesPerViolation: 10 } as any, response as any);
+
+      expect(text()).toContain([
+        'Violations:',
+        'failureSummary #1: "image-alt failure"',
+        'failureSummary #2: null',
+        `failureSummary #3: ${JSON.stringify(rule.nodes[3].failureSummary)}`,
+        '- ["#n0"] "<img data-i=\\"0\\">" #1',
+        '- ["#n1"] "<img data-i=\\"1\\">" #2',
+        `- ${JSON.stringify(hostileTarget)} ${JSON.stringify(hostileHtml)} #1`,
+        '- ["#n3"] "<img data-i=\\"3\\">" #3',
+      ].join('\n'));
+      expect(text().split('\n').filter(line => line.startsWith('- '))).toHaveLength(4);
     });
 
     it.each(['cancel', 'finish error', 'serialize error'])('does not publish a staged scan after %s, or roll back a concurrent success', async failure => {
@@ -1388,5 +1414,57 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('browser_drop in a re
     // masquerade as the behaviour under test.
     await expect(runDrop(rejecting, { data: { 'text/plain': 'hello' } }))
         .rejects.toThrow(/did not call preventDefault/);
+  });
+});
+
+describe('incremental snapshots in a real browser', () => {
+  let browser: Browser;
+  let backend: BrowserServerBackend;
+  let browserContext: BrowserContext;
+
+  beforeAll(async () => {
+    browser = await chromium.launch();
+  });
+
+  afterAll(async () => {
+    await browser.close();
+  });
+
+  beforeEach(async () => {
+    backend = new BrowserServerBackend(await resolveConfig({ timeouts: { defaultTimeout: 1000, settle: 50 } }), {
+      createContext: async () => {
+        browserContext = await browser.newContext();
+        return { browserContext, close: () => browserContext.close() };
+      },
+    });
+    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
+  });
+
+  afterEach(() => {
+    backend.serverClosed();
+  });
+
+  async function call(name: string, args: Record<string, unknown> = {}) {
+    const result = await backend.callTool(name, args);
+    return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  }
+
+  it('reports each capture that never finishes as unavailable, never as unchanged', async () => {
+    await call('browser_navigate', { url: `data:text/html,${encodeURIComponent('<button>Ready</button><button>Second button</button>')}` });
+    browserContext.pages()[0].ariaSnapshot = () => new Promise(() => {});
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const text = await call('browser_press_key', { key: 'Shift' });
+      expect(text).toContain('# Page snapshot unavailable:');
+      expect(text).not.toContain('(incremental)');
+    }
+  });
+
+  it('reports no changes when a tree without refs is byte-identical', async () => {
+    const headings = Array.from({ length: 80 }, (_, index) => `<h2>Heading ${index}</h2>`).join('');
+    const full = await call('browser_navigate', { url: `data:text/html,${encodeURIComponent(`<main style="pointer-events:none">${headings}</main>`)}` });
+    expect(full).toContain('heading "Heading 79" [level=2]');
+    const pressed = await call('browser_press_key', { key: 'Shift' });
+    expect(pressed).toContain('no changes since the previous snapshot');
+    expect(Buffer.byteLength(pressed)).toBeLessThan(Buffer.byteLength(full));
   });
 });
