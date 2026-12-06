@@ -32,7 +32,7 @@ import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server'
 import type { Context } from './context.js';
 import type { CallToolRequestContext } from './mcp/server.js';
 
-export type DeliveredSnapshot = { captureOrder: number, pageGeneration: number, ariaSnapshot: string | undefined };
+export type DeliveredSnapshot = { captureOrder: number };
 
 type SnapshotView =
   | { kind: 'full', yaml: string }
@@ -243,15 +243,12 @@ export class Response {
       Promise.allSettled(tabsToUpdate.map(tab => tab.updateTitle())),
     ]);
     this._tabSnapshot = snapshot;
-    if (snapshot && !snapshot.modalStates.length) {
+    if (snapshot && currentTab && !snapshot.modalStates.length) {
       const shown = this._includeSnapshotCompress ? compressAriaSnapshot(snapshot.ariaSnapshot).output : snapshot.ariaSnapshot;
       this._fullView = { kind: 'full', yaml: truncateDataUrls(shown) };
-      this._deliveredTree = shown === snapshot.ariaSnapshot ? this._redacted(this._fullView.yaml) : undefined;
-      this._snapshotView = this._fullView;
-      if (currentTab && !snapshot.ariaSnapshot.startsWith(unavailableSnapshotPrefix)) {
-        this._snapshotTab = currentTab;
-        this._snapshotView = await this._snapshotViewFor(currentTab, snapshot);
-      }
+      this._deliveredTree = shown === snapshot.ariaSnapshot && !this._captureFailed() ? this._redacted(this._fullView.yaml) : undefined;
+      this._snapshotTab = currentTab;
+      this._snapshotView = await this._snapshotViewFor(currentTab, snapshot);
     }
     this._opensFileChooser = !!this._code.length && fileChoosers().some(state => !this._initialModalStates.has(state));
     this._addDownloadErrors();
@@ -310,13 +307,17 @@ export class Response {
     await fs.promises.rm(file, { force: true }).catch(error => errorsDebug('Failed to remove the unsent full page snapshot %s: %o', file, error));
   }
 
+  private _captureFailed(): boolean {
+    return !!this._tabSnapshot?.ariaSnapshot.startsWith(unavailableSnapshotPrefix);
+  }
+
   private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<TreeView> {
     const full = this._fullView;
+    this._viewBaseline = this._baselineFor(tab);
     if (!this._choosesSnapshotForm() || this._deliveredTree === undefined)
       return full;
-    this._viewBaseline = this._baselineFor(tab);
     const fullBytes = this._snapshotBytes(full);
-    const best = this._incrementalView(snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
+    const best = this._incrementalView(tab, snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
     if (!this._elideSnapshot || !this._publishesSnapshot() || (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length))
       return best.view;
     const elided = elideAriaSnapshot(this._deliveredTree);
@@ -339,10 +340,10 @@ export class Response {
     }
   }
 
-  private _incrementalView(snapshot: TabSnapshot, baseline: DeliveredSnapshot | undefined, limit: number): { view: TreeView, bytes: number } | undefined {
-    const before = baseline?.ariaSnapshot;
+  private _incrementalView(tab: Tab, snapshot: TabSnapshot, baseline: DeliveredSnapshot | undefined, limit: number): { view: TreeView, bytes: number } | undefined {
+    const before = baseline && this._snapshotBaselines ? tab.deliveredTree(this._snapshotBaselines, snapshot.pageGeneration) : undefined;
     const after = this._deliveredTree;
-    if (before === undefined || after === undefined || baseline?.pageGeneration !== snapshot.pageGeneration)
+    if (before === undefined || after === undefined)
       return undefined;
     const delta = before === after ? { changed: '', removed: [] } : diffAriaSnapshots(before, after);
     if (!delta)
@@ -390,8 +391,8 @@ export class Response {
       this.setStructuredContent(staged.content);
     }
     const publishedBaseline = this._snapshotTab && this._snapshotBaselines?.get(this._snapshotTab);
-    if (this._snapshotView.kind === 'incremental' && this._tabSnapshot && publishedBaseline !== this._viewBaseline)
-      this._snapshotView = this._incrementalView(this._tabSnapshot, publishedBaseline, this._snapshotBytes(this._fullView))?.view ?? this._fullView;
+    if (this._snapshotView.kind === 'incremental' && this._snapshotTab && this._tabSnapshot && publishedBaseline !== this._viewBaseline)
+      this._snapshotView = this._incrementalView(this._snapshotTab, this._tabSnapshot, publishedBaseline, this._snapshotBytes(this._fullView))?.view ?? this._fullView;
     const response: string[] = [];
 
     if (this._result.length) {
@@ -433,12 +434,10 @@ ${this.code()}
 
     beforePublish?.();
     staged?.publish();
-    if (this._snapshotTab && this._tabSnapshot && this._snapshotView.kind !== 'superseded' && this._publishesSnapshot()) {
-      this._snapshotBaselines?.set(this._snapshotTab, {
-        captureOrder: this._tabSnapshot.captureOrder,
-        pageGeneration: this._tabSnapshot.pageGeneration,
-        ariaSnapshot: this._deliveredTree,
-      });
+    const baselines = this._snapshotBaselines;
+    if (baselines && this._snapshotTab && this._tabSnapshot && this._snapshotView.kind !== 'superseded' && this._publishesSnapshot() && !this._captureFailed()) {
+      baselines.set(this._snapshotTab, { captureOrder: this._tabSnapshot.captureOrder });
+      this._snapshotTab.setDeliveredTree(baselines, this._tabSnapshot.pageGeneration, this._context.config.snapshot?.mode === 'full' ? undefined : this._deliveredTree);
     }
     return {
       content,
@@ -512,7 +511,7 @@ function renderSnapshotBody(view: TreeView, formatFilePath: (file: string) => st
   if (view.kind === 'incremental') {
     if (!view.changed && !view.removed.length)
       return ['- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.'];
-    const lines = ['- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with text lines is shown with all of them. browser_snapshot returns the full tree.'];
+    const lines = ['- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with lines without a ref is shown with all of them. browser_snapshot returns the full tree.'];
     if (view.changed)
       lines.push('```yaml', view.changed, '```');
     if (view.removed.length)

@@ -755,11 +755,13 @@ describe('Tab', () => {
         const resolvers = Array.from({ length: count }, () => Promise.withResolvers<string>());
         const snapshots = resolvers.map((_, i) => 'button "page ' + i + '" [ref=e' + i + ']');
         mockPage.ariaSnapshot = vi.fn();
-        const pending = resolvers.map(({ promise }) => {
+        const pending: ReturnType<Tab['captureSnapshot']>[] = [];
+        for (const { promise } of resolvers) {
           mockPage.ariaSnapshot.mockReturnValueOnce(promise);
           mockPage.emit('framenavigated', { parentFrame: () => null });
-          return tab.captureSnapshot();
-        });
+          pending.push(tab.captureSnapshot());
+          await vi.advanceTimersByTimeAsync(1);
+        }
         if (trailingNav)
           mockPage.emit('framenavigated', { parentFrame: () => null });
         try {
@@ -820,8 +822,9 @@ describe('Tab', () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
 
       const oldCapture = tab.captureSnapshot();
+      await vi.advanceTimersByTimeAsync(10);
       const freshCapture = tab.captureSnapshot();
-      await vi.advanceTimersByTimeAsync(25);
+      await vi.advanceTimersByTimeAsync(15);
       expect((await freshCapture).ariaSnapshot).toContain('Fresh page');
       expect((await oldCapture).ariaSnapshot).toContain('Page snapshot unavailable');
 
@@ -906,10 +909,58 @@ describe('Tab', () => {
           .mockReturnValueOnce(new Promise(() => {}))
           .mockResolvedValueOnce('button "After timeout" [ref=3]');
       const hung = tab.captureSnapshot();
+      await vi.advanceTimersByTimeAsync(10);
       const queued = tab.captureSnapshot();
-      await vi.advanceTimersByTimeAsync(25);
+      await vi.advanceTimersByTimeAsync(15);
       expect((await hung).ariaSnapshot).toContain('Page snapshot unavailable');
       expect((await queued).ariaSnapshot).toBe('button "After timeout" [ref=3]');
+    });
+
+    it('starts the deadline of each capture when the capture starts, so simultaneous captures of an unreadable page fail together after one read', async () => {
+      vi.useFakeTimers();
+      mockPage.ariaSnapshot = vi.fn().mockReturnValue(new Promise(() => {}));
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      tab.setDefaultTimeout(350);
+      const start = Date.now();
+      const endedAt: number[] = [];
+
+      const captures = Array.from({ length: 4 }, () => tab.captureSnapshot().then(snapshot => {
+        endedAt.push(Date.now() - start);
+        return snapshot;
+      }));
+      await vi.advanceTimersByTimeAsync(350);
+
+      expect(endedAt).toEqual([350, 350, 350, 350]);
+      for (const snapshot of await Promise.all(captures))
+        expect(snapshot.ariaSnapshot).toBe('# Page snapshot unavailable: Timed out after 350ms while capturing page accessibility snapshot.');
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
+      expect(await (tab as any)._treeRead).toBeUndefined();
+    });
+
+    it.each(['tree read', 'modal state'])('reads the URL, HTTP status and page generation of a capture at one moment when a new document commits during its %s', async ending => {
+      const respond = (status: number, statusText: string) => {
+        const request = { isNavigationRequest: () => true, redirectedTo: () => null };
+        mockPage.emit('request', request);
+        mockPage.emit('response', { request: () => request, frame: () => mockPage.mainFrame(), status: () => status, statusText: () => statusText });
+      };
+      const read = Promise.withResolvers<string>();
+      mockPage.ariaSnapshot = vi.fn()
+          .mockResolvedValueOnce('button "Submit" [ref=1]')
+          .mockReturnValueOnce(read.promise);
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      respond(200, 'OK');
+      const generation = (await tab.captureSnapshot()).pageGeneration;
+
+      const pending = tab.captureSnapshot();
+      respond(404, 'Not Found');
+      mockPage.url.mockReturnValue('https://example.com/not-found');
+      mockPage.emit('framenavigated', { parentFrame: () => null });
+      if (ending === 'modal state')
+        tab.setModalState({ type: 'dialog', description: 'Dialog', dialog: {} } as any);
+      read.resolve('button "Submit" [ref=1]');
+      const snapshot = await pending;
+
+      expect({ url: snapshot.url, status: snapshot.mainDocumentStatus, pageGeneration: snapshot.pageGeneration }).toEqual({ url: 'https://example.com', status: { status: 200, statusText: 'OK' }, pageGeneration: generation });
     });
 
     it('keeps data URL payloads in captured accessibility snapshots for session logs', async () => {
@@ -978,6 +1029,28 @@ describe('Tab', () => {
       await tab.refLocators([{ element: 'Welcome', ref: '1' }]);
 
       expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('recovers a ref with Playwright\'s own timeout, without waiting behind a capture of the page', async () => {
+      vi.useFakeTimers();
+      mockContext.config.timeouts.defaultTimeout = 0;
+      const recovery = Promise.withResolvers<string>();
+      mockPage.ariaSnapshot = vi.fn()
+          .mockReturnValueOnce(new Promise(() => {}))
+          .mockReturnValueOnce(recovery.promise);
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const capture = tab.captureSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      let settled = false;
+      const located = tab.refLocators([{ element: 'Submit', ref: '1' }]).finally(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(7100);
+      expect(settled).toBe(false);
+      expect((await capture).ariaSnapshot).toContain('Timed out after 5000ms');
+      recovery.resolve('button "Submit" [ref=1]');
+      await expect(located).resolves.toHaveLength(1);
     });
 
     it('re-captures when a cached ref no longer resolves to an element', async () => {
@@ -1437,6 +1510,32 @@ describe('Tab', () => {
       expect(mockPage.waitForTimeout).toHaveBeenCalledWith(2750);
     });
   });
+
+  it.each(['incremental', 'full'] as const)('in %s mode applies the tab rule to a capture whose tree read failed, and never calls it superseded by an earlier snapshot', async mode => {
+    let current: unknown;
+    const other = { lastTitle: () => 'Other', page: { url: () => 'https://other.example/' }, isCurrentTab: () => current === other };
+    const tab = new Tab(mockContext, mockPage, onPageClose);
+    current = tab;
+    Object.assign(mockContext, { currentTab: () => current, tabs: () => [tab, other], takeDownloadErrors: () => [] });
+    Object.assign(mockContext.config, { imageResponses: 'allow', snapshot: { mode } });
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    const respond = async (beforeSerialize?: () => void) => {
+      const response = new Response(mockContext, 'browser_click', {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot();
+      await response.finish();
+      beforeSerialize?.();
+      return ((await response.serializeFresh()).content[0] as { text: string }).text;
+    };
+
+    expect(await respond()).toContain('button "Submit" [ref=1]');
+    mockPage.ariaSnapshot = vi.fn().mockRejectedValue(new Error('No body'));
+    expect(await respond()).toContain('# Page snapshot unavailable: No body');
+    const switched = await respond(() => { current = other; });
+    expect(switched).toContain('- 1: (current) [Other]');
+    expect(switched).toContain('- Page Snapshot: omitted; this tab is no longer the current tab.');
+    expect(switched).not.toContain('unavailable');
+  });
 });
 
 const hasBundledChromium = await chromium.launch({ headless: true, chromiumSandbox: false })
@@ -1530,6 +1629,37 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
       await page.close();
     }
   });
+
+  it.each(['full', 'incremental'] as const)('in %s mode keeps the delivered tree only while it can still be compared, and no tree in the read queue', async mode => {
+    const page = await browser.newPage();
+    await page.setContent(`<pre>${'A'.repeat(20_000)}</pre>`);
+    const context = {
+      config: { imageResponses: 'allow', snapshot: { mode }, timeouts: { navigationTimeout: 30000, defaultTimeout: 6000, settle: 0 } },
+      tools: [],
+      takeDownloadErrors: () => [],
+    } as unknown as Context;
+    const tab = new Tab(context, page, () => {});
+    Object.assign(context, { currentTab: () => tab, tabs: () => [tab] });
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    const held = () => [JSON.stringify(baselines.get(tab) ?? {}), (tab as any)._deliveredTrees?.get(baselines) ?? ''].some(text => text.includes('A'.repeat(20_000)));
+
+    try {
+      const response = new Response(context, 'browser_evaluate', {});
+      response.setSnapshotBaselines(baselines);
+      response.setIncludeSnapshot();
+      await response.finish();
+      await response.serializeFresh();
+      expect(baselines.get(tab)).toBeDefined();
+      expect(held()).toBe(mode === 'incremental');
+      expect(await (tab as any)._treeRead).toBeUndefined();
+
+      await page.goto('about:blank');
+      expect(held()).toBe(false);
+    } finally {
+      await page.close();
+    }
+  });
+
 });
 
 describe('renderModalStates', () => {

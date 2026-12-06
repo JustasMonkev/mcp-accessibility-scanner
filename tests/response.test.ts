@@ -710,8 +710,11 @@ describe('snapshot delivery', () => {
   beforeEach(() => {
     outputDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'snapshot-delivery-'));
     page = { ariaSnapshot: before, pageGeneration: 1 };
+    const trees = new WeakMap<object, { pageGeneration: number, tree: string | undefined }>();
     tab = {
       page: { url: () => 'https://shop.example/' },
+      deliveredTree: (client: object, pageGeneration: number) => trees.get(client)?.pageGeneration === pageGeneration ? trees.get(client)?.tree : undefined,
+      setDeliveredTree: (client: object, pageGeneration: number, tree: string | undefined) => trees.set(client, { pageGeneration, tree }),
       lastTitle: () => 'Shop',
       isCurrentTab: () => true,
       modalStates: () => [],
@@ -753,7 +756,7 @@ describe('snapshot delivery', () => {
     expect(text).toContain('### Ran Playwright code');
     expect(text).toContain('- Page URL: https://shop.example/');
     expect(text).toContain([
-      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with text lines is shown with all of them. browser_snapshot returns the full tree.',
+      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with lines without a ref is shown with all of them. browser_snapshot returns the full tree.',
       '```yaml',
       '- main [ref=e1]:',
       '  - button "Menu" [expanded] [ref=e3]',
@@ -1145,6 +1148,25 @@ describe('snapshot delivery', () => {
     const { text } = await deliver(baselines, 'browser_press_key');
     expect(text).toContain('- Page Snapshot (incremental)');
     expect(text).toContain('  - button "Menu" [expanded] [ref=e3]');
+  });
+
+  it('says that the lines without a ref it shows under an element are all of them, so a removed element without a ref leaves its sibling as the only one', async () => {
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    const buttons = Array.from({ length: 64 }, (_, index) => `  - button "Item ${index}" [ref=b${index}]`);
+    page.ariaSnapshot = ['- main [ref=e3]:', '  - heading "Safety notice" [level=2]', '  - heading "Specifications" [level=2]', ...buttons].join('\n');
+    await deliver(baselines, 'browser_navigate');
+    page.ariaSnapshot = ['- main [ref=e3]:', '  - heading "Specifications" [level=2]', ...buttons].join('\n');
+
+    const { text } = await deliver(baselines);
+
+    expect(text).toContain([
+      '- Page Snapshot (incremental): only nodes that changed since the previous snapshot of this page, with their ancestors and the sibling right before each added node; an element shown with lines without a ref is shown with all of them. browser_snapshot returns the full tree.',
+      '```yaml',
+      '- main [ref=e3]:',
+      '  - heading "Specifications" [level=2]',
+      '```',
+    ].join('\n'));
+    expect(text).not.toContain('Removed since the previous snapshot');
   });
 
   it('chooses between the full and incremental forms by their size after URL redaction', async () => {
