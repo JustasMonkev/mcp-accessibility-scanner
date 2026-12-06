@@ -320,3 +320,68 @@ it('shows a changed link in the incremental snapshot exactly as browser_snapshot
   expect(urlLine(full)).toContain('&step=2');
   expect(urlLine(clicked)).toBe(urlLine(full));
 }, 60_000);
+
+it('orders overlapping captures of a tab by when their tree was read, not by when their response began', async () => {
+  const { url, call } = await startInProcess(`<main><button id="key">Old value</button>${Array.from({ length: 60 }, (_, index) => `<button>Filler ${index}</button>`).join('')}</main>`);
+  await call('browser_navigate', { url });
+  const firstReading = Promise.withResolvers<Tab['page']>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const secondRead = Promise.withResolvers<void>();
+  const secondCaptured = Promise.withResolvers<void>();
+  const firstDone = Promise.withResolvers<void>();
+  const capture = Tab.prototype.captureSnapshot;
+  let reads = 0;
+  let captures = 0;
+  const spy = vi.spyOn(Tab.prototype, 'captureSnapshot').mockImplementation(async function(this: Tab, ...args: Parameters<Tab['captureSnapshot']>) {
+    const index = ++captures;
+    if (index === 1) {
+      const page = this.page;
+      const read = page.ariaSnapshot.bind(page);
+      vi.spyOn(page, 'ariaSnapshot').mockImplementation(async options => {
+        const readIndex = ++reads;
+        if (readIndex === 1) {
+          firstReading.resolve(page);
+          await releaseFirst.promise;
+        }
+        const tree = await read(options);
+        if (readIndex === 2)
+          secondRead.resolve();
+        return tree;
+      });
+    }
+    const pending = capture.apply(this, args);
+    if (index !== 2)
+      return await pending;
+    if (reads === 2)
+      await secondRead.promise;
+    secondCaptured.resolve();
+    const snapshot = await pending;
+    await firstDone.promise;
+    return snapshot;
+  });
+  let firstText: string;
+  let secondText: string;
+  try {
+    const first = call('browser_snapshot');
+    const page = await firstReading.promise;
+    const second = call('browser_evaluate', { function: '() => true' });
+    await secondCaptured.promise;
+    await page.evaluate(() => { document.getElementById('key')!.textContent = 'Latest value'; });
+    releaseFirst.resolve();
+    firstText = await first;
+    firstDone.resolve();
+    secondText = await second;
+  } finally {
+    releaseFirst.resolve();
+    firstDone.resolve();
+    spy.mockRestore();
+  }
+  expect(firstText).toMatch(/button "Latest value" \[ref=\w+\]/);
+  expect(secondText).not.toContain('Old value');
+  expect(secondText).not.toContain('Removed');
+  const third = await call('browser_evaluate', { function: '() => { document.querySelectorAll("button")[30].textContent = "Third"; }' });
+  expect(third).toContain('(incremental)');
+  expect(third).toContain('button "Third"');
+  expect(third).not.toContain('Old value');
+  expect(third).not.toContain('Latest value');
+}, 60_000);

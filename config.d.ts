@@ -217,14 +217,16 @@ export type Config = {
     boxes?: boolean;
 
     /**
-     * How snapshots that a tool includes after its action are sent. Defaults to "incremental": when the client
-     * already received a snapshot of the same document, only changed nodes (with their ancestors) and removed nodes
+     * How snapshots that a tool includes after its action are sent. Defaults to "incremental": when this connection
+     * was already sent a snapshot of the same document, only changed nodes (with their ancestors) and removed nodes
      * are sent, and on large pages long runs of same-structure siblings are elided, with the complete tree saved to
      * the output directory. "full" always sends the complete tree, and so does "incremental" when blockedTools
      * includes browser_snapshot. browser_snapshot never sends a change list or an automatically elided tree; its
      * explicit compress option still collapses nodes. In both modes, a response whose tab is no longer the current
      * tab, or was closed, when it goes out sends one "omitted" line instead of that tab's tree; the line names
-     * browser_tabs and browser_snapshot only when this server lets the client call them.
+     * browser_tabs and browser_snapshot only when this server lets the client call them. A snapshot counts as sent,
+     * and an elided tree's file is kept, when the server serializes the response, whether or not the client reads
+     * it; after a cancelled or timed-out call whose result you are not sure you got, call browser_snapshot.
      */
     mode?: 'incremental' | 'full';
   };

@@ -35,8 +35,7 @@ import type { CallToolRequestContext } from './mcp/server.js';
 export type DeliveredSnapshot = { captureOrder: number, pageGeneration: number, ariaSnapshot: string | undefined };
 
 type SnapshotView =
-  | { kind: 'full' }
-  | { kind: 'compressed', yaml: string }
+  | { kind: 'full', yaml: string }
   | { kind: 'elided', yaml: string, file: string }
   | { kind: 'incremental', changed: string, removed: string[] }
   | { kind: 'superseded', reason: 'newer' | 'tab' | 'closed' };
@@ -50,7 +49,6 @@ type ProgressUpdate = {
 
 const errorsDebug = debug('pw:mcp:errors');
 const snapshotPublications = new WeakMap<Tab, Promise<void>>();
-let snapshotCaptures = 0;
 
 export class Response {
   private _result: string[] = [];
@@ -65,9 +63,10 @@ export class Response {
   private _includeSnapshotComplete = false;
   private _includeTabs = false;
   private _tabSnapshot: TabSnapshot | undefined;
-  private _captureOrder = 0;
   private _snapshotTab: Tab | undefined;
-  private _snapshotView: SnapshotView = { kind: 'full' };
+  private _fullView: TreeView = { kind: 'full', yaml: '' };
+  private _snapshotView: SnapshotView = this._fullView;
+  private _deliveredTree: string | undefined;
   private _snapshotBaselines: WeakMap<Tab, DeliveredSnapshot> | undefined;
   private _elideSnapshot = true;
   private _viewBaseline: DeliveredSnapshot | undefined;
@@ -239,15 +238,20 @@ export class Response {
     if (this._code.length && !this._includeSnapshot && fileChoosers().length)
       this.setIncludeSnapshot();
     const tabsToUpdate = this._tabsNeedingTitleRefresh(currentTab);
-    this._captureOrder = ++snapshotCaptures;
     const [snapshot] = await Promise.all([
       this._includeSnapshot && currentTab ? currentTab.captureSnapshot(this._includeSnapshotBoxes) : undefined,
       Promise.allSettled(tabsToUpdate.map(tab => tab.updateTitle())),
     ]);
     this._tabSnapshot = snapshot;
-    if (snapshot && currentTab && !snapshot.modalStates.length && !snapshot.ariaSnapshot.startsWith(unavailableSnapshotPrefix)) {
-      this._snapshotTab = currentTab;
-      this._snapshotView = await this._snapshotViewFor(currentTab, snapshot);
+    if (snapshot && !snapshot.modalStates.length) {
+      const shown = this._includeSnapshotCompress ? compressAriaSnapshot(snapshot.ariaSnapshot).output : snapshot.ariaSnapshot;
+      this._fullView = { kind: 'full', yaml: truncateDataUrls(shown) };
+      this._deliveredTree = shown === snapshot.ariaSnapshot ? this._redacted(this._fullView.yaml) : undefined;
+      this._snapshotView = this._fullView;
+      if (currentTab && !snapshot.ariaSnapshot.startsWith(unavailableSnapshotPrefix)) {
+        this._snapshotTab = currentTab;
+        this._snapshotView = await this._snapshotViewFor(currentTab, snapshot);
+      }
     }
     this._opensFileChooser = !!this._code.length && fileChoosers().some(state => !this._initialModalStates.has(state));
     this._addDownloadErrors();
@@ -265,7 +269,7 @@ export class Response {
 
   private async _serializeRightView(tab: Tab, snapshot: TabSnapshot, beforePublish?: () => void): Promise<ReturnType<Response['serialize']>> {
     for (;;) {
-      const supersededBy = this._supersededBy(tab);
+      const supersededBy = this._supersededBy(tab, snapshot);
       const staged = this._snapshotView;
       if (supersededBy ? staged.kind === 'superseded' && staged.reason === supersededBy : staged.kind !== 'superseded' && (staged.kind !== 'elided' || this._publishesSnapshot()) && (!this._choosesSnapshotForm() || this._baselineFor(tab) === this._viewBaseline))
         return this.serialize(beforePublish);
@@ -275,13 +279,13 @@ export class Response {
     }
   }
 
-  private _supersededBy(tab: Tab): 'newer' | 'tab' | 'closed' | undefined {
+  private _supersededBy(tab: Tab, snapshot: TabSnapshot): 'newer' | 'tab' | 'closed' | undefined {
     if (!this._context.tabs().includes(tab))
       return 'closed';
     if (!tab.isCurrentTab())
       return 'tab';
     const published = this._snapshotBaselines?.get(tab);
-    return published && published.captureOrder > this._captureOrder && this._context.config.snapshot?.mode !== 'full' ? 'newer' : undefined;
+    return published && published.captureOrder > snapshot.captureOrder && this._context.config.snapshot?.mode !== 'full' ? 'newer' : undefined;
   }
 
   private _publishesSnapshot(): boolean {
@@ -307,25 +311,24 @@ export class Response {
   }
 
   private async _snapshotViewFor(tab: Tab, snapshot: TabSnapshot): Promise<TreeView> {
-    const compressed = this._includeSnapshotCompress ? compressAriaSnapshot(snapshot.ariaSnapshot).output : snapshot.ariaSnapshot;
-    const full: TreeView = compressed === snapshot.ariaSnapshot ? { kind: 'full' } : { kind: 'compressed', yaml: compressed };
-    if (!this._choosesSnapshotForm())
+    const full = this._fullView;
+    if (!this._choosesSnapshotForm() || this._deliveredTree === undefined)
       return full;
     this._viewBaseline = this._baselineFor(tab);
-    const fullBytes = this._snapshotBytes(snapshot, full);
+    const fullBytes = this._snapshotBytes(full);
     const best = this._incrementalView(snapshot, this._viewBaseline, fullBytes) ?? { view: full, bytes: fullBytes };
     if (!this._elideSnapshot || !this._publishesSnapshot() || (best.view.kind === 'incremental' && !best.view.changed && !best.view.removed.length))
       return best.view;
-    const elided = elideAriaSnapshot(snapshot.ariaSnapshot);
-    if (!elided.elided || this._snapshotBytes(snapshot, { kind: 'compressed', yaml: elided.yaml }) >= best.bytes)
+    const elided = elideAriaSnapshot(this._deliveredTree);
+    if (!elided.elided || this._snapshotBytes({ kind: 'full', yaml: elided.yaml }) >= best.bytes)
       return best.view;
     let file: string | undefined;
     try {
       file = await this._context.outputFile(`page-${safeIsoTimestampForFileName()}.yml`);
       const view: TreeView = { kind: 'elided', yaml: elided.yaml, file };
-      if (this._snapshotBytes(snapshot, view, fileResourceLink(file)) >= best.bytes)
+      if (this._snapshotBytes(view, fileResourceLink(file)) >= best.bytes)
         return best.view;
-      await fs.promises.writeFile(file, this._deliveredTree(snapshot.ariaSnapshot));
+      await fs.promises.writeFile(file, this._deliveredTree);
       this.addFileResourceLink(file);
       return view;
     } catch (error) {
@@ -337,28 +340,24 @@ export class Response {
   }
 
   private _incrementalView(snapshot: TabSnapshot, baseline: DeliveredSnapshot | undefined, limit: number): { view: TreeView, bytes: number } | undefined {
-    if (baseline?.ariaSnapshot === undefined || baseline.pageGeneration !== snapshot.pageGeneration)
+    const before = baseline?.ariaSnapshot;
+    const after = this._deliveredTree;
+    if (before === undefined || after === undefined || baseline?.pageGeneration !== snapshot.pageGeneration)
       return undefined;
-    const before = this._deliveredTree(baseline.ariaSnapshot);
-    const after = this._deliveredTree(snapshot.ariaSnapshot);
     const delta = before === after ? { changed: '', removed: [] } : diffAriaSnapshots(before, after);
     if (!delta)
       return undefined;
     const view: TreeView = { kind: 'incremental', ...delta };
-    const bytes = this._snapshotBytes(snapshot, view);
+    const bytes = this._snapshotBytes(view);
     return bytes < limit ? { view, bytes } : undefined;
-  }
-
-  private _deliveredTree(ariaSnapshot: string): string {
-    return this._redacted(truncateDataUrls(ariaSnapshot));
   }
 
   private _redacted(text: string): string {
     return createUrlRedactor(this._context.config.redactUrlParams)?.(text) ?? text;
   }
 
-  private _snapshotBytes(snapshot: TabSnapshot, view: TreeView, link?: ResourceLink): number {
-    const text = renderSnapshotBody(snapshot, view, file => this.formatFilePath(file)).join('\n');
+  private _snapshotBytes(view: TreeView, link?: ResourceLink): number {
+    const text = renderSnapshotBody(view, file => this.formatFilePath(file)).join('\n');
     const content: CallToolResult['content'] = [{ type: 'text', text: this._redacted(text) }];
     if (link)
       content.push(link);
@@ -392,7 +391,7 @@ export class Response {
     }
     const publishedBaseline = this._snapshotTab && this._snapshotBaselines?.get(this._snapshotTab);
     if (this._snapshotView.kind === 'incremental' && this._tabSnapshot && publishedBaseline !== this._viewBaseline)
-      this._snapshotView = this._incrementalView(this._tabSnapshot, publishedBaseline, this._snapshotBytes(this._tabSnapshot, { kind: 'full' }))?.view ?? { kind: 'full' };
+      this._snapshotView = this._incrementalView(this._tabSnapshot, publishedBaseline, this._snapshotBytes(this._fullView))?.view ?? this._fullView;
     const response: string[] = [];
 
     if (this._result.length) {
@@ -436,9 +435,9 @@ ${this.code()}
     staged?.publish();
     if (this._snapshotTab && this._tabSnapshot && this._snapshotView.kind !== 'superseded' && this._publishesSnapshot()) {
       this._snapshotBaselines?.set(this._snapshotTab, {
-        captureOrder: this._captureOrder,
+        captureOrder: this._tabSnapshot.captureOrder,
         pageGeneration: this._tabSnapshot.pageGeneration,
-        ariaSnapshot: this._snapshotView.kind === 'compressed' ? undefined : this._tabSnapshot.ariaSnapshot,
+        ariaSnapshot: this._deliveredTree,
       });
     }
     return {
@@ -491,7 +490,7 @@ function renderTabSnapshot(tabSnapshot: TabSnapshot, view: SnapshotView, formatF
   const status = tabSnapshot.mainDocumentStatus;
   if (status && (status.status < 200 || status.status >= 300))
     lines.push(`- HTTP status: ${status.status}${status.statusText ? ' ' + status.statusText : ''}`);
-  lines.push(...(view.kind === 'superseded' ? [omittedSnapshotLine(view.reason, tools)] : renderSnapshotBody(tabSnapshot, view, formatFilePath)));
+  lines.push(...(view.kind === 'superseded' ? [omittedSnapshotLine(view.reason, tools)] : renderSnapshotBody(view, formatFilePath)));
   return lines.join('\n');
 }
 
@@ -509,7 +508,7 @@ function omittedSnapshotLine(reason: 'newer' | 'tab' | 'closed', tools: Tool[]):
   return `${omitted} Select it with browser_tabs, then browser_snapshot returns its tree.`;
 }
 
-function renderSnapshotBody(tabSnapshot: TabSnapshot, view: TreeView, formatFilePath: (file: string) => string): string[] {
+function renderSnapshotBody(view: TreeView, formatFilePath: (file: string) => string): string[] {
   if (view.kind === 'incremental') {
     if (!view.changed && !view.removed.length)
       return ['- Page Snapshot (incremental): no changes since the previous snapshot of this page. browser_snapshot returns the full tree.'];
@@ -521,8 +520,8 @@ function renderSnapshotBody(tabSnapshot: TabSnapshot, view: TreeView, formatFile
     return lines;
   }
   if (view.kind === 'elided')
-    return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.yaml), '```', `- Full snapshot (elided nodes included): ${formatFilePath(view.file)}. browser_snapshot returns the full tree.`];
-  return ['- Page Snapshot:', '```yaml', truncateDataUrls(view.kind === 'compressed' ? view.yaml : tabSnapshot.ariaSnapshot), '```'];
+    return ['- Page Snapshot:', '```yaml', view.yaml, '```', `- Full snapshot (elided nodes included): ${formatFilePath(view.file)}. browser_snapshot returns the full tree.`];
+  return ['- Page Snapshot:', '```yaml', view.yaml, '```'];
 }
 
 function renderTabsMarkdown(tabs: Tab[], force = false): string[] {

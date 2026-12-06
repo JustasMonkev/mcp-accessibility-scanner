@@ -42,6 +42,7 @@ export type TabSnapshot = {
   title: string;
   mainDocumentStatus?: { status: number, statusText: string };
   ariaSnapshot: string;
+  captureOrder: number;
   pageGeneration: number;
   modalStates: ModalState[];
   consoleMessages: ConsoleMessage[];
@@ -104,6 +105,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _downloads: TabSnapshot['downloads'] = [];
   private _lastAriaSnapshot: string | undefined;
   private _ariaSnapshotGeneration = 0;
+  private _treeRead: Promise<unknown> = Promise.resolve();
   private _pageGeneration = 0;
   private _openWebSockets = new Set<playwright.WebSocket>();
   private _openRequests = new Set<Request>();
@@ -523,23 +525,19 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   async captureSnapshot(boxes?: boolean): Promise<TabSnapshot> {
     let tabSnapshot: TabSnapshot | undefined;
-    const capture = { valid: true };
+    const capture = new AbortController();
     const snapshotGeneration = this._ariaSnapshotGeneration;
     const pageGeneration = this._pageGeneration;
     const url = this.page.url();
     const modalStates = await this._raceAgainstModalStates(async () => {
       const [snapshot, title] = await Promise.all([
-        this.withPageStateTimeout(
-            this._captureAriaSnapshot(capture, boxes),
-            'capturing page accessibility snapshot',
-        ).catch(error => {
+        this._captureAriaSnapshot(boxes, capture.signal).catch(error => {
           if (!(error instanceof StaleAriaSnapshotError)) {
-            capture.valid = false;
             logUnhandledError(error);
             if (snapshotGeneration === this._ariaSnapshotGeneration)
               this._invalidateAriaSnapshot();
           }
-          return `${unavailableSnapshotPrefix} ${errorMessage(error)}`;
+          return { yaml: `${unavailableSnapshotPrefix} ${errorMessage(error)}`, order: 0 };
         }),
         this.withPageStateTimeout(
             this.page.title(),
@@ -554,7 +552,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         url,
         title,
         mainDocumentStatus: this._mainDocumentStatus,
-        ariaSnapshot: snapshot,
+        ariaSnapshot: snapshot.yaml,
+        captureOrder: snapshot.order,
         pageGeneration,
         modalStates: [],
         consoleMessages: [],
@@ -562,13 +561,14 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       };
     });
     if (!tabSnapshot) {
-      capture.valid = false;
+      capture.abort(new StaleAriaSnapshotError('A modal state interrupted the accessibility snapshot.'));
       this._invalidateAriaSnapshot();
       return {
         url: this.page.url(),
         title: '',
         mainDocumentStatus: this._mainDocumentStatus,
         ariaSnapshot: '',
+        captureOrder: 0,
         pageGeneration,
         modalStates,
         consoleMessages: [],
@@ -616,7 +616,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const cached = this._lastAriaSnapshot;
     const snapshot = cached && await this._refsMatchSnapshot(params, cached)
       ? cached
-      : await this._captureAriaSnapshot();
+      : (await this._captureAriaSnapshot()).yaml;
     return params.map(param => {
       if (!snapshot.includes(`[ref=${param.ref}]`))
         throw new Error(`Ref ${param.ref} not found in the current page snapshot. Try capturing new snapshot.`);
@@ -640,14 +640,17 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return pageGeneration === this._pageGeneration && matches.every(Boolean);
   }
 
-  private async _captureAriaSnapshot(capture = { valid: true }, boxes?: boolean): Promise<string> {
+  private async _captureAriaSnapshot(boxes?: boolean, signal?: AbortSignal): Promise<{ yaml: string, order: number }> {
     const pageGeneration = this._pageGeneration;
-    const snapshot = await this.page.ariaSnapshot({ mode: 'ai', boxes });
-    if (!capture.valid || pageGeneration !== this._pageGeneration)
-      throw new StaleAriaSnapshotError('Page changed while capturing accessibility snapshot.');
-    ++this._ariaSnapshotGeneration;
-    this._lastAriaSnapshot = snapshot;
-    return snapshot;
+    const read = this._treeRead.then(async () => {
+      const yaml = await rejectOnAbort(() => this.withPageStateTimeout(this.page.ariaSnapshot({ mode: 'ai', boxes }), 'capturing page accessibility snapshot'), signal);
+      if (pageGeneration !== this._pageGeneration)
+        throw new StaleAriaSnapshotError('Page changed while capturing accessibility snapshot.');
+      this._lastAriaSnapshot = yaml;
+      return { yaml, order: ++this._ariaSnapshotGeneration };
+    });
+    this._treeRead = read.catch(() => {});
+    return await read;
   }
 
   async waitForTimeout(time: number) {

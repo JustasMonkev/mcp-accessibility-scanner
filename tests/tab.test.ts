@@ -768,7 +768,7 @@ describe('Tab', () => {
             if ((!trailingNav && id === count - 1) || !timeout)
               resolvers[id].resolve(snapshots[id]);
           }
-          await vi.advanceTimersByTimeAsync(40);
+          await vi.advanceTimersByTimeAsync(40 * count);
           const results = await Promise.all(pending);
           const stale = trailingNav ? results : results.slice(0, -1);
           for (const result of stale) {
@@ -821,8 +821,8 @@ describe('Tab', () => {
 
       const oldCapture = tab.captureSnapshot();
       const freshCapture = tab.captureSnapshot();
-      expect((await freshCapture).ariaSnapshot).toContain('Fresh page');
       await vi.advanceTimersByTimeAsync(25);
+      expect((await freshCapture).ariaSnapshot).toContain('Fresh page');
       expect((await oldCapture).ariaSnapshot).toContain('Page snapshot unavailable');
 
       locatorSnapshot = 'button "Fresh page" [ref=2]';
@@ -860,14 +860,56 @@ describe('Tab', () => {
       const first = tab.captureSnapshot();
       const second = tab.captureSnapshot();
       resolveSecond('button "B" [ref=2]');
-      await second;
       resolveFirst('button "A" [ref=1]');
-      await first;
+      await Promise.all([first, second]);
 
-      locatorSnapshot = 'button "A" [ref=1]';
+      locatorSnapshot = 'button "B" [ref=2]';
       mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Other" [ref=3]');
-      await tab.refLocators([{ element: 'A', ref: '1' }]);
+      await tab.refLocators([{ element: 'B', ref: '2' }]);
       expect(mockPage.ariaSnapshot).not.toHaveBeenCalled();
+    });
+
+    it('reads the tree of one tab one at a time and numbers each capture when its tree is read', async () => {
+      const first = Promise.withResolvers<string>();
+      mockPage.ariaSnapshot = vi.fn()
+          .mockReturnValueOnce(first.promise)
+          .mockResolvedValueOnce('button "B" [ref=2]');
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+
+      const earlier = tab.captureSnapshot();
+      const later = tab.captureSnapshot();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
+      first.resolve('button "A" [ref=1]');
+      const [a, b] = await Promise.all([earlier, later]);
+
+      expect([a.ariaSnapshot, b.ariaSnapshot]).toEqual(['button "A" [ref=1]', 'button "B" [ref=2]']);
+      expect(a.captureOrder).toBeGreaterThan(0);
+      expect(b.captureOrder).toBeGreaterThan(a.captureOrder);
+    });
+
+    it('lets the next read start as soon as a capture ends because a dialog opened, and holds it at most until a hung read times out', async () => {
+      mockPage.ariaSnapshot = vi.fn()
+          .mockReturnValueOnce(new Promise(() => {}))
+          .mockResolvedValueOnce('button "After dialog" [ref=2]');
+      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const interrupted = tab.captureSnapshot();
+      const modal = { type: 'dialog', description: 'Dialog', dialog: {} } as any;
+      tab.setModalState(modal);
+      expect((await interrupted).modalStates).toEqual([modal]);
+      tab.clearModalState(modal);
+      expect((await tab.captureSnapshot()).ariaSnapshot).toBe('button "After dialog" [ref=2]');
+
+      vi.useFakeTimers();
+      tab.setDefaultTimeout(25);
+      mockPage.ariaSnapshot = vi.fn()
+          .mockReturnValueOnce(new Promise(() => {}))
+          .mockResolvedValueOnce('button "After timeout" [ref=3]');
+      const hung = tab.captureSnapshot();
+      const queued = tab.captureSnapshot();
+      await vi.advanceTimersByTimeAsync(25);
+      expect((await hung).ariaSnapshot).toContain('Page snapshot unavailable');
+      expect((await queued).ariaSnapshot).toBe('button "After timeout" [ref=3]');
     });
 
     it('keeps data URL payloads in captured accessibility snapshots for session logs', async () => {

@@ -20,6 +20,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Response } from '../src/response.js';
 import { elideAriaSnapshot } from '../src/utils/ariaTree.js';
+import { truncateDataUrls } from '../src/utils/dataUrl.js';
 import type { Context } from '../src/context.js';
 import type { DeliveredSnapshot } from '../src/response.js';
 import type { Tab, TabSnapshot } from '../src/tab.js';
@@ -28,6 +29,11 @@ import type { ImageContent, ResourceLink, TextContent } from '@modelcontextproto
 vi.mock('../src/utils/ariaTree.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/utils/ariaTree.js')>();
   return { ...actual, elideAriaSnapshot: vi.fn(actual.elideAriaSnapshot) };
+});
+
+vi.mock('../src/utils/dataUrl.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../src/utils/dataUrl.js')>();
+  return { ...actual, truncateDataUrls: vi.fn(actual.truncateDataUrls) };
 });
 
 function expectTextContent(content: TextContent | ImageContent): TextContent {
@@ -697,6 +703,7 @@ describe('snapshot delivery', () => {
 
   let outputDir: string;
   let page: { ariaSnapshot: string, pageGeneration: number };
+  let captures = 0;
   let tab: Tab;
   let context: Context;
 
@@ -708,7 +715,7 @@ describe('snapshot delivery', () => {
       lastTitle: () => 'Shop',
       isCurrentTab: () => true,
       modalStates: () => [],
-      captureSnapshot: vi.fn(async () => ({ url: 'https://shop.example/', title: 'Shop', ...page, modalStates: [], consoleMessages: [], downloads: [] })),
+      captureSnapshot: vi.fn(async () => ({ url: 'https://shop.example/', title: 'Shop', ...page, captureOrder: ++captures, modalStates: [], consoleMessages: [], downloads: [] })),
       updateTitle: vi.fn(),
     } as unknown as Tab;
     context = {
@@ -821,6 +828,27 @@ describe('snapshot delivery', () => {
     expect(text).not.toContain('(incremental)');
     expect(text).toContain('      - link "Item 9" [ref=l9] [cursor=pointer]:');
     expect(text).toContain('    # 140 more listitem elided (same structure as above); see the full snapshot file');
+  });
+
+  it('turns the raw tree into the delivered tree once per response, and compares, measures and elides only delivered text', async () => {
+    const payload = 'A'.repeat(64 * 1024);
+    page.ariaSnapshot = `- generic [active] [ref=e1]: data:application/octet-stream;base64,${payload}`;
+    const rawReads = () => [
+      vi.mocked(truncateDataUrls).mock.calls.filter(([text]) => text.includes(payload)).length,
+      vi.mocked(elideAriaSnapshot).mock.calls.filter(([text]) => text.includes(payload)).length,
+    ];
+    const baselines = new WeakMap<Tab, DeliveredSnapshot>();
+    vi.mocked(truncateDataUrls).mockClear();
+    vi.mocked(elideAriaSnapshot).mockClear();
+    const first = await deliver(baselines, 'browser_navigate');
+    expect(rawReads()).toEqual([1, 0]);
+    expect(first.text).toContain('- Page Snapshot:\n```yaml\n- generic [active] [ref=e1]: data:application/octet-stream;base64,...\n```');
+
+    vi.mocked(truncateDataUrls).mockClear();
+    vi.mocked(elideAriaSnapshot).mockClear();
+    const second = await deliver(baselines);
+    expect(rawReads()).toEqual([1, 0]);
+    expect(second.text).toBe(first.text);
   });
 
   it('truncates data URLs in incremental and elided snapshots and in the saved complete tree', async () => {
