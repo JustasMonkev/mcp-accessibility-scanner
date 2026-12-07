@@ -269,3 +269,488 @@ it('preserves target selection for all but shared workers on root auto-attach', 
     expect(rewritten.params).toMatchObject({ autoAttach: true, flatten });
   }), { examples: [[undefined, false, true, true], [[], false, true, false]] });
 });
+
+type SyntheticTargetSpec = {
+  targetId: string;
+  url: string;
+  type?: string;
+  browserContextId?: string;
+  busy?: boolean;
+  frameTreeUrl?: string;
+  crashOnAttach?: boolean;
+};
+
+type SyntheticTargetState = {
+  targetId: string;
+  url: string;
+  type: string;
+  browserContextId?: string;
+  busy: boolean;
+  frameTreeUrl: string;
+  crashOnAttach: boolean;
+  closed: boolean;
+  sessionId?: string;
+  queued: Array<z.infer<typeof commandSchema>>;
+};
+
+async function busyPageCdpFixture(
+  specs: SyntheticTargetSpec[],
+  options: {
+    delayDetachMs?: number;
+    delayGetTargetInfoMs?: number;
+    onDetach?: (targetId: string, helpers: { emitAttach: (targetId: string, url: string) => string; emitSessionEvent: (sessionId: string, method: string) => void; emitDetach: (sessionId: string, targetId: string) => void }) => void;
+  } = {},
+) {
+  const commands: z.infer<typeof commandSchema>[] = [];
+  const targets = new Map<string, SyntheticTargetState>();
+  const sessions = new Map<string, SyntheticTargetState>();
+  const browserSessions = new Set<string>();
+  let sessionSeq = 0;
+  let activeSocket: WebSocket | undefined;
+
+  for (const spec of specs) {
+    targets.set(spec.targetId, {
+      targetId: spec.targetId,
+      url: spec.url,
+      type: spec.type ?? 'page',
+      browserContextId: 'browserContextId' in spec ? spec.browserContextId : 'default-ctx',
+      busy: spec.busy ?? false,
+      frameTreeUrl: spec.frameTreeUrl ?? spec.url,
+      crashOnAttach: spec.crashOnAttach ?? false,
+      closed: false,
+      queued: [],
+    });
+  }
+
+  const send = (socket: WebSocket, message: Record<string, unknown>) => {
+    if (socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify(message));
+  };
+
+  const respondSessionCommand = (socket: WebSocket, target: SyntheticTargetState, command: z.infer<typeof commandSchema>) => {
+    const result = command.method === 'Page.getFrameTree'
+      ? { frameTree: { frame: { id: target.targetId, loaderId: 'loader-1', url: target.frameTreeUrl, securityOrigin: target.frameTreeUrl, mimeType: 'text/html' } } }
+      : {};
+    send(socket, { id: command.id, sessionId: command.sessionId, result });
+  };
+
+  const attachTarget = (socket: WebSocket, target: SyntheticTargetState) => {
+    const sessionId = `${target.targetId}-s${++sessionSeq}`;
+    target.sessionId = sessionId;
+    target.queued = [];
+    sessions.set(sessionId, target);
+    const targetInfo: Record<string, unknown> = {
+      targetId: target.targetId,
+      type: target.type,
+      title: '',
+      url: target.url,
+      attached: true,
+      canAccessOpener: false,
+    };
+    if (target.browserContextId)
+      targetInfo.browserContextId = target.browserContextId;
+    send(socket, {
+      method: 'Target.attachedToTarget',
+      params: {
+        sessionId,
+        waitingForDebugger: false,
+        targetInfo,
+      },
+    });
+    if (target.crashOnAttach)
+      send(socket, { sessionId, method: 'Inspector.targetCrashed', params: {} });
+    return sessionId;
+  };
+
+  let port = 0;
+  const server = http.createServer((_request, response) => {
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/browser` }));
+  });
+  const sockets = new WebSocketServer({ server });
+  sockets.on('connection', socket => {
+    activeSocket = socket;
+    socket.on('message', data => {
+      const command = commandSchema.parse(JSON.parse(data.toString()));
+      commands.push(command);
+      if (command.sessionId) {
+        if (browserSessions.has(command.sessionId)) {
+          const result = command.method === 'Browser.getVersion' ? version : {};
+          send(socket, { id: command.id, sessionId: command.sessionId, result });
+          return;
+        }
+        const target = sessions.get(command.sessionId);
+        if (!target) {
+          send(socket, { id: command.id, sessionId: command.sessionId, error: { code: -32001, message: 'Session with given id not found.' } });
+          return;
+        }
+        if (target.busy && command.method !== 'Inspector.enable') {
+          target.queued.push(command);
+          return;
+        }
+        respondSessionCommand(socket, target, command);
+        return;
+      }
+      if (command.method === 'Browser.getVersion') {
+        send(socket, { id: command.id, result: version });
+        return;
+      }
+      if (command.method === 'Target.getTargetInfo') {
+        const reply = () => send(socket, { id: command.id, result: { targetInfo: { type: 'browser' } } });
+        if (options.delayGetTargetInfoMs)
+          setTimeout(reply, options.delayGetTargetInfoMs);
+        else
+          reply();
+        return;
+      }
+      if (command.method === 'Target.attachToBrowserTarget') {
+        const sessionId = `browser-session-${command.id}`;
+        browserSessions.add(sessionId);
+        send(socket, { id: command.id, result: { sessionId } });
+        return;
+      }
+      if (command.method === 'Target.setAutoAttach') {
+        for (const target of targets.values()) {
+          if (!target.closed)
+            attachTarget(socket, target);
+        }
+        send(socket, { id: command.id, result: {} });
+        return;
+      }
+      if (command.method === 'Target.detachFromTarget') {
+        const sessionId = typeof command.params?.sessionId === 'string' ? command.params.sessionId : '';
+        const target = sessions.get(sessionId);
+        const finishDetach = () => {
+          if (target?.sessionId === sessionId) {
+            sessions.delete(sessionId);
+            target.sessionId = undefined;
+            target.queued = [];
+            send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: target.targetId } });
+          }
+          send(socket, { id: command.id, result: {} });
+        };
+        if (target && options.onDetach) {
+          options.onDetach(target.targetId, {
+            emitAttach(targetId: string, url: string) {
+              const lateTarget: SyntheticTargetState = {
+                targetId,
+                url,
+                type: 'page',
+                browserContextId: 'default-ctx',
+                busy: false,
+                frameTreeUrl: url,
+                crashOnAttach: false,
+                closed: false,
+                queued: [],
+              };
+              targets.set(targetId, lateTarget);
+              return attachTarget(socket, lateTarget);
+            },
+            emitSessionEvent(sid: string, method: string) {
+              send(socket, { sessionId: sid, method, params: {} });
+            },
+            emitDetach(sid: string, tid: string) {
+              sessions.delete(sid);
+              const existing = targets.get(tid);
+              if (existing)
+                existing.sessionId = undefined;
+              send(socket, { method: 'Target.detachedFromTarget', params: { sessionId: sid, targetId: tid } });
+            },
+          });
+        }
+        if (options.delayDetachMs)
+          setTimeout(finishDetach, options.delayDetachMs);
+        else
+          finishDetach();
+        return;
+      }
+      if (command.method === 'Target.attachToTarget') {
+        const targetId = typeof command.params?.targetId === 'string' ? command.params.targetId : '';
+        const target = targets.get(targetId);
+        if (!target || target.closed) {
+          send(socket, { id: command.id, error: { code: -32000, message: 'No target with given id found' } });
+          return;
+        }
+        const sessionId = attachTarget(socket, target);
+        send(socket, { id: command.id, result: { sessionId } });
+        return;
+      }
+      send(socket, { id: command.id, result: {} });
+    });
+  });
+
+  cleanup.push(async () => {
+    for (const socket of sockets.clients)
+      socket.terminate();
+    await new Promise<void>(resolve => sockets.close(() => resolve()));
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  port = await listen(server);
+
+  return {
+    ws: `ws://127.0.0.1:${port}/browser`,
+    commands,
+    sockets,
+    unblock(targetId: string) {
+      const target = targets.get(targetId);
+      if (!target || !activeSocket)
+        throw new Error(`Unknown target ${targetId}`);
+      target.busy = false;
+      for (const pending of target.queued.splice(0))
+        respondSessionCommand(activeSocket, target, pending);
+    },
+    commitNavigation(targetId: string, url: string) {
+      const target = targets.get(targetId);
+      if (!target?.sessionId || !activeSocket)
+        throw new Error(`Target ${targetId} is not attached`);
+      target.url = url;
+      target.frameTreeUrl = url;
+      send(activeSocket, {
+        sessionId: target.sessionId,
+        method: 'Page.frameNavigated',
+        params: { frame: { id: target.targetId, loaderId: 'loader-2', url, securityOrigin: url, mimeType: 'text/html' } },
+      });
+    },
+    closeTarget(targetId: string) {
+      const target = targets.get(targetId);
+      if (!target)
+        throw new Error(`Unknown target ${targetId}`);
+      target.closed = true;
+      if (target.sessionId && activeSocket) {
+        const sessionId = target.sessionId;
+        sessions.delete(sessionId);
+        target.sessionId = undefined;
+        target.queued = [];
+        send(activeSocket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId } });
+      }
+    },
+    hasActiveSession(targetId: string) {
+      return Boolean(targets.get(targetId)?.sessionId);
+    },
+  };
+}
+
+describe('busy-page attach budget (maxPageAttachTime)', () => {
+  it('connects within maxPageAttachTime with healthy pages usable immediately and reports the busy page once unblocked', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'busy', url: 'https://example.test/busy', busy: true },
+    ]);
+    const connect = vi.spyOn(chromium, 'connectOverCDP');
+    const started = Date.now();
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 120, noDefaults: true });
+    browsers.push(browser);
+    const elapsed = Date.now() - started;
+
+    expect(elapsed).toBeLessThan(2000);
+    // Forward-compatibility: never forward maxPageAttachTime to Playwright 1.65.1's connectOverCDP.
+    const passedOptions = connect.mock.calls[0]?.[1];
+    expect(passedOptions).not.toHaveProperty('maxPageAttachTime');
+
+    const context = browser.contexts()[0];
+    expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+
+    // Follow-up CDP commands work cleanly without message ID collisions.
+    const cdpSession = await browser.newBrowserCDPSession();
+    expect((await cdpSession.send('Browser.getVersion')).product).toBe(version.product);
+
+    // Wait for the relay to re-attach the deferred busy target, then unblock it.
+    await expect.poll(() => fixture.hasActiveSession('busy')).toBe(true);
+    const latePagePromise = context.waitForEvent('page');
+    fixture.unblock('busy');
+    const latePage = await latePagePromise;
+    expect(latePage.url()).toBe('https://example.test/busy');
+    expect(context.pages().map(page => page.url())).toEqual([
+      'https://example.test/healthy',
+      'https://example.test/busy',
+    ]);
+  });
+
+  it('defers multiple busy tabs and reports each as it unblocks', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'busy-1', url: 'https://example.test/busy-1', busy: true },
+      { targetId: 'busy-2', url: 'https://example.test/busy-2', busy: true },
+    ]);
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 100, noDefaults: true });
+    browsers.push(browser);
+    const context = browser.contexts()[0];
+    expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+
+    await expect.poll(() => fixture.hasActiveSession('busy-1') && fixture.hasActiveSession('busy-2')).toBe(true);
+
+    const firstLate = context.waitForEvent('page');
+    fixture.unblock('busy-2');
+    expect((await firstLate).url()).toBe('https://example.test/busy-2');
+
+    const secondLate = context.waitForEvent('page');
+    fixture.unblock('busy-1');
+    expect((await secondLate).url()).toBe('https://example.test/busy-1');
+
+    expect(context.pages().map(page => page.url())).toEqual([
+      'https://example.test/healthy',
+      'https://example.test/busy-2',
+      'https://example.test/busy-1',
+    ]);
+  });
+
+  it('connects even when all existing pages are busy and exposes the page once it unblocks', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'only-busy', url: 'https://example.test/only-busy', busy: true },
+    ]);
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 100, noDefaults: true });
+    browsers.push(browser);
+    const context = browser.contexts()[0];
+    expect(context.pages()).toEqual([]);
+
+    await expect.poll(() => fixture.hasActiveSession('only-busy')).toBe(true);
+    const latePagePromise = context.waitForEvent('page');
+    fixture.unblock('only-busy');
+    expect((await latePagePromise).url()).toBe('https://example.test/only-busy');
+    expect(context.pages().map(page => page.url())).toEqual(['https://example.test/only-busy']);
+  });
+
+  it('handles a busy page closing before re-attach or while re-attached without errors', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'closes-before-reattach', url: 'https://example.test/a', busy: true },
+      { targetId: 'closes-after-reattach', url: 'https://example.test/b', busy: true },
+    ], {
+      delayDetachMs: 40,
+      onDetach: targetId => {
+        if (targetId === 'closes-before-reattach')
+          fixture.closeTarget('closes-before-reattach');
+      },
+    });
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 100, noDefaults: true });
+    browsers.push(browser);
+    const context = browser.contexts()[0];
+    expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+
+    // Wait for closes-after-reattach to be re-attached, then close it while still busy.
+    await expect.poll(() => fixture.hasActiveSession('closes-after-reattach')).toBe(true);
+    fixture.closeTarget('closes-after-reattach');
+
+    await expect.poll(() => context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+    const session = await browser.newBrowserCDPSession();
+    expect((await session.send('Browser.getVersion')).product).toBe(version.product);
+  });
+
+  it('buffers targets attaching after budget expiry while still connecting and re-attaches targets detached before connect resolves', async () => {
+    let emitted = false;
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'busy', url: 'https://example.test/busy', busy: true },
+    ], {
+      delayGetTargetInfoMs: 180,
+      onDetach: (_targetId, helpers) => {
+        if (!emitted) {
+          emitted = true;
+          const survivingSession = helpers.emitAttach('late-during-connect', 'https://example.test/late-during-connect');
+          helpers.emitSessionEvent(survivingSession, 'Page.loadEventFired');
+          const ephemeralSession = helpers.emitAttach('ephemeral-during-connect', 'https://example.test/ephemeral');
+          helpers.emitDetach(ephemeralSession, 'ephemeral-during-connect');
+        }
+      },
+    });
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 60, noDefaults: true });
+    browsers.push(browser);
+    const context = browser.contexts()[0];
+
+    await expect.poll(() => context.pages().map(page => page.url())).toContain('https://example.test/late-during-connect');
+    expect(context.pages().map(page => page.url())).not.toContain('https://example.test/ephemeral');
+    await expect.poll(() => fixture.hasActiveSession('busy')).toBe(true);
+    const latePagePromise = context.waitForEvent('page');
+    fixture.unblock('busy');
+    expect((await latePagePromise).url()).toBe('https://example.test/busy');
+  });
+
+  it('completes immediately when a busy page closes before maxPageAttachTime or commits before the deadline', async () => {
+    const closingFixture = await busyPageCdpFixture([
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'closing-early', url: 'https://example.test/closing', busy: true },
+    ]);
+    const closingConnect = connectOverCDP(closingFixture.ws, { timeout: 5000, maxPageAttachTime: 1000, noDefaults: true });
+    await expect.poll(() => closingFixture.hasActiveSession('closing-early')).toBe(true);
+    closingFixture.closeTarget('closing-early');
+    const browser1 = await closingConnect;
+    browsers.push(browser1);
+    expect(browser1.contexts()[0].pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+    expect(closingFixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
+
+    const committingFixture = await busyPageCdpFixture([
+      { targetId: 'empty-then-commit', url: '', frameTreeUrl: '' },
+    ]);
+    const committingConnect = connectOverCDP(committingFixture.ws, { timeout: 5000, maxPageAttachTime: 1000, noDefaults: true });
+    await expect.poll(() => committingFixture.commands.some(command => command.sessionId === 'empty-then-commit-s1' && command.method === 'Runtime.runIfWaitingForDebugger')).toBe(true);
+    committingFixture.commitNavigation('empty-then-commit', 'https://example.test/early-commit');
+    const browser2 = await committingConnect;
+    browsers.push(browser2);
+    expect(browser2.contexts()[0].pages().map(page => page.url())).toEqual(['https://example.test/early-commit']);
+    expect(committingFixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
+  });
+
+  it('defers a page stuck before first navigation commit and reports it once navigation commits', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'uncommitted', url: '', frameTreeUrl: '' },
+    ]);
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 120, noDefaults: true });
+    browsers.push(browser);
+    const context = browser.contexts()[0];
+    expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+
+    await expect.poll(() => fixture.hasActiveSession('uncommitted')).toBe(true);
+    await expect.poll(() => fixture.commands.some(command => command.sessionId === 'uncommitted-s2' && command.method === 'Runtime.runIfWaitingForDebugger')).toBe(true);
+    const latePagePromise = context.waitForEvent('page');
+    fixture.commitNavigation('uncommitted', 'https://example.test/committed');
+    expect((await latePagePromise).url()).toBe('https://example.test/committed');
+  });
+
+  it('does not defer non-page targets or crashed pages', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'sw', url: 'https://example.test/sw.js', type: 'service_worker', busy: true },
+      { targetId: 'orphan', url: 'https://example.test/orphan', browserContextId: undefined, busy: true },
+      { targetId: 'crashed', url: 'https://example.test/crashed', busy: true, crashOnAttach: true },
+    ]);
+    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 1000, noDefaults: true });
+    browsers.push(browser);
+    const context = browser.contexts()[0];
+    expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+    expect(fixture.commands.some(command => command.method === 'Target.attachToTarget')).toBe(false);
+  });
+
+  it('disables busy-page deferral when maxPageAttachTime is 0 and clears timers when timeout is shorter', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'busy', url: 'https://example.test/busy', busy: true },
+    ]);
+    await expect(connectOverCDP(fixture.ws, { timeout: 150, maxPageAttachTime: 0, noDefaults: true })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
+
+    fixture.commands.length = 0;
+    await expect(connectOverCDP(fixture.ws, { timeout: 120, maxPageAttachTime: 5000, noDefaults: true })).rejects.toMatchObject({ name: 'TimeoutError' });
+    await expect.poll(() => fixture.sockets.clients.size).toBe(0);
+    expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
+  });
+
+  it('clears the page-attach timer on timeout so no deferred detach runs after failure', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'busy', url: 'https://example.test/busy', busy: true },
+    ]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const connecting = connectOverCDP(fixture.ws, { timeout: 100, maxPageAttachTime: 500, noDefaults: true });
+    const handled = connecting.catch((error: unknown) => error);
+    await expect.poll(() => fixture.commands.some(command => command.method === 'Page.enable')).toBe(true);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await handled).toMatchObject({ name: 'TimeoutError' });
+    const detachCountBefore = fixture.commands.filter(command => command.method === 'Target.detachFromTarget').length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fixture.commands.filter(command => command.method === 'Target.detachFromTarget').length).toBe(detachCountBefore);
+  });
+
+  it('rejects invalid maxPageAttachTime values before opening a connection', async () => {
+    for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])
+      await expect(connectOverCDP('ws://127.0.0.1:1/never-dialed', { maxPageAttachTime: invalid })).rejects.toThrow(RangeError);
+  });
+});
