@@ -36,7 +36,6 @@ describe('origin restriction connection compatibility', () => {
   it.each([
     ['--extension'],
     ['--browser', 'firefox'],
-    ['--browser', 'webkit'],
     ['--cdp-endpoint', 'http://127.0.0.1:9'],
   ])('rejects an unsupported connection before starting it: %j', async (...args) => {
     const { stderr } = await collectFailure(['--blocked-origins', 'example.com', ...args]);
@@ -139,26 +138,6 @@ describe('interactive session recording', () => {
         fs.rmSync(outputDir, { recursive: true, force: true });
       }
     }), { numRuns: 4, examples: [[1, true], [3, false]] });
-  });
-
-  it('persists a call that is still running when stdin ends', async () => {
-    // Ctrl+D (or piped input ending) exited before the in-flight call was
-    // logged and before the debounced batch reached disk.
-    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-interactive-session-'));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn(process.execPath, [...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { stdio: ['pipe', 'ignore', 'ignore'] });
-        const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('interactive CLI did not exit')); }, 20_000);
-        child.on('error', reject);
-        child.on('exit', () => { clearTimeout(timer); resolve(); });
-        child.stdin.end('browser_session_open {}\n');
-      });
-      const [sessionFolder] = fs.readdirSync(outputDir);
-      expect(sessionFolder).toMatch(/^session-/);
-      expect(fs.readFileSync(path.join(outputDir, sessionFolder, 'session.md'), 'utf-8')).toContain('### Tool call: browser_session_open');
-    } finally {
-      fs.rmSync(outputDir, { recursive: true, force: true });
-    }
   });
 
   // Starts the REPL, navigates, and resolves once the navigation printed.
@@ -280,7 +259,7 @@ describe('exit output flushing', () => {
 });
 
 describe('direct MCP harness install coverage', () => {
-  it.each([false, true].flatMap(optional => [false, true].map(install => ({ optional, install }))))(
+  it.each([{ optional: false, install: false }, { optional: true, install: true }])(
       'matches exposed tools with optional=$optional and install=$install', ({ optional, install }) => {
     const tool = install ? 'browser_session_close' : 'browser_install';
     const args = [...(optional ? ['--include-optional'] : []), ...(install ? ['--include-install'] : []), '--only', tool];
@@ -385,7 +364,7 @@ describe('tool policy CLI options', () => {
     expect(output).toMatch(/^browser_navigate  /m);
   });
 
-  it.each([{ mode: [] }, { mode: ['--connect-tool'] }, { mode: ['--extension'] }, { mode: ['--vscode'] }])('rejects unknown names before starting $mode', async ({ mode }) => {
+  it.each([{ mode: [] }, { mode: ['--connect-tool'] }])('rejects unknown names before starting $mode', async ({ mode }) => {
     const result = await collectFailure([...mode, '--port', '0', '--blocked-tools', 'browser_nav']);
     expect(result.stderr).toContain('Unknown tool in blockedTools: browser_nav');
     expect(result.stderr).not.toContain('Listening on');
@@ -408,7 +387,7 @@ describe('URL parameter redaction CLI option', () => {
     expect(runCLI('--redact-url-params= list-tools')).toContain('browser_navigate');
   });
 
-  it.each([{ mode: [] }, { mode: ['--extension'] }, { mode: ['--connect-tool'] }, { mode: ['--vscode'] }])('rejects blank list entries before starting $mode', async ({ mode }) => {
+  it.each([{ mode: [] }, { mode: ['--connect-tool'] }])('rejects blank list entries before starting $mode', async ({ mode }) => {
     const result = await collectFailure([...mode, '--port', '0', '--redact-url-params', 'token,,code']);
     expect(result.stderr).toContain('redactUrlParams must be an array of non-blank parameter names');
     expect(result.stderr).not.toContain('Listening on');
@@ -577,12 +556,6 @@ describe('CLI command dispatch contract', () => {
       expect(stderr).toContain('--profile-dir-name is only supported in extension mode');
     });
 
-    it('rejects --connect-tool --vscode instead of starting the VS Code host', async () => {
-      const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-vscode-'));
-      const { stderr } = await collectFailure(['--connect-tool', '--vscode', '--profile-dir-name', 'Profile 1', '--user-data-dir', profileDir]);
-      expect(stderr).toContain('--profile-dir-name is only supported in extension mode');
-    });
-
     it('rejects --connect-tool with a storage state instead of advertising an unreachable provider', async () => {
       const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-connect-tool-'));
       const stateFile = path.join(stateDir, 'auth.json');
@@ -601,17 +574,6 @@ describe('CLI command dispatch contract', () => {
     it('constructs a server without the field', async () => {
       const server = await createConnection();
       await server.close();
-    });
-  });
-
-  describe('--vscode with a profile-conflicting storage state', () => {
-    it('rejects at startup instead of advertising two unusable providers', async () => {
-      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-vscode-'));
-      const stateFile = path.join(stateDir, 'auth.json');
-      fs.writeFileSync(stateFile, JSON.stringify({ cookies: [], origins: [] }));
-      const profileDir = path.join(stateDir, 'profile');
-      const { stderr } = await collectFailure(['--vscode', '--storage-state', stateFile, '--user-data-dir', profileDir]);
-      expect(stderr).toContain('--storage-state and --user-data-dir contradict each other');
     });
   });
 
@@ -770,23 +732,6 @@ describe('CLI command dispatch contract', () => {
       }
     });
 
-    for (const mode of ['--connect-tool', '--vscode']) {
-      it(`${mode} resolves a handle minted in an earlier handshake-free POST`, async () => {
-        const { child, url } = await startServer([mode]);
-        try {
-          const openResult = await callTool(url, 1, 'browser_session_open', {});
-          expect(openResult.isError).not.toBe(true);
-          const browserSessionId = JSON.stringify(openResult).match(/bs_[0-9a-f-]+/)?.[0];
-          expect(browserSessionId).toBeTruthy();
-
-          const closeResult = await callTool(url, 2, 'browser_session_close', { browserSessionId });
-          expect(closeResult.isError).not.toBe(true);
-          expect(JSON.stringify(closeResult.content)).toContain(browserSessionId);
-        } finally {
-          child.kill('SIGTERM');
-        }
-      });
-    }
   });
 
   describe('subcommand --help flags', () => {

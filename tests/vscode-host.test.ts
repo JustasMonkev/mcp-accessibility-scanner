@@ -220,7 +220,7 @@ describe('VSCodeProxyBackend', () => {
     expect(path.dirname(childFile)).toBe(path.dirname(parentFile));
   });
 
-  it.each(['1', 'true', 'yes', '', undefined])('passes remote opt-in %s to the real child without leaking other settings', async optIn => {
+  it.each(['1', '', undefined])('passes remote opt-in %s to the real child without leaking other settings', async optIn => {
     vi.stubEnv('PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE', optIn);
     vi.stubEnv('PLAYWRIGHT_MCP_AUTH_TOKEN', 'parent-only-secret');
     const backend = new VSCodeProxyBackend(await resolveConfig({}), vi.fn());

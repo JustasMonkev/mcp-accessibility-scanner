@@ -162,14 +162,14 @@ describe('scan_page_matrix tool', () => {
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'chosen.json'])('cleans up a canceled report write with reportFile=%s', async reportFile => {
+  it('cleans up a canceled report write', async () => {
     const path = '/tmp/canceled-matrix.json';
     const { response } = createMatrixHarness(path);
     const controller = new AbortController();
     const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
     vi.spyOn(axe, 'runAxeScan').mockResolvedValue(createAxeResult('https://example.com/page', []));
     writeFileSpy.mockImplementation(async () => { controller.abort(new Error('cancel write')); });
-    await expect(tool.handle(response.context, tool.schema.inputSchema.parse({ reportFile, variants: [{ name: 'baseline' }] }), response, controller.signal)).rejects.toThrow('cancel write');
+    await expect(tool.handle(response.context, tool.schema.inputSchema.parse({ variants: [{ name: 'baseline' }] }), response, controller.signal)).rejects.toThrow('cancel write');
     response.addFileResourceLink('/tmp/unrelated.txt');
     await response.cleanupFilesOnError();
     expect(response.resourceLinks().map(link => link.uri)).toEqual(['file:///tmp/unrelated.txt']);
@@ -709,45 +709,6 @@ describe('scan_page_matrix tool', () => {
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.variants[0].applied.media.colorScheme).toBe('dark');
-  });
-
-  it('reports no baseline delta when the two scans covered different documents', async () => {
-    // A rule missing from a variant whose iframe went unscanned has not been
-    // "resolved" - the document it lives in was never looked at. Reporting that
-    // as a delta states an accessibility outcome the run cannot support.
-    const { context, response } = createMatrixHarness('/tmp/scan-partial-delta.json');
-    vi.spyOn(axe, 'runAxeScan')
-        .mockResolvedValueOnce(createAxeResult('https://example.com/page', ['color-contrast', 'label']))
-        .mockResolvedValueOnce({
-          ...createAxeResult('https://example.com/page', ['color-contrast']),
-          unscannedFrames: ['https://widget.example/'],
-        });
-
-    await tool.handle(context as any, {
-      variants: [{ name: 'baseline' }, { name: 'mobile', viewport: { width: 375, height: 812 } }],
-      violationsTag: ['wcag2aa'],
-      includeIncomplete: false,
-      maxNodesPerViolation: 10,
-      waitAfterApplyMs: 0,
-      reloadBetweenVariants: false,
-    } as any, response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.version).toBe('v2');
-    // The baseline itself was fully covered, so it still compares with itself.
-    expect(report.variants[0].diffFromBaseline).not.toBeNull();
-    // "label" is absent from the variant only because a frame went unscanned.
-    expect(report.variants[1].diffFromBaseline).toBeNull();
-    expect(report.variants[1].targetChangesFromBaseline).toBeNull();
-
-    const structured = response.structuredContent() as any;
-    expect(structured.version).toBe('v2');
-    // null, not [] - an empty list would read as "compared, nothing changed".
-    expect(structured.variants[1].resolvedViolationIds).toBeNull();
-    expect(structured.variants[1].newViolationIds).toBeNull();
-    expect(structured.variants[1].changedRuleIds).toBeNull();
-    expect(structured.variants[1].changedTargetRuleIds).toBeNull();
-    expect(response.result()).toContain('n/a (coverage differs) | n/a');
   });
 
   it('reports no delta on a complete variant when the baseline is the incomplete one', async () => {

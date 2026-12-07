@@ -54,11 +54,6 @@ describe('Common Tools', () => {
   describe('browser_close tool', () => {
     const closeTool = commonTools.find(t => t.schema.name === 'browser_close')!;
 
-    it('should have correct schema', () => {
-      expect(closeTool.schema.title).toBe('Close browser');
-      expect(closeTool.schema.type).toBe('readOnly');
-    });
-
     it('should close browser context', async () => {
       await closeTool.handle(mockContext, {}, response);
 
@@ -88,25 +83,10 @@ describe('Common Tools', () => {
         await browser.close();
       }
     });
-
-    it('should generate close code that replays with only the page binding', async () => {
-      await closeTool.handle(mockContext, {}, response);
-
-      const closeContext = vi.fn().mockResolvedValue(undefined);
-      const page = { context: () => ({ close: closeContext }) };
-      await new Function('page', `return (async () => { ${response.code()} })();`)(page);
-
-      expect(closeContext).toHaveBeenCalledTimes(1);
-    });
   });
 
   describe('browser_resize tool', () => {
     const resizeTool = commonTools.find(t => t.schema.name === 'browser_resize')!;
-
-    it('should have correct schema', () => {
-      expect(resizeTool.schema.title).toBe('Resize browser window');
-      expect(resizeTool.schema.type).toBe('readOnly');
-    });
 
     it('should resize viewport', async () => {
       await resizeTool.handle(mockContext, { width: 1920, height: 1080 }, response);

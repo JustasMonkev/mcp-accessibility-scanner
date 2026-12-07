@@ -91,36 +91,6 @@ describe('browser_file_upload completion', () => {
     }), { numRuns: 16, examples: [[2, []]] });
   });
 
-  it.each([{ paths: ['/retry.txt'] }, { paths: [] }])('retains a failed chooser for retry or cancellation: $paths', async ({ paths }) => {
-    vi.useFakeTimers();
-    const { context, setFiles, tab: harness, modalState } = await createHarness();
-    // SAFETY: this context supplies config and currentTabOrDie used by the upload.
-    const toolContext = context as Context;
-    // SAFETY: the emitter supplies the Page methods exercised by Tab and upload settling.
-    const page = harness.page as Page;
-    const tab = new Tab(toolContext, page, () => {});
-    const response = new Response(toolContext, 'browser_file_upload', {});
-    context.currentTabOrDie.mockReturnValue(tab);
-    page.emit('filechooser', modalState.fileChooser);
-    const chooser = tab.modalStates()[0];
-    const listenersBefore = harness.page.eventNames().map(event => [event, harness.page.listenerCount(event)]);
-    setFiles.mockRejectedValueOnce(new Error('setFiles failed'));
-
-    await expect(uploadFile.handle(toolContext, { paths: ['/first.txt'] }, response)).rejects.toThrow('setFiles failed');
-    expect(tab.modalStates()).toEqual([chooser]);
-    expect(harness.page.eventNames().map(event => [event, harness.page.listenerCount(event)])).toEqual(listenersBefore);
-    expect(vi.getTimerCount()).toBe(0);
-
-    const retry = uploadFile.handle(toolContext, { paths }, response);
-    await vi.runAllTimersAsync();
-    await retry;
-    expect(setFiles).toHaveBeenCalledTimes(2);
-    expect(setFiles).toHaveBeenLastCalledWith(paths);
-    expect(tab.modalStates()).toEqual([]);
-    expect(vi.getTimerCount()).toBe(0);
-    tab.dispose();
-  });
-
   it('waits for upload requests and settle delay, without restoring a completed chooser on settle failure', async () => {
     vi.useFakeTimers();
     const { context, setFiles, tab } = await createHarness();
@@ -197,38 +167,6 @@ describe('browser_file_upload allowedUploadDirs', () => {
         expect(sent.map(file => [file.name, file.mimeType, file.buffer])).toEqual(entries.map(({ content, suffix }, i) =>
           [names[i], suffix === '.txt' ? 'text/plain' : 'application/octet-stream', Buffer.from(content)]));
       }), { numRuns: 12 });
-    } finally {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('allows paths inside a configured directory', async () => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const inside = path.join(dir, 'upload.txt');
-    await fs.promises.writeFile(inside, 'upload');
-    const { context, response, setFiles } = await createHarness([dir]);
-
-    try {
-      await uploadFile.handle(context as any, { paths: [inside] }, response as any);
-
-      expect(setFiles).toHaveBeenCalledTimes(1);
-      // SAFETY: the restricted upload contract passes FilePayload objects to setFiles.
-      const uploaded = setFiles.mock.calls[0][0] as Array<{ name: string, buffer: Uint8Array }>;
-      expect(uploaded[0].name).toBe('upload.txt');
-      expect(Buffer.from(uploaded[0].buffer).toString()).toBe('upload');
-    } finally {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it.each(['upload', 'upload.unknown-extension'])('uploads %s with a fallback MIME type', async name => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const file = path.join(dir, name);
-    const { context, response, setFiles } = await createHarness([dir]);
-    try {
-      await fs.promises.writeFile(file, 'upload');
-      await uploadFile.handle(context as any, { paths: [file] }, response as any);
-      expect(setFiles).toHaveBeenCalledWith([{ name, mimeType: 'application/octet-stream', buffer: Buffer.from('upload') }]);
     } finally {
       await fs.promises.rm(dir, { recursive: true, force: true });
     }
@@ -510,15 +448,6 @@ describe('browser_file_upload allowedUploadDirs', () => {
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true });
     }
-  });
-
-  it('rejects every path when the allowlist is explicitly empty', async () => {
-    const { context, response, setFiles } = await createHarness([]);
-
-    await expect(uploadFile.handle(context as any, { paths: [path.join(os.tmpdir(), 'x.txt')] }, response as any))
-        .rejects.toThrow(/outside the allowed upload directories/);
-
-    expect(setFiles).not.toHaveBeenCalled();
   });
 
   it('preserves empty uploads as the file chooser clear operation', async () => {

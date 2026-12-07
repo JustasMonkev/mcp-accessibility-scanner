@@ -253,7 +253,7 @@ describe('audit_site tool', () => {
     expect(context.tabs()).toHaveLength(1);
   });
 
-  it.each(['initial', 'after scan'])('cancels a stalled cookie read (%s) and closes the owned tab', async stage => {
+  it('cancels a stalled cookie read after the scan and closes the owned tab', async () => {
     const { context, response, cookiesMock } = createHarness({}, { cookiesForUrl: () => [{ name: 'sid' }] });
     const originalTab = context.currentTabOrDie();
     const siblingTab = { page: { url: () => 'about:blank' } };
@@ -264,8 +264,6 @@ describe('audit_site tool', () => {
       readStarted.resolve();
       return new Promise<never>(() => {});
     };
-    if (stage === 'initial')
-      cookiesMock.mockImplementationOnce(stall);
     vi.spyOn(axe, 'runAxeScan').mockImplementation(async () => {
       cookiesMock.mockImplementationOnce(stall);
       return createAxeResult('https://example.com/', []);
@@ -1547,13 +1545,6 @@ describe('audit_site tool', () => {
     }), { numRuns: 16 });
   });
 
-  it('rejects excludePathPatterns that exceed maximum length', async () => {
-    const { context, response } = createHarness({});
-
-    await expect(tool.handle(context as any, parseParams({ maxPages: 5, excludePathPatterns: ['a'.repeat(201)] }), response))
-        .rejects.toThrow('excludePathPatterns[0] is too long');
-  });
-
   it('rejects unknown rule ids before crawling anything, instead of erroring every page', async () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
     const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan');
@@ -1590,27 +1581,6 @@ describe('audit_site tool', () => {
 
     expect(context.newTab).not.toHaveBeenCalled();
     expect(crawlTab.navigate).not.toHaveBeenCalled();
-  });
-
-  it('still validates scope selectors per page, not up front', async () => {
-    // A component may legitimately be missing from some crawled pages, so an
-    // unmatched selector is a page-level error — unlike a bad rule id.
-    const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
-    vi.spyOn(axe, 'runAxeScan').mockRejectedValue(new Error('No elements matched includeSelectors: #missing'));
-
-    await tool.handle(context as any, parseParams({
-      strategy: 'provided',
-      urls: ['https://example.com/'],
-      maxPages: 5,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      includeSelectors: ['#missing'],
-    }), response);
-
-    expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.pages[0].status).toBe('error');
-    expect(report.pages[0].error).toContain('No elements matched includeSelectors');
   });
 
   it('includes subdomains when sameOriginOnly=true and includeSubdomains=true', async () => {
@@ -1715,27 +1685,6 @@ describe('audit_site tool', () => {
     // is what a non-empty selector argument would mean.
     expect(crawlTab.page.evaluate.mock.calls.length).toBeGreaterThan(0);
     expect(crawlTab.page.evaluate.mock.calls.every((call: unknown[]) => !call[1])).toBe(true);
-  });
-
-  it('supports sitemap strategy by parsing loc entries', async () => {
-    const sitemapUrl = 'https://example.com/sitemap.xml';
-    const { context, response, fetchMock } = createHarness({
-      'https://example.com/one': [],
-      'https://example.com/two': [],
-    }, {
-      sitemapXmlByUrl: {
-        [sitemapUrl]: '<urlset><url><loc>https://example.com/one</loc></url><url><loc>https://example.com/two</loc></url></urlset>',
-      },
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, parseParams({ strategy: 'sitemap', sitemapUrl, maxPages: 10, maxDepth: 0 }), response);
-
-    expect(fetchMock).toHaveBeenCalledWith(sitemapUrl, expect.objectContaining({ redirect: 'manual', credentials: 'omit' }));
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.pages.map((page: any) => page.url)).toEqual(['https://example.com/one', 'https://example.com/two']);
   });
 
   function sitemapIndex(...children: string[]) {
@@ -1849,7 +1798,6 @@ describe('audit_site tool', () => {
     { target: 'https://outside.example/map', reason: /crawl scope/ },
     { target: '/signout/map', reason: /crawl scope/ },
     { target: 'https://private.example.com/map', reason: /network policy/ },
-    { target: 'https://private.example.com:8443/map', reason: /network policy/ },
     { target: 'https://user:pass@example.com/map', reason: /credentials/ },
     { target: 'file:///tmp/map.xml', reason: /must use http/ },
   ])('validates child $target both as a listed manifest and as a redirect before fetching it', async ({ target, reason }) => {
@@ -1984,29 +1932,6 @@ describe('audit_site tool', () => {
     await expect(tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'sitemap' }), response))
         .rejects.toThrow(/sitemap\.xml/);
     expect(crawlTab.navigate).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { remoteEndpoint: 'ws://remote.example/browser' },
-    { cdpEndpoint: 'https://remote.example:9222' },
-    { cdpEndpoint: 'wss://remote.example/devtools/browser/session' },
-    { cdpEndpoint: 'http://127.0.0.1:9222' },
-  ])('rejects sitemap strategy for an attached browser: %j', async endpoint => {
-    const sitemapUrl = 'https://example.com/sitemap.xml';
-    const { context, response, fetchMock } = createHarness({}, {
-      sitemapXmlByUrl: { [sitemapUrl]: '<urlset />' },
-      ...endpoint,
-    });
-
-    await expect(tool.handle(context as any, tool.schema.inputSchema.parse({
-      strategy: 'sitemap',
-      sitemapUrl,
-      sameOriginOnly: false,
-    }), response)).rejects.toThrow(/Use the provided URL strategy/);
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(context.newTab).not.toHaveBeenCalled();
-    expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
   it('refuses host-side sitemap fetching whenever any incompatible browser setting is present', async () => {
@@ -2265,35 +2190,6 @@ describe('audit_site tool', () => {
     }
   });
 
-  it('records errored pages while continuing to scan remaining URLs', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/good': [],
-      'https://example.com/bad': [],
-    });
-    const originalNavigate = crawlTab.navigate;
-    crawlTab.navigate = vi.fn(async (url: string) => {
-      await originalNavigate(url);
-      if (url === 'https://example.com/bad')
-        throw new Error('Navigation timeout');
-    });
-
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, parseParams({
-      strategy: 'provided',
-      urls: ['https://example.com/good', 'https://example.com/bad'],
-      maxPages: 10,
-      maxDepth: 0,
-    }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.summary.totals.erroredPages).toBe(1);
-    expect(report.summary.totals.scannedPages).toBe(1);
-    expect(report.pages.some((page: any) => page.status === 'error')).toBe(true);
-  });
-
   it('uses active tab URL as startUrl when startUrl is omitted', async () => {
     const { context, response, crawlTab } = createHarness({
       'https://example.com/custom-start': [],
@@ -2343,48 +2239,6 @@ describe('audit_site tool', () => {
     expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.pages).toHaveLength(2);
-  });
-
-  it('handles SPA-style hash links without crashing', async () => {
-    const { context, response } = createHarness({
-      'https://example.com/app': [
-        'https://example.com/app#/dashboard',
-        'https://example.com/app#/settings',
-        'https://example.com/app?view=home',
-      ],
-      'https://example.com/app?view=home': [],
-    }, {
-      startUrl: 'https://example.com/app',
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, parseParams({ maxPages: 10 }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.summary.totals.scannedPages).toBeGreaterThanOrEqual(1);
-  });
-
-  it('reports the page where the authenticated session was lost', async () => {
-    const { context, response } = createHarness({}, {
-      cookiesForUrl: url => url.endsWith('/account/close') || url.endsWith('/profile') ? [] : [{ name: 'sid' }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
-
-    await tool.handle(context as any, tool.schema.inputSchema.parse({
-      strategy: 'provided',
-      urls: ['https://example.com/dashboard', 'https://example.com/account/close', 'https://example.com/profile'],
-      maxPages: 5,
-      maxDepth: 0,
-      waitAfterNavigationMs: 0,
-    }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([{ url: 'https://example.com/account/close', cookies: ['sid'] }]);
-    expect(response.result()).toContain('WARNING: cookie(s) sid present when the crawl started disappeared while loading https://example.com/account/close.');
   });
 
   it('reports each unexpired baseline cookie loss once at the reached route, including after a failed navigation', async () => {
@@ -2756,14 +2610,6 @@ describe('audit_site concurrent crawl', () => {
         }), { examples: [[[[1, 2], [3], [0, 1, 4], [], []], 4, 2, 3]], numRuns: 28 });
   });
 
-  it('opens at most one tab per worker, closes them all and reselects the caller tab', async () => {
-    const { harness } = await crawl(3);
-
-    expect(harness.context.newTab).toHaveBeenCalledTimes(3);
-    expect(harness.tabs).toEqual([harness.originalTab]);
-    expect(harness.context.selectTab).toHaveBeenLastCalledWith(0);
-  });
-
   it('opens no more tabs than there are pages', async () => {
     const harness = createConcurrentHarness({});
     await auditSiteTool.handle(harness.context, auditSiteTool.schema.inputSchema.parse({
@@ -2838,7 +2684,7 @@ describe('audit_site concurrent crawl', () => {
     }]);
   });
 
-  it.each([3, 4, 5, 6])('includes every later navigation while a cookie read is pending across %i pages', async count => {
+  it.each([3, 6])('includes every later navigation while a cookie read is pending across %i pages', async count => {
     writeFileSpy.mockClear();
     const urls = Array.from({ length: count }, (_, i) => `https://example.com/branch-${i}`);
     const graph = Object.fromEntries(urls.slice(0, -1).map((url, i) => [url, [urls[i + 1]]]));

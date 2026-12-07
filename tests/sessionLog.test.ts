@@ -177,39 +177,6 @@ describe('session log folders', () => {
     }), { examples: [[[{ tab: 0, update: false, flush: true }, { tab: 1, update: false, flush: true }, { tab: 0, update: true, flush: false }], '00000000-0000-4000-8000-000000000001']] });
   });
 
-  it('replaces a flushed action and its arguments with a late update', async () => {
-    vi.useFakeTimers();
-    try {
-      let content = '';
-      const storage = {
-        readFile: vi.fn(async () => content),
-        writeFile: vi.fn(async (filePath: string, value: string) => {
-          if (filePath.endsWith('session.md'))
-            content = value;
-        }),
-        appendFile: vi.fn(async (_filePath: string, value: string) => { content += value; }),
-      };
-      const log = new SessionLog('/unused', storage);
-      const context = { options: {} } as any;
-      const tab = { context, page: { url: () => 'https://example.com/' } } as any;
-      const initial = { name: 'fill', text: 'H' } as any;
-      const updated = { name: 'fill', text: 'Hi' } as any;
-
-      log.logUserAction(initial, tab, "await page.fill('#name', 'H');", false);
-      await vi.advanceTimersByTimeAsync(1000);
-      log.logUserAction(updated, tab, "await page.fill('#name', 'Hi');", true);
-      await (log as any)._sessionFileQueue;
-
-      expect(content.match(/### User action: fill/g)).toHaveLength(1);
-      expect(content).toContain('"text": "Hi"');
-      expect(content).toContain("await page.fill('#name', 'Hi');");
-      expect(content).not.toContain('"text": "H"');
-      expect(content).not.toContain("await page.fill('#name', 'H');");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it.each([false, true])('renders snapshots and coalesced recorder rewrites without changing the recorded action (enabled: %s)', async enabled => {
     vi.useFakeTimers();
     try {

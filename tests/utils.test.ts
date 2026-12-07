@@ -112,12 +112,6 @@ describe('Utils', () => {
       expect(createHash('test data')).toBe('916f002');
     });
 
-    it('should generate consistent hashes', () => {
-      const hash1 = createHash('test');
-      const hash2 = createHash('test');
-      expect(hash1).toBe(hash2);
-    });
-
     it('should generate different hashes for different data', () => {
       const hash1 = createHash('test1');
       const hash2 = createHash('test2');

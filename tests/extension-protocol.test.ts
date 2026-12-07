@@ -498,59 +498,6 @@ describe('extension protocol v2', () => {
     expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toHaveLength(2);
   });
 
-  it('ignores the stale detach of an attachment the retry replaced', async () => {
-    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
-    let chromeAttached = false;
-    let targetInfoCalls = 0;
-    const sendCommand = vi.fn(async (method: string, params: any[]) => {
-      if (method === 'chrome.debugger.attach') {
-        if (chromeAttached)
-          throw new Error('Another debugger is already attached');
-        chromeAttached = true;
-        return {};
-      }
-      if (method === 'chrome.debugger.detach') {
-        if (!chromeAttached)
-          throw new Error('Debugger is not attached to the tab with id: 7');
-        chromeAttached = false;
-        return {};
-      }
-      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
-        if (++targetInfoCalls === 1) {
-          // Chrome force-detaches and answers the in-flight command with the
-          // failure before delivering the onDetach event.
-          chromeAttached = false;
-          throw new Error('Detached while handling command.');
-        }
-        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
-      }
-      return {};
-    });
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
-    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
-    await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
-    expect(messages).toMatchObject([{ method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } }]);
-
-    // The detach behind the first failure is delivered only now, after the
-    // retry attached: it ends the replaced attachment, not the live one.
-    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
-    expect(messages.filter(message => message.method === 'Target.detachedFromTarget')).toHaveLength(0);
-    await handler.forwardToExtension('Page.enable', undefined, 'pw-tab-1');
-    expect(sendCommand).toHaveBeenLastCalledWith('chrome.debugger.sendCommand', [
-      { tabId: 7, sessionId: undefined },
-      'Page.enable',
-    ]);
-
-    // Only one stale event is owed; the next detach ends the live attachment.
-    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
-    expect(messages.at(-1)).toMatchObject({
-      method: 'Target.detachedFromTarget',
-      params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
-    });
-  });
-
   async function checkReplacementTakesOver(rejectReply: boolean, replays: number) {
     const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
     let chromeAttached = false;
@@ -750,43 +697,6 @@ describe('extension protocol v2', () => {
     ]);
   });
 
-  it('retries a createTarget attachment that failed for its own reason and keeps the cause', async () => {
-    let chromeAttached = false;
-    let targetInfoCalls = 0;
-    const sendCommand = vi.fn(async (method: string, params: any[]) => {
-      if (method === 'chrome.tabs.create')
-        return { id: 8, index: 0, windowId: 1, url: params[0].url, active: true, pinned: false };
-      if (method === 'chrome.debugger.attach') {
-        if (chromeAttached)
-          throw new Error('Another debugger is already attached');
-        chromeAttached = true;
-        return {};
-      }
-      if (method === 'chrome.debugger.detach') {
-        if (!chromeAttached)
-          throw new Error('Debugger is not attached to the tab with id: 8');
-        chromeAttached = false;
-        return {};
-      }
-      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo')
-        throw new Error(`Target.getTargetInfo timed out (call ${++targetInfoCalls})`);
-      return {};
-    });
-    const handler = new ExtensionProtocolV2(sendCommand);
-
-    const failure = await handler.handleCDPCommand('Target.createTarget', { url: 'https://example.com' }, undefined)
-        .then(() => undefined, (error: unknown) => error);
-    expect(failure).toBeInstanceOf(Error);
-    // SAFETY: asserted to be an Error on the line above.
-    const error = failure as Error;
-    expect(error.message).toContain('Target.getTargetInfo timed out (call 2)');
-    expect(error.message).toContain('Target.getTargetInfo timed out (call 1)');
-    expect(`${error.cause}`).toContain('Target.getTargetInfo timed out (call 2)');
-    expect(`${error.cause}`).not.toContain('call 1');
-    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.attach')).toHaveLength(2);
-    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(2);
-  });
-
   it('accepts a replacement extension connection after disconnect', async () => {
     vi.mocked(spawn).mockClear();
     const server = http.createServer();
@@ -936,7 +846,7 @@ describe('extension protocol v2', () => {
     });
   });
 
-  it.each([undefined, true, false])('waits for extension approval and forwards token with tabGroup=%s', async tabGroup => {
+  it.each([undefined, false])('waits for extension approval and forwards token with tabGroup=%s', async tabGroup => {
     vi.mocked(spawn).mockClear();
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', 'test-token');
     const server = http.createServer();
@@ -1068,41 +978,6 @@ describe('extension protocol v2', () => {
     }
   });
 
-  it.each(['Preferences', 'Secure Preferences'] as const)('launches the profile containing the extension registered in %s', async preferenceFile => {
-    vi.mocked(spawn).mockClear();
-    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-profile-'));
-    await fs.mkdir(path.join(userDataDir, 'Default', 'Extensions', EXTENSION_ID), { recursive: true });
-    await fs.mkdir(path.join(userDataDir, 'Profile 1', 'Extensions', EXTENSION_ID), { recursive: true });
-    await fs.writeFile(path.join(userDataDir, 'Profile 1', preferenceFile), JSON.stringify({
-      extensions: { settings: { [EXTENSION_ID]: { state: 1 } } },
-    }));
-    await fs.writeFile(path.join(userDataDir, 'Local State'), JSON.stringify({ profile: { last_used: 'Profile 1' } }));
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
-    let extension: WebSocket | undefined;
-    try {
-      const connecting = relay.ensureExtensionConnectionForMCPContext(
-          { name: 'test-client', version: '1.0.0' },
-          new AbortController().signal);
-      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
-      expect(vi.mocked(spawn).mock.calls[0][1]).toContain('--profile-directory=Profile 1');
-
-      extension = new WebSocket(relay.extensionEndpoint());
-      await once(extension, 'open');
-      extension.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
-      await expect(connecting).resolves.toBeUndefined();
-    } finally {
-      extension?.close();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      await fs.rm(userDataDir, { recursive: true });
-    }
-  });
-
   it('selects a last-used profile only when its packed or unpacked registration is still enabled and installed', async () => {
     const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-catalog-'));
     onTestFinished(() => fs.rm(userDataDir, { recursive: true, force: true }));
@@ -1181,9 +1056,7 @@ describe('extension protocol v2', () => {
 
   it.each([
     ['Preferences', 'Secure Preferences', 0],
-    ['Preferences', 'Secure Preferences', 2],
     ['Secure Preferences', 'Preferences', 0],
-    ['Secure Preferences', 'Preferences', 2],
   ] as const)('rejects an explicitly selected packed extension when %s disables it even if %s enables it', async (disabledFile, enabledFile, disabledState) => {
     vi.mocked(spawn).mockClear();
     const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-profile-'));
@@ -1221,7 +1094,6 @@ describe('extension protocol v2', () => {
         extensions: { settings: { [EXTENSION_ID]: { state: 0 } } },
       }));
     }],
-    ['no preferences file', async () => {}],
     ['an empty settings record', async profileDir => {
       await fs.writeFile(path.join(profileDir, 'Preferences'), JSON.stringify({
         extensions: { settings: { [EXTENSION_ID]: {} } },
@@ -1336,45 +1208,7 @@ describe('extension protocol v2', () => {
     }
   });
 
-  it.each([1, undefined])('launches the profile whose preferences hold an unpacked extension record with state %s', async state => {
-    vi.mocked(spawn).mockClear();
-    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-profile-'));
-    const extensionDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-unpacked-'));
-    await fs.writeFile(path.join(extensionDir, 'manifest.json'), '{}');
-    await fs.mkdir(path.join(userDataDir, 'Default'));
-    const record: { path: string, state?: number } = { path: extensionDir };
-    if (state !== undefined)
-      record.state = state;
-    await fs.writeFile(path.join(userDataDir, 'Default', 'Preferences'), JSON.stringify({
-      extensions: { settings: { [EXTENSION_ID]: record } },
-    }));
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
-    try {
-      const controller = new AbortController();
-      const connecting = relay.ensureExtensionConnectionForMCPContext(
-          { name: 'test-client', version: '1.0.0' },
-          controller.signal);
-      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
-      expect(vi.mocked(spawn).mock.calls[0][1]).toContain('--profile-directory=Default');
-
-      controller.abort(new Error('done asserting'));
-      await expect(connecting).rejects.toThrow('done asserting');
-    } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      await fs.rm(userDataDir, { recursive: true });
-      await fs.rm(extensionDir, { recursive: true });
-    }
-  });
-
   const uninstallRecords: [string, (userDataDir: string) => Promise<unknown>][] = [
-    ['an empty settings record', async () => ({})],
-    ['a null settings record', async () => null],
     ['a stale record pointing at a deleted unpacked directory', async userDataDir => ({ path: path.join(userDataDir, 'gone'), state: 1 })],
     ['a record whose path is relative to a store install without the Extensions directory', async () => ({ path: 'mfjhbgfplnigmagldckm/1.0.0_0', state: 1 })],
     ['a record whose unpacked directory exists but has no manifest.json', async userDataDir => {

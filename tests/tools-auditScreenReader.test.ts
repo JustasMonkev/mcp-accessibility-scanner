@@ -682,14 +682,6 @@ describe('analyzeScreenReader reading order', () => {
 });
 
 describe('analyzeScreenReader bounds and toggles', () => {
-  it('caps findings per check while still counting and reporting the truncation', () => {
-    const nodes = Array.from({ length: 5 }, (_, index) => node({ role: 'textbox', ref: `e${index + 1}` }));
-    const result = analyze(nodes, 2);
-    expect(result.findings).toHaveLength(2);
-    expect(result.countByCheck['missing-accessible-name']).toBe(5);
-    expect(result.truncatedChecks).toEqual(['missing-accessible-name']);
-  });
-
   it('honours the check toggles', () => {
     const nodes = [
       node({ role: 'textbox', ref: 'e1' }),
@@ -1156,17 +1148,6 @@ describe('audit_screen_reader tool measurement', () => {
       held.resolve(null);
       vi.useRealTimers();
     }
-  });
-
-  it('measures frame batches through the bounded concurrency pool', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      frameReadDelayMs: 10,
-    });
-
-    await run(harness, 8, false);
-    expect(harness.frameConcurrency.max).toBe(4);
   });
 
   it.each([

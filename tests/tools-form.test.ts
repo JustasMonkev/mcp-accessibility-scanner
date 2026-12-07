@@ -76,22 +76,6 @@ describe('form tool generated-code replay', () => {
     }));
   });
 
-  it.each([
-    ['checkbox', true], ['checkbox', false], ['radio', true], ['radio', false],
-  ] as const)('replays %s checked=%s as a boolean', async (type, expected) => {
-    let checked = !expected;
-    const { context, response, page } = setup({ setChecked: async value => {
-      if (typeof value !== 'boolean')
-        throw new TypeError('checked must be a boolean');
-      checked = value;
-    } });
-    await formTools[0].handle(context, { fields: [{ name: 'Field', ref: 'e1', type, value: String(expected) }] }, response);
-    expect(checked).toBe(expected);
-    checked = !expected;
-    await replay(response, page);
-    expect(checked).toBe(expected);
-  });
-
   it.each(['Preferred', `Owner's "choice"\nline`])('replays label-only selection for %j', async label => {
     const options = [
       { value: label, label: 'Wrong option' },

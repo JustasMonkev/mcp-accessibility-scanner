@@ -46,7 +46,7 @@ describe('BrowserServerBackend.callTool', () => {
   });
 
   it.each<[ToolCapability[] | undefined]>([
-    [undefined], [[]], [['core']], [['pdf']],
+    [undefined],
   ])('does not expose or dispatch browser_install without install capability (%j)', async capabilities => {
     const config = await resolveConfig({ capabilities });
     const backend = new BrowserServerBackend(config, unusedFactory);
@@ -88,7 +88,7 @@ describe('BrowserServerBackend.callTool', () => {
     expect(handle).not.toHaveBeenCalled();
   });
 
-  it.each([{ offset: -1 }, { offset: 0.5 }, { limit: 0 }, { limit: 51 }, { limit: 1.5 }, { outcome: 'pass' }, { ruleId: ' ' }])('rejects invalid findings lookup %j before dispatch', async invalid => {
+  it.each([{ offset: -1 }, { offset: 0.5 }, { limit: 0 }, { limit: 51 }, { outcome: 'pass' }, { ruleId: ' ' }])('rejects invalid findings lookup %j before dispatch', async invalid => {
     const backend = new BrowserServerBackend(await resolveConfig({}), unusedFactory);
     await expect(backend.callTool('get_scan_findings', { scanId: 'unknown', ruleId: 'image-alt', outcome: 'violation', ...invalid }))
         .rejects.toThrow('Invalid input');

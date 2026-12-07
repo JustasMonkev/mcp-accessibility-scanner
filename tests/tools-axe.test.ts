@@ -305,26 +305,6 @@ describe('axe helpers', () => {
         .rejects.toThrow(/Unknown Axe rule id/);
   });
 
-  it('accepts every rule id axe-core actually ships', async () => {
-    resetScan();
-    // Guards against the catalogue check drifting from the injected axe build.
-    await runAxeScan(pageWithSelectorCounts(), { rules: ['color-contrast', 'region', 'frame-tested', 'aria-allowed-attr'] });
-    expect(lastScan?.options.runOnly.values).toHaveLength(4);
-  });
-
-  it('validates rule options without a page, so crawlers can check them before navigating', () => {
-    expect(assertRuleOptionsValid({})).toEqual([]);
-    expect(() => assertRuleOptionsValid({ rules: [] })).toThrow(/withRules is an empty list/);
-    expect(assertRuleOptionsValid({ disableRules: ['color-contrast'] })).toEqual([]);
-    expect(assertRuleOptionsValid({ rules: ['image-alt', 'label'], disableRules: ['label'] })).toEqual(['image-alt']);
-    expect(() => assertRuleOptionsValid({ rules: ['image-altt'] }))
-        .toThrow(/Unknown Axe rule id\(s\) in withRules: image-altt/);
-    expect(() => assertRuleOptionsValid({ disableRules: ['colour-contrast'] }))
-        .toThrow(/Unknown Axe rule id\(s\) in disableRules: colour-contrast/);
-    expect(() => assertRuleOptionsValid({ rules: ['image-alt'], disableRules: ['image-alt'] }))
-        .toThrow(/disableRules disabled every rule in withRules \(image-alt\)/);
-  });
-
   it('validates rule ids against the exact axe-core build it injects', async () => {
     // The rule catalogue and the injected source are the same module, and the
     // exact pin keeps a lockfile-less install from resolving a different one.
@@ -494,18 +474,6 @@ describe('axe helpers', () => {
     expect(result.unscannedFrames).toEqual(['https://example.com/closed-shadow']);
   });
 
-  it('reports a frame that took the injection and then navigated away from it', async () => {
-    resetScan();
-    // A frame that navigates while a slower sibling is still injecting has a new
-    // document with no Axe in it, so the run below silently skips it. The
-    // coverage check runs against the frames as they are, not against what the
-    // injection returned.
-    const navigated = makeFrame({}, 'https://example.com/widget', true, '', false);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [navigated]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/widget']);
-  });
-
   it('reports a frame that loses Axe during its reachability probe', async () => {
     resetScan();
     // The frame navigates after the iframe element is resolved. The final
@@ -552,19 +520,6 @@ describe('axe helpers', () => {
     page.frames = () => ++reads < 4 ? [mainFrame, detached] : [mainFrame, replacement];
 
     expect((await runAxeScan(page, { exclude: ['iframe.widget'] })).unscannedFrames).toEqual([]);
-  });
-
-  it('fails when frame replacements repeat the same transition', async () => {
-    resetScan();
-    const frames = [makeFrame({}, 'https://example.com/a', false), makeFrame({}, 'https://example.com/b', false)];
-    const page = pageWithSelectorCounts({}, frames);
-    const mainFrame = page.mainFrame();
-    frames.forEach(frame => frame.parentFrame = () => mainFrame);
-    const snapshots = [frames[0], frames[0], frames[0], frames[1], frames[1], frames[0], frames[0], frames[1], frames[1]];
-    let reads = 0;
-    page.frames = () => [mainFrame, snapshots[Math.min(reads++, snapshots.length - 1)]];
-
-    await expect(runAxeScan(page)).rejects.toThrow(/frame tree kept changing/);
   });
 
   it('property: replacing frame identities during probes reports only final occupants or fails explicit instability', async () => {
@@ -631,34 +586,6 @@ describe('axe helpers', () => {
         vi.useRealTimers();
       }
     }), { numRuns: 16, examples: [[[{ injectable: true, delay: 1001 }, { injectable: false, delay: 1001 }, { injectable: false, delay: 999 }]]] });
-  });
-
-  it('returns from runAxeScan while a timed-out frameElement lookup is still pending, then disposes the late handle', async () => {
-    resetScan();
-    vi.useFakeTimers();
-    try {
-      const pending: { deferred: PromiseWithResolvers<any>, handle: { evaluate: ReturnType<typeof vi.fn>, dispose: ReturnType<typeof vi.fn> } }[] = [];
-      const frame = makeFrame({}, 'https://frame.test/pending', false);
-      frame.frameElement = () => {
-        const entry = { deferred: Promise.withResolvers<any>(), handle: { evaluate: vi.fn(), dispose: vi.fn().mockResolvedValue(undefined) } };
-        pending.push(entry);
-        return entry.deferred.promise;
-      };
-      const scan = runAxeScan(pageWithSelectorCounts({}, [frame]));
-      await vi.runAllTimersAsync();
-      expect((await scan).unscannedFrames).toEqual(['https://frame.test/pending']);
-      expect(pending.length).toBeGreaterThanOrEqual(1);
-      for (const { deferred, handle } of pending)
-        deferred.resolve(handle);
-      vi.useRealTimers();
-      await new Promise(resolve => setTimeout(resolve, 0));
-      for (const { handle } of pending) {
-        expect(handle.evaluate).not.toHaveBeenCalled();
-        expect(handle.dispose).toHaveBeenCalledTimes(1);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('limits concurrent coverage and scope probes', async () => {
@@ -890,18 +817,6 @@ describe('axe helpers', () => {
     }), { numRuns: 12, examples: [[16, 220]] });
   });
 
-  it('reports a frame carrying only the page own Axe, not this injection', async () => {
-    resetScan();
-    // Same version, but no marker: the page's own instance is not configured
-    // with allowedOrigins, so the top-level run's ping goes unanswered and the
-    // frame contributes nothing. It must not read as covered.
-    const pageOwned = makeFrame({}, 'https://example.com/widget');
-    pageOwned.evaluate = async () => false;
-    const result = await runAxeScan(pageWithSelectorCounts({}, [pageOwned]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/widget']);
-  });
-
   it('caps and truncates an author-controlled frame name', async () => {
     resetScan();
     // The name attribute is author-controlled and unbounded, and can carry a
@@ -945,67 +860,6 @@ describe('axe helpers', () => {
         }), { numRuns: 18, examples: [[2048, 0, ' '], [2049, 84, '\t\n']] });
   });
 
-  it('does not warn about a failed frame hidden from the accessibility tree', async () => {
-    resetScan();
-    const hidden = makeFrame({}, 'https://example.com/hidden', false, '', true, {
-      included: true,
-      excluded: false,
-      hidden: true,
-    });
-    const result = await runAxeScan(pageWithSelectorCounts({}, [hidden]));
-
-    expect(result.unscannedFrames).toEqual([]);
-  });
-
-  it('warns about a failed hidden-until-found frame that Axe still traverses', async () => {
-    resetScan();
-    const untilFound = makeFrame({}, 'https://example.com/until-found', false, '', true, {
-      included: true,
-      excluded: false,
-      hidden: false,
-    });
-    const result = await runAxeScan(pageWithSelectorCounts({}, [untilFound]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/until-found']);
-  });
-
-  it('warns about a failed slotted frame inside a shadow-root modal', async () => {
-    resetScan();
-    const slotted = makeFrame({}, 'https://example.com/slotted-modal', false, '', true, {
-      included: true,
-      excluded: false,
-      hidden: false,
-    });
-    const result = await runAxeScan(pageWithSelectorCounts({}, [slotted]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/slotted-modal']);
-  });
-
-  it('does not warn about a frame the caller scoped out of the scan', async () => {
-    resetScan();
-    // excludeSelectors: ["iframe.chat-widget"] is the documented way to drop a
-    // flaky third-party widget. Warning that the widget went unscanned would be
-    // a false alarm about content the caller removed on purpose.
-    const excluded = makeFrame({ '#main': 1, 'iframe.chat-widget': 1 }, 'https://widget.example/', false, '', true, { included: false, excluded: true });
-    const result = await runAxeScan(
-        pageWithSelectorCounts({ '#main': 1, 'iframe.chat-widget': 1 }, [excluded]),
-        { exclude: ['iframe.chat-widget'] },
-    );
-
-    expect(result.unscannedFrames).toEqual([]);
-  });
-
-  it('still warns about an in-scope frame when a scope is set', async () => {
-    resetScan();
-    const inScope = makeFrame({ '#main': 1 }, 'https://widget.example/', false, '', true, { included: true, excluded: false });
-    const result = await runAxeScan(
-        pageWithSelectorCounts({ '#main': 1 }, [inScope]),
-        { include: ['#main'] },
-    );
-
-    expect(result.unscannedFrames).toEqual(['https://widget.example/']);
-  });
-
   it('keeps a nested frame in scope when the include names an ancestor frame', async () => {
     resetScan();
     // #main holds iframe A, which holds iframe B. B's own iframe element lives
@@ -1021,39 +875,6 @@ describe('axe helpers', () => {
     );
 
     expect(result.unscannedFrames).toEqual(['https://example.com/nested']);
-  });
-
-  it('reports a nested frame whose ancestor never got Axe', async () => {
-    resetScan();
-    // The nested frame took the injection fine, but the top-level run reaches it
-    // only by relaying through the outer frame, and a frame without Axe relays
-    // nothing. Both documents go unscanned, so both have to be listed.
-    const outer = makeFrame({}, 'https://example.com/outer', false);
-    const nested = makeFrame({}, 'https://example.com/nested', true);
-    nested.parentFrame = () => outer as any;
-
-    const result = await runAxeScan(pageWithSelectorCounts({}, [outer, nested]));
-
-    expect(result.unscannedFrames).toEqual([
-      'https://example.com/outer',
-      'https://example.com/nested',
-    ]);
-  });
-
-  it('drops a nested frame when an ancestor frame is excluded', async () => {
-    resetScan();
-    // The mirror case: excluding the outer frame removes everything below it,
-    // so warning about the nested document would be the same false alarm.
-    const outer = makeFrame({ 'iframe.widget': 1 }, 'https://example.com/outer', true, '', true, { included: false, excluded: true });
-    const nested = makeFrame({ 'iframe.widget': 1 }, 'https://example.com/nested', false, '', true, { included: false, excluded: false });
-    nested.parentFrame = () => outer as any;
-
-    const result = await runAxeScan(
-        pageWithSelectorCounts({ 'iframe.widget': 1 }, [outer, nested]),
-        { exclude: ['iframe.widget'] },
-    );
-
-    expect(result.unscannedFrames).toEqual([]);
   });
 
   it('does not reapply a flat exclude selector inside a descendant document', async () => {

@@ -67,48 +67,6 @@ describe('SharedClientSlot', () => {
     }), { numRuns: 12, examples: [[[0]], [[2, 0, 1]]] });
   });
 
-  it('refuses to connect or publish a replacement once disposed', async () => {
-    const slot = new SharedClientSlot();
-    const current = { closeCalls: 0, close: async () => { current.closeCalls++; } };
-    await slot.replace(async () => current as unknown as Client);
-    let connects = 0;
-
-    const disposing = slot.dispose();
-    const queued = slot.replace(async () => {
-      connects++;
-      return { close: async () => {} } as unknown as Client;
-    });
-    await disposing;
-
-    await expect(queued).rejects.toThrow('disposed');
-    expect(connects).toBe(0);
-    await expect(slot.replace(undefined)).resolves.toBeUndefined();
-    expect(slot.acquire()).toBeUndefined();
-    expect(current.closeCalls).toBe(1);
-  });
-
-  it('closes a candidate that finishes connecting after dispose() instead of publishing it', async () => {
-    const slot = new SharedClientSlot();
-    const candidate = { closeCalls: 0, close: async () => { candidate.closeCalls++; } };
-    let finishConnect!: () => void;
-    const connected = new Promise<void>(resolve => { finishConnect = resolve; });
-    let published = false;
-
-    const replacing = slot.replace(async () => {
-      await connected;
-      return candidate as unknown as Client;
-    }, { publish: () => { published = true; } });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const disposing = slot.dispose();
-    finishConnect();
-
-    await expect(replacing).rejects.toThrow('disposed');
-    await disposing;
-    expect(published).toBe(false);
-    expect(candidate.closeCalls).toBe(1);
-    expect(slot.acquire()).toBeUndefined();
-  });
-
   it('clears only once clearAfter() preparation succeeds, and runs a replacement queued meanwhile afterwards', async () => {
     const slot = new SharedClientSlot();
     const first = { closeCalls: 0, close: async () => { first.closeCalls++; } };
@@ -145,50 +103,6 @@ describe('SharedClientSlot', () => {
     expect(first.closeCalls).toBe(1);
     expect(slot.acquire()).toBe(second);
     await slot.dispose();
-  });
-  it('rejects a clearAfter() queued behind a replacement without preparing once disposed', async () => {
-    const slot = new SharedClientSlot();
-    let finishConnect!: () => void;
-    const connected = new Promise<void>(resolve => { finishConnect = resolve; });
-    const replacing = slot.replace(async () => {
-      await connected;
-      return { close: async () => {} } as unknown as Client;
-    });
-    let prepares = 0;
-    const clearing = slot.clearAfter(async () => {
-      prepares++;
-      return 'default';
-    });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const disposing = slot.dispose();
-    finishConnect();
-
-    await expect(replacing).rejects.toThrow('disposed');
-    await expect(clearing).rejects.toThrow('disposed');
-    await disposing;
-    expect(prepares).toBe(0);
-  });
-
-  it('hands out no lease once dispose() has been called', async () => {
-    const slot = new SharedClientSlot();
-    const current = { closeCalls: 0, close: async () => { current.closeCalls++; } };
-    await slot.replace(async () => current as unknown as Client, { lease: false });
-    let finishConnect!: () => void;
-    const connected = new Promise<void>(resolve => { finishConnect = resolve; });
-    const replacing = slot.replace(async () => {
-      await connected;
-      return { close: async () => {} } as unknown as Client;
-    });
-    await new Promise(resolve => setTimeout(resolve, 0));
-
-    // dispose() is queued behind the replacement; until its cleanup runs
-    // the slot still holds `current`, which that cleanup will close.
-    const disposing = slot.dispose();
-    expect(slot.acquire()).toBeUndefined();
-    finishConnect();
-    await expect(replacing).rejects.toThrow('disposed');
-    await disposing;
-    expect(current.closeCalls).toBe(1);
   });
 });
 

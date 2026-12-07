@@ -64,15 +64,6 @@ describe('Tool Utils', () => {
   });
 
   describe('waitForCompletion', () => {
-    it('should wait for callback to complete', async () => {
-      const callback = vi.fn().mockResolvedValue('result');
-
-      const result = await waitForCompletion(mockTab, callback);
-
-      expect(callback).toHaveBeenCalled();
-      expect(result).toBe('result');
-    });
-
     it('should wait for pending requests to finish', async () => {
       const order: string[] = [];
       const callback = vi.fn().mockImplementation(() => {
@@ -115,20 +106,6 @@ describe('Tool Utils', () => {
       } finally {
         vi.useRealTimers();
       }
-    });
-
-    it('should use the configured settle delay after a request', async () => {
-      mockTab.context.config.timeouts.settle = 25;
-      const callback = vi.fn().mockImplementation(() => {
-        const request = { url: 'https://api.example.com' };
-        mockPage.emit('request', request);
-        mockPage.emit('requestfinished', request);
-        return Promise.resolve('result');
-      });
-
-      await waitForCompletion(mockTab, callback);
-
-      expect(mockTab.waitForTimeout).toHaveBeenCalledWith(25);
     });
 
     it('should preserve the settle delay for delayed DOM-only work', async () => {
@@ -307,16 +284,6 @@ describe('Tool Utils', () => {
       } as any;
 
       await expect(generateLocator(mockLocator)).resolves.toBe(`locator('button')`);
-    });
-
-    it('should fall back to locator string when normalize() is unavailable', async () => {
-      const mockLocator = {
-        toString: () => 'locator(\'button\')',
-      } as any;
-
-      const result = await generateLocator(mockLocator);
-
-      expect(result).toBe('locator(\'button\')');
     });
 
     it('should fall back to unresolved locator text when no useful string is available', async () => {

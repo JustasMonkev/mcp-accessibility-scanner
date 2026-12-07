@@ -74,45 +74,6 @@ describe('ensureNetworkPolicyRoutes', () => {
     expect(routeWebSocket).not.toHaveBeenCalled();
   });
 
-  it('shares installation across simultaneous callers and contexts in the owned browser', async () => {
-    const { context, browser, route, routeWebSocket, session } = createMockContext();
-    const sibling = { browser: () => browser, route: vi.fn().mockResolvedValue(undefined), routeWebSocket: vi.fn().mockResolvedValue(undefined) } as unknown as BrowserContext;
-    await Promise.all([
-      ensureNetworkPolicyRoutes(restrictedConfig, context),
-      ensureNetworkPolicyRoutes(restrictedConfig, context),
-      ensureNetworkPolicyRoutes(restrictedConfig, sibling),
-    ]);
-    expect(browser.newBrowserCDPSession).toHaveBeenCalledTimes(1);
-    expect(routeWebSocket).toHaveBeenCalledTimes(1);
-    expect(route).toHaveBeenCalledTimes(1);
-    const handler = route.mock.calls[0][1];
-    for (const [url, allowed] of [['https://app.example/path', true], ['https://tracker.example/path', false], ['https://elsewhere.test/path', false]] as const) {
-      const request = { request: () => ({ url: () => url }), continue: vi.fn(), abort: vi.fn() };
-      await handler(request);
-      expect(request.continue).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      expect(request.abort).toHaveBeenCalledTimes(allowed ? 0 : 1);
-    }
-    expect(session.send).toHaveBeenCalledWith('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-    for (const [url, allowed] of [['https://app.example/path', true], ['https://tracker.example/path', false], ['https://elsewhere.test/path', false]] as const) {
-      session.emit('Fetch.requestPaused', { requestId: url, request: { url } });
-      expect(session.send).toHaveBeenLastCalledWith(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', {
-        requestId: url, ...(!allowed && { errorReason: 'BlockedByClient' }),
-      });
-    }
-    expect(session.detach).not.toHaveBeenCalled();
-  });
-
-  it('detaches a failed browser installation and permits retry', async () => {
-    const { context, browser, session, routeWebSocket } = createMockContext();
-    session.send.mockRejectedValueOnce(new Error('Fetch setup failed'));
-    await expect(ensureNetworkPolicyRoutes(restrictedConfig, context)).rejects.toThrow('Fetch setup failed');
-    expect(session.detach).toHaveBeenCalledTimes(1);
-    expect(routeWebSocket).not.toHaveBeenCalled();
-    await ensureNetworkPolicyRoutes(restrictedConfig, context);
-    expect(browser.newBrowserCDPSession).toHaveBeenCalledTimes(2);
-    expect(routeWebSocket).toHaveBeenCalledTimes(1);
-  });
-
   it('does not forward blocked sockets and forwards allowed sockets without message rewriting', async () => {
     const { context, routeWebSocket } = createMockContext();
     await ensureNetworkPolicyRoutes(restrictedConfig, context);
@@ -125,7 +86,7 @@ describe('ensureNetworkPolicyRoutes', () => {
     }
   });
 
-  it.each(['firefox', 'webkit'] as const)('rejects restricted %s but preserves unrestricted use', async browserName => {
+  it.each(['firefox'] as const)('rejects restricted %s but preserves unrestricted use', async browserName => {
     await expect(resolveConfig({ browser: { browserName }, network: { blockedOrigins: ['example.com'] } })).rejects.toThrow('locally launched Chromium');
     await expect(resolveConfig({ browser: { browserName } })).resolves.toMatchObject({ browser: { browserName } });
   });

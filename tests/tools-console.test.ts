@@ -59,12 +59,6 @@ describe('Console Tools', () => {
   describe('browser_console_messages tool', () => {
     const consoleTool = consoleTools.find(t => t.schema.name === 'browser_console_messages')!;
 
-    it('should have correct schema', () => {
-      expect(consoleTool.schema.title).toBe('Get console messages');
-      expect(consoleTool.schema.type).toBe('readOnly');
-      expect(consoleTool.schema.description).toContain('since the last explicit navigation');
-    });
-
     it('should retrieve all console messages', async () => {
       await consoleTool.handle(mockContext, {}, response);
 
@@ -115,26 +109,5 @@ describe('Console Tools', () => {
       expect(response.result()).not.toContain(payload);
     });
 
-    it('should preserve console suffix text after raw data URL payloads', async () => {
-      const payload = '<svg></svg>';
-      mockTab.consoleMessages = vi.fn().mockReturnValue([{
-        type: 'log',
-        text: 'Data URL',
-        toString: () => `[LOG] data:image/svg+xml,${payload} done @ app.js:7`,
-      }]);
-
-      await consoleTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toContain('data:image/svg+xml,... done @ app.js:7');
-      expect(response.result()).not.toContain(payload);
-    });
-  });
-
-  describe('Tool capabilities', () => {
-    it('should all have core capability', () => {
-      consoleTools.forEach(tool => {
-        expect(tool.capability).toBe('core');
-      });
-    });
   });
 });

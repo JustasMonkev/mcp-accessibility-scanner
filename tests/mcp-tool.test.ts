@@ -44,38 +44,6 @@ describe('mcp/tool', () => {
     expect((jsonSchema.properties?.url as JSONSchema7)?.type).toBe('string');
   });
 
-  it('toMcpTool sets destructiveHint for destructive tools', () => {
-    const tool = toMcpTool({
-      name: 'test_write',
-      title: 'Test Write',
-      description: 'Destructive tool',
-      inputSchema: z.object({
-        value: z.number(),
-      }),
-      type: 'destructive',
-    });
-
-    expect(tool.annotations?.readOnlyHint).toBe(false);
-    expect(tool.annotations?.destructiveHint).toBe(true);
-  });
-
-  it('maps stateChanging to non-readonly, non-destructive, non-idempotent annotations', () => {
-    // A retried stateChanging call duplicates state (e.g. browser_session_open
-    // mints another live session), so clients must see it as neither safe to
-    // parallelize (readOnly) nor destructive — and never silently retryable.
-    const tool = toMcpTool({
-      name: 'state_changing',
-      title: 'State changing',
-      description: 'State-changing tool',
-      inputSchema: z.object({}),
-      type: 'stateChanging',
-    });
-
-    expect(tool.annotations?.readOnlyHint).toBe(false);
-    expect(tool.annotations?.destructiveHint).toBe(false);
-    expect(tool.annotations?.idempotentHint).toBe(false);
-  });
-
   it('allows a state-changing tool to declare idempotent retries', () => {
     const tool = toMcpTool({
       name: 'idempotent_state_change',

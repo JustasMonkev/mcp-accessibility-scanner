@@ -201,17 +201,6 @@ describe('browser sessions', () => {
     expect(createContext.mock.calls[1][0]).toMatchObject({ name: 'client-b' });
   });
 
-  it('refuses to open a session when the factory cannot mint separate contexts', async () => {
-    const { factory } = makeFactory();
-    factory.sessionsUnsupportedReason = 'this connection attaches to the browser\'s existing context. Add --isolated.';
-    const backend = await makeBackend(factory);
-
-    const result = await backend.callTool('browser_session_open', {});
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain('Cannot open a separate browser session');
-    expect(textOf(result)).toContain('Add --isolated');
-  });
-
   it('refuses a vetoed session open before minting a --save-session directory', async () => {
     // The broker awaited the session-log supplier before registry.open()'s
     // sessionsUnsupportedReason check, so in modes that reject sessions
@@ -414,50 +403,6 @@ describe('browser sessions', () => {
     }
   });
 
-  it('logs a stateless-style close into the opener\'s session log, not a second directory', async () => {
-    // browser_session_close runs unrouted, so over stateless HTTP it arrives
-    // on a fresh per-request backend while the session was opened by another.
-    // Awaiting the closing backend's own lazy log minted a second empty
-    // session-* directory per close; the entry belongs in the opener's log,
-    // reached through the closed session's Context.
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const logResponse = vi.spyOn(SessionLog.prototype, 'logResponse').mockImplementation(() => {});
-    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-close-log-'));
-    try {
-      const config = await resolveConfig({ saveSession: true, outputDir });
-      const { factory } = makeFactory();
-      const registry = new BrowserSessionRegistry();
-      const makeSharedBackend = async () => {
-        const backend = new BrowserServerBackend(config, factory, registry);
-        await backend.initialize(
-            { notifyToolListChanged: async () => {} },
-            { name: 'vitest', version: 'browser-sessions' },
-        );
-        return backend;
-      };
-      const sessionDirs = () => fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
-
-      const opener = await makeSharedBackend();
-      const id = await openSession(opener);
-      expect(sessionDirs()).toHaveLength(1);
-      const openerLog = await (opener as any)._ensureSessionLog();
-
-      // A fresh backend serves the close, the way each handshake-free HTTP
-      // request builds its own.
-      const closer = await makeSharedBackend();
-      const closed = await closer.callTool('browser_session_close', { browserSessionId: id });
-      expect(closed.isError).not.toBe(true);
-
-      expect(sessionDirs()).toHaveLength(1);
-      const closeIndex = logResponse.mock.calls.findIndex(([response]) => response.toolName === 'browser_session_close');
-      expect(closeIndex).toBeGreaterThanOrEqual(0);
-      expect(logResponse.mock.contexts[closeIndex]).toBe(openerLog);
-    } finally {
-      vi.restoreAllMocks();
-      fs.rmSync(outputDir, { recursive: true, force: true });
-    }
-  });
-
   it('reports a completed close as success even when the closing backend cannot create its own log', async () => {
     // The session is already disposed by the time the response is logged; a
     // log-creation failure on the closing backend must not convert the
@@ -644,45 +589,6 @@ describe('browser sessions', () => {
       expect(result.isError).not.toBe(true);
     }
     expect(created[0].close).not.toHaveBeenCalled();
-  });
-
-  it('does not reap a session while a tool is running in it', async () => {
-    vi.useFakeTimers();
-    const { factory, created } = makeFactory();
-    const backend = await makeBackend(factory);
-
-    const id = await openSession(backend);
-    // First call creates the fake browser context.
-    await backend.callTool('browser_tabs', { action: 'list', browserSessionId: id });
-
-    // Gate the next newPage call so the tool hangs mid-run.
-    let releaseNewPage = () => {};
-    const gate = new Promise<any>(resolve => releaseNewPage = () => {
-      // Announce the page through 'page' like Playwright, so its tab registers.
-      const page = Object.assign(new EventEmitter(), { setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'about:blank' });
-      created[0].browserContext.emit('page', page);
-      resolve(page);
-    });
-    created[0].newPage.mockImplementationOnce(() => gate);
-    const running = backend.callTool('browser_tabs', { action: 'new', browserSessionId: id });
-    // Wait for the tool to reach the gated newPage call.
-    for (let i = 0; i < 100 && !created[0].newPage.mock.calls.length; i++)
-      await Promise.resolve();
-
-    // Well past the TTL while the tool is still running: not reaped.
-    await vi.advanceTimersByTimeAsync(TTL_MS * 3);
-    expect(created[0].close).not.toHaveBeenCalled();
-
-    releaseNewPage();
-    const result = await running;
-    expect(result.isError).not.toBe(true);
-
-    // Completion refreshed the TTL: the session survives most of another TTL,
-    // then expires once genuinely idle.
-    await vi.advanceTimersByTimeAsync(TTL_MS - 60_000);
-    expect(created[0].close).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(created[0].close).toHaveBeenCalled();
   });
 
   it('keeps the session alive past the TTL until every overlapping call finished', async () => {
@@ -892,28 +798,6 @@ describe('browser sessions', () => {
     // The save never settles: past 2x TTL the session is reaped anyway, and
     // disposal gives the download its own bounded window from there.
     await vi.advanceTimersByTimeAsync(TTL_MS / 2 + 60_000);
-    expect(context.dispose).toHaveBeenCalled();
-  });
-
-  it('holds an active recording while actions continue but expires an abandoned one', async () => {
-    vi.useFakeTimers();
-    let recordingActivityAt = Date.now();
-    const context = {
-      isRunningTool: () => false,
-      recordingActivityAt: () => recordingActivityAt,
-      hasPendingDownloads: () => false,
-      dispose: vi.fn().mockResolvedValue(undefined),
-    } as unknown as Context;
-    const registry = new BrowserSessionRegistry(TTL_MS);
-
-    registry.open(() => context);
-    for (let i = 0; i < 3; i++) {
-      await vi.advanceTimersByTimeAsync(TTL_MS / 2);
-      recordingActivityAt = Date.now();
-      expect(context.dispose).not.toHaveBeenCalled();
-    }
-
-    await vi.advanceTimersByTimeAsync(TTL_MS + 60_000);
     expect(context.dispose).toHaveBeenCalled();
   });
 

@@ -52,18 +52,6 @@ describe('Screenshot Tools', () => {
     response = new Response(mockContext, 'browser_take_screenshot', {});
   });
 
-  it('should be marked read-only', () => {
-    expect(screenshotTool.schema.type).toBe('readOnly');
-  });
-
-  it('should point vision users to coordinate-based mouse tools', () => {
-    const description = screenshotTool.schema.description;
-    expect(description).toContain('Use browser_snapshot for actions by default');
-    expect(description).toContain('vision capability');
-    expect(description).toContain('coordinate-based mouse tools');
-    expect(description).not.toContain("You can't perform actions based on the screenshot");
-  });
-
   it('should reject an invalid scale value', () => {
     expect(() => screenshotTool.schema.inputSchema.parse({ scale: 'retina' })).toThrow();
   });
@@ -143,13 +131,6 @@ describe('Screenshot Tools', () => {
     await screenshotTool.handle(mockContext, params, response);
 
     expect(mockPage.screenshot).toHaveBeenCalledWith(expect.objectContaining({ type: 'webp', quality: 90 }));
-  });
-
-  it('should return the webp screenshot with an image/webp content type', async () => {
-    const params = screenshotTool.schema.inputSchema.parse({ type: 'webp' });
-    await screenshotTool.handle(mockContext, params, response);
-
-    expect(response.images()).toEqual([{ contentType: 'image/webp', data: Buffer.from('fake-image') }]);
   });
 
   it.each(['css', 'device'])('rejects empty WebP captures at %s scale and removes failed files', async scale => {

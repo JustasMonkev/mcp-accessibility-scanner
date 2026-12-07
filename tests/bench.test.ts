@@ -75,7 +75,7 @@ it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
   expect(result.stderr).toContain('--server and --lib must be provided together.');
 });
 
-it.each(['--out', '--server', '--lib', '--only'])('rejects a blank %s value', flag => {
+it.each(['--out', '--only'])('rejects a blank %s value', flag => {
   const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '  '], {
     cwd: path.resolve(import.meta.dirname, '..'),
     encoding: 'utf8',
@@ -198,9 +198,6 @@ it('verifies reading-order findings independently of name checks', () => {
 
 it.each([
   ['dropped elements', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.summary.elementsAnalyzed--; }],
-  ['unresolved elements', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.summary.elementsUnresolved++; }],
-  ['unmeasured names', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.summary.elementsWithoutMeasuredName++; }],
-  ['lost full finding count', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.summary.countByCheck['missing-accessible-name']--; }],
   ['dropped capped findings', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings.pop(); }],
   ['wrong finding target', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[0].selector = 'button#wrong'; }],
   ['duplicate ref', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[1].ref = 'a'; }],

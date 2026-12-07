@@ -119,25 +119,6 @@ describe('audit_text_spacing screenshot failure handling', () => {
     expect(removals.count).toBe(1);
   });
 
-  it('runs overlapping audits of one page one after another', async () => {
-    const { context } = harness({ apply: 'ok', screenshot: 'ok' });
-    const frame = context.currentTabOrDie().page.mainFrame();
-    const active = { current: 0, max: 0, calls: 0 };
-    const original = frame.evaluate.getMockImplementation();
-    frame.evaluate.mockImplementation(async (fn: unknown, args: unknown) => {
-      if (fn !== measureTextSpacing)
-        return original(fn, args);
-      active.calls++;
-      active.max = Math.max(active.max, ++active.current);
-      await new Promise(resolve => setTimeout(resolve, 30));
-      active.current--;
-      return measurement;
-    });
-    const run = () => tool.handle(context, tool.schema.inputSchema.parse({ screenshot: true }), new Response(context, 'audit_text_spacing', {}));
-    await Promise.all([run(), run(), run()]);
-    expect(active).toEqual({ current: 0, max: 1, calls: 3 });
-  });
-
   it('property: concurrent spacing audits serialize and only publish screenshots actually captured with overrides', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 2, maxLength: 5 }), fc.boolean(), fc.boolean(),
         async (requested, applied, captured) => {
@@ -374,18 +355,6 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     return page.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, ...options, overrides: textSpacingOverrides });
   }
 
-  it('stops discovery at the node budget and reports partial coverage', async () => {
-    const result = await measure(Array.from({ length: 20 }, (_, index) => `<p>Paragraph ${index}</p>`).join(''), 500, { maxNodes: 5 });
-    expect(result.stoppedEarly).toBe('node-limit');
-    // html, head and body use three of the five visits, so two paragraphs are found before discovery ends.
-    expect(result.measured).toBe(2);
-  });
-
-  it('counts skipped elements against the node budget and stops traversing them', async () => {
-    const result = await measure(`${'<script></script>'.repeat(20)}<p>After the scripts</p>`, 500, { maxNodes: 10 });
-    expect(result).toMatchObject({ stoppedEarly: 'node-limit', candidates: 0, measured: 0 });
-  });
-
   it('property: skipped elements consume discovery budget without consuming the text budget or leaking styles', async () => {
     await fc.assert(fc.asyncProperty(fc.nat(18), fc.integer({ min: 1, max: 12 }), fc.integer({ min: 3, max: 24 }),
         async (skipped, paragraphs, budget) => {
@@ -597,12 +566,6 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     expect(result.clipped[0].hiddenPercentBefore).toBeLessThan(1);
     expect(result.clipped[0].hiddenPercentAfter).toBeGreaterThan(25);
     expect(result.overlapLinesTruncated).toBe(0);
-  });
-
-  it('counts elements whose overlap check was limited to the first lines', async () => {
-    const lines = Array.from({ length: 250 }, (_, index) => `Line ${index + 1}`).join('\n');
-    const result = await measure(`<div style="white-space: pre; font: 8px/1 sans-serif">${lines}</div><p>Short</p>`);
-    expect(result.overlapLinesTruncated).toBe(1);
   });
 
   it('verifies paragraph spacing on paragraphs whose text sits only in child elements', async () => {

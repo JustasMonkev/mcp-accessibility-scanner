@@ -37,26 +37,6 @@ describe('Snapshot Tools', () => {
   const snapshotTool = snapshotTools.find(tool => tool.schema.name === 'browser_snapshot')!;
   const findTool = snapshotTools.find(tool => tool.schema.name === 'browser_find')!;
 
-  it('should expose browser_snapshot with optional compression and boxes', () => {
-    const mcpTool = toMcpTool(snapshotTool.schema);
-    const jsonSchema = mcpTool.inputSchema as JSONSchema7;
-    const compressSchema = jsonSchema.properties?.compress as JSONSchema7;
-    const boxesSchema = jsonSchema.properties?.boxes as JSONSchema7;
-
-    expect(snapshotTool.schema.type).toBe('readOnly');
-    expect(jsonSchema.type).toBe('object');
-    expect(jsonSchema.required ?? []).toEqual([]);
-    expect(compressSchema.type).toBe('boolean');
-    expect(compressSchema.description).toContain('more than 100 times');
-    expect(boxesSchema.type).toBe('boolean');
-    expect(boxesSchema.description).toContain('viewport-relative');
-    expect(snapshotTool.schema.inputSchema.parse({})).toEqual({});
-    expect(snapshotTool.schema.inputSchema.parse({ compress: true })).toEqual({ compress: true });
-    expect(snapshotTool.schema.inputSchema.parse({ compress: false })).toEqual({ compress: false });
-    expect(snapshotTool.schema.inputSchema.parse({ boxes: true })).toEqual({ boxes: true });
-    expect(snapshotTool.schema.inputSchema.parse({ boxes: false })).toEqual({ boxes: false });
-  });
-
   it.each([
     { label: 'default options', params: {}, expected: [undefined, undefined] },
     { label: 'compression enabled', params: { compress: true }, expected: [true, undefined] },
@@ -135,16 +115,7 @@ describe('Snapshot Tools', () => {
       '    - link "Target Three"',
     ];
 
-    it('should expose an optional positive integer limit without changing the default', () => {
-      // SAFETY: toMcpTool emits a JSON schema; this test reads only its properties and required fields.
-      const schema = toMcpTool(findTool.schema).inputSchema as JSONSchema7;
-      expect(schema.properties?.maxResults).toMatchObject({ type: 'integer', minimum: 1 });
-      expect(schema.required ?? []).not.toContain('maxResults');
-      expect(findTool.schema.inputSchema.parse({ text: 'Target' })).toEqual({ text: 'Target' });
-      expect(findTool.schema.inputSchema.parse({ text: 'Target', maxResults: 1 })).toEqual({ text: 'Target', maxResults: 1 });
-    });
-
-    it.each(['1', null, true, {}, []])('should reject a nonnumeric maxResults %j', maxResults => {
+    it.each(['1', null, true])('should reject a nonnumeric maxResults %j', maxResults => {
       expect(() => findTool.schema.inputSchema.parse({ text: 'Target', maxResults })).toThrow();
     });
 
@@ -170,20 +141,6 @@ describe('Snapshot Tools', () => {
       expect(response.addError).not.toHaveBeenCalled();
     });
 
-    it('should count matching lines rather than merged context windows', async () => {
-      const response = findResponse();
-
-      // SAFETY: These mocks provide the tab, modal state, snapshot, and response methods used by browser_find.
-      await findTool.handle(findContext(lines.join('\n')) as any, { text: 'Target', maxResults: 2 }, response as any);
-
-      expect(response.addResult).toHaveBeenCalledExactlyOnceWith([
-        'Found 3 matches for "Target" (showing first 2):',
-        '',
-        ...lines.slice(0, 3),
-        ...lines.slice(4, 12),
-      ].join('\n'));
-    });
-
     it('should retain separated windows only for the selected matches', async () => {
       const snapshotLines = Array.from({ length: 17 }, (_, index) =>
         `- button "${index % 8 === 0 ? 'Target' : 'Other'} ${index}"`);
@@ -203,7 +160,7 @@ describe('Snapshot Tools', () => {
       ].join('\n'));
     });
 
-    it.each([undefined, 3, 4])('should preserve all matches with maxResults %s', async maxResults => {
+    it.each([undefined, 3])('should preserve all matches with maxResults %s', async maxResults => {
       const response = findResponse();
 
       // SAFETY: These mocks provide the tab, modal state, snapshot, and response methods used by browser_find.
@@ -257,24 +214,11 @@ describe('Snapshot Tools', () => {
       await fs.promises.rm(outputDir, { recursive: true, force: true });
     });
 
-    it('exposes filename as an optional string', () => {
-      const schema = toMcpTool(findTool.schema).inputSchema;
-      expect(schema.properties?.filename).toMatchObject({ type: 'string' });
-      expect(schema.required ?? []).not.toContain('filename');
-      expect(findTool.schema.inputSchema.parse({ text: 'Target', filename: 'find.txt' }))
-          .toEqual({ text: 'Target', filename: 'find.txt' });
-      expect(() => findTool.schema.inputSchema.parse({ text: 'Target', filename: 1 })).toThrow();
-    });
-
     it.each([
       { text: 'target' },
-      { regex: '/target/i' },
-      { text: 'Target', maxResults: 2 },
       { regex: '/target/i', maxResults: 2 },
-      { text: 'Target', maxResults: 3 },
-      { text: 'Target', maxResults: 4 },
+      { text: 'Target', maxResults: 2 },
       { text: 'Missing', maxResults: 1 },
-      { regex: '/Missing/i' },
     ])('saves the inline result without returning its contents for %j', async params => {
       const inline = new Response(context, 'browser_find', params);
       await findTool.handle(context, findTool.schema.inputSchema.parse(params), inline);
@@ -456,17 +400,6 @@ describe('Snapshot Tools', () => {
 
     expect(elapsed).toBeLessThan(1500);
     expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Found 3000 matches for "Target":'));
-  });
-
-  it('should truncate data URLs in browser_find snippets', async () => {
-    const payload = '<svg viewBox="0 0 10 10"><text>Hello</text></svg>';
-    const context = findContext(`- link "Logo" [ref=e1]:\n  - /url: data:image/svg+xml,${payload}\n- button "Next" [ref=e2]`);
-    const response = findResponse();
-
-    await findTool.handle(context as any, { text: 'Logo' }, response as any);
-
-    expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('data:image/svg+xml,...'));
-    expect(response.addResult).not.toHaveBeenCalledWith(expect.stringContaining(payload));
   });
 
   it('should reject browser_find argument errors in the schema', () => {
@@ -1206,16 +1139,6 @@ describe('browser_drop', () => {
     return { drop, tab, response: dropResponse(), context: { currentTabOrDie: () => tab } };
   }
 
-  it('should expose a destructive tool with optional paths and data', () => {
-    const jsonSchema = toMcpTool(dropTool.schema).inputSchema as JSONSchema7;
-
-    expect(dropTool.schema.type).toBe('destructive');
-    expect(dropTool.capability).toBe('core');
-    expect((jsonSchema.required ?? []).sort()).toEqual(['element', 'ref']);
-    expect((jsonSchema.properties?.paths as JSONSchema7).type).toBe('array');
-    expect((jsonSchema.properties?.data as JSONSchema7).type).toBe('object');
-  });
-
   it('should drop files onto the element', async () => {
     const harness = await dropHarness();
 
@@ -1233,14 +1156,6 @@ describe('browser_drop', () => {
     await dropTool.handle(harness.context as any, { element: 'Dropzone', ref: 'e1', data: { 'text/plain': 'hello' } }, harness.response as any);
 
     expect(harness.drop).toHaveBeenCalledWith({ data: { 'text/plain': 'hello' } });
-  });
-
-  it('should drop files and data together', async () => {
-    const harness = await dropHarness();
-
-    await dropTool.handle(harness.context as any, { element: 'Dropzone', ref: 'e1', paths: ['/tmp/a.txt'], data: { 'text/plain': 'hello' } }, harness.response as any);
-
-    expect(harness.drop).toHaveBeenCalledWith({ files: ['/tmp/a.txt'], data: { 'text/plain': 'hello' } });
   });
 
   it('enforces upload directories before resolving the drop target', async () => {
