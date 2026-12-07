@@ -315,7 +315,7 @@ export class CDPRelayServer {
 
   private _closePlaywrightConnection(reason: string) {
     if (this._playwrightConnection?.readyState === WebSocket.OPEN)
-      this._playwrightConnection.close(1000, reason);
+      this._playwrightConnection.close(1000, fitCloseReason(reason));
     this._playwrightConnection = null;
   }
 
@@ -481,7 +481,7 @@ class ExtensionConnection {
   close(message: string) {
     debugLogger('closing extension connection:', message);
     if (this._ws.readyState === WebSocket.OPEN)
-      this._ws.close(1000, message);
+      this._ws.close(1000, fitCloseReason(message));
   }
 
   private _onMessage(event: websocket.RawData) {
@@ -538,4 +538,17 @@ class ExtensionConnection {
       callback.reject(new Error('WebSocket closed'));
     this._callbacks.clear();
   }
+}
+
+// A WebSocket close reason may be at most 123 UTF-8 bytes; ws throws on longer ones.
+function fitCloseReason(reason: string): string {
+  let fitted = '';
+  let bytes = 0;
+  for (const char of reason) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > 123)
+      break;
+    fitted += char;
+  }
+  return fitted;
 }
