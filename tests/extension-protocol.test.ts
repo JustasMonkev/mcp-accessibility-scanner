@@ -985,6 +985,64 @@ describe('extension protocol v2', () => {
     }
   });
 
+  it('fails the pending attach with the reason the extension gives when it closes at once', async () => {
+    // Newer extensions reject a pending relay by opening and closing it, e.g. when the user closes the connect page.
+    vi.mocked(spawn).mockClear();
+    const server = http.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    try {
+      const connecting = relay.ensureExtensionConnectionForMCPContext(
+          { name: 'test-client', version: '1.0.0' },
+          new AbortController().signal);
+      const failure = expect(connecting).rejects.toThrow('Extension disconnected before initialization: User closed the connect page');
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const extension = new WebSocket(relay.extensionEndpoint());
+      await once(extension, 'open');
+      extension.close(1000, 'User closed the connect page');
+      await failure;
+    } finally {
+      relay.stop();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('cuts a long extension close reason to fit the CDP client close frame', async () => {
+    // A close reason may be at most 123 bytes; the "Extension disconnected: " prefix
+    // pushed a long extension reason past that, and ws threw from the close listener.
+    vi.mocked(spawn).mockClear();
+    const server = http.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    try {
+      const connecting = relay.ensureExtensionConnectionForMCPContext(
+          { name: 'test-client', version: '1.0.0' },
+          new AbortController().signal);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const extension = new WebSocket(relay.extensionEndpoint());
+      await once(extension, 'open');
+      extension.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
+      await connecting;
+      const client = new WebSocket(relay.cdpEndpoint());
+      await once(client, 'open');
+      const clientClosed = once(client, 'close');
+      extension.close(1000, 'é'.repeat(60));
+      const [code, reason] = await clientClosed as [number, Buffer];
+      expect(code).toBe(1000);
+      expect(reason.byteLength).toBeLessThanOrEqual(123);
+      expect(reason.toString()).toMatch(/^Extension disconnected: é+$/);
+    } finally {
+      relay.stop();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   it.each([
     ['a missing browser executable', (child: EventEmitter) => child.emit('error', Object.assign(new Error('spawn /missing/chrome ENOENT'), { code: 'ENOENT' })), /Failed to launch the browser for the Playwright extension \(\/missing\/chrome\): spawn \/missing\/chrome ENOENT/],
     ['a browser that exits unsuccessfully', (child: EventEmitter) => { child.emit('spawn'); child.emit('exit', 1, null); }, /exited with code 1 before the extension connected/],
