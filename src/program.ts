@@ -31,6 +31,7 @@ import { loadBundledSkills } from './skills.js';
 import { BrowserSessionRegistry } from './browserSessions.js';
 import { assertNetworkPolicySupported } from './networkPolicy.js';
 import { ExtensionContextFactory } from './extension/extensionContextFactory.js';
+import { parseExtensionProtocolVersion } from './extension/protocol.js';
 import { filteredTools, serverInstructions } from './tools.js';
 import { logUnhandledError } from './utils/log.js';
 import { createUrlRedactor, redactToolResult } from './utils/urlRedaction.js';
@@ -67,6 +68,15 @@ async function resolveProgramContext(options: Record<string, unknown>, extension
     if ((config.network.allowedOrigins?.length || config.network.blockedOrigins?.length) && !options.extension)
       throw new Error('--close-tabs-on-disconnect cannot reach the extension provider with origin restrictions: the --connect-tool extension provider rejects allowedOrigins/blockedOrigins at switch time. Drop the origin restrictions, or omit --close-tabs-on-disconnect.');
   }
+  const extensionProtocolVersion = parseExtensionProtocolVersion(process.env.PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION);
+  if (extensionProtocolVersion !== undefined) {
+    if (!reachable)
+      throw new Error('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode (--extension or --connect-tool).');
+    if (config.browser.contextOptions?.storageState && !options.extension)
+      throw new Error('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.');
+    if ((config.network.allowedOrigins?.length || config.network.blockedOrigins?.length) && !options.extension)
+      throw new Error('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with origin restrictions: the --connect-tool extension provider refuses origin restrictions at switch time. Drop the origin restrictions, or run --extension without them.');
+  }
   const extensionContextFactory = new ExtensionContextFactory({
     browserChannel: config.browser.launchOptions.channel || 'chrome',
     userDataDir: config.browser.userDataDir,
@@ -74,6 +84,7 @@ async function resolveProgramContext(options: Record<string, unknown>, extension
     profileDirName: config.browser.profileDirName,
     tabGroup: config.tabGroup,
     closeTabsOnDisconnect: config.closeTabsOnDisconnect,
+    protocolVersion: extensionProtocolVersion,
   });
   if (options.extension)
     assertStorageStateSupported(config, extensionContextFactory, '--extension attaches to the browser you are already running and uses the context it already has; --isolated does not change that. Drop the storage state and sign in in that browser before auditing.');

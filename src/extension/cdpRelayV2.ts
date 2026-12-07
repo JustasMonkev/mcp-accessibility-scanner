@@ -15,9 +15,18 @@
  */
 
 import { ManualPromise } from '../mcp/manualPromise.js';
+import { errorMessage } from '../utils/errors.js';
 import { logUnhandledError } from '../utils/log.js';
 
 import type { DebuggerSession, Debuggee, ExtensionEventsV2, Tab } from './protocol.js';
+
+function isUnsupportedDetachError(error: unknown): boolean {
+  return /unknown method/i.test(errorMessage(error));
+}
+
+function isAlreadyDetachedError(error: unknown): boolean {
+  return /not attached|already detached/i.test(errorMessage(error));
+}
 
 export type CDPMessage = {
   id?: number;
@@ -52,6 +61,7 @@ export class ExtensionProtocolV2 {
   private _pendingUndoDetaches = new Set<Promise<unknown>>();
   private _autoAttachOperation = Promise.resolve();
   private _autoAttach = false;
+  private _detachSupported = true;
   private _nextSessionId = 1;
 
   constructor(sendToExtension: SendCommand, private _connectPagePrefix?: string) {
@@ -109,6 +119,16 @@ export class ExtensionProtocolV2 {
 
   async handleCDPCommand(method: string, params: any, sessionId: string | undefined): Promise<{ result: any } | undefined> {
     switch (method) {
+      case 'Browser.getVersion':
+        return {
+          result: {
+            protocolVersion: '1.3',
+            product: 'Chrome/Extension-Bridge',
+            userAgent: 'CDP-Bridge-Server/1.0.0',
+          },
+        };
+      case 'Browser.setDownloadBehavior':
+        return { result: {} };
       case 'Target.setAutoAttach': {
         if (sessionId)
           return undefined;
@@ -210,7 +230,16 @@ export class ExtensionProtocolV2 {
       while (this._inFlightAttachAttempts.size || this._pendingUndoDetaches.size)
         await Promise.allSettled([...this._inFlightAttachAttempts, ...this._pendingUndoDetaches]);
       await Promise.all([...this._tabSessions.keys()].map(async tabId => {
-        await this._sendToExtension('chrome.debugger.detach', [{ tabId }]);
+        if (this._detachSupported) {
+          try {
+            await this._sendToExtension('chrome.debugger.detach', [{ tabId }]);
+          } catch (error) {
+            if (isUnsupportedDetachError(error))
+              this._detachSupported = false;
+            else if (!isAlreadyDetachedError(error))
+              throw error;
+          }
+        }
         this._detachTab(tabId);
       }));
     });
@@ -295,13 +324,16 @@ export class ExtensionProtocolV2 {
     } catch (error) {
       if (!isCurrentAttempt())
         throw this._abandonAttachAttempt(tabId, debuggerAttached);
-      if (debuggerAttached) {
+      if (debuggerAttached && this._detachSupported) {
         try {
           await this._sendToExtension('chrome.debugger.detach', [{ tabId }]);
-        } catch {
+        } catch (detachError) {
           if (!isCurrentAttempt())
             throw this._abandonAttachAttempt(tabId, false);
-          this._pendingStaleDetaches.set(tabId, (this._pendingStaleDetaches.get(tabId) ?? 0) + 1);
+          if (isUnsupportedDetachError(detachError))
+            this._detachSupported = false;
+          else if (isAlreadyDetachedError(detachError))
+            this._pendingStaleDetaches.set(tabId, (this._pendingStaleDetaches.get(tabId) ?? 0) + 1);
         }
       }
       if (!isCurrentAttempt())
@@ -327,8 +359,10 @@ export class ExtensionProtocolV2 {
 
   private _abandonAttachAttempt(tabId: number, debuggerAttached: boolean): TabDetachedWhileAttachingError {
     const tabTakenOver = this._tabSessions.has(tabId) || this._tabAttachmentPromises.has(tabId);
-    if (debuggerAttached && !tabTakenOver) {
-      const undo = this._sendToExtension('chrome.debugger.detach', [{ tabId }]).catch(() => {
+    if (debuggerAttached && !tabTakenOver && this._detachSupported) {
+      const undo = this._sendToExtension('chrome.debugger.detach', [{ tabId }]).catch(error => {
+        if (isUnsupportedDetachError(error))
+          this._detachSupported = false;
       });
       this._pendingUndoDetaches.add(undo);
       void undo.then(() => this._pendingUndoDetaches.delete(undo));

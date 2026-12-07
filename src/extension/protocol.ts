@@ -15,7 +15,29 @@
  */
 
 export const VERSION = 2;
+const SUPPORTED_VERSIONS = [2, 3] as const;
+export type ProtocolVersion = (typeof SUPPORTED_VERSIONS)[number];
 export const EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
+
+export function parseExtensionProtocolVersion(raw: string | undefined): ProtocolVersion | undefined {
+  if (raw === undefined)
+    return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return undefined;
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (parsed === 2 || parsed === 3)
+      return parsed;
+  }
+  throw new Error(`Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION ${JSON.stringify(raw)}: supported versions are ${SUPPORTED_VERSIONS.join(' and ')}.`);
+}
+
+export function assertSupportedProtocolVersion(version: number): ProtocolVersion {
+  if (version === 2 || version === 3)
+    return version;
+  throw new Error(`Unsupported extension protocol version ${String(version)}: supported versions are ${SUPPORTED_VERSIONS.join(' and ')}.`);
+}
 
 export type Debuggee = { tabId?: number; extensionId?: string; targetId?: string };
 export type DebuggerSession = Debuggee & { sessionId?: string };
