@@ -983,6 +983,24 @@ describe('extension protocol v2', () => {
       const url = vi.mocked(spawn).mock.calls[0][1]?.at(-1);
       expect(url).toBeDefined();
       expect(new URL(url!).searchParams.get('tabGroup')).toBe('false');
+      expect(new URL(url!).searchParams.get('closeTabsOnDisconnect')).toBeNull();
+    } finally {
+      controller.abort(new Error('cancelled'));
+      await failure;
+    }
+  });
+
+  it.each([undefined, false, true])('sets closeTabsOnDisconnect=true on the connect URL only when enabled (closeTabsOnDisconnect=%s)', async closeTabsOnDisconnect => {
+    vi.mocked(spawn).mockClear();
+    const controller = new AbortController();
+    const factory = new ExtensionContextFactory({ browserChannel: 'chrome', executablePath: '/tmp/chrome', closeTabsOnDisconnect });
+    const connecting = factory.createContext({ name: 'test-client', version: '1.0.0' }, controller.signal);
+    const failure = expect(connecting).rejects.toThrow('cancelled');
+    try {
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+      const url = vi.mocked(spawn).mock.calls[0][1]?.at(-1);
+      expect(url).toBeDefined();
+      expect(new URL(url!).searchParams.get('closeTabsOnDisconnect')).toBe(closeTabsOnDisconnect === true ? 'true' : null);
     } finally {
       controller.abort(new Error('cancelled'));
       await failure;

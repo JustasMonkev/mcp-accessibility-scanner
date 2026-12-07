@@ -57,6 +57,7 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless --browser chrome
 | `--config <path>` | Path to configuration file |
 | `--user-data-dir <path>` | Browser profile directory |
 | `--profile-dir-name <name>` | Chrome profile directory for extension mode (`--extension`/`--connect-tool` only), e.g. `Profile 1`; requires `--user-data-dir` |
+| `--close-tabs-on-disconnect` | Close all session tabs (including user-picked tabs) when the client disconnects in extension mode (`--extension`/`--connect-tool` only); requires Playwright Extension > 0.6.0 |
 | `--isolated` | Keep browser profile in memory only |
 | `--storage-state <path>` | Storage state file for a fresh context; existing CDP/VS Code contexts and `--extension` reject imports. Use `--isolated` with CDP, or omit the state and sign in interactively. |
 | `--executable-path <path>` | Custom browser executable |

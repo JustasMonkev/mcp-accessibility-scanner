@@ -50,8 +50,8 @@ type ProgramContext = {
 async function resolveProgramContext(options: Record<string, unknown>, extensionProviderReachable?: boolean): Promise<ProgramContext> {
   const config = await resolveCLIConfig(options);
   assertNetworkPolicySupported(config, !options.extension);
+  const reachable = extensionProviderReachable ?? Boolean(options.extension || (options.connectTool && !options.vscode));
   if (config.browser.profileDirName) {
-    const reachable = extensionProviderReachable ?? (options.extension || (options.connectTool && !options.vscode));
     if (!reachable)
       throw new Error('--profile-dir-name is only supported in extension mode (--extension or --connect-tool).');
     if (!config.browser.userDataDir)
@@ -59,12 +59,21 @@ async function resolveProgramContext(options: Record<string, unknown>, extension
     if (config.browser.contextOptions?.storageState && !options.extension)
       throw new Error('--profile-dir-name cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.');
   }
+  if (config.closeTabsOnDisconnect) {
+    if (!reachable)
+      throw new Error('--close-tabs-on-disconnect is only supported in extension mode (--extension or --connect-tool).');
+    if (config.browser.contextOptions?.storageState && !options.extension)
+      throw new Error('--close-tabs-on-disconnect cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.');
+    if ((config.network.allowedOrigins?.length || config.network.blockedOrigins?.length) && !options.extension)
+      throw new Error('--close-tabs-on-disconnect cannot reach the extension provider with origin restrictions: the --connect-tool extension provider rejects allowedOrigins/blockedOrigins at switch time. Drop the origin restrictions, or omit --close-tabs-on-disconnect.');
+  }
   const extensionContextFactory = new ExtensionContextFactory({
     browserChannel: config.browser.launchOptions.channel || 'chrome',
     userDataDir: config.browser.userDataDir,
     executablePath: config.browser.launchOptions.executablePath,
     profileDirName: config.browser.profileDirName,
     tabGroup: config.tabGroup,
+    closeTabsOnDisconnect: config.closeTabsOnDisconnect,
   });
   if (options.extension)
     assertStorageStateSupported(config, extensionContextFactory, '--extension attaches to the browser you are already running and uses the context it already has; --isolated does not change that. Drop the storage state and sign in in that browser before auditing.');
@@ -128,6 +137,7 @@ function configureBaseProgram() {
       .option('--cdp-endpoint <endpoint>', 'CDP endpoint to connect to.')
       .option('--cdp-header <header>', 'CDP header to send with the connect request, in "Name: Value" form (for example "Authorization: Bearer <token>"). Repeat the flag to send multiple headers.', appendCdpHeader, [])
       .option('--cdp-timeout <ms>', 'maximum time in milliseconds to wait when connecting to the CDP endpoint. Defaults to 30000ms (30 seconds).', cliNumber)
+      .option('--close-tabs-on-disconnect', 'close all tabs of the session when the client disconnects in extension mode. Requires Playwright Extension > 0.6.0.')
       .option('--config <path>', 'path to the configuration file.')
       .option('--device <device>', 'device to emulate, for example: "iPhone 15"')
       .option('--executable-path <path>', 'path to the browser executable.')

@@ -445,6 +445,7 @@ describe('CLI command dispatch contract', () => {
       expect(help).toContain('--headless');
       expect(help).toContain('--mobile');
       expect(help).toContain('--no-tab-group');
+      expect(help).toContain('--close-tabs-on-disconnect');
       expect(help).toContain('--snapshot-boxes');
       expect(help).toContain('--timeout-settle');
       expect(help).toContain('--timeout-idle');
@@ -577,6 +578,83 @@ describe('CLI command dispatch contract', () => {
     });
   });
 
+  describe('--close-tabs-on-disconnect outside extension mode', () => {
+    it.each([
+      ['persistent mode', ['--close-tabs-on-disconnect']],
+      ['isolated mode', ['--isolated', '--close-tabs-on-disconnect']],
+      ['cdpEndpoint mode', ['--cdp-endpoint', 'http://127.0.0.1:9', '--close-tabs-on-disconnect']],
+      ['cdpLaunch mode', ['--cdp-launch-command', process.execPath, '--close-tabs-on-disconnect']],
+      ['vscode mode', ['--vscode', '--close-tabs-on-disconnect']],
+      ['connect-tool with vscode', ['--connect-tool', '--vscode', '--close-tabs-on-disconnect']],
+      ['connect-tool interactive', ['--connect-tool', '--close-tabs-on-disconnect', 'interactive']],
+      ['list-tools without extension', ['--close-tabs-on-disconnect', 'list-tools']],
+    ])('rejects at startup in %s', async (_label, args) => {
+      const { stderr } = await collectFailure(args);
+      expect(stderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
+    });
+
+    it('rejects merged config from a config file (including remoteEndpoint) outside extension mode', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-close-tabs-'));
+      try {
+        const fileOnly = path.join(dir, 'close-tabs.json');
+        fs.writeFileSync(fileOnly, JSON.stringify({ closeTabsOnDisconnect: true }));
+        const { stderr: fileStderr } = await collectFailure(['--config', fileOnly]);
+        expect(fileStderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
+
+        const remoteFile = path.join(dir, 'remote.json');
+        fs.writeFileSync(remoteFile, JSON.stringify({ closeTabsOnDisconnect: true, browser: { remoteEndpoint: 'ws://127.0.0.1:9/' } }));
+        const { stderr: remoteStderr } = await collectFailure(['--config', remoteFile]);
+        expect(remoteStderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
+
+        // Overriding the config file via env to false allows non-extension mode.
+        const out = execFileSync(process.execPath, [...cliArgs, '--config', fileOnly, 'list-tools'], {
+          encoding: 'utf-8',
+          timeout: 15_000,
+          env: { ...process.env, PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' },
+        });
+        expect(out).toContain('browser_navigate');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT=1 outside extension mode', async () => {
+      const { stderr } = await collectFailure([], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '1' });
+      expect(stderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
+    });
+
+    it('rejects --connect-tool when storageState or origin restrictions block switching to extension', async () => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-close-tabs-connect-'));
+      try {
+        const stateFile = path.join(stateDir, 'auth.json');
+        fs.writeFileSync(stateFile, JSON.stringify({ cookies: [], origins: [] }));
+        const { stderr: stateStderr } = await collectFailure(['--connect-tool', '--storage-state', stateFile, '--close-tabs-on-disconnect']);
+        expect(stateStderr).toContain('--close-tabs-on-disconnect cannot reach the extension provider with a storage state');
+
+        const { stderr: originStderr } = await collectFailure(['--connect-tool', '--allowed-origins', 'example.com', '--close-tabs-on-disconnect']);
+        expect(originStderr).toContain('--close-tabs-on-disconnect cannot reach the extension provider with origin restrictions');
+      } finally {
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it.each([['--extension'], ['--connect-tool']])('accepts --close-tabs-on-disconnect with %s', mode => {
+      const output = runCLI(`${mode} --close-tabs-on-disconnect list-tools`);
+      expect(output).toContain('browser_navigate');
+    });
+  });
+
+  describe('createConnection closeTabsOnDisconnect guard', () => {
+    it('rejects a config with closeTabsOnDisconnect: true', async () => {
+      await expect(createConnection({ closeTabsOnDisconnect: true }))
+          .rejects.toThrow(/closeTabsOnDisconnect is only applied by the CLI's extension mode/);
+    });
+
+    it('constructs a server when closeTabsOnDisconnect is false', async () => {
+      const server = await createConnection({ closeTabsOnDisconnect: false });
+      await server.close();
+    });
+  });
   describe('browser session handles across handshake-free requests in proxy modes', () => {
     // Each handshake-free POST builds a fresh proxy backend with a fresh
     // inner BrowserServerBackend. With a request-local registry, the handle

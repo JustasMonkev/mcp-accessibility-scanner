@@ -43,6 +43,15 @@ export type ToolCapability =
 export type Config = {
   tabGroup?: boolean;
 
+  /**
+   * Close all tabs of the session, including user-picked tabs, when the client
+   * disconnects in extension mode (`--extension` or `--connect-tool`). Clicking
+   * Disconnect in the extension UI leaves tabs open. Requires Playwright
+   * Extension > 0.6.0; older extensions ignore the parameter. Rejected outside
+   * extension mode.
+   */
+  closeTabsOnDisconnect?: boolean;
+
   browser?: {
     browserAgent?: string;
 
