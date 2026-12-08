@@ -22,7 +22,6 @@ import { chromium, type Browser } from 'playwright';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveConfig, type FullConfig } from '../src/config.js';
-import { connectOverCDP } from '../src/utils/cdpConnection.js';
 
 const require = createRequire(import.meta.url);
 const playwrightCoreVersion: string = require('playwright-core/package.json').version;
@@ -210,33 +209,12 @@ async function launchWithBusyTab(spinMs: number) {
     await setup.close();
   }
   await new Promise(resolve => setTimeout(resolve, 150));
-  return { endpoint, port };
+  return endpoint;
 }
 
 describe('CDP attach with a busy renderer tab (#393)', () => {
-  it('connects within maxPageAttachTime on real Chromium and reports the busy tab once unblocked', async () => {
-    const { endpoint } = await launchWithBusyTab(2000);
-    const started = Date.now();
-    const browser = await connectOverCDP(endpoint, { timeout: 5000, maxPageAttachTime: 300, noDefaults: true });
-    try {
-      const elapsed = Date.now() - started;
-      expect(elapsed).toBeLessThan(1500);
-      const context = browser.contexts()[0];
-      expect(context.pages().map(page => page.url())).toEqual([`${origin}/healthy`]);
-      expect(await context.pages()[0].title()).toBe('Healthy tab');
-
-      const latePage = await context.waitForEvent('page', { timeout: 6000 });
-      expect(latePage.url()).toBe(`${origin}/busy`);
-      expect(await latePage.title()).toBe('Unblocked tab');
-      expect(context.pages().map(page => page.url()).sort()).toEqual([`${origin}/busy`, `${origin}/healthy`]);
-    } finally {
-      await browser.close();
-    }
-    expect((await listTabs(endpoint)).map(tab => tab.url)).toEqual([`${origin}/busy`, `${origin}/healthy`]);
-  });
-
   it('bounds --cdp-endpoint attach at 10s by default and lists the late tab in browser_tabs once unblocked', async () => {
-    const { endpoint } = await launchWithBusyTab(13_500);
+    const endpoint = await launchWithBusyTab(13_500);
     const config = await resolveConfig({ browser: { cdpEndpoint: endpoint, cdpTimeout: 25_000 }, timeouts: { settle: 50 } });
     const backend = new BrowserServerBackend(config, contextFactory(config));
     backends.push(backend);

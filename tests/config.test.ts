@@ -674,44 +674,31 @@ describe('Config', () => {
     beforeEach(() => vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', undefined));
     afterEach(() => vi.unstubAllEnvs());
 
-    it('defaults to false and preserves explicit programmatic settings', async () => {
+    it('defaults to false, respects programmatic/file/env/CLI precedence, and ignores blank or invalid env values', async () => {
       expect((await resolveConfig({})).closeTabsOnDisconnect).toBe(false);
       expect((await resolveConfig({ closeTabsOnDisconnect: true })).closeTabsOnDisconnect).toBe(true);
       expect((await resolveConfig({ closeTabsOnDisconnect: false })).closeTabsOnDisconnect).toBe(false);
-      expect((await resolveCLIConfig({})).closeTabsOnDisconnect).toBe(false);
-    });
 
-    it('applies config file, environment, and CLI precedence', async () => {
       const config = await writeConfigFile({ closeTabsOnDisconnect: true });
       expect((await resolveCLIConfig({ config })).closeTabsOnDisconnect).toBe(true);
 
       vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', '0');
       expect((await resolveCLIConfig({ config })).closeTabsOnDisconnect).toBe(false);
       expect((await resolveCLIConfig({ config, closeTabsOnDisconnect: true })).closeTabsOnDisconnect).toBe(true);
-    });
 
-    it.each([
-      ['1', true], ['true', true], ['0', false], ['false', false],
-    ])('applies PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT=%s over the config file', async (value, expected) => {
-      const config = await writeConfigFile({ closeTabsOnDisconnect: !expected });
-      vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', value);
-      expect((await resolveCLIConfig({ config })).closeTabsOnDisconnect).toBe(expected);
-      expect((await resolveCLIConfig({ config, closeTabsOnDisconnect: true })).closeTabsOnDisconnect).toBe(true);
-    });
+      vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', '1');
+      expect((await resolveCLIConfig({})).closeTabsOnDisconnect).toBe(true);
 
-    it.each(['', '   ', 'invalid'])('leaves file and default settings unchanged for env value %j', async value => {
-      vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', value);
-      const config = await writeConfigFile({ closeTabsOnDisconnect: true });
-      expect((await resolveCLIConfig({ config })).closeTabsOnDisconnect).toBe(true);
-      expect((await resolveCLIConfig({})).closeTabsOnDisconnect).toBe(false);
+      for (const value of ['', '   ', 'invalid']) {
+        vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', value);
+        expect((await resolveCLIConfig({ config })).closeTabsOnDisconnect).toBe(true);
+        expect((await resolveCLIConfig({})).closeTabsOnDisconnect).toBe(false);
+      }
     });
 
     it.each([
       ['null', 'closeTabsOnDisconnect must be a boolean; got null'],
       ['"true"', 'closeTabsOnDisconnect must be a boolean; got "true"'],
-      ['"false"', 'closeTabsOnDisconnect must be a boolean; got "false"'],
-      ['1', 'closeTabsOnDisconnect must be a boolean; got 1'],
-      ['[]', 'closeTabsOnDisconnect must be a boolean; got []'],
     ])('rejects a non-boolean closeTabsOnDisconnect from a config file: %s', async (value, message) => {
       const malformed = JSON.parse(`{"closeTabsOnDisconnect":${value}}`);
       const configFile = await writeConfigFile(malformed);

@@ -45,10 +45,8 @@ describe('BrowserServerBackend.callTool', () => {
         .rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
   });
 
-  it.each<[ToolCapability[] | undefined]>([
-    [undefined],
-  ])('does not expose or dispatch browser_install without install capability (%j)', async capabilities => {
-    const config = await resolveConfig({ capabilities });
+  it('does not expose or dispatch browser_install without install capability', async () => {
+    const config = await resolveConfig({});
     const backend = new BrowserServerBackend(config, unusedFactory);
     const names = (await backend.listTools()).map(tool => tool.name);
 

@@ -132,20 +132,6 @@ function writeStateFile() {
   return file;
 }
 
-// Captures the fresh tabs the page-replacement sweep creates. When the
-// attached context has a loaded page, the first newPage() call is the
-// mutation-probe page (closed immediately, never navigated); replacements
-// follow it.
-function collectFreshPages(browserContext: any) {
-  const created: any[] = [];
-  browserContext.newPage.mockImplementation(async () => {
-    const fresh = createMockPage('about:blank');
-    created.push(fresh);
-    return fresh;
-  });
-  return created;
-}
-
 function createMockChildProcess() {
   const childProcess = new EventEmitter() as any;
   childProcess.stderr = new EventEmitter();
@@ -1131,7 +1117,12 @@ describe('browserContextFactory', () => {
       held.close.mockImplementation(() => gate.promise);
       const browserContext = createMockBrowserContext();
       browserContext.pages.mockReturnValue(restored);
-      const replacements = collectFreshPages(browserContext);
+      const replacements: any[] = [];
+      browserContext.newPage.mockImplementation(async () => {
+        const fresh = createMockPage('about:blank');
+        replacements.push(fresh);
+        return fresh;
+      });
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const config = await resolveConfig({ browser: { contextOptions: { storageState: { cookies: [], origins: [] } } } });
       const creating = contextFactory(config).createContext({}, new AbortController().signal);

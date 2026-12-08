@@ -65,23 +65,20 @@ const type = defineTabTool({
     // only once the dialog is answered, and must not then submit the field.
     let callerStoppedWaiting = false;
 
-    try {
-      await tab.waitForCompletion(async () => {
-        const method = params.slowly ? 'pressSequentially' : 'fill';
-        if (params.slowly)
-          response.setIncludeSnapshot();
-        response.addCode(`${locatorSource}.${method}(${javascript.quote(params.text)});`);
-        await locator[method](params.text);
+    await tab.waitForCompletion(async () => {
+      const method = params.slowly ? 'pressSequentially' : 'fill';
+      if (params.slowly)
+        response.setIncludeSnapshot();
+      response.addCode(`${locatorSource}.${method}(${javascript.quote(params.text)});`);
+      await locator[method](params.text);
 
-        if (params.submit && !callerStoppedWaiting && !tab.modalStates().length) {
-          response.setIncludeSnapshot();
-          response.addCode(`${locatorSource}.press('Enter');`);
-          await locator.press('Enter');
-        }
-      });
-    } finally {
-      callerStoppedWaiting = true;
-    }
+      if (params.submit && !callerStoppedWaiting && !tab.modalStates().length) {
+        response.setIncludeSnapshot();
+        response.addCode(`${locatorSource}.press('Enter');`);
+        await locator.press('Enter');
+      }
+    });
+    callerStoppedWaiting = true;
   },
 });
 

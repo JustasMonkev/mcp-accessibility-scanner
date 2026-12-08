@@ -260,12 +260,11 @@ describe('audit_site tool', () => {
     context.tabs().push(siblingTab);
     const controller = new AbortController();
     const readStarted = Promise.withResolvers<void>();
-    const stall = () => {
-      readStarted.resolve();
-      return new Promise<never>(() => {});
-    };
     vi.spyOn(axe, 'runAxeScan').mockImplementation(async () => {
-      cookiesMock.mockImplementationOnce(stall);
+      cookiesMock.mockImplementationOnce(() => {
+        readStarted.resolve();
+        return new Promise<never>(() => {});
+      });
       return createAxeResult('https://example.com/', []);
     });
     const audit = auditSiteTool.handle(context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal);

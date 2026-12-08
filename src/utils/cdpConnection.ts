@@ -26,7 +26,6 @@ import { rejectOnAbort } from './timeout.js';
 
 const maxPayload = 256 * 1024 * 1024;
 const defaultMaxPageAttachTimeMs = 10_000;
-const maxTimerDelayMs = 2_147_483_647;
 const initialRelayCommandId = 2_147_483_647;
 
 type Upstream = Awaited<ReturnType<typeof coreBundle.server.WebSocketTransport.connect>>;
@@ -43,10 +42,6 @@ type PendingPage = {
   runIfWaitingSent: boolean;
   navigationCommitted: boolean;
 };
-
-type RelayCommand =
-  | { kind: 'detach'; targetId: string }
-  | { kind: 'attach' };
 
 function isCdpMessage(value: unknown): value is CdpMessage {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -88,18 +83,15 @@ class PageAttachLimiter {
   private readonly _sendUpstream: (message: CdpMessage) => void;
   private readonly _sendPeer: (message: CdpMessage) => void;
   private _connecting = true;
-  private _disposed = false;
   private _budgetExpired = false;
-  private _attachDeadline: number | undefined;
   private _attachTimer: ReturnType<typeof setTimeout> | undefined;
   private _nextRelayId = initialRelayCommandId;
-  private readonly _relayCommands = new Map<number, RelayCommand>();
+  private readonly _relayCommands = new Map<number, string | undefined>();
   private readonly _pendingPages = new Map<string, PendingPage>();
   private readonly _suppressedSessions = new Set<string>();
   private readonly _suppressedDetachEvents = new Set<string>();
   private readonly _deferredTargets = new Map<string, 'detaching' | 'detached'>();
-  private readonly _bufferedAttaches = new Map<string, CdpMessage>();
-  private readonly _bufferedSessionMessages = new Map<string, CdpMessage[]>();
+  private readonly _bufferedSessions = new Map<string, CdpMessage[]>();
 
   constructor(maxPageAttachTime: number, sendUpstream: (message: CdpMessage) => void, sendPeer: (message: CdpMessage) => void) {
     this._maxPageAttachTime = maxPageAttachTime;
@@ -108,8 +100,6 @@ class PageAttachLimiter {
   }
 
   onPeerMessage(message: CdpMessage): boolean {
-    if (this._disposed)
-      return false;
     const sessionId = messageSessionId(message);
     if (sessionId && this._suppressedSessions.has(sessionId))
       return false;
@@ -129,22 +119,18 @@ class PageAttachLimiter {
   }
 
   onUpstreamMessage(message: CdpMessage): boolean {
-    if (this._disposed)
-      return false;
     const sessionId = messageSessionId(message);
-    if (!sessionId && typeof message.id === 'number') {
-      const command = this._relayCommands.get(message.id);
-      if (command) {
-        this._relayCommands.delete(message.id);
-        if (command.kind === 'detach')
-          this._onDetachComplete(command.targetId);
-        return false;
-      }
+    if (!sessionId && typeof message.id === 'number' && this._relayCommands.has(message.id)) {
+      const targetId = this._relayCommands.get(message.id);
+      this._relayCommands.delete(message.id);
+      if (targetId !== undefined)
+        this._onDetachComplete(targetId);
+      return false;
     }
     if (sessionId) {
       if (this._suppressedSessions.has(sessionId))
         return false;
-      const buffered = this._bufferedSessionMessages.get(sessionId);
+      const buffered = this._bufferedSessions.get(sessionId);
       if (buffered) {
         buffered.push(message);
         return false;
@@ -157,12 +143,10 @@ class PageAttachLimiter {
       const detachedSessionId = message.params.sessionId;
       if (this._suppressedDetachEvents.delete(detachedSessionId))
         return false;
-      if (this._bufferedAttaches.delete(detachedSessionId)) {
-        this._bufferedSessionMessages.delete(detachedSessionId);
+      if (this._bufferedSessions.delete(detachedSessionId))
         return false;
-      }
       if (this._connecting)
-        this._finishPendingPage(detachedSessionId);
+        this._pendingPages.delete(detachedSessionId);
       return true;
     }
     if (message.method === 'Target.attachedToTarget' && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
@@ -171,8 +155,7 @@ class PageAttachLimiter {
       this._suppressedDetachEvents.delete(attachedSessionId);
       if (this._connecting && isAttachablePageTarget(message.params.targetInfo)) {
         if (this._budgetExpired) {
-          this._bufferedAttaches.set(attachedSessionId, message);
-          this._bufferedSessionMessages.set(attachedSessionId, []);
+          this._bufferedSessions.set(attachedSessionId, [message]);
           return false;
         }
         this._pendingPages.set(attachedSessionId, {
@@ -182,26 +165,25 @@ class PageAttachLimiter {
           runIfWaitingSent: false,
           navigationCommitted: false,
         });
-        this._armAttachTimer();
+        this._attachTimer ??= setTimeout(() => {
+          this._attachTimer = undefined;
+          this._deferPendingPages();
+        }, this._maxPageAttachTime);
       }
     }
     return true;
   }
 
   onConnected() {
-    if (this._disposed || !this._connecting)
-      return;
     this._connecting = false;
     clearTimeout(this._attachTimer);
     this._attachTimer = undefined;
     this._pendingPages.clear();
-    for (const [sessionId, attachMessage] of this._bufferedAttaches) {
-      this._sendPeer(attachMessage);
-      for (const queued of this._bufferedSessionMessages.get(sessionId) ?? [])
-        this._sendPeer(queued);
+    for (const queued of this._bufferedSessions.values()) {
+      for (const message of queued)
+        this._sendPeer(message);
     }
-    this._bufferedAttaches.clear();
-    this._bufferedSessionMessages.clear();
+    this._bufferedSessions.clear();
     for (const [targetId, state] of this._deferredTargets) {
       if (state === 'detached') {
         this._deferredTargets.delete(targetId);
@@ -211,17 +193,8 @@ class PageAttachLimiter {
   }
 
   dispose() {
-    this._disposed = true;
-    this._connecting = false;
     clearTimeout(this._attachTimer);
     this._attachTimer = undefined;
-    this._pendingPages.clear();
-    this._deferredTargets.clear();
-    this._relayCommands.clear();
-    this._suppressedSessions.clear();
-    this._suppressedDetachEvents.clear();
-    this._bufferedAttaches.clear();
-    this._bufferedSessionMessages.clear();
   }
 
   private _trackPendingSessionMessage(sessionId: string, message: CdpMessage) {
@@ -237,38 +210,17 @@ class PageAttachLimiter {
           entry.navigationCommitted = true;
       }
       if (entry.runIfWaitingSent && entry.pendingIds.size === 0 && entry.navigationCommitted)
-        this._finishPendingPage(sessionId);
+        this._pendingPages.delete(sessionId);
       return;
     }
     if (message.method === 'Inspector.targetCrashed') {
-      this._finishPendingPage(sessionId);
+      this._pendingPages.delete(sessionId);
       return;
     }
     if (message.method === 'Page.frameNavigated' && entry.frameTreeResolved) {
       entry.navigationCommitted = true;
       if (entry.runIfWaitingSent && entry.pendingIds.size === 0)
-        this._finishPendingPage(sessionId);
-    }
-  }
-
-  private _armAttachTimer() {
-    if (this._attachTimer || this._budgetExpired)
-      return;
-    const now = Date.now();
-    this._attachDeadline ??= now + this._maxPageAttachTime;
-    const delay = Math.max(0, this._attachDeadline - now);
-    this._attachTimer = setTimeout(() => {
-      this._attachTimer = undefined;
-      this._deferPendingPages();
-    }, delay);
-  }
-
-  private _finishPendingPage(sessionId: string) {
-    if (!this._pendingPages.delete(sessionId))
-      return;
-    if (this._pendingPages.size === 0 && this._attachTimer) {
-      clearTimeout(this._attachTimer);
-      this._attachTimer = undefined;
+        this._pendingPages.delete(sessionId);
     }
   }
 
@@ -280,7 +232,7 @@ class PageAttachLimiter {
       this._deferredTargets.set(entry.targetId, 'detaching');
       this._sendPeer({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: entry.targetId } });
       const id = this._nextRelayId--;
-      this._relayCommands.set(id, { kind: 'detach', targetId: entry.targetId });
+      this._relayCommands.set(id, entry.targetId);
       this._sendUpstream({ id, method: 'Target.detachFromTarget', params: { sessionId } });
     }
     this._pendingPages.clear();
@@ -299,7 +251,7 @@ class PageAttachLimiter {
 
   private _reattachTarget(targetId: string) {
     const id = this._nextRelayId--;
-    this._relayCommands.set(id, { kind: 'attach' });
+    this._relayCommands.set(id, undefined);
     this._sendUpstream({ id, method: 'Target.attachToTarget', params: { targetId, flatten: true } });
   }
 }
@@ -362,10 +314,7 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
 }
 
 export async function connectOverCDP(endpoint: string, options: CdpConnectOptions = {}) {
-  const { maxPageAttachTime: requestedMaxPageAttachTime, ...playwrightOptions } = options;
-  const maxPageAttachTime = requestedMaxPageAttachTime ?? defaultMaxPageAttachTimeMs;
-  if (!Number.isFinite(maxPageAttachTime) || maxPageAttachTime < 0 || maxPageAttachTime > maxTimerDelayMs)
-    throw new RangeError(`Invalid maxPageAttachTime ${maxPageAttachTime}: expected a finite number between 0 and ${maxTimerDelayMs}.`);
+  const { maxPageAttachTime = defaultMaxPageAttachTimeMs, ...playwrightOptions } = options;
   const timeout = options.timeout ?? 30000;
   const deadline = timeout > 0 ? Date.now() + timeout : 0;
   const controller = new AbortController();
@@ -380,6 +329,7 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
       return disposal;
     disposed = true;
     pageAttachLimiter?.dispose();
+    pageAttachLimiter = undefined;
     controller.abort(new Error('CDP connection closed.'));
     if (upstream) {
       upstream.onmessage = undefined;
@@ -451,6 +401,8 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
       };
       remote.onclose = () => { void dispose(); };
       peer.on('message', data => {
+        if (disposed)
+          return;
         try {
           const message: unknown = JSON.parse(data.toString());
           if (!isCdpMessage(message))
