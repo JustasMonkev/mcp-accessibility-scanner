@@ -566,6 +566,67 @@ describe('CLI command dispatch contract', () => {
     });
   });
 
+  describe('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION validation', () => {
+    it.each(['0', '4', '2.5', 'abc'])('rejects invalid version %j at startup', async value => {
+      const { stderr } = await collectFailure(['--extension', 'list-tools'], {
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: value,
+      });
+      expect(stderr).toContain('Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION');
+    });
+
+    it('rejects outside extension mode instead of silently ignoring it', async () => {
+      const { stderr } = await collectFailure(['list-tools'], {
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
+      });
+      expect(stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode');
+    });
+
+    it('rejects --connect-tool interactive without --extension', async () => {
+      const { stderr } = await collectFailure(['--connect-tool', 'interactive'], {
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
+      });
+      expect(stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode');
+    });
+
+    it('rejects --connect-tool --vscode instead of ignoring the version', async () => {
+      const { stderr } = await collectFailure(['--connect-tool', '--vscode', 'list-tools'], {
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
+      });
+      expect(stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode');
+    });
+
+    it('rejects --connect-tool with a storage state or origin restriction when extension provider is unreachable', async () => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-proto-'));
+      const stateFile = path.join(stateDir, 'auth.json');
+      fs.writeFileSync(stateFile, JSON.stringify({}));
+      const storageFailure = await collectFailure(['--connect-tool', '--storage-state', stateFile, 'list-tools'], {
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
+      });
+      expect(storageFailure.stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with a storage state');
+
+      const originFailure = await collectFailure(['--connect-tool', '--allowed-origins', 'https://example.com', 'list-tools'], {
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
+      });
+      expect(originFailure.stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with origin restrictions');
+    });
+
+    it('accepts v3 in extension modes and treats blank values as unset', () => {
+      const extensionOutput = execFileSync(process.execPath, [...cliArgs, '--extension', 'list-tools'], {
+        encoding: 'utf-8',
+        timeout: 15_000,
+        env: { ...process.env, PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' },
+      });
+      expect(extensionOutput).toContain('browser_navigate');
+
+      const blankOutput = execFileSync(process.execPath, [...cliArgs, 'list-tools'], {
+        encoding: 'utf-8',
+        timeout: 15_000,
+        env: { ...process.env, PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '   ' },
+      });
+      expect(blankOutput).toContain('browser_navigate');
+    });
+  });
+
   describe('createConnection browser.profileDirName guard', () => {
     it('rejects a config carrying browser.profileDirName', async () => {
       await expect(createConnection({ browser: { profileDirName: 'Profile 1' } }))

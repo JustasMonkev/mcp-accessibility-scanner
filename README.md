@@ -197,7 +197,7 @@ Device names supplied through `--device` or `PLAYWRIGHT_MCP_DEVICE` must match a
 
 ### Browser extension mode
 
-Use `--extension` to connect through the current [Playwright Extension](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md), which must support extension protocol v2.
+Use `--extension` to connect through the current [Playwright Extension](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md). The relay defaults to extension protocol v2 (compatible with both released v2 extensions and newer v2-compatibility builds that drop `chrome.debugger.detach` and `chrome.tabs.onRemoved`). Set `PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION=3` to use extension protocol v3 (pass-through flat-session CDP for extension builds containing [upstream change #44270](https://github.com/microsoft/playwright/pull/44270)); setting it to an unsupported value or outside extension mode (`--extension` or `--connect-tool`) fails at startup, and a blank/whitespace-only value is treated as unset.
 
 ```bash
 npx --allow-scripts=re2 mcp-accessibility-scanner --extension
@@ -214,7 +214,7 @@ Token-bypass connections are not background-safe: Chrome focuses the connection 
 With a token, the extension must connect and finish setup within 30 seconds after the connection page opens. Failed attempts release the relay so the next tool call can retry. Without a token, manual approval waits up to 5 minutes; if you miss it, the call fails, the relay is released, and the next tool call opens the connect page again.
 When `--user-data-dir` contains multiple Chrome profiles, the profile with the extension installed is selected automatically, preferring Chrome's last-used profile. Pass `--profile-dir-name` (or set `PLAYWRIGHT_MCP_PROFILE_DIR_NAME`) to select a profile explicitly; it requires `--user-data-dir` and accepts a Chrome profile directory name such as `Default` or `Profile 1` (see "Profile Path" at `chrome://version`). The `PLAYWRIGHT_MCP_EXTENSION_TOKEN` approval token is specific to the profile, so when selecting a profile explicitly, use the token shown in that profile.
 
-Packed extensions require an enabled record in the profile's preferences; a leftover extension directory alone does not count as installed. Profiles whose preferences mark the extension disabled or uninstalled are excluded from automatic selection and rejected for explicit selection. Explicit selection with a custom executable skips local installation checks. A whitespace-only `PLAYWRIGHT_MCP_PROFILE_DIR_NAME` is treated as unset; other string environment variables retain their existing blank-value handling.
+Packed extensions require an enabled record in the profile's preferences; a leftover extension directory alone does not count as installed. Profiles whose preferences mark the extension disabled or uninstalled are excluded from automatic selection and rejected for explicit selection. Explicit selection with a custom executable skips local installation checks. A whitespace-only `PLAYWRIGHT_MCP_PROFILE_DIR_NAME` or `PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION` is treated as unset; other string environment variables retain their existing blank-value handling.
 
 ### Discovering available tools (`list-tools` subcommand)
 

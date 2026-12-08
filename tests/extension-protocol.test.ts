@@ -27,7 +27,13 @@ import * as playwright from 'playwright';
 import { CDPRelayServer } from '../src/extension/cdpRelay.js';
 import { ExtensionContextFactory } from '../src/extension/extensionContextFactory.js';
 import { ExtensionProtocolV2 } from '../src/extension/cdpRelayV2.js';
-import { EXTENSION_ID, VERSION } from '../src/extension/protocol.js';
+import { ExtensionProtocolV3 } from '../src/extension/cdpRelayV3.js';
+import {
+  assertSupportedProtocolVersion,
+  EXTENSION_ID,
+  parseExtensionProtocolVersion,
+  VERSION,
+} from '../src/extension/protocol.js';
 
 import type { CDPMessage } from '../src/extension/cdpRelayV2.js';
 import type { Tab } from '../src/extension/protocol.js';
@@ -69,6 +75,16 @@ describe('extension protocol v2', () => {
     handler.handleExtensionEvent('extension.initialized', []);
     await expect(handler.ready()).resolves.toBeUndefined();
 
+    await expect(handler.handleCDPCommand('Browser.getVersion', undefined, undefined))
+        .resolves.toEqual({
+          result: {
+            protocolVersion: '1.3',
+            product: 'Chrome/Extension-Bridge',
+            userAgent: 'CDP-Bridge-Server/1.0.0',
+          },
+        });
+    await expect(handler.handleCDPCommand('Browser.setDownloadBehavior', { behavior: 'deny' }, undefined))
+        .resolves.toEqual({ result: {} });
     await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
         .resolves.toEqual({ result: {} });
     expect(sendCommand).toHaveBeenNthCalledWith(1, 'chrome.debugger.attach', [{ tabId: 7 }, '1.3']);
@@ -695,6 +711,187 @@ describe('extension protocol v2', () => {
       { method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } },
       { method: 'Target.detachedFromTarget', params: { sessionId: 'pw-tab-1' } },
     ]);
+  });
+
+  it('still emits Target.detachedFromTarget on real onDetach when chrome.debugger.detach is unsupported after a failed getTargetInfo', async () => {
+    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
+    let targetInfoCalls = 0;
+    const sendCommand = vi.fn(async (method: string, params: any[]) => {
+      if (method === 'chrome.debugger.attach')
+        return {};
+      if (method === 'chrome.debugger.detach')
+        throw new Error('Unknown method: chrome.debugger.detach');
+      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
+        if (++targetInfoCalls === 1)
+          throw new Error('Target.getTargetInfo timed out');
+        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
+      }
+      return {};
+    });
+    const messages: CDPMessage[] = [];
+    const handler = new ExtensionProtocolV2(sendCommand);
+    handler.connectOverCDP(message => messages.push(message));
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
+        .resolves.toEqual({ result: {} });
+    expect(messages).toMatchObject([{ method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1' } }]);
+
+    // New extension v2 compat layer never sends chrome.tabs.onRemoved; tab close arrives as onDetach.
+    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
+    expect(messages.at(-1)).toMatchObject({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
+    });
+
+    // Once detach is known to be unsupported, subsequent failed attaches do not send noisy detach calls.
+    const secondTab = { id: 8, index: 1, windowId: 1, url: 'https://example.org', active: false, pinned: false };
+    let secondTabTargetInfoCalls = 0;
+    sendCommand.mockImplementation(async (method: string, params: any[]) => {
+      if (method === 'chrome.debugger.attach')
+        return {};
+      if (method === 'chrome.debugger.detach')
+        throw new Error('Unknown method: chrome.debugger.detach');
+      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
+        if (++secondTabTargetInfoCalls === 1)
+          throw new Error('Target.getTargetInfo timed out');
+        return { targetInfo: { targetId: 'target-8', type: 'page', url: secondTab.url } };
+      }
+      return {};
+    });
+    sendCommand.mockClear();
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [secondTab]);
+    await vi.waitFor(() => expect(secondTabTargetInfoCalls).toBe(1));
+    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(0);
+  });
+
+  it('disables auto-attach cleanly when chrome.debugger.detach is unsupported and skips subsequent detach calls', async () => {
+    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
+    const sendCommand = vi.fn(async (method: string, params: any[]) => {
+      if (method === 'chrome.debugger.detach')
+        throw new Error('Unknown method: chrome.debugger.detach');
+      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo')
+        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
+      return {};
+    });
+    const messages: CDPMessage[] = [];
+    const handler = new ExtensionProtocolV2(sendCommand);
+    handler.connectOverCDP(message => messages.push(message));
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
+        .resolves.toEqual({ result: {} });
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined))
+        .resolves.toEqual({ result: {} });
+    expect(messages.at(-1)).toMatchObject({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
+    });
+    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(1);
+
+    // Re-enabling and disabling again should not send chrome.debugger.detach once unsupported.
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
+        .resolves.toEqual({ result: {} });
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined))
+        .resolves.toEqual({ result: {} });
+    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(1);
+    expect(messages.filter(message => message.method === 'Target.detachedFromTarget')).toHaveLength(2);
+  });
+
+  it('stops sending undo chrome.debugger.detach on abandoned attempts once unsupported', async () => {
+    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
+    let releaseFirstTargetInfo!: () => void;
+    const firstTargetInfo = new Promise<void>(resolve => releaseFirstTargetInfo = resolve);
+    let releaseSecondTargetInfo!: () => void;
+    const secondTargetInfo = new Promise<void>(resolve => releaseSecondTargetInfo = resolve);
+    let targetInfoCalls = 0;
+    const sendCommand = vi.fn(async (method: string, params: any[]) => {
+      if (method === 'chrome.debugger.detach')
+        throw new Error('Unknown method: chrome.debugger.detach');
+      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo') {
+        const call = ++targetInfoCalls;
+        if (call === 1)
+          await firstTargetInfo;
+        else if (call === 2)
+          await secondTargetInfo;
+        return { targetInfo: { targetId: `target-${params[0].tabId}`, type: 'page', url: tab.url } };
+      }
+      return {};
+    });
+    const handler = new ExtensionProtocolV2(sendCommand);
+    handler.connectOverCDP(() => {});
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+
+    const firstAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+    await vi.waitFor(() => expect(targetInfoCalls).toBe(1));
+    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
+    releaseFirstTargetInfo();
+    await expect(firstAttach).resolves.toEqual({ result: {} });
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined))
+        .resolves.toEqual({ result: {} });
+    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(1);
+
+    // Second abandoned attempt does not send chrome.debugger.detach at all.
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [{ ...tab, id: 8 }]);
+    const secondAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+    await vi.waitFor(() => expect(targetInfoCalls).toBe(2));
+    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 8 }, 'target_closed']);
+    releaseSecondTargetInfo();
+    await expect(secondAttach).resolves.toEqual({ result: {} });
+    expect(sendCommand.mock.calls.filter(([method]) => method === 'chrome.debugger.detach')).toHaveLength(1);
+  });
+
+  it('cleans up closed tabs and child sessions via chrome.debugger.onDetach even without chrome.tabs.onRemoved', async () => {
+    const tab1 = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
+    const tab2 = { id: 8, index: 1, windowId: 1, url: 'https://example.org', active: false, pinned: false };
+    const sendCommand = vi.fn(async (method: string, params: any[]) => {
+      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo')
+        return { targetInfo: { targetId: `target-${params[0].tabId}`, type: 'page' } };
+      return {};
+    });
+    const messages: CDPMessage[] = [];
+    const handler = new ExtensionProtocolV2(sendCommand);
+    handler.connectOverCDP(message => messages.push(message));
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab1]);
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab2]);
+
+    // tab2 closes before auto-attach without chrome.tabs.onRemoved.
+    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 8 }, 'target_closed']);
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
+        .resolves.toEqual({ result: {} });
+    expect(sendCommand.mock.calls.filter(([method, params]) => method === 'chrome.debugger.attach' && params[0].tabId === 8)).toHaveLength(0);
+
+    // Attach a child session on tab1, then close tab1 via onDetach alone.
+    handler.handleExtensionEvent('chrome.debugger.onEvent', [{ tabId: 7 }, 'Target.attachedToTarget', { sessionId: 'child-1' }]);
+    handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 7 }, 'target_closed']);
+    expect(messages.at(-1)).toMatchObject({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
+    });
+    await expect(handler.forwardToExtension('Runtime.enable', {}, 'child-1'))
+        .rejects.toThrow('No tab found for sessionId: child-1');
+  });
+
+  it('still cleans up local session state during disableAutoAttach when Chrome reports the tab is already detached', async () => {
+    const tab = { id: 7, index: 0, windowId: 1, url: 'https://example.com', active: true, pinned: false };
+    const sendCommand = vi.fn(async (method: string, params: any[]) => {
+      if (method === 'chrome.debugger.detach')
+        throw new Error('Debugger is not attached to the tab with id: 7');
+      if (method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo')
+        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
+      return {};
+    });
+    const messages: CDPMessage[] = [];
+    const handler = new ExtensionProtocolV2(sendCommand);
+    handler.connectOverCDP(message => messages.push(message));
+    handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
+    await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
+    await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined))
+        .resolves.toEqual({ result: {} });
+    expect(messages.at(-1)).toMatchObject({
+      method: 'Target.detachedFromTarget',
+      params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
+    });
   });
 
   it('accepts a replacement extension connection after disconnect', async () => {
@@ -1432,5 +1629,311 @@ describe('cdp relay upgrade hardening', () => {
     const { relay } = await startRelay();
     const result = await attemptUpgrade(relay.extensionEndpoint(), {});
     expect(result).toEqual({ opened: true });
+  });
+});
+
+describe('extension protocol v3', () => {
+  it('validates supported protocol versions and treats blank env values as unset', () => {
+    expect(parseExtensionProtocolVersion(undefined)).toBeUndefined();
+    expect(parseExtensionProtocolVersion('')).toBeUndefined();
+    expect(parseExtensionProtocolVersion('   ')).toBeUndefined();
+    expect(parseExtensionProtocolVersion('2')).toBe(2);
+    expect(parseExtensionProtocolVersion(' 3 ')).toBe(3);
+    expect(assertSupportedProtocolVersion(2)).toBe(2);
+    expect(assertSupportedProtocolVersion(3)).toBe(3);
+
+    for (const invalid of ['0', '1', '4', '2.5', '3abc', 'v3', '-1'])
+      expect(() => parseExtensionProtocolVersion(invalid)).toThrow(/Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION.*supported versions are 2 and 3/);
+    expect(() => assertSupportedProtocolVersion(4)).toThrow(/Unsupported extension protocol version 4.*supported versions are 2 and 3/);
+  });
+
+  it('probes Browser.getVersion for readiness and passes flat-session CDP messages through verbatim', async () => {
+    const sentToExtension: CDPMessage[] = [];
+    const sentToPlaywright: CDPMessage[] = [];
+    const handler = new ExtensionProtocolV3(message => sentToExtension.push(message));
+    handler.connectOverCDP(message => sentToPlaywright.push(message));
+
+    handler.onExtensionConnect();
+    handler.onExtensionConnect();
+    expect(sentToExtension).toEqual([{ id: expect.any(Number), method: 'Browser.getVersion' }]);
+    const probeId = sentToExtension[0].id!;
+
+    handler.handleExtensionMessage({
+      id: probeId,
+      result: { protocolVersion: '1.3', product: 'Chrome/Extension-Bridge', userAgent: 'CDP-Bridge-Server/1.0.0' },
+    });
+    await expect(handler.ready()).resolves.toBeUndefined();
+    // Init probe response is consumed internally and not leaked to Playwright.
+    expect(sentToPlaywright).toEqual([]);
+
+    // Forward commands verbatim to the extension.
+    handler.handlePlaywrightMessage({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } });
+    handler.handlePlaywrightMessage({ id: 2, sessionId: 'pw-tab-1', method: 'Runtime.evaluate', params: { expression: '1 + 1' } });
+    expect(sentToExtension.slice(1)).toEqual([
+      { id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true, flatten: true } },
+      { id: 2, sessionId: 'pw-tab-1', method: 'Runtime.evaluate', params: { expression: '1 + 1' } },
+    ]);
+
+    // Forward events and responses (including CDP error codes) verbatim to Playwright.
+    const attachedEvent: CDPMessage = {
+      method: 'Target.attachedToTarget',
+      params: { sessionId: 'pw-tab-1', targetInfo: { targetId: 'target-7', type: 'page', attached: true, tabId: 7 } },
+    };
+    const errorResponse: CDPMessage = {
+      id: 2,
+      sessionId: 'pw-tab-1',
+      error: { code: -32000, message: 'Cannot find context' },
+    };
+    handler.handleExtensionMessage(attachedEvent);
+    handler.handleExtensionMessage(errorResponse);
+    expect(sentToPlaywright).toEqual([attachedEvent, errorResponse]);
+  });
+
+  it('rejects readiness when the v3 init probe fails or the extension disconnects early', async () => {
+    const sent: CDPMessage[] = [];
+    const errorHandler = new ExtensionProtocolV3(message => sent.push(message));
+    errorHandler.onExtensionConnect();
+    errorHandler.handleExtensionMessage({ id: sent[0].id, error: { message: 'Session init failed' } });
+    await expect(errorHandler.ready()).rejects.toThrow('Session init failed');
+
+    const disconnectHandler = new ExtensionProtocolV3(() => {});
+    disconnectHandler.onExtensionConnect();
+    disconnectHandler.onExtensionDisconnect('User closed the connect page');
+    await expect(disconnectHandler.ready()).rejects.toThrow('Extension disconnected before initialization: User closed the connect page');
+
+    const failedConnectHandler = new ExtensionProtocolV3(() => {
+      throw new Error('Unexpected WebSocket state: 3');
+    });
+    failedConnectHandler.onExtensionConnect();
+    await expect(failedConnectHandler.ready()).rejects.toThrow('Unexpected WebSocket state: 3');
+
+    const sendErrorMessages: CDPMessage[] = [];
+    const disconnectedSendHandler = new ExtensionProtocolV3(() => {
+      throw new Error('Extension not connected');
+    });
+    disconnectedSendHandler.connectOverCDP(message => sendErrorMessages.push(message));
+    disconnectedSendHandler.handlePlaywrightMessage({ id: 9, sessionId: 'pw-tab-1', method: 'Page.enable' });
+    expect(sendErrorMessages).toEqual([{ id: 9, sessionId: 'pw-tab-1', error: { message: 'Extension not connected' } }]);
+  });
+
+  it('bridges flat-session CDP commands, errors, and events over WebSockets when protocolVersion=3 is configured', async () => {
+    vi.mocked(spawn).mockClear();
+    const server = http.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    let extension: WebSocket | undefined;
+    let client: WebSocket | undefined;
+    try {
+      const connecting = relay.ensureExtensionConnectionForMCPContext(
+          { name: 'test-client', version: '1.0.0' },
+          new AbortController().signal);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const connectUrl = new URL((vi.mocked(spawn).mock.calls[0][1] as string[]).at(-1)!);
+      expect(connectUrl.searchParams.get('protocolVersion')).toBe('3');
+
+      extension = new WebSocket(relay.extensionEndpoint());
+      const receivedByExtension: CDPMessage[] = [];
+      extension.on('message', data => {
+        const message: CDPMessage = JSON.parse(data.toString());
+        receivedByExtension.push(message);
+        if (message.method === 'Browser.getVersion') {
+          extension!.send(JSON.stringify({
+            id: message.id,
+            result: { protocolVersion: '1.3', product: 'Chrome/Extension-Bridge', userAgent: 'CDP-Bridge-Server/1.0.0' },
+          }));
+        } else if (message.method === 'Target.setAutoAttach') {
+          extension!.send(JSON.stringify({
+            method: 'Target.attachedToTarget',
+            params: { sessionId: 'pw-tab-1', targetInfo: { targetId: 'target-7', type: 'page', attached: true, tabId: 7 }, waitingForDebugger: false },
+          }));
+          extension!.send(JSON.stringify({ id: message.id, result: {} }));
+        } else if (message.method === 'Target.createTarget') {
+          extension!.send(JSON.stringify({ id: message.id, result: { targetId: 'target-8' } }));
+        } else if (message.method === 'Runtime.evaluate') {
+          extension!.send(JSON.stringify({
+            id: message.id,
+            sessionId: message.sessionId,
+            error: { code: -32000, message: 'Execution context was destroyed' },
+          }));
+        } else if (message.method === 'Target.closeTarget') {
+          extension!.send(JSON.stringify({
+            method: 'Target.detachedFromTarget',
+            params: { sessionId: 'pw-tab-1', targetId: 'target-7' },
+          }));
+          extension!.send(JSON.stringify({ id: message.id, result: { success: true } }));
+        }
+      });
+
+      await expect(connecting).resolves.toBeUndefined();
+      // Relay sent Browser.getVersion probe to verify extension readiness.
+      expect(receivedByExtension).toEqual([{ id: expect.any(Number), method: 'Browser.getVersion' }]);
+
+      client = new WebSocket(relay.cdpEndpoint());
+      await once(client, 'open');
+      const receivedByClient: CDPMessage[] = [];
+      client.on('message', data => receivedByClient.push(JSON.parse(data.toString())));
+
+      client.send(JSON.stringify({ id: 1, method: 'Browser.getVersion' }));
+      client.send(JSON.stringify({ id: 2, method: 'Target.setAutoAttach', params: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true } }));
+      client.send(JSON.stringify({ id: 3, method: 'Target.createTarget', params: { url: 'https://example.org' } }));
+      client.send(JSON.stringify({ id: 4, sessionId: 'pw-tab-1', method: 'Runtime.evaluate', params: { expression: '1 + 1' } }));
+      client.send(JSON.stringify({ id: 5, method: 'Target.closeTarget', params: { targetId: 'target-7' } }));
+
+      await vi.waitFor(() => expect(receivedByClient).toHaveLength(7));
+      expect(receivedByClient).toEqual([
+        { id: 1, result: { protocolVersion: '1.3', product: 'Chrome/Extension-Bridge', userAgent: 'CDP-Bridge-Server/1.0.0' } },
+        { method: 'Target.attachedToTarget', params: { sessionId: 'pw-tab-1', targetInfo: { targetId: 'target-7', type: 'page', attached: true, tabId: 7 }, waitingForDebugger: false } },
+        { id: 2, result: {} },
+        { id: 3, result: { targetId: 'target-8' } },
+        { id: 4, sessionId: 'pw-tab-1', error: { code: -32000, message: 'Execution context was destroyed' } },
+        { method: 'Target.detachedFromTarget', params: { sessionId: 'pw-tab-1', targetId: 'target-7' } },
+        { id: 5, result: { success: true } },
+      ]);
+      // Every Playwright command (including Browser.getVersion) was forwarded directly to the v3 extension.
+      expect(receivedByExtension.slice(1).map(message => message.method)).toEqual([
+        'Browser.getVersion',
+        'Target.setAutoAttach',
+        'Target.createTarget',
+        'Runtime.evaluate',
+        'Target.closeTarget',
+      ]);
+    } finally {
+      client?.close();
+      extension?.close();
+      relay.stop();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('selects protocol v3 via PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION and defaults to v2 when unset or blank', async () => {
+    for (const [envValue, expectedVersion] of [[undefined, '2'], ['', '2'], ['   ', '2'], ['2', '2'], ['3', '3']] as const) {
+      vi.mocked(spawn).mockClear();
+      if (envValue === undefined)
+        vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION', '');
+      else
+        vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION', envValue);
+      const server = http.createServer();
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+      const controller = new AbortController();
+      try {
+        const connecting = relay.ensureExtensionConnectionForMCPContext(
+            { name: 'test-client', version: '1.0.0' },
+            controller.signal);
+        await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+        const connectUrl = new URL((vi.mocked(spawn).mock.calls[0][1] as string[]).at(-1)!);
+        expect(connectUrl.searchParams.get('protocolVersion')).toBe(expectedVersion);
+        controller.abort(new Error('done asserting'));
+        await expect(connecting).rejects.toThrow('done asserting');
+      } finally {
+        relay.stop();
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        vi.unstubAllEnvs();
+      }
+    }
+  });
+
+  it('reports immediate close reasons, trims long close reasons, closes on malformed JSON, and reconnects in v3 mode', async () => {
+    vi.mocked(spawn).mockClear();
+    const server = http.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    try {
+      // 1. Immediate close reports the extension's close reason.
+      const firstAttempt = relay.ensureExtensionConnectionForMCPContext(
+          { name: 'test-client', version: '1.0.0' },
+          new AbortController().signal);
+      const firstFailure = expect(firstAttempt).rejects.toThrow('Extension disconnected before initialization: User closed the connect page');
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const rejected = new WebSocket(relay.extensionEndpoint());
+      await once(rejected, 'open');
+      rejected.close(1000, 'User closed the connect page');
+      await firstFailure;
+      await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
+
+      // 2. Malformed and non-object JSON both close the extension connection cleanly.
+      for (const badPayload of ['{not-json', '[]']) {
+        const badAttempt = relay.ensureExtensionConnectionForMCPContext(
+            { name: 'test-client', version: '1.0.0' },
+            new AbortController().signal);
+        const badFailure = expect(badAttempt).rejects.toThrow('Extension disconnected before initialization');
+        const malformed = new WebSocket(relay.extensionEndpoint());
+        await once(malformed, 'open');
+        malformed.send(badPayload);
+        await once(malformed, 'close');
+        await badFailure;
+        await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
+      }
+
+      // 3. Reconnection succeeds and trims a long close reason for the CDP client.
+      const thirdAttempt = relay.ensureExtensionConnectionForMCPContext(
+          { name: 'test-client', version: '1.0.0' },
+          new AbortController().signal);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(4));
+      const connected = new WebSocket(relay.extensionEndpoint());
+      connected.on('message', data => {
+        const message: CDPMessage = JSON.parse(data.toString());
+        if (message.method === 'Browser.getVersion')
+          connected.send(JSON.stringify({ id: message.id, result: { protocolVersion: '1.3' } }));
+      });
+      await expect(thirdAttempt).resolves.toBeUndefined();
+
+      const client = new WebSocket(relay.cdpEndpoint());
+      await once(client, 'open');
+      const clientClosed = once(client, 'close');
+      connected.close(1000, 'é'.repeat(60));
+      const [code, reason] = await clientClosed as [number, Buffer];
+      expect(code).toBe(1000);
+      expect(reason.byteLength).toBeLessThanOrEqual(123);
+      expect(reason.toString()).toMatch(/^Extension disconnected: é+$/);
+    } finally {
+      relay.stop();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('includes the version-mismatch hint on v3 connect timeout and forwards protocolVersion through ExtensionContextFactory', async () => {
+    vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', 'test-token');
+    vi.mocked(spawn).mockClear();
+    const server = http.createServer();
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const connecting = relay.ensureExtensionConnectionForMCPContext(
+          { name: 'test-client', version: '1.0.0' },
+          new AbortController().signal);
+      const failure = expect(connecting).rejects.toThrow('If the connect page reports a protocol version mismatch, update the Playwright Extension or unset PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION.');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failure;
+    } finally {
+      vi.useRealTimers();
+      relay.stop();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      vi.unstubAllEnvs();
+    }
+
+    vi.mocked(spawn).mockClear();
+    const controller = new AbortController();
+    const factory = new ExtensionContextFactory({ browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    const connecting = factory.createContext({ name: 'test-client', version: '1.0.0' }, controller.signal);
+    const failure = expect(connecting).rejects.toThrow('cancelled');
+    try {
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const url = (vi.mocked(spawn).mock.calls[0][1] as string[]).at(-1)!;
+      expect(new URL(url).searchParams.get('protocolVersion')).toBe('3');
+    } finally {
+      controller.abort(new Error('cancelled'));
+      await failure;
+    }
   });
 });

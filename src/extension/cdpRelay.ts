@@ -29,6 +29,7 @@ import { rejectAfterTimeout, rejectOnAbort } from '../utils/timeout.js';
 import { isHttpUrl } from '../utils/httpUrl.js';
 import { ManualPromise } from '../mcp/manualPromise.js';
 import { ExtensionProtocolV2 } from './cdpRelayV2.js';
+import { ExtensionProtocolV3 } from './cdpRelayV3.js';
 import * as protocol from './protocol.js';
 
 import type { Duplex } from 'node:stream';
@@ -82,12 +83,20 @@ export type ExtensionBrowserOptions = {
   profileDirName?: string;
   tabGroup?: boolean;
   closeTabsOnDisconnect?: boolean;
+  protocolVersion?: protocol.ProtocolVersion;
 };
+
+type ExtensionTransportConnection = {
+  close(message: string): void;
+};
+
+type ExtensionProtocolHandler = ExtensionProtocolV2 | ExtensionProtocolV3;
 
 export class CDPRelayServer {
   private _server: http.Server;
   private _wsHost: string;
   private readonly _browser: ExtensionBrowserOptions;
+  private readonly _protocolVersion: protocol.ProtocolVersion;
   private readonly _token = process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
   private _cdpPath: string;
   private readonly _cdpToken = crypto.randomUUID();
@@ -95,8 +104,8 @@ export class CDPRelayServer {
   private _connectPagePrefix: string;
   private _wss: WebSocketServer;
   private _playwrightConnection: WebSocket | null = null;
-  private _extensionConnection: ExtensionConnection | null = null;
-  private _handler!: ExtensionProtocolV2;
+  private _extensionConnection: ExtensionTransportConnection | null = null;
+  private _handler!: ExtensionProtocolHandler;
   private _extensionConnectionPromise!: ManualPromise;
   private _launchedBrowser: ChildProcess | undefined;
 
@@ -104,6 +113,9 @@ export class CDPRelayServer {
     this._server = server;
     this._wsHost = httpAddressToString(server.address()).replace(/^http/, 'ws');
     this._browser = browser;
+    this._protocolVersion = browser.protocolVersion !== undefined
+      ? protocol.assertSupportedProtocolVersion(browser.protocolVersion)
+      : (protocol.parseExtensionProtocolVersion(process.env.PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION) ?? protocol.VERSION);
 
     const uuid = crypto.randomUUID();
     this._cdpPath = `/cdp/${uuid}`;
@@ -154,9 +166,12 @@ export class CDPRelayServer {
       await rejectOnAbort(() => this._connectBrowser(clientInfo, abortSignal), abortSignal);
     debugLogger('Waiting for incoming extension connection');
     const ready = rejectOnAbort(() => Promise.all([this._extensionConnectionPromise, this._handler.ready()]), abortSignal);
+    const versionHint = this._protocolVersion === 3
+      ? ' If the connect page reports a protocol version mismatch, update the Playwright Extension or unset PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION.'
+      : '';
     await (this._token
-      ? rejectAfterTimeout(ready, 30_000, EXTENSION_CONNECT_TIMEOUT_MESSAGE)
-      : rejectAfterTimeout(ready, EXTENSION_APPROVAL_TIMEOUT_MS, EXTENSION_APPROVAL_TIMEOUT_MESSAGE));
+      ? rejectAfterTimeout(ready, 30_000, `${EXTENSION_CONNECT_TIMEOUT_MESSAGE}${versionHint}`)
+      : rejectAfterTimeout(ready, EXTENSION_APPROVAL_TIMEOUT_MS, `${EXTENSION_APPROVAL_TIMEOUT_MESSAGE}${versionHint}`));
     debugLogger('Extension connection established');
   }
 
@@ -167,7 +182,7 @@ export class CDPRelayServer {
       version: clientInfo.version,
     };
     url.searchParams.set('client', JSON.stringify(client));
-    url.searchParams.set('protocolVersion', protocol.VERSION.toString());
+    url.searchParams.set('protocolVersion', this._protocolVersion.toString());
     if (this._browser.tabGroup === false)
       url.searchParams.set('tabGroup', 'false');
     if (this._browser.closeTabsOnDisconnect)
@@ -277,10 +292,11 @@ export class CDPRelayServer {
       ws.close(1000, 'Another CDP client already connected');
       return;
     }
+    const handler = this._handler;
     this._playwrightConnection = ws;
-    this._handler.connectOverCDP(message => this._sendToPlaywright(message));
+    handler.connectOverCDP(message => this._sendToPlaywright(message));
     ws.on('message', data => {
-      void this._handlePlaywrightMessage(data).catch(error => {
+      void this._handlePlaywrightMessage(handler, data).catch(error => {
         debugLogger(`Error while handling Playwright message\n${data.toString()}\n`, error);
       });
     });
@@ -309,8 +325,16 @@ export class CDPRelayServer {
     this._extensionConnection = null;
     this._extensionConnectionPromise = new ManualPromise();
     void this._extensionConnectionPromise.catch(logUnhandledError);
+    if (this._protocolVersion === 3) {
+      this._handler = new ExtensionProtocolV3(message => {
+        if (!(this._extensionConnection instanceof CDPExtensionConnection))
+          throw new Error('Extension not connected');
+        this._extensionConnection.send(message);
+      });
+      return;
+    }
     this._handler = new ExtensionProtocolV2((method, params) => {
-      if (!this._extensionConnection)
+      if (!(this._extensionConnection instanceof ExtensionConnection))
         throw new Error('Extension not connected');
       return this._extensionConnection.send(method as keyof ExtensionCommandV2, params);
     }, this._connectPagePrefix);
@@ -327,8 +351,24 @@ export class CDPRelayServer {
       ws.close(1000, 'Another extension connection already established');
       return;
     }
-    const connection = new ExtensionConnection(ws);
     const handler = this._handler;
+    if (handler instanceof ExtensionProtocolV3) {
+      const connection = new CDPExtensionConnection(ws);
+      this._extensionConnection = connection;
+      connection.onclose = reason => {
+        if (this._extensionConnection !== connection)
+          return;
+        debugLogger('Extension WebSocket closed:', reason);
+        handler.onExtensionDisconnect(reason);
+        this._closePlaywrightConnection(`Extension disconnected: ${reason}`);
+        this._resetExtensionConnection();
+      };
+      connection.onmessage = message => handler.handleExtensionMessage(message);
+      handler.onExtensionConnect();
+      this._extensionConnectionPromise.resolve();
+      return;
+    }
+    const connection = new ExtensionConnection(ws);
     this._extensionConnection = connection;
     connection.onclose = reason => {
       if (this._extensionConnection !== connection)
@@ -342,45 +382,32 @@ export class CDPRelayServer {
     this._extensionConnectionPromise.resolve();
   }
 
-  private async _handlePlaywrightMessage(data: websocket.RawData): Promise<void> {
+  private async _handlePlaywrightMessage(handler: ExtensionProtocolHandler, data: websocket.RawData): Promise<void> {
     const message: CDPCommand = JSON.parse(data.toString());
     debugLogger('← Playwright:', `${message.method} (id=${message.id})`);
+    if (handler instanceof ExtensionProtocolV3) {
+      handler.handlePlaywrightMessage(message);
+      return;
+    }
     const { id, sessionId, method, params } = message;
     try {
-      const result = await this._handleCDPCommand(method, params, sessionId);
+      const handled = await handler.handleCDPCommand(method, params, sessionId);
+      const result = handled ? handled.result : await handler.forwardToExtension(method, params, sessionId);
       this._sendToPlaywright({ id, sessionId, result });
     } catch (e) {
       debugLogger('Error in the extension:', e);
       this._sendToPlaywright({
         id,
         sessionId,
-        error: { message: (e as Error).message }
+        error: { message: errorMessage(e) }
       });
     }
   }
 
-  private async _handleCDPCommand(method: string, params: any, sessionId: string | undefined): Promise<any> {
-    switch (method) {
-      case 'Browser.getVersion': {
-        return {
-          protocolVersion: '1.3',
-          product: 'Chrome/Extension-Bridge',
-          userAgent: 'CDP-Bridge-Server/1.0.0',
-        };
-      }
-      case 'Browser.setDownloadBehavior': {
-        return { };
-      }
-    }
-    const handled = await this._handler.handleCDPCommand(method, params, sessionId);
-    if (handled)
-      return handled.result;
-    return await this._handler.forwardToExtension(method, params, sessionId);
-  }
-
   private _sendToPlaywright(message: CDPResponse): void {
     debugLogger('→ Playwright:', `${message.method ?? `response(id=${message.id})`}`);
-    this._playwrightConnection?.send(JSON.stringify(message));
+    if (this._playwrightConnection?.readyState === WebSocket.OPEN)
+      this._playwrightConnection.send(JSON.stringify(message));
   }
 }
 
@@ -540,6 +567,66 @@ class ExtensionConnection {
     for (const callback of this._callbacks.values())
       callback.reject(new Error('WebSocket closed'));
     this._callbacks.clear();
+  }
+}
+
+class CDPExtensionConnection {
+  private readonly _ws: WebSocket;
+
+  onmessage?: (message: CDPMessage) => void;
+  onclose?: (reason: string) => void;
+
+  constructor(ws: WebSocket) {
+    this._ws = ws;
+    this._ws.on('message', this._onMessage.bind(this));
+    this._ws.on('close', this._onClose.bind(this));
+    this._ws.on('error', this._onError.bind(this));
+  }
+
+  send(message: CDPMessage): void {
+    if (this._ws.readyState !== WebSocket.OPEN)
+      throw new Error(`Unexpected WebSocket state: ${this._ws.readyState}`);
+    this._ws.send(JSON.stringify(message));
+  }
+
+  close(message: string): void {
+    debugLogger('closing extension connection:', message);
+    if (this._ws.readyState === WebSocket.OPEN)
+      this._ws.close(1000, fitCloseReason(message));
+  }
+
+  private _onMessage(event: websocket.RawData): void {
+    const eventData = event.toString();
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(eventData);
+    } catch (e) {
+      debugLogger(`<closing ws> Closing websocket due to malformed JSON. eventData=${eventData} e=${errorMessage(e)}`);
+      this._ws.close();
+      return;
+    }
+    if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
+      debugLogger(`<closing ws> Closing websocket due to non-object CDP message. eventData=${eventData}`);
+      this._ws.close();
+      return;
+    }
+    try {
+      this.onmessage?.(parsedJson);
+    } catch (e) {
+      debugLogger(`<closing ws> Closing websocket due to failed onmessage callback. eventData=${eventData} e=${errorMessage(e)}`);
+      this._ws.close();
+    }
+  }
+
+  // The `ws` library emits 'close' with (code, reason), not a DOM CloseEvent.
+  private _onClose(code: number, reason: Buffer): void {
+    const message = reason.toString();
+    debugLogger(`<ws closed> code=${code} reason=${message}`);
+    this.onclose?.(message);
+  }
+
+  private _onError(event: websocket.ErrorEvent): void {
+    debugLogger(`<ws error> message=${event.message} type=${event.type} target=${event.target}`);
   }
 }
 
