@@ -25,11 +25,283 @@ import { createGuid } from './guid.js';
 import { rejectOnAbort } from './timeout.js';
 
 const maxPayload = 256 * 1024 * 1024;
+const defaultMaxPageAttachTimeMs = 10_000;
+const maxTimerDelayMs = 2_147_483_647;
+const initialRelayCommandId = 2_147_483_647;
 
 type Upstream = Awaited<ReturnType<typeof coreBundle.server.WebSocketTransport.connect>>;
+type CdpMessage = Record<string, unknown>;
+type CdpConnectOptions = ConnectOverCDPOptions & {
+  maxPageAttachTime?: number;
+};
 
-function isCdpMessage(value: unknown): value is Record<string, unknown> {
+type PendingPage = {
+  targetId: string;
+  pendingIds: Set<number>;
+  frameTreeId?: number;
+  frameTreeResolved: boolean;
+  runIfWaitingSent: boolean;
+  navigationCommitted: boolean;
+};
+
+type RelayCommand =
+  | { kind: 'detach'; targetId: string }
+  | { kind: 'attach' };
+
+function isCdpMessage(value: unknown): value is CdpMessage {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function messageSessionId(message: CdpMessage): string | undefined {
+  return typeof message.sessionId === 'string' && message.sessionId ? message.sessionId : undefined;
+}
+
+function isAttachablePageTarget(targetInfo: unknown): targetInfo is { targetId: string; type: string; browserContextId: string } {
+  if (!isCdpMessage(targetInfo))
+    return false;
+  if (typeof targetInfo.targetId !== 'string' || typeof targetInfo.browserContextId !== 'string' || !targetInfo.browserContextId)
+    return false;
+  if (targetInfo.type === 'page')
+    return true;
+  return targetInfo.type === 'other' && Boolean(process.env.PW_CHROMIUM_ATTACH_TO_OTHER);
+}
+
+function frameTreeMainUrl(result: unknown): string | undefined {
+  if (!isCdpMessage(result) || !isCdpMessage(result.frameTree) || !isCdpMessage(result.frameTree.frame))
+    return undefined;
+  const frame = result.frameTree.frame;
+  if (typeof frame.url !== 'string')
+    return undefined;
+  const fragment = typeof frame.urlFragment === 'string' ? frame.urlFragment : '';
+  return frame.url + fragment;
+}
+
+/**
+ * Bounds how long `connectOverCDP` waits for already-open pages to finish
+ * initializing. Any page still initializing when the budget expires is
+ * temporarily detached from Playwright so the connection proceeds with healthy
+ * pages, then re-attached after `connectOverCDP` resolves so it appears once
+ * its renderer unblocks.
+ */
+class PageAttachLimiter {
+  private readonly _maxPageAttachTime: number;
+  private readonly _sendUpstream: (message: CdpMessage) => void;
+  private readonly _sendPeer: (message: CdpMessage) => void;
+  private _connecting = true;
+  private _disposed = false;
+  private _budgetExpired = false;
+  private _attachDeadline: number | undefined;
+  private _attachTimer: ReturnType<typeof setTimeout> | undefined;
+  private _nextRelayId = initialRelayCommandId;
+  private readonly _relayCommands = new Map<number, RelayCommand>();
+  private readonly _pendingPages = new Map<string, PendingPage>();
+  private readonly _suppressedSessions = new Set<string>();
+  private readonly _suppressedDetachEvents = new Set<string>();
+  private readonly _deferredTargets = new Map<string, 'detaching' | 'detached'>();
+  private readonly _bufferedAttaches = new Map<string, CdpMessage>();
+  private readonly _bufferedSessionMessages = new Map<string, CdpMessage[]>();
+
+  constructor(maxPageAttachTime: number, sendUpstream: (message: CdpMessage) => void, sendPeer: (message: CdpMessage) => void) {
+    this._maxPageAttachTime = maxPageAttachTime;
+    this._sendUpstream = sendUpstream;
+    this._sendPeer = sendPeer;
+  }
+
+  onPeerMessage(message: CdpMessage): boolean {
+    if (this._disposed)
+      return false;
+    const sessionId = messageSessionId(message);
+    if (sessionId && this._suppressedSessions.has(sessionId))
+      return false;
+    if (this._connecting && sessionId && typeof message.id === 'number') {
+      const entry = this._pendingPages.get(sessionId);
+      if (entry) {
+        const method = typeof message.method === 'string' ? message.method : undefined;
+        if (method !== 'Page.createIsolatedWorld')
+          entry.pendingIds.add(message.id);
+        if (method === 'Page.getFrameTree')
+          entry.frameTreeId = message.id;
+        if (method === 'Runtime.runIfWaitingForDebugger')
+          entry.runIfWaitingSent = true;
+      }
+    }
+    return true;
+  }
+
+  onUpstreamMessage(message: CdpMessage): boolean {
+    if (this._disposed)
+      return false;
+    const sessionId = messageSessionId(message);
+    if (!sessionId && typeof message.id === 'number') {
+      const command = this._relayCommands.get(message.id);
+      if (command) {
+        this._relayCommands.delete(message.id);
+        if (command.kind === 'detach')
+          this._onDetachComplete(command.targetId);
+        return false;
+      }
+    }
+    if (sessionId) {
+      if (this._suppressedSessions.has(sessionId))
+        return false;
+      const buffered = this._bufferedSessionMessages.get(sessionId);
+      if (buffered) {
+        buffered.push(message);
+        return false;
+      }
+      if (this._connecting)
+        this._trackPendingSessionMessage(sessionId, message);
+      return true;
+    }
+    if (message.method === 'Target.detachedFromTarget' && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
+      const detachedSessionId = message.params.sessionId;
+      if (this._suppressedDetachEvents.delete(detachedSessionId))
+        return false;
+      if (this._bufferedAttaches.delete(detachedSessionId)) {
+        this._bufferedSessionMessages.delete(detachedSessionId);
+        return false;
+      }
+      if (this._connecting)
+        this._finishPendingPage(detachedSessionId);
+      return true;
+    }
+    if (message.method === 'Target.attachedToTarget' && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
+      const attachedSessionId = message.params.sessionId;
+      this._suppressedSessions.delete(attachedSessionId);
+      this._suppressedDetachEvents.delete(attachedSessionId);
+      if (this._connecting && isAttachablePageTarget(message.params.targetInfo)) {
+        if (this._budgetExpired) {
+          this._bufferedAttaches.set(attachedSessionId, message);
+          this._bufferedSessionMessages.set(attachedSessionId, []);
+          return false;
+        }
+        this._pendingPages.set(attachedSessionId, {
+          targetId: message.params.targetInfo.targetId,
+          pendingIds: new Set(),
+          frameTreeResolved: false,
+          runIfWaitingSent: false,
+          navigationCommitted: false,
+        });
+        this._armAttachTimer();
+      }
+    }
+    return true;
+  }
+
+  onConnected() {
+    if (this._disposed || !this._connecting)
+      return;
+    this._connecting = false;
+    clearTimeout(this._attachTimer);
+    this._attachTimer = undefined;
+    this._pendingPages.clear();
+    for (const [sessionId, attachMessage] of this._bufferedAttaches) {
+      this._sendPeer(attachMessage);
+      for (const queued of this._bufferedSessionMessages.get(sessionId) ?? [])
+        this._sendPeer(queued);
+    }
+    this._bufferedAttaches.clear();
+    this._bufferedSessionMessages.clear();
+    for (const [targetId, state] of this._deferredTargets) {
+      if (state === 'detached') {
+        this._deferredTargets.delete(targetId);
+        this._reattachTarget(targetId);
+      }
+    }
+  }
+
+  dispose() {
+    this._disposed = true;
+    this._connecting = false;
+    clearTimeout(this._attachTimer);
+    this._attachTimer = undefined;
+    this._pendingPages.clear();
+    this._deferredTargets.clear();
+    this._relayCommands.clear();
+    this._suppressedSessions.clear();
+    this._suppressedDetachEvents.clear();
+    this._bufferedAttaches.clear();
+    this._bufferedSessionMessages.clear();
+  }
+
+  private _trackPendingSessionMessage(sessionId: string, message: CdpMessage) {
+    const entry = this._pendingPages.get(sessionId);
+    if (!entry)
+      return;
+    if (typeof message.id === 'number') {
+      entry.pendingIds.delete(message.id);
+      if (message.id === entry.frameTreeId) {
+        entry.frameTreeResolved = true;
+        const url = 'error' in message ? undefined : frameTreeMainUrl(message.result);
+        if (url !== '' && url !== ':')
+          entry.navigationCommitted = true;
+      }
+      if (entry.runIfWaitingSent && entry.pendingIds.size === 0 && entry.navigationCommitted)
+        this._finishPendingPage(sessionId);
+      return;
+    }
+    if (message.method === 'Inspector.targetCrashed') {
+      this._finishPendingPage(sessionId);
+      return;
+    }
+    if (message.method === 'Page.frameNavigated' && entry.frameTreeResolved) {
+      entry.navigationCommitted = true;
+      if (entry.runIfWaitingSent && entry.pendingIds.size === 0)
+        this._finishPendingPage(sessionId);
+    }
+  }
+
+  private _armAttachTimer() {
+    if (this._attachTimer || this._budgetExpired)
+      return;
+    const now = Date.now();
+    this._attachDeadline ??= now + this._maxPageAttachTime;
+    const delay = Math.max(0, this._attachDeadline - now);
+    this._attachTimer = setTimeout(() => {
+      this._attachTimer = undefined;
+      this._deferPendingPages();
+    }, delay);
+  }
+
+  private _finishPendingPage(sessionId: string) {
+    if (!this._pendingPages.delete(sessionId))
+      return;
+    if (this._pendingPages.size === 0 && this._attachTimer) {
+      clearTimeout(this._attachTimer);
+      this._attachTimer = undefined;
+    }
+  }
+
+  private _deferPendingPages() {
+    this._budgetExpired = true;
+    for (const [sessionId, entry] of this._pendingPages) {
+      this._suppressedSessions.add(sessionId);
+      this._suppressedDetachEvents.add(sessionId);
+      this._deferredTargets.set(entry.targetId, 'detaching');
+      this._sendPeer({ method: 'Target.detachedFromTarget', params: { sessionId, targetId: entry.targetId } });
+      const id = this._nextRelayId--;
+      this._relayCommands.set(id, { kind: 'detach', targetId: entry.targetId });
+      this._sendUpstream({ id, method: 'Target.detachFromTarget', params: { sessionId } });
+    }
+    this._pendingPages.clear();
+  }
+
+  private _onDetachComplete(targetId: string) {
+    if (this._deferredTargets.get(targetId) !== 'detaching')
+      return;
+    if (!this._connecting) {
+      this._deferredTargets.delete(targetId);
+      this._reattachTarget(targetId);
+      return;
+    }
+    this._deferredTargets.set(targetId, 'detached');
+  }
+
+  private _reattachTarget(targetId: string) {
+    const id = this._nextRelayId--;
+    this._relayCommands.set(id, { kind: 'attach' });
+    this._sendUpstream({ id, method: 'Target.attachToTarget', params: { targetId, flatten: true } });
+  }
 }
 
 /** @internal */
@@ -89,19 +361,25 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
   return result.webSocketDebuggerUrl;
 }
 
-export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOptions = {}) {
+export async function connectOverCDP(endpoint: string, options: CdpConnectOptions = {}) {
+  const { maxPageAttachTime: requestedMaxPageAttachTime, ...playwrightOptions } = options;
+  const maxPageAttachTime = requestedMaxPageAttachTime ?? defaultMaxPageAttachTimeMs;
+  if (!Number.isFinite(maxPageAttachTime) || maxPageAttachTime < 0 || maxPageAttachTime > maxTimerDelayMs)
+    throw new RangeError(`Invalid maxPageAttachTime ${maxPageAttachTime}: expected a finite number between 0 and ${maxTimerDelayMs}.`);
   const timeout = options.timeout ?? 30000;
   const deadline = timeout > 0 ? Date.now() + timeout : 0;
   const controller = new AbortController();
   let upstream: Upstream | undefined;
   let server: WebSocketServer | undefined;
   let listener: Server | undefined;
+  let pageAttachLimiter: PageAttachLimiter | undefined;
   let disposed = false;
   let disposal = Promise.resolve();
   const dispose = () => {
     if (disposed)
       return disposal;
     disposed = true;
+    pageAttachLimiter?.dispose();
     controller.abort(new Error('CDP connection closed.'));
     if (upstream) {
       upstream.onmessage = undefined;
@@ -155,7 +433,19 @@ export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOp
     const relay = server;
     const remote = upstream;
     relay.on('connection', peer => {
+      const sendPeer = (message: CdpMessage) => {
+        if (!disposed && peer.readyState === WebSocket.OPEN)
+          peer.send(JSON.stringify(message));
+      };
+      const sendUpstream = (message: CdpMessage) => {
+        if (!disposed)
+          remote.send(message);
+      };
+      if (maxPageAttachTime > 0)
+        pageAttachLimiter = new PageAttachLimiter(maxPageAttachTime, sendUpstream, sendPeer);
       remote.onmessage = message => {
+        if (pageAttachLimiter && isCdpMessage(message) && !pageAttachLimiter.onUpstreamMessage(message))
+          return;
         if (peer.readyState === WebSocket.OPEN)
           peer.send(JSON.stringify(message));
       };
@@ -165,6 +455,8 @@ export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOp
           const message: unknown = JSON.parse(data.toString());
           if (!isCdpMessage(message))
             throw new Error('Invalid CDP message.');
+          if (pageAttachLimiter && !pageAttachLimiter.onPeerMessage(message))
+            return;
           remote.send(filterAutoAttach(message));
         } catch {
           void dispose();
@@ -181,8 +473,9 @@ export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOp
     if (!localAddress || typeof localAddress === 'string')
       throw new Error('CDP relay did not bind a TCP port.');
     const browser = await rejectOnAbort(() => chromium.connectOverCDP(`ws://127.0.0.1:${localAddress.port}${route}`, {
-      ...options, headers: undefined, timeout: remaining(),
+      ...playwrightOptions, headers: undefined, timeout: remaining(),
     }), controller.signal);
+    pageAttachLimiter?.onConnected();
     browser.once('disconnected', () => { void dispose(); });
     return browser;
   } catch (error) {

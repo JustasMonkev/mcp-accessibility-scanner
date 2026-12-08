@@ -22,6 +22,7 @@ import { chromium, type Browser } from 'playwright';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveConfig, type FullConfig } from '../src/config.js';
+import { connectOverCDP } from '../src/utils/cdpConnection.js';
 
 const require = createRequire(import.meta.url);
 const playwrightCoreVersion: string = require('playwright-core/package.json').version;
@@ -31,7 +32,12 @@ const backends: BrowserServerBackend[] = [];
 let origin: string;
 const server = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html' });
-  response.end(request.url === '/healthy' ? '<title>Healthy tab</title><p>Still here</p>' : '<title>Doomed tab</title>');
+  if (request.url === '/healthy')
+    response.end('<title>Healthy tab</title><p>Still here</p>');
+  else if (request.url === '/busy')
+    response.end('<title>Busy tab</title><p>Busy page body</p>');
+  else
+    response.end('<title>Doomed tab</title>');
 });
 
 beforeAll(async () => {
@@ -180,4 +186,86 @@ describe('CDP attach with a tab without a renderer (#244)', () => {
     expect(text).toContain(`${origin}/healthy`);
     expect(await listTabs(endpoint)).toEqual(tabs);
   });
+});
+
+/** A disposable browser with one healthy tab and one whose renderer is busy. */
+async function launchWithBusyTab(spinMs: number) {
+  const port = await freePort();
+  browsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
+  const endpoint = `http://127.0.0.1:${port}`;
+  const setup = await chromium.connectOverCDP(endpoint);
+  try {
+    const context = setup.contexts()[0];
+    await (await context.newPage()).goto(`${origin}/healthy`);
+    const busy = await context.newPage();
+    await busy.goto(`${origin}/busy`);
+    await busy.evaluate((duration: number) => {
+      setTimeout(() => {
+        const end = Date.now() + duration;
+        while (Date.now() < end) {}
+        document.title = 'Unblocked tab';
+      }, 50);
+    }, spinMs);
+  } finally {
+    await setup.close();
+  }
+  await new Promise(resolve => setTimeout(resolve, 150));
+  return { endpoint, port };
+}
+
+describe('CDP attach with a busy renderer tab (#393)', () => {
+  it('connects within maxPageAttachTime on real Chromium and reports the busy tab once unblocked', async () => {
+    const { endpoint } = await launchWithBusyTab(2000);
+    const started = Date.now();
+    const browser = await connectOverCDP(endpoint, { timeout: 5000, maxPageAttachTime: 300, noDefaults: true });
+    try {
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(1500);
+      const context = browser.contexts()[0];
+      expect(context.pages().map(page => page.url())).toEqual([`${origin}/healthy`]);
+      expect(await context.pages()[0].title()).toBe('Healthy tab');
+
+      const latePage = await context.waitForEvent('page', { timeout: 6000 });
+      expect(latePage.url()).toBe(`${origin}/busy`);
+      expect(await latePage.title()).toBe('Unblocked tab');
+      expect(context.pages().map(page => page.url()).sort()).toEqual([`${origin}/busy`, `${origin}/healthy`]);
+    } finally {
+      await browser.close();
+    }
+    expect((await listTabs(endpoint)).map(tab => tab.url)).toEqual([`${origin}/busy`, `${origin}/healthy`]);
+  });
+
+  it('bounds --cdp-endpoint attach at 10s by default and lists the late tab in browser_tabs once unblocked', async () => {
+    const { endpoint } = await launchWithBusyTab(13_500);
+    const config = await resolveConfig({ browser: { cdpEndpoint: endpoint, cdpTimeout: 25_000 }, timeouts: { settle: 50 } });
+    const backend = new BrowserServerBackend(config, contextFactory(config));
+    backends.push(backend);
+    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+
+    const started = Date.now();
+    const firstList = await backend.callTool('browser_tabs', { action: 'list' });
+    const elapsed = Date.now() - started;
+    const firstText = firstList.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(firstList.isError, firstText).not.toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(9500);
+    expect(elapsed).toBeLessThan(12_500);
+    expect(firstText).toContain(`${origin}/healthy`);
+    expect(firstText).not.toContain(`${origin}/busy`);
+
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const snapshotText = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(snapshot.isError, snapshotText).not.toBe(true);
+    expect(snapshotText).toContain('Still here');
+
+    await expect.poll(async () => {
+      const listed = await backend.callTool('browser_tabs', { action: 'list' });
+      return listed.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    }, { timeout: 10_000, interval: 250 }).toContain(`${origin}/busy`);
+
+    const finalList = await backend.callTool('browser_tabs', { action: 'list' });
+    const finalText = finalList.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(finalText).toContain('Unblocked tab');
+    expect(finalText).toContain(`${origin}/healthy`);
+    expect((await listTabs(endpoint)).map(tab => tab.url)).toEqual([`${origin}/busy`, `${origin}/healthy`]);
+  }, 35_000);
 });
