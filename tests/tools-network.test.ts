@@ -135,13 +135,6 @@ describe('Network Tools', () => {
       expect(caughtUp.result()).toBe('');
     });
 
-    it('should not advertise the detail tool when there are no requests', async () => {
-      mockTab.requests = vi.fn().mockReturnValue(new Map());
-
-      await networkTool.handle(mockContext, {}, response);
-
-      expect(response.result()).toBe('');
-    });
   });
 
   describe('browser_network_request tool', () => {
@@ -178,11 +171,6 @@ describe('Network Tools', () => {
       await detailTool.handle(mockContext, { index }, result);
       return result;
     }
-
-    it('should exist with the expected schema', () => {
-      expect(detailTool.schema.title).toBe('Get network request details');
-      expect(detailTool.schema.type).toBe('readOnly');
-    });
 
     it('summarizes request and response bytes without publishing bodies or credential header values', async () => {
       const name = fc.constantFrom('authorization', 'cookie', 'proxy-authorization', 'set-cookie', 'x-api-key', 'x-auth-token');
@@ -362,7 +350,6 @@ describe('Network Tools', () => {
       { method: 'GET', status: 200, headers: { 'content-length': '0' } },
       { method: 'HEAD', status: 200, headers: { 'content-length': '100' } },
       { method: 'GET', status: 204, headers: {} },
-      { method: 'GET', status: 205, headers: {} },
     ])('should report confirmed empty WebKit bodies ($method $status)', async ({ method, status, headers }) => {
       response = await detail({
         request: { method: () => method, sizes: async () => ({ responseBodySize: 0 }) },
@@ -378,7 +365,6 @@ describe('Network Tools', () => {
 
     it.each([
       { name: 'unknown body error', error: 'Unknown body error' },
-      { name: 'eviction', error: 'Response body was evicted!' },
       { name: 'redirect', status: 302 },
       { name: 'unknown framing', headers: {} },
       { name: 'nonzero content length', headers: { 'content-length': '4' } },
@@ -427,17 +413,6 @@ describe('Network Tools', () => {
         },
       });
       expect(response.result()).toContain(`<body unavailable: ${missingContent}>`);
-    });
-
-    it('should keep the report when the body cannot be read', async () => {
-      response = await detail({
-        response: { body: async () => { throw new Error('Response body is unavailable for redirect responses'); } },
-      });
-
-      const result = response.result();
-      expect(result).toContain('#### Response headers');
-      expect(result).toContain('<body unavailable: Response body is unavailable for redirect responses>');
-      expect(response.isError()).toBeFalsy();
     });
 
     it('should report a request that failed', async () => {

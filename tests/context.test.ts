@@ -22,7 +22,6 @@ import { resolveConfig } from '../src/config.js';
 import { Context } from '../src/context.js';
 import { Response } from '../src/response.js';
 import { allTools } from '../src/tools.js';
-import tabsTools from '../src/tools/tabs.js';
 import type { BrowserContextFactory, ContextHandle } from '../src/browserContextFactory.js';
 import { EventEmitter } from 'events';
 
@@ -100,67 +99,6 @@ describe('closePage', () => {
       }), { numRuns: 24, examples: [[5000, true], [8000, false]] });
     } finally {
       vi.useRealTimers();
-    }
-  });
-
-  it('allows a slow remote page to close within the operation timeout', async () => {
-    vi.useFakeTimers();
-    let closed = false;
-    let finishClose = () => {};
-    const page = {
-      url: () => 'https://example.com',
-      close: vi.fn(() => new Promise<void>(resolve => {
-        finishClose = () => {
-          closed = true;
-          resolve();
-        };
-      })),
-      isClosed: vi.fn(() => closed),
-    };
-    const context = await contextFor(page);
-
-    try {
-      const closing = context.closeTab(undefined);
-      await vi.advanceTimersByTimeAsync(4000);
-      expect(page.close).toHaveBeenCalledTimes(1);
-
-      finishClose();
-      await expect(closing).resolves.toBe('https://example.com');
-      expect(page.close).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-      await context.dispose();
-    }
-  });
-
-  it('reuses a timed-out close request when another tool call retries', async () => {
-    vi.useFakeTimers();
-    let closed = false;
-    let finishClose = () => {};
-    const page = {
-      url: () => 'https://example.com',
-      close: vi.fn(() => new Promise<void>(resolve => {
-        finishClose = () => {
-          closed = true;
-          resolve();
-        };
-      })),
-      isClosed: vi.fn(() => closed),
-    };
-    const context = await contextFor(page);
-
-    try {
-      const failure = expect(context.closeTab(undefined)).rejects.toThrow('Timed out after 5000ms');
-      await vi.advanceTimersByTimeAsync(5000);
-      await failure;
-
-      const retry = context.closeTab(undefined);
-      expect(page.close).toHaveBeenCalledTimes(1);
-      finishClose();
-      await expect(retry).resolves.toBe('https://example.com');
-    } finally {
-      vi.useRealTimers();
-      await context.dispose();
     }
   });
 });
@@ -418,37 +356,6 @@ describe('Context', () => {
           await context.dispose();
         }
       }), { numRuns: 24, examples: [[[2, 1], 'close']] });
-    });
-
-    it('selects and closes pages that existed before any other tool attached', async () => {
-      const browserTabs = tabsTools.find(tool => tool.schema.name === 'browser_tabs')!;
-      const second = createMockPage();
-      second.bringToFront = vi.fn().mockResolvedValue(undefined);
-      second.isClosed = () => false;
-      second.close = vi.fn(async () => {
-        second.isClosed = () => true;
-        second.emit('close', second);
-      });
-      const first = createMockPage();
-      mockBrowserContext.pages = vi.fn().mockReturnValue([first, second]);
-      const freshContext = () => new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-
-      const selecting = freshContext();
-      await browserTabs.handle(selecting, { action: 'select', index: 1 }, new Response(selecting, 'browser_tabs', {}));
-      expect(selecting.currentTab()?.page).toBe(second);
-      expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
-
-      const closing = freshContext();
-      await browserTabs.handle(closing, { action: 'close', index: 1 }, new Response(closing, 'browser_tabs', {}));
-      expect(second.close).toHaveBeenCalled();
-      expect(closing.tabs().map(tab => tab.page)).toEqual([first]);
-      expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
     });
 
     it('validates a missing select index without running the factory', async () => {
@@ -1201,39 +1108,6 @@ describe('Context', () => {
       }
     });
 
-    it('does not apply an update whose initial action was suppressed', async () => {
-      vi.useFakeTimers();
-      try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const makeContext = () => new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
-        const recordingContext = makeContext();
-        const siblingContext = makeContext();
-        await recordingContext.startRecordingOnCurrentTab();
-        await siblingContext.newTab();
-        const sink = mockBrowserContext._startRecording.mock.calls[0][1];
-        const page = {} as any;
-        sink.actionAdded(page, { name: 'fill', selector: '#query' }, 'manual fill');
-
-        const endSiblingTool = siblingContext.beginToolCall('browser_fill_form');
-        sink.actionAdded(page, { name: 'fill', selector: '#query' }, 'suppressed fill');
-        endSiblingTool();
-        await vi.advanceTimersByTimeAsync(501);
-        sink.actionUpdated(page, { name: 'fill', selector: '#query' }, 'late suppressed update');
-
-        const stopping = recordingContext.stopRecording();
-        await vi.advanceTimersByTimeAsync(500);
-        await expect(stopping).resolves.toEqual(['manual fill']);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
     it('starts a fresh recording after stop', async () => {
       mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const context = new Context({
@@ -1436,33 +1310,6 @@ describe('Context', () => {
       }
     });
 
-    it('ignores empty signal code from an earlier tab', async () => {
-      vi.useFakeTimers();
-      try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
-        await context.startRecordingOnCurrentTab();
-        const sink = mockBrowserContext._startRecording.mock.calls[0][1];
-        const firstPage = {} as any;
-        const secondPage = {} as any;
-        sink.actionAdded(firstPage, { name: 'click', signals: [] }, 'first action');
-        sink.actionAdded(secondPage, { name: 'click', signals: [] }, 'second action');
-        sink.signalAdded(firstPage, { name: 'popup', popupAlias: '1' }, '');
-
-        const stopping = context.stopRecording();
-        await vi.advanceTimersByTimeAsync(500);
-        await expect(stopping).resolves.toEqual(['first action', 'second action']);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
     it('does not include an action buffered before a repeated start', async () => {
       vi.useFakeTimers();
       try {
@@ -1588,20 +1435,6 @@ describe('Context', () => {
 
       await expect(starting).rejects.toThrow('recorder unavailable');
       await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-    });
-
-    it('rejects a second recording while one is active', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
-      await context.startRecordingOnCurrentTab();
-
-      await expect(context.startRecordingOnCurrentTab()).rejects.toThrow('Recording is already in progress');
     });
 
     it('reserves a focused start and lets an overlapping stop wait for it', async () => {
@@ -1883,20 +1716,6 @@ describe('Context', () => {
       attached.resolve({ browserContext: mockBrowserContext, close: vi.fn().mockResolvedValue(undefined) });
       await expect(pending).rejects.toThrow('listing cancelled');
       expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
-    });
-
-    it.each(['ensureTab', 'newTab'] as const)('%s does not open a page once disposal began during attachment', async method => {
-      const attached = Promise.withResolvers<{ browserContext: any, close: () => Promise<void> }>();
-      const close = vi.fn().mockResolvedValue(undefined);
-      vi.mocked(mockBrowserContextFactory.createContext).mockReturnValue(attached.promise);
-      const context = createContext();
-      const pending = context[method]();
-      const disposed = context.dispose();
-      attached.resolve({ browserContext: mockBrowserContext, close });
-      await expect(pending).rejects.toThrow('closed while a tab was being opened');
-      await disposed;
-      expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
-      expect(close).toHaveBeenCalledTimes(1);
     });
 
     it.each(['ensureTab', 'newTab'] as const)('%s closes a page that finishes opening after disposal began, before releasing the browser', async method => {

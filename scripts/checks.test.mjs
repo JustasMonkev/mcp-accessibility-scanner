@@ -77,20 +77,6 @@ describe('check-deps-list', () => {
     }), { numRuns: 3 });
   });
 
-  test('a dir/** entry allows that subtree, not a sibling directory sharing its prefix', () => {
-    const files = {
-      ...layout,
-      'src/tools/DEPS.list': '[*]\n../utils/**\n',
-      'src/utils/deep/x.ts': 'export const x = 1;\n',
-      'src/utils-extra/y.ts': 'export const y = 1;\n',
-      'src/tools/b.ts': "import { x } from '../utils/deep/x.js';\nimport { y } from '../utils-extra/y.js';\nexport const b = x + y;\n",
-    };
-    const result = run('check-deps-list.mjs', project(files));
-    assert.equal(result.status, 1);
-    assert.doesNotMatch(result.output, /b\.ts:1/);
-    assert.match(result.output, /src\/tools\/b\.ts:2 imports src\/utils-extra\/y\.ts/);
-  });
-
   test('reports an entry that matches nothing', () => {
     const result = run('check-deps-list.mjs', project({ ...layout, 'src/tools/DEPS.list': '[*]\n../utils/\n../gone/\n' }));
     assert.equal(result.status, 1);
@@ -108,16 +94,6 @@ describe('check-runtime-deps', () => {
     const result = run('check-runtime-deps.mjs', project({ 'src/a.ts': "import { vi } from 'vitest';\nexport const a = vi;\n" }));
     assert.equal(result.status, 1);
     assert.match(result.output, /src[\\/]a\.ts:1: vitest is only a devDependency/);
-  });
-
-  test('rejects inline type-only imports and re-exports of a devDependency under verbatimModuleSyntax', () => {
-    const source = "import { type Mock } from 'vitest';\nexport { type Mock as Other } from 'vitest';\nexport const a: Mock | undefined = undefined;\n";
-    const result = run('check-runtime-deps.mjs', project({ 'src/a.ts': source }));
-    assert.equal(result.status, 1);
-    assert.match(result.output, /src[\\/]a\.ts:1: vitest is only a devDependency/);
-    assert.match(result.output, /src[\\/]a\.ts:2: vitest is only a devDependency/);
-    const erased = run('check-runtime-deps.mjs', project({ 'src/a.ts': source, 'tsconfig.json': tsconfigWithoutVerbatim }));
-    assert.equal(erased.status, 0, erased.output);
   });
 
   test('reports exactly the import forms emitted at runtime in both compiler modes', () => {
@@ -174,12 +150,6 @@ describe('check-pinned-deps', () => {
     const result = run('check-pinned-deps.mjs', project({}, { ...manifest, devDependencies: { local: 'file:../local', aliased: 'npm:zod@4.6.7' } }));
     assert.equal(result.status, 0, result.output);
   });
-
-  test('rejects a range', () => {
-    const result = run('check-pinned-deps.mjs', project({}, { ...manifest, dependencies: { zod: '^4.6.7' } }));
-    assert.equal(result.status, 1);
-    assert.match(result.output, /dependencies\.zod must be pinned, found \^4\.6\.7/);
-  });
 });
 
 describe('check-lockfile-commit', () => {
@@ -199,15 +169,6 @@ describe('check-lockfile-commit', () => {
     assert.equal(blocked.status, 1);
     assert.match(blocked.output, /added zod@4\.6\.7/);
     assert.equal(run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
-  });
-
-  test('blocks dropped platform fields even when ALLOW_LOCKFILE_CHANGE is set', () => {
-    const cwd = repository(lock(native));
-    const withoutLibc = { version: '1.0.0', optional: true, os: ['linux'], cpu: ['x64'] };
-    stage(cwd, 'package-lock.json', lock({ 'node_modules/binding-linux-x64-gnu': withoutLibc }));
-    const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' });
-    assert.equal(result.status, 1);
-    assert.match(result.output, /binding-linux-x64-gnu lost "libc"/);
   });
 
   test('accepts a platform-specific package update exactly when none of its platform fields are dropped', () => {

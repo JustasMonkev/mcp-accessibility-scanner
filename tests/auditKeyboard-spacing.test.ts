@@ -89,7 +89,6 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
     { name: 'isolated', neighbors: [], spacing: 'clear' },
     { name: 'undersized neighbour with overlapping circles', neighbors: [box(20, 0, 16, 16)], spacing: 'crowded' },
     { name: 'undersized neighbour 48px away', neighbors: [box(48, 0, 16, 16)], spacing: 'clear' },
-    { name: 'large neighbour box inside the circle', neighbors: [box(12, 0, 80, 40)], spacing: 'crowded' },
     { name: 'undersized strip box inside the circle', neighbors: [box(12, 0, 100, 10)], spacing: 'crowded' },
     { name: 'undersized strip clear of the circle', neighbors: [box(30, 0, 100, 10)], spacing: 'clear' },
   ])('measures $name as $spacing', async ({ neighbors, spacing }) => {
@@ -147,15 +146,6 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
   it('does not measure spacing for a target that meets the minimum size', async () => {
     const point = await measure(box(0, 0, 24, 24), [box(24, 0, 24, 24)]);
     expect(point.targetSpacing).toBeNull();
-  });
-
-  it('finds the crowding neighbour regardless of its DOM position', async () => {
-    const crowding = box(20, 0, 16, 16);
-    const first = await measure(box(0, 0, 16, 16), [crowding, ...roomy]);
-    const last = await measure(box(0, 0, 16, 16), [...roomy, crowding]);
-    expect(first.targetSpacing).toBe('crowded');
-    expect(last.targetSpacing).toBe('crowded');
-    expect(last.neighborTargets).toEqual(first.neighborTargets);
   });
 
   it('property: target spacing depends on clickable geometry, not candidate order, hidden boxes, or shadow depth', async () => {

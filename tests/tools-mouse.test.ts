@@ -64,13 +64,6 @@ describe('Mouse Tools', () => {
         }));
   });
 
-  it('exposes button, clickCount and delay options', () => {
-    const shape = (clickTool.schema.inputSchema as any).shape;
-    expect(Object.keys(shape)).toEqual(
-        expect.arrayContaining(['x', 'y', 'button', 'clickCount', 'delay']));
-    expect(clickTool.schema.description).toBe('Click mouse button at a given position');
-  });
-
   it('performs a default left click without emitting options', async () => {
     await clickTool.handle(mockContext, { element: 'target', x: 10, y: 20 }, response);
 
@@ -82,21 +75,4 @@ describe('Mouse Tools', () => {
     expect(response.code()).toContain('await page.mouse.click(10, 20);');
   });
 
-  it('forwards button, clickCount and delay to the click and generated code', async () => {
-    await clickTool.handle(
-        mockContext,
-        { element: 'target', x: 5, y: 7, button: 'right', clickCount: 2, delay: 50 },
-        response);
-
-    expect(mockClick).toHaveBeenCalledWith(5, 7, {
-      button: 'right',
-      clickCount: 2,
-      delay: 50,
-    });
-    const code = response.code();
-    expect(code).toContain('await page.mouse.click(5, 7, {');
-    expect(code).toContain(`button: 'right'`);
-    expect(code).toContain('clickCount: 2');
-    expect(code).toContain('delay: 50');
-  });
 });

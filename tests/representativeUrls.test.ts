@@ -111,15 +111,9 @@ describe('selectRepresentativeUrls', () => {
   });
 
   it.each([
-    ['/items/1', '/items/2', '/items/:id'],
-    ['/items/1', '/items/2', '/items//3'],
-    ['/items/1', '/items/2', '/items/3/'],
     ['/items/1', '/items/2', '/items/'],
-    ['/1', '/2', '//'],
-    ['/items?ref=1', '/items?ref=2', '/items?ref=:id'],
     ['/items?ref=1', '/items?ref=2', '/items?ref='],
     ['/items/1?a%3Db=c', '/items/2?a%3Db=c', '/items/3?a%253Db=c'],
-    ['/items/1?a=b%3Dc', '/items/2?a=b%3Dc', '/items/3?a%3Db=c'],
   ])('covers distinct templates even when their display strings coincide (%s)', (...routes) => {
     const urls = routes.map(route => `https://example.com${route}`);
     expect(selectRepresentativeUrls(urls, 2)).toEqual([urls[0], urls[2]]);

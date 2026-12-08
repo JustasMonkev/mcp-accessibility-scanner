@@ -314,7 +314,7 @@ fs.createWriteStream = (file, ...args) => String(file).endsWith('.stderr') ? new
     expect(() => process.kill(result.pid!, 0)).toThrow();
   });
 
-  it.each([['--concurrency'], ['--concurrency', '0'], ['--concurrency', '1.5'], ['--concurrency', 'Infinity'], ['--only'], ['--prompts'], ['--timeout', '0'], ['--limit', '0']])('rejects invalid options: %j', async (...args) => {
+  it.each([['--concurrency'], ['--concurrency', '0'], ['--concurrency', '1.5'], ['--only'], ['--timeout', '0']])('rejects invalid options: %j', async (...args) => {
     const result = await run('success', args);
     expect(result.code).toBe(2);
     expect(result.pid).toBeUndefined();

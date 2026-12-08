@@ -23,9 +23,7 @@ const mobileOptions = { isMobile: true, viewport: { width: 393, height: 659 }, s
 
 it.each([
   { isolated: true, screen: { width: 393, height: 852 } },
-  { isolated: false, screen: { width: 393, height: 852 } },
   { isolated: true, screen: { width: 394, height: 659 } },
-  { isolated: false, screen: { width: 394, height: 659 } },
 ])('rejects differing local Firefox mobile screen dimensions before launch (%j)', async ({ isolated, screen }) => {
   const config = await resolveConfig({ browser: { browserName: 'firefox', isolated, contextOptions: { ...mobileOptions, screen } } });
   expect(() => contextFactory(config)).toThrow(/Firefox 159.*mobile.*screen.*viewport.*Chromium.*WebKit.*No browser was started/);

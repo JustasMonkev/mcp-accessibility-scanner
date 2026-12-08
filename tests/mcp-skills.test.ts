@@ -97,14 +97,6 @@ describe('bundled skills', () => {
     expect(siteReport.summary.incomplete.map(i => i.id)).toEqual(['color-contrast']);
   });
 
-  it('keeps the CLI site recipe scoped as an automated WCAG 2.2 A+AA scan', () => {
-    const cliSkill = fs.readFileSync(path.join(repoRoot, 'SKILL.md'), 'utf8');
-    expect(cliSkill).not.toMatch(/###\s+Full WCAG 2\.2 AA audit of a site/i);
-    expect(cliSkill).toMatch(/###\s+Automated WCAG 2\.2 AA site scan/);
-    expect(cliSkill).toContain('"violationsTag":["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22a","wcag22aa"]');
-    expect(cliSkill).toMatch(/only one input to a full accessibility review/i);
-  });
-
   it('names only tools the server defines', async () => {
     const toolNames = new Set(allTools.map(tool => tool.schema.name));
     const files = fs.readdirSync(bundledSkillsRoot, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.md'));

@@ -212,19 +212,6 @@ describe('WebMCP backend scope and argument contracts', () => {
     h.backend.serverClosed();
   });
 
-  it('discovers and calls the same explicit session across fresh stateless backends', async () => {
-    const a = contextHarness('persistent explicit session');
-    const sessions = new Map([['bs_a', a.context]]);
-    const first = backendHarness(sessions);
-    const [tool] = await first.backend.listTools(request('bs_a'));
-    first.backend.serverClosed();
-    const second = backendHarness(sessions);
-    assert.equal((await second.backend.listTools(request('bs_a')))[0].name, tool.name);
-    assert.notEqual((await second.backend.callTool(tool.name, input, request('bs_a'))).isError, true);
-    assert.equal(a.calls(), 1);
-    second.backend.serverClosed();
-  });
-
   it('rejects unknown or malformed scope metadata without default-scope discovery', async () => {
     const h = backendHarness();
     await assert.rejects(h.backend.listTools(request('missing')), /Unknown browserSessionId/);

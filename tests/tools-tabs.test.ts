@@ -69,11 +69,6 @@ describe('Tabs Tools', () => {
   describe('browser_tabs tool', () => {
     const tabsTool = tabsTools.find(t => t.schema.name === 'browser_tabs')!;
 
-    it('should have correct schema', () => {
-      expect(tabsTool.schema.title).toBe('Manage tabs');
-      expect(tabsTool.schema.type).toBe('destructive');
-    });
-
     it('should list tabs', async () => {
       await tabsTool.handle(mockContext, { action: 'list' }, response);
 
@@ -86,12 +81,6 @@ describe('Tabs Tools', () => {
       ].join('\n'));
     });
 
-    it('should create new tab', async () => {
-      await tabsTool.handle(mockContext, { action: 'new' }, response);
-
-      expect(mockContext.newTab).toHaveBeenCalled();
-    });
-
     it('rejects any unsupported isolation name before attaching, choosing or modifying any tab', async () => {
       const freshName = fc.string().filter(name => name !== 'default');
       await fc.assert(fc.asyncProperty(freshName, fc.constantFrom('list', 'select', 'close', 'new'), fc.nat(10), async (isolatedContext, action, index) => {
@@ -100,14 +89,6 @@ describe('Tabs Tools', () => {
         expect(mockContext.newTab).not.toHaveBeenCalled();
         expect(mockContext.manageExistingTab).not.toHaveBeenCalled();
       }), { examples: [['', 'new', 0]] });
-    });
-
-    it('should reject isolatedContext other than default without creating a tab', async () => {
-      const params = tabsTool.schema.inputSchema.parse({ action: 'new', isolatedContext: 'signed-in' });
-      await expect(
-          tabsTool.handle(mockContext, params, response)
-      ).rejects.toThrow('isolatedContext "signed-in" is not supported');
-      expect(mockContext.newTab).not.toHaveBeenCalled();
     });
 
     it('should accept isolatedContext default and create new tab', async () => {

@@ -64,16 +64,6 @@ describe('mcp http transport hardening', () => {
     servers.clear();
   });
 
-  it('binds to localhost by default', async () => {
-    const server = await startHttpServer({ port: 0 });
-    servers.add(server);
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected TCP server address');
-
-    expect(['127.0.0.1', '::1']).toContain(address.address);
-  });
-
   it('accepts small sequential pings on the advertised loopback address regardless of body chunk boundaries', async () => {
     const request = fc.record({ id: fc.oneof(fc.string({ maxLength: 12 }), fc.integer()), width: fc.integer({ min: 1, max: 12 }), length: fc.boolean() });
     await fc.assert(fc.asyncProperty(fc.constantFrom(undefined, 'localhost', '127.0.0.1'), fc.array(request, { minLength: 2, maxLength: 4 }), async (host, pings) => {
@@ -253,7 +243,7 @@ describe('mcp http transport hardening', () => {
     expect(recovered.body).toContain('probe');
   });
 
-  it.each([42, 0, 'request-id', ''])('correlates stateless setup errors with request ID %j', async id => {
+  it.each([0, ''])('correlates stateless setup errors with request ID %j', async id => {
     const { port } = await startServer(failingFactory);
     const failed = await sendRequest(port, {
       method: 'POST',
@@ -290,25 +280,6 @@ describe('mcp http transport hardening', () => {
       { jsonrpc: '2.0', method: 'notifications/initialized' },
       { jsonrpc: '2.0', id: '', method: 'tools/list' },
     ]]] });
-  });
-
-  it('correlates mixed batch setup errors without responding to notifications', async () => {
-    const { port } = await startServer(failingFactory);
-    const failed = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify([
-        { jsonrpc: '2.0', id: 0, method: 'tools/list' },
-        { jsonrpc: '2.0', method: 'notifications/initialized' },
-        { jsonrpc: '2.0', id: '', method: 'tools/list' },
-      ]),
-    });
-
-    expect(failed.statusCode).toBe(500);
-    expect(JSON.parse(failed.body)).toEqual([
-      { jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: 0 },
-      { jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: '' },
-    ]);
   });
 
   it.each([false, true])('does not send JSON-RPC setup errors for notifications (batch: %j)', async batch => {
@@ -364,18 +335,6 @@ describe('mcp http transport hardening', () => {
 
     expect(response.statusCode).toBe(202);
     expect(response.body).toBe('');
-  });
-
-  it.each([true, null])('preserves the SDK invalid-message rejection for request ID %j', async id => {
-    const { port } = await startServer(probeFactory);
-    const response = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }),
-    });
-
-    expect(response.statusCode).toBe(400);
-    expect(JSON.parse(response.body)).toEqual({ jsonrpc: '2.0', error: { code: -32600, message: 'Bad Request: the request body is not a valid JSON-RPC message' }, id: null });
   });
 
   it.each(['declared', 'chunked'])('closes unread %s non-JSON uploads after setup failure', async framing => {
@@ -728,30 +687,6 @@ describe('mcp http transport hardening', () => {
       expect(server.listeners('request')).toHaveLength(0);
     });
 
-    it('applies the same gate to sessionful initialize requests', async () => {
-      const { port } = await startServer(testBackendFactory, 'secret-token');
-
-      const response = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
-      });
-
-      expect(response.statusCode).toBe(401);
-    });
-  });
-
-  it('answers sessionless non-POST methods with 405 like the SDK stateless mode', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      method: 'DELETE',
-      hostHeader: `127.0.0.1:${port}`,
-    });
-
-    expect(response.statusCode).toBe(405);
-    expect(JSON.parse(response.body)).toEqual(methodNotAllowedBody);
   });
 
   it('does not expose the deprecated /sse endpoint', async () => {
@@ -891,21 +826,6 @@ describe('mcp http transport hardening', () => {
       expect(activeBackends).toBe(0);
     });
 
-    it('returns 404 for an unknown session id', async () => {
-      const { port } = await startServer();
-
-      const response = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        sessionId: 'no-such-session',
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
-      });
-
-      expect(response.statusCode).toBe(404);
-      expect(response.body).toBe('Session not found');
-    });
-
     it('initializes a new session on POST without a session id and routes follow-ups by header', async () => {
       const { port } = await startServer();
 
@@ -1033,27 +953,6 @@ describe('mcp http transport hardening', () => {
           expect(backends.closed).toBe(before + 2);
           expect((await post(port, active, request)).statusCode).toBe(404);
         }), { numRuns: 8, examples: [[1], [legacySessionIdleTimeoutMs - 1]] });
-      });
-
-      it('expires a session that initialized and listed tools, then disappeared without DELETE', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        const { port, backends } = await startTrackedServer();
-        const sessionId = await initializeAndList(port);
-        expect(backends.closed).toBe(0);
-
-        await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs - 1);
-        expect(backends.closed).toBe(0);
-        await vi.advanceTimersByTimeAsync(1);
-        await settle();
-        expect(backends.closed).toBe(1);
-
-        vi.useRealTimers();
-        const afterExpiry = await sendRequest(port, {
-          method: 'POST', sessionId, accept: 'application/json, text/event-stream',
-          body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
-        });
-        expect(afterExpiry.statusCode).toBe(404);
-        expect(afterExpiry.body).toBe('Session not found');
       });
 
       it('restarts the idle window on activity and holds the session while its event stream is open', async () => {

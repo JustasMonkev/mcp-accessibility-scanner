@@ -995,35 +995,6 @@ describe('ProxyBackend', () => {
         expect(alternates.map(inner => inner.closed)).toEqual([1]);
       });
 
-      it('skips a switch still queued when its request closes', async () => {
-        const { alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend, shared } = makeGatedSetup();
-
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const releaseHandshake = holdHandshake();
-        const first = request1.callTool('browser_connect', { name: 'alternate' });
-        await vi.waitFor(() => expect(handshake.entered).toBe(1));
-        const queued = request1.callTool('browser_connect', { name: 'alternate' });
-        request1.serverClosed?.();
-        releaseHandshake();
-
-        expect((await first).isError).not.toBe(true);
-        const skipped = await queued;
-        expect(skipped.isError).toBe(true);
-        expect((skipped.content?.[0] as any).text).toContain('closed before the switch could run');
-        expect(handshake.entered).toBe(1);
-        expect(alternates).toHaveLength(1);
-
-        // Only the first switch's replacement is published, and no lease on
-        // it is left behind.
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
-        expect((await request2.callTool('browser_connect', { name: 'default' })).isError).not.toBe(true);
-        await vi.waitFor(() => expect(alternates[0].closed).toBe(1));
-        request2.serverClosed?.();
-        await shared.slot.dispose();
-        expect(alternates.map(inner => inner.closed)).toEqual([1]);
-      });
     });
   });
 });

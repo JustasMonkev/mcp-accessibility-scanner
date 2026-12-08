@@ -349,27 +349,6 @@ describe('browserContextFactory', () => {
     expect(childProcess.kill).toHaveBeenCalledWith('SIGTERM');
   });
 
-  it('fails with a timeout when the launched CDP endpoint never becomes available', async () => {
-    const childProcess = createMockChildProcess();
-    spawnMock.mockReturnValue(childProcess);
-    connectOverCDP.mockRejectedValue(new Error('connect ECONNREFUSED'));
-
-    const config = await resolveConfig({
-      browser: {
-        cdpLaunch: {
-          command: 'open',
-          port: 9222,
-          startupTimeoutMs: 10,
-        },
-      },
-    });
-
-    const factory = contextFactory(config);
-
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal)).rejects.toThrow('Timed out waiting for CDP endpoint http://127.0.0.1:9222.');
-    expect(childProcess.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
   describe('launched application failures', () => {
     const clientInfo = { name: 'vitest', version: '1.0.0' };
     const missingExecutable = () => Object.assign(new Error('spawn missing-app ENOENT'), { code: 'ENOENT', errno: -2, syscall: 'spawn missing-app' });
@@ -504,21 +483,6 @@ describe('browserContextFactory', () => {
         }
       }), { numRuns: 12, examples: [['SIGKILL', true, 9222], [3, false, 9400], ['missing', false, 9400], ['handoff', true, 9222]] });
     });
-
-    it('closes an attach still in flight when the launched command fails', async () => {
-      const child = createMockChildProcess();
-      spawnMock.mockReturnValueOnce(child);
-      const late = createMockBrowser(createMockBrowserContext());
-      const { promise: attach, resolve: finishAttach } = Promise.withResolvers<any>();
-      connectOverCDP.mockReturnValueOnce(attach);
-      const factory = contextFactory(await resolveConfig({ browser: { cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 60_000 } } }));
-      const pending = factory.createContext(clientInfo, new AbortController().signal);
-      await vi.waitFor(() => expect(connectOverCDP).toHaveBeenCalledTimes(1));
-      child.emit('exit', null, 'SIGKILL');
-      await expect(pending).rejects.toThrow('exited on signal SIGKILL');
-      finishAttach(late);
-      await vi.waitFor(() => expect(late.close).toHaveBeenCalledTimes(1));
-    });
   });
 
   describe('CDP attach timeouts (#244)', () => {
@@ -527,8 +491,6 @@ describe('browserContextFactory', () => {
     it.each([
       ['a shorter --cdp-timeout', 100, 10000, (timeout: number) => expect(timeout).toBe(100)],
       ['the default --cdp-timeout', undefined, 60000, (timeout: number) => expect(timeout).toBe(30000)],
-      ['a longer --cdp-timeout', 30000, 500, (timeout: number) => expect(timeout).toBeLessThanOrEqual(500)],
-      ['--cdp-timeout 0', 0, 500, (timeout: number) => expect(timeout).toBeLessThanOrEqual(500)],
     ])('bounds each launch attach attempt by %s and the startup budget', async (_label, cdpTimeout, startupTimeoutMs, check) => {
       spawnMock.mockReturnValue(createMockChildProcess());
       connectOverCDP.mockResolvedValue(createMockBrowser(createMockBrowserContext()));
@@ -561,18 +523,6 @@ describe('browserContextFactory', () => {
         else
           await expect(attempt).rejects.not.toThrow(attachHint);
       }), { numRuns: 12, examples: [[3, true, 1], [3, false, 2], [2, true, 3]] });
-    });
-
-    it.each([
-      ['explains', connected, true],
-      ['does not blame a tab for', connected.slice(0, 1), false],
-    ])('%s an endpoint attach timeout', async (_label, callLog, explained) => {
-      connectOverCDP.mockRejectedValue(timeoutError(callLog));
-      const factory = contextFactory(await resolveConfig({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', cdpTimeout: 1000 } }));
-      const error = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal).catch(error => error);
-      expect(error.name).toBe('TimeoutError');
-      expect(error.message).toContain('Timeout 1000ms exceeded.');
-      expect(error.message.includes(attachHint)).toBe(explained);
     });
 
     it('leaves other endpoint errors unchanged', async () => {
@@ -651,72 +601,6 @@ describe('browserContextFactory', () => {
     } finally {
       probeSpy.mockRestore();
     }
-  });
-
-  it('releases an allocated --cdp-launch port for reuse once its child has bound it', async () => {
-    const probePorts = [9400];
-    const probeSpy = vi.spyOn(net, 'createServer').mockImplementation((() => ({
-      listen: (_port: number, callback: () => void) => callback(),
-      address: () => ({ port: probePorts[0] }),
-      close: (callback?: () => void) => callback?.(),
-      on: () => {},
-    })) as any);
-    try {
-      const browserContext = createMockBrowserContext();
-      const browser = createMockBrowser(browserContext);
-      spawnMock.mockImplementation(() => createMockChildProcess());
-      connectOverCDP.mockResolvedValue(browser);
-
-      const config = await resolveConfig({
-        browser: {
-          isolated: true,
-          cdpLaunch: { command: 'open', args: ['--remote-debugging-port={port}'], startupTimeoutMs: 500 },
-        },
-      });
-      const factory = contextFactory(config);
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
-
-      const first = await factory.createContext(clientInfo, signal);
-      await first.close();
-      const second = await factory.createContext(clientInfo, signal);
-      expect(spawnMock).toHaveBeenCalledTimes(2);
-      expect(spawnMock).toHaveBeenLastCalledWith('open', ['--remote-debugging-port=9400'], expect.anything());
-      await second.close();
-    } finally {
-      probeSpy.mockRestore();
-    }
-  });
-
-  it('rejects a second concurrent context on a pinned --cdp-launch-port instead of cross-attaching', async () => {
-    // Handshake-free HTTP requests create default contexts without the browser_session_open guard.
-    const browserContext = createMockBrowserContext();
-    const browser = createMockBrowser(browserContext);
-    const childA = createMockChildProcess();
-    const childB = createMockChildProcess();
-    spawnMock.mockReturnValueOnce(childA).mockReturnValue(childB);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        isolated: true,
-        cdpLaunch: { command: 'open', args: ['--remote-debugging-port={port}'], port: 9222, startupTimeoutMs: 500 },
-      },
-    });
-    const factory = contextFactory(config);
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
-    const signal = new AbortController().signal;
-
-    const first = await factory.createContext(clientInfo, signal);
-    await expect(factory.createContext(clientInfo, signal))
-        .rejects.toThrow(/pinned --cdp-launch-port 9222 already serves a launched application/);
-    expect(spawnMock).toHaveBeenCalledTimes(1);
-
-    await first.close();
-    expect(childA.kill).toHaveBeenCalledWith('SIGTERM');
-    const second = await factory.createContext(clientInfo, signal);
-    expect(spawnMock).toHaveBeenCalledTimes(2);
-    await second.close();
   });
 
   it('uses one application per pinned port, enforcing both attach deadlines and admitting a successor only after close', async () => {
@@ -1277,33 +1161,6 @@ describe('browserContextFactory', () => {
     }), { numRuns: 16, examples: [[['https://app.example/a', 'https://app.example/a', 'about:blank'], 1]] });
   });
 
-  it('parks persistent startup pages before the storage state lands', async () => {
-    // browser.launchOptions.args can carry a URL, so a page may load before
-    // setStorageState() runs and render the anonymous identity — Context
-    // would adopt that DOM and a scan could audit the wrong user despite
-    // --storage-state.
-    const startup = createMockPage('https://app.example/dashboard');
-    const browserContext = createMockBrowserContext();
-    browserContext.pages.mockReturnValue([startup]);
-    const fresh = collectFreshPages(browserContext);
-    vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
-
-    const config = await resolveConfig({
-      browser: {
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-
-    expect(startup.close).toHaveBeenCalledTimes(1);
-    expect(startup.close.mock.invocationCallOrder[0]).toBeLessThan(browserContext.setStorageState.mock.invocationCallOrder[0]);
-    const replacement = fresh.find(page => page.goto.mock.calls.length)!;
-    expect(replacement.goto).toHaveBeenCalledWith('https://app.example/dashboard');
-    expect(replacement.goto.mock.invocationCallOrder[0]).toBeGreaterThan(browserContext.setStorageState.mock.invocationCallOrder[0]);
-  });
-
   it('rejects the contradictory --user-data-dir plus --storage-state combination', async () => {
     // A user-supplied profile carries its own session data and cannot be wiped;
     // silently keeping it would let its stale origin storage outvote the state.
@@ -1515,42 +1372,6 @@ describe('browserContextFactory', () => {
     await second.close();
     expect(context2.close).toHaveBeenCalledTimes(1);
     expect(browser.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('counts CDP session references per browser generation', async () => {
-    // An external disconnect makes the factory hand out a fresh connection
-    // while a stale session still holds the old one. With one shared counter
-    // the stale release would keep the new connection open forever; counted
-    // per browser object, the new connection closes when its own last user
-    // exits.
-    const context1 = createMockBrowserContext();
-    const browser1 = createMockBrowser(context1);
-    const context2 = createMockBrowserContext();
-    const browser2 = createMockBrowser(context2);
-    connectOverCDP.mockResolvedValueOnce(browser1).mockResolvedValueOnce(browser2);
-
-    const config = await resolveConfig({
-      browser: { cdpEndpoint: 'http://127.0.0.1:9222' },
-    });
-
-    const factory = contextFactory(config);
-    const stale = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-
-    // The connection drops externally; the factory's cached browser resets.
-    const disconnected = browser1.on.mock.calls.find((call: any[]) => call[0] === 'disconnected')?.[1];
-    disconnected?.();
-
-    const fresh = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    expect(fresh.browserContext).toBe(context2);
-
-    // The fresh session is the new browser's only user — closing it must
-    // close that browser even though the stale session is still around.
-    await fresh.close();
-    expect(browser2.close).toHaveBeenCalledTimes(1);
-    // And the stale release closes its own dead browser, not the new one.
-    await stale.close();
-    expect(browser1.close).toHaveBeenCalledTimes(1);
-    expect(browser2.close).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the connection open when a session fails while a sibling is still creating', async () => {

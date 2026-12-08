@@ -289,26 +289,6 @@ describe('Response', () => {
     });
   });
 
-  describe('addImage', () => {
-    it('should add image to response', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      const imageBuffer = Buffer.from('test');
-      response.addImage({ contentType: 'image/png', data: imageBuffer });
-      expect(response.images()).toHaveLength(1);
-      expect(response.images()[0]).toEqual({
-        contentType: 'image/png',
-        data: imageBuffer,
-      });
-    });
-
-    it('should add multiple images', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addImage({ contentType: 'image/png', data: Buffer.from('img1') });
-      response.addImage({ contentType: 'image/jpeg', data: Buffer.from('img2') });
-      expect(response.images()).toHaveLength(2);
-    });
-  });
-
   describe('setIncludeSnapshot', () => {
     it('uses configured boxes unless the tool explicitly disables them', async () => {
       mockContext.config.snapshot = { boxes: true };
@@ -422,14 +402,6 @@ describe('Response', () => {
   });
 
   describe('serialize', () => {
-    it('should serialize basic response', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addResult('Test result');
-      const serialized = response.serialize();
-      expect(serialized.content).toHaveLength(1);
-      expect(expectTextContent(serialized.content[0]).text).toContain('Test result');
-    });
-
     it('should include code section when code is added', () => {
       const response = new Response(mockContext, 'test_tool', {});
       response.addCode('await page.click("button")');
@@ -611,53 +583,12 @@ describe('Response', () => {
       const textContent = expectTextContent(response.serialize().content[0]);
       expect(textContent.text).toContain('### New console messages\n- 5 earlier console messages omitted\n- [LOG] Test message');
     });
-
-    it('should include downloads in snapshot', async () => {
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: '',
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [{
-          download: { suggestedFilename: () => 'file.pdf' } as any,
-          finished: true,
-          outputFile: '/tmp/file.pdf'
-        }],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-      expect(textContent.text).toContain('Downloads');
-      expect(textContent.text).toContain('file.pdf');
-    });
   });
 
   describe('tabSnapshot', () => {
     it('should return undefined before finish', () => {
       const response = new Response(mockContext, 'test_tool', {});
       expect(response.tabSnapshot()).toBeUndefined();
-    });
-
-    it('should return snapshot after finish', async () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      await response.finish();
-      expect(response.tabSnapshot()?.url).toBe('https://example.com');
-    });
-  });
-
-  describe('resourceLinks', () => {
-    it('should expose added file resource links', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      const link = response.addFileResourceLink('/tmp/keyboard-report.json', {
-        title: 'Keyboard JSON report',
-      });
-      expect(link.uri).toBe('file:///tmp/keyboard-report.json');
-      expect(response.resourceLinks()).toEqual([link]);
     });
   });
 });

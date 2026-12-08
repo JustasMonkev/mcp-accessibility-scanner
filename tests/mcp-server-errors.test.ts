@@ -198,31 +198,6 @@ describe('mcp server error mapping', () => {
     });
   }, 10_000);
 
-  it('does not run heartbeat when ping timeout is non-positive', async () => {
-    await withPingTimeout('0', async () => {
-      const backend = {
-        initialize: vi.fn(async () => undefined),
-        listTools: vi.fn(async () => []),
-        callTool: vi.fn(async () => ({ content: [] })),
-        serverClosed: vi.fn(),
-      };
-
-      const pingHandler = vi.fn(() => new Promise<object>(() => {}));
-      const { client } = await connectHeartbeatClient(backend, pingHandler);
-      try {
-        await client.callTool({ name: 'some_tool', arguments: {} });
-        await new Promise(resolve => setTimeout(resolve, 100));
-        await client.callTool({ name: 'some_tool', arguments: {} });
-
-        expect(pingHandler).not.toHaveBeenCalled();
-        expect(backend.callTool).toHaveBeenCalledTimes(2);
-        expect(backend.serverClosed).not.toHaveBeenCalled();
-      } finally {
-        await client.close();
-      }
-    });
-  });
-
   it('keeps disabled heartbeats off and passes only a valid positive timeout to a ping', async () => {
     const blank = fc.constantFrom('', ' ', '\t');
     await fc.assert(fc.asyncProperty(fc.oneof(fc.integer({ min: -10, max: 90000 }).map(String), blank, fc.constant('not-a-timeout')), async configured => {

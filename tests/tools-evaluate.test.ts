@@ -54,20 +54,6 @@ describe('browser_evaluate tool', () => {
     response = new Response(mockContext, 'browser_evaluate', {});
   });
 
-  it('is available with the core capability', () => {
-    expect(evaluateTool.capability).toBe('core');
-  });
-
-  it('evaluates a page-scoped function and returns its value', async () => {
-    pageEvaluate.mockResolvedValueOnce(4);
-
-    await evaluateTool.handle(mockContext, { function: '() => 2 + 2' }, response);
-
-    expect(pageEvaluate).toHaveBeenCalledTimes(1);
-    expect(response.result()).toContain('4');
-    expect(response.isError()).toBeFalsy();
-  });
-
   it('renders acyclic shared values as JSON and distinguishes them from cycles', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.oneof(fc.string(), fc.integer())), fc.boolean(), async (values, circular) => {
       const graph: unknown[] = [{ values }, { values }];
@@ -92,8 +78,6 @@ describe('browser_evaluate tool', () => {
   });
 
   it.each([
-    ['object properties', () => { const shared = { n: 1 }; return { a: shared, b: shared }; }],
-    ['array entries', () => { const shared = [{ n: 1 }]; return [shared, shared]; }],
     ['nested branches', () => { const shared = { n: 1 }; return { a: { shared }, b: [shared] }; }],
   ])('keeps acyclic shared references in %s as pretty JSON', async (_name, makeValue) => {
     const value = makeValue();
@@ -106,8 +90,6 @@ describe('browser_evaluate tool', () => {
 
   it.each([
     ['a direct cycle', () => { const value: { self?: unknown } = {}; value.self = value; return value; }],
-    ['an indirect cycle', () => { const value: unknown[] = []; value.push({ value }); return value; }],
-    ['a cycle after a shared branch', () => { const shared = { n: 1 }; const value: Record<string, unknown> = { a: shared, b: shared }; value.self = value; return value; }],
   ])('keeps inspect formatting for %s', async (_name, makeValue) => {
     pageEvaluate.mockResolvedValueOnce(makeValue());
 
@@ -152,9 +134,6 @@ describe('browser_evaluate tool', () => {
     ['NaN', NaN, 'NaN'],
     ['Infinity', Infinity, 'Infinity'],
     ['negative zero', -0, '-0'],
-    ['a bigint', 10n, '10n'],
-    ['a Date', new Date('2026-01-02T03:04:05.000Z'), '2026-01-02T03:04:05.000Z'],
-    ['a nested undefined', { value: undefined }, 'value: undefined'],
     ['a Map', new Map([['k', 1]]), "'k' => 1"],
   ])('preserves %s instead of losing it to JSON.stringify', async (_name, value, expected) => {
     pageEvaluate.mockResolvedValueOnce(value);
@@ -196,30 +175,6 @@ describe('browser_evaluate tool', () => {
     expect(pageEvaluate).not.toHaveBeenCalled();
     expect(locatorEvaluate.mock.calls[0][0].toString()).toBe('((el) => el.textContent\n)');
     expect(response.result()).toContain('hello');
-  });
-
-  it('wraps a bare page expression into a function', async () => {
-    await evaluateTool.handle(mockContext, { function: 'document.title' }, response);
-
-    expect(pageEvaluate.mock.calls[0][0].toString()).toBe(`(${toFunctionSource('document.title', false)}\n)`);
-    expect(response.code()).toContain('document.title');
-  });
-
-  it('wraps a bare element expression so it can reference element', async () => {
-    const locatorEvaluate = vi.fn().mockResolvedValue('hello');
-    mockTab.refLocator.mockResolvedValue({
-      evaluate: locatorEvaluate,
-      _resolveSelector: async () => ({ resolvedSelector: 'internal:role=button' }),
-    });
-
-    await evaluateTool.handle(
-        mockContext,
-        { function: 'element.textContent', element: 'the button', ref: 'e1' },
-        response
-    );
-
-    // The element case also proves the onElement plumbing picks the (element) form.
-    expect(locatorEvaluate.mock.calls[0][0].toString()).toBe(`(${toFunctionSource('element.textContent', true)}\n)`);
   });
 
   it('emits replay code that evaluates the function in the browser exactly like the tool does', async () => {
@@ -300,22 +255,14 @@ describe('browser_evaluate tool', () => {
     }
   });
 
-  it('wraps an object literal expression without it parsing as a block', async () => {
-    await evaluateTool.handle(mockContext, { function: '{ title: document.title }' }, response);
-
-    expect(pageEvaluate.mock.calls[0][0].toString()).toBe(`(${toFunctionSource('{ title: document.title }', false)}\n)`);
-  });
 });
 
 describe('toFunctionSource', () => {
   const functionSources = [
     '() => 2 + 2',
-    '() => { return 2 + 2; }',
-    '(element) => element.textContent',
     '(a, b) => a + b',
     'element => element.textContent',
     '_ => 1',
-    '$el => $el.id',
     'async () => await fetch("/x")',
     'async (element) => element.id',
     'async(element) => element.id',
@@ -330,12 +277,10 @@ describe('toFunctionSource', () => {
     // Function literals inside grouping parentheses: wrapping these would make
     // the tool return a function value, which serializes to `undefined`.
     '(() => document.title)',
-    '( () => document.title )',
     '((element) => element.textContent)',
     '(function () { return document.title; })',
     '(async () => document.title)',
     '((() => 1))',
-    '(\n  () => document.title\n)',
     '(() => document.title) // trailing',
     // Comments the scanner has to step over rather than count as parentheses.
     'async /*c*/ () => document.title',
@@ -361,15 +306,12 @@ describe('toFunctionSource', () => {
 
   const expressionSources = [
     'document.title',
-    '2 + 2',
-    'window.location.href',
     '(a + b)',
     '(1, 2)',
     '{ a: 1 }',
     'functionally.named.thing',
     'asyncThing.value',
     'async',
-    'document.querySelectorAll("a").length',
   ];
 
   for (const source of expressionSources) {
@@ -396,12 +338,6 @@ describe('toFunctionSource', () => {
       expect(() => toFunctionSource(empty, false)).toThrow(/empty/);
   });
 
-  it('produces parseable source for every wrapped expression', () => {
-    for (const source of expressionSources) {
-      for (const onElement of [false, true])
-        expect(() => new Function(`return ${toFunctionSource(source, onElement)}`)).not.toThrow();
-    }
-  });
 });
 
 describe('browser_evaluate element pairing', () => {

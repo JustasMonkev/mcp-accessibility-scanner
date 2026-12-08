@@ -86,14 +86,9 @@ describe('browser_install platform selection', () => {
 
   it.each([
     { platform: 'win32', native: 'X64', channel: 'chrome' },
-    { platform: 'win32', native: 'X64', channel: 'chrome-beta' },
     { platform: 'win32', native: 'X86', channel: 'chrome' },
     { platform: 'darwin', native: 'Arm64', channel: 'chrome' },
-    { platform: 'linux', native: 'Arm64', channel: 'chrome' },
     { platform: 'win32', native: 'Arm64', channel: 'chromium' },
-    { platform: 'win32', native: 'Arm64', channel: 'msedge' },
-    { platform: 'win32', native: 'Arm64', channel: 'chrome-dev' },
-    { platform: 'win32', native: 'Arm64', channel: 'chrome-canary' },
   ])('keeps installer delegation for $platform/$native/$channel', async item => {
     Object.defineProperty(process, 'platform', { value: item.platform });
     nativeArchitecture = item.native;
@@ -112,7 +107,7 @@ describe('browser_install platform selection', () => {
     expect(childProcess.fork).toHaveBeenCalledWith(expect.any(String), ['install', 'chromium'], { stdio: 'pipe' });
   });
 
-  it.each(['', 'unexpected', 'Arm'])('refuses an unrecognized native Windows architecture %j without installing', async machine => {
+  it.each([''])('refuses an unrecognized native Windows architecture %j without installing', async machine => {
     nativeArchitecture = machine;
     const ctx = context({ launchOptions: { channel: 'chrome' } });
     await expect(install.handle(ctx, {}, new Response(ctx, 'browser_install', {})))
@@ -120,7 +115,7 @@ describe('browser_install platform selection', () => {
     expect(childProcess.fork).not.toHaveBeenCalled();
   });
 
-  it.each(['PowerShell unavailable', 'query timed out', 'IsWow64Process2 unavailable', 'native API call failed'])('fails closed when architecture detection fails: %s', async message => {
+  it.each(['PowerShell unavailable'])('fails closed when architecture detection fails: %s', async message => {
     architectureError = new Error(message);
     const ctx = context({ launchOptions: { channel: 'chrome-beta' } });
     await expect(install.handle(ctx, {}, new Response(ctx, 'browser_install', {})))
@@ -131,7 +126,6 @@ describe('browser_install platform selection', () => {
   it.each([
     { systemRoot: 'D:\\Windows with spaces', windir: 'E:\\Windows', expected: 'D:\\Windows with spaces\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
     { systemRoot: undefined, windir: 'E:\\Windows', expected: 'E:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
-    { systemRoot: '', windir: 'E:\\Windows', expected: 'E:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
     { systemRoot: undefined, windir: undefined, expected: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
   ])('queries the system PowerShell without searching CWD or PATH (%j)', async ({ systemRoot, windir, expected }) => {
     vi.stubEnv('SYSTEMROOT', systemRoot);

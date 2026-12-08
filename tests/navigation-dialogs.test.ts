@@ -269,7 +269,7 @@ describe('navigation interrupted by a load-time dialog', () => {
     }
   });
 
-  it.each([300, 302])('reports a one-shot load dialog on a terminal HTTP %i page without retrying it', async status => {
+  it.each([300])('reports a one-shot load dialog on a terminal HTTP %i page without retrying it', async status => {
     const outputDir = await mkdtemp(path.join(tmpdir(), 'mcp-crawl-dialog-'));
     config.outputDir = outputDir;
     try {

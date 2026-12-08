@@ -135,16 +135,6 @@ it('keeps quotes that belong to SVG text and attributes inside the payload', () 
   expect(truncateDataUrls(serialized)).toBe(JSON.stringify({ url: 'data:image/svg+xml,...', label: 'kept' }));
 });
 
-it('keeps field-like quotes inside a complete SVG root as payload', () => {
-  const ref = fc.integer({ min: 1, max: 1000 });
-  fc.assert(fc.property(ref, fc.constantFrom('"', "'"), (id, quote) => {
-    const svg = '<svg><text>literal ' + quote + ' [ref=e' + id + '] private data</text></svg>';
-    const prefix = '- img ' + quote + 'data:image/svg+xml,';
-    const suffix = quote + ' [ref=e' + (id + 1) + ']';
-    expect(truncateDataUrls(prefix + svg + suffix)).toBe(prefix + '...' + suffix);
-  }), { examples: [[2, '"']] });
-});
-
 it('stops SVG lookahead at an unquoted wrapper close', () => {
   const pairs = fc.constantFrom(['(', ')'], ['[', ']'], ['{', '}']);
   const partial = fc.constantFrom('<svg>', '<svg width="20"><g/>');

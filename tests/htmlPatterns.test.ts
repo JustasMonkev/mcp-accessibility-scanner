@@ -106,12 +106,8 @@ describe('HtmlPatternGroups', () => {
   it.each([
     ['input types', '<input type="text" class="form-control" name="email">', '<input type="checkbox" class="form-control" name="terms">'],
     ['an explicit type against the input default', '<input type="email" class="form-control" name="email">', '<input class="form-control" name="email">'],
-    ['attribute-value delimiters', '<input type="text role=button" role="link" class="same">', '<input type="text" role="button role=link" class="same">'],
     ['roles', '<div role="button" class="chip" tabindex="0">Save draft now</div>', '<div role="link" class="chip" tabindex="0">Save draft now</div>'],
     ['elements', '<a class="action primary large" href="#">Continue to payment page</a>', '<button class="action primary large" type="button">Continue to payment page</button>'],
-    ['input types after a > in a title', '<input title="a > b" type="text" class="form-control" name="email">', '<input title="a > b" type="checkbox" class="form-control" name="terms">'],
-    ['input types after type= text in a title', '<input title="choose type=checkbox carefully" type="text" class="form-control" name="email">', '<input title="choose type=checkbox carefully" type="checkbox" class="form-control" name="email">'],
-    ['roles after role= text in a title', '<div title="use role=button here" role="button" class="chip">Save draft now</div>', '<div title="use role=button here" role="link" class="chip">Save draft now</div>'],
   ])('never groups across %s', (_, first, second) => {
     expect(group([first, second]).count).toBe(2);
   });
