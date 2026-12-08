@@ -31,6 +31,8 @@ import type { Server } from '@modelcontextprotocol/server';
 export async function createConnection(userConfig: Config = {}, contextGetter?: () => Promise<BrowserContext>): Promise<Server> {
   if (userConfig.browser?.profileDirName)
     throw new Error('browser.profileDirName is only applied by the CLI\'s extension mode (--extension or --connect-tool); createConnection launches no extension relay to consume it. Remove the field.');
+  if (userConfig.closeTabsOnDisconnect === true)
+    throw new Error('closeTabsOnDisconnect is only applied by the CLI\'s extension mode (--extension or --connect-tool); createConnection launches no extension relay to consume it. Remove the field or set it to false.');
   const config = await resolveConfig(userConfig);
   assertNetworkPolicySupported(config, !contextGetter);
   const factory: BrowserContextFactory = contextGetter ? {

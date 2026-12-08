@@ -43,6 +43,7 @@ export type CLIOptions = {
     cdpEndpoint?: string;
     cdpHeader?: string[];
     cdpTimeout?: number;
+    closeTabsOnDisconnect?: boolean;
     config?: string;
     device?: string;
     executablePath?: string;
@@ -93,6 +94,7 @@ const defaultConfig: FullConfig = {
   server: {},
   saveTrace: false,
   tabGroup: true,
+  closeTabsOnDisconnect: false,
   timeouts: {
     navigationTimeout: 60000,
     defaultTimeout: 5000,
@@ -112,6 +114,7 @@ export type FullConfig = Config & {
     },
     network: NonNullable<Config['network']>,
     saveTrace: boolean;
+    closeTabsOnDisconnect: boolean;
     server: NonNullable<Config['server']>,
     timeouts: Required<NonNullable<Config['timeouts']>>,
 };
@@ -153,6 +156,7 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   if (config.outputDir !== undefined && config.outputDir !== null && !String(config.outputDir).trim())
     throw new Error('outputDir must not be blank: provide a directory path, or omit the option to use a temp directory.');
   validateProfileDirName(config.browser.profileDirName);
+  validateCloseTabsOnDisconnect(config.closeTabsOnDisconnect);
   applyDefaultChromiumSandbox(config);
   return config;
 }
@@ -226,6 +230,11 @@ async function resolveUploadDirs(uploadDirs: string[] | undefined): Promise<stri
 function validateProfileDirName(profileDirName: unknown): void {
   if (profileDirName !== undefined && (typeof profileDirName !== 'string' || !/^(?:Default|Profile \d+)$/.test(profileDirName)))
     throw new Error(`Invalid browser profile directory name ${JSON.stringify(profileDirName)}: must be a Chrome profile directory name such as "Default" or "Profile 1" (see "Profile Path" at chrome://version).`);
+}
+
+function validateCloseTabsOnDisconnect(closeTabsOnDisconnect: unknown): void {
+  if (closeTabsOnDisconnect !== undefined && typeof closeTabsOnDisconnect !== 'boolean')
+    throw new Error(`closeTabsOnDisconnect must be a boolean; got ${JSON.stringify(closeTabsOnDisconnect)}.`);
 }
 
 function applyDefaultChromiumSandbox(config: FullConfig): void {
@@ -430,6 +439,7 @@ function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = fa
       blockedOrigins: cliOptions.blockedOrigins,
     },
     tabGroup: cliOptions.tabGroup === false ? false : undefined,
+    closeTabsOnDisconnect: cliOptions.closeTabsOnDisconnect,
     saveSession: cliOptions.saveSession,
     saveTrace: cliOptions.saveTrace,
     snapshot: cliOptions.snapshotBoxes !== undefined ? { boxes: cliOptions.snapshotBoxes } : undefined,
@@ -465,6 +475,7 @@ function cliOptionsFromEnv(): CLIOptions {
   options.cdpEndpoint = envToString(process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT);
   options.cdpHeader = newlineSeparatedList(process.env.PLAYWRIGHT_MCP_CDP_HEADERS);
   options.cdpTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_CDP_TIMEOUT);
+  options.closeTabsOnDisconnect = envToBoolean(process.env.PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT);
   options.config = envToString(process.env.PLAYWRIGHT_MCP_CONFIG);
   options.device = envToString(process.env.PLAYWRIGHT_MCP_DEVICE);
   options.executablePath = envToString(process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH);

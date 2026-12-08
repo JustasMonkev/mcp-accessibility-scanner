@@ -81,6 +81,7 @@ export type ExtensionBrowserOptions = {
   executablePath?: string;
   profileDirName?: string;
   tabGroup?: boolean;
+  closeTabsOnDisconnect?: boolean;
 };
 
 export class CDPRelayServer {
@@ -169,6 +170,8 @@ export class CDPRelayServer {
     url.searchParams.set('protocolVersion', protocol.VERSION.toString());
     if (this._browser.tabGroup === false)
       url.searchParams.set('tabGroup', 'false');
+    if (this._browser.closeTabsOnDisconnect)
+      url.searchParams.set('closeTabsOnDisconnect', 'true');
     if (this._token)
       url.searchParams.set('token', this._token);
     const href = url.toString();
