@@ -61,20 +61,27 @@ const type = defineTabTool({
   handle: async (tab, params, response) => {
     const locator = await tab.refLocator(params);
     const locatorSource = `await page.${await generateLocator(locator)}`;
+    // A dialog opened while typing returns this call early; the typing finishes
+    // only once the dialog is answered, and must not then submit the field.
+    let callerStoppedWaiting = false;
 
-    await tab.waitForCompletion(async () => {
-      const method = params.slowly ? 'pressSequentially' : 'fill';
-      if (params.slowly)
-        response.setIncludeSnapshot();
-      response.addCode(`${locatorSource}.${method}(${javascript.quote(params.text)});`);
-      await locator[method](params.text);
+    try {
+      await tab.waitForCompletion(async () => {
+        const method = params.slowly ? 'pressSequentially' : 'fill';
+        if (params.slowly)
+          response.setIncludeSnapshot();
+        response.addCode(`${locatorSource}.${method}(${javascript.quote(params.text)});`);
+        await locator[method](params.text);
 
-      if (params.submit) {
-        response.setIncludeSnapshot();
-        response.addCode(`${locatorSource}.press('Enter');`);
-        await locator.press('Enter');
-      }
-    });
+        if (params.submit && !callerStoppedWaiting && !tab.modalStates().length) {
+          response.setIncludeSnapshot();
+          response.addCode(`${locatorSource}.press('Enter');`);
+          await locator.press('Enter');
+        }
+      });
+    } finally {
+      callerStoppedWaiting = true;
+    }
   },
 });
 

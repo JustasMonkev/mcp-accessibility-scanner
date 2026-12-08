@@ -508,9 +508,10 @@ const drag = defineTabTool({
       { ref: params.endRef, element: params.endElement },
     ]);
 
-    await tab.waitForCompletion(() => startLocator.dragTo(endLocator));
-
+    // Generate the code first: resolving locators waits on page scripts, which a dialog opened by the drag blocks.
     response.addCode(`await page.${await generateLocator(startLocator)}.dragTo(page.${await generateLocator(endLocator)});`);
+
+    await tab.waitForCompletion(() => startLocator.dragTo(endLocator));
   },
 });
 

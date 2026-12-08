@@ -211,7 +211,8 @@ export class Response {
   async finish() {
     const currentTab = this._context.currentTab();
     const fileChoosers = () => currentTab?.modalStates().filter(state => state.type === 'fileChooser') ?? [];
-    if (this._code.length && !this._includeSnapshot && fileChoosers().length)
+    // Report a dialog or file chooser opened by an action, even by one that returns no snapshot.
+    if (this._code.length && !this._includeSnapshot && currentTab?.modalStates().length)
       this.setIncludeSnapshot();
     const tabsToUpdate = this._tabsNeedingTitleRefresh(currentTab);
     const [snapshot] = await Promise.all([

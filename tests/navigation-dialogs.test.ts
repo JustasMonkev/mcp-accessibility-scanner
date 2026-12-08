@@ -153,6 +153,62 @@ describe('navigation interrupted by a load-time dialog', () => {
     await expect(page.getByLabel('Later').inputValue()).resolves.toBe('ready');
   });
 
+  it('reports a dialog opened by browser_type and does not submit after it is answered', async () => {
+    await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
+    const page = browserContext.pages()[0];
+    await page.setContent(`<form onsubmit="event.preventDefault(); window.submitted = true">
+      <input aria-label="Query" oninput="prompt('New value')" onkeydown="window.keys = (window.keys ?? '') + event.key"></form>`);
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const ref = text.match(/textbox "Query" \[ref=([^\]]+)\]/)![1];
+
+    const result = await backend.callTool('browser_type', { element: 'Query', ref, text: 'Interrupted', submit: true });
+    expect(result.isError).not.toBe(true);
+    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"prompt" dialog with message "New value"') });
+    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.not.stringContaining(`.press('Enter')`) });
+
+    const handled = await backend.callTool('browser_handle_dialog', { accept: true });
+    expect(handled.isError).not.toBe(true);
+    await expect(page.getByLabel('Query').inputValue()).resolves.toBe('Interrupted');
+    expect(await page.evaluate('window.keys')).toBeUndefined();
+    expect(await page.evaluate('window.submitted')).toBeUndefined();
+  });
+
+  it('reports a dialog opened by browser_type without submit', async () => {
+    await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
+    const page = browserContext.pages()[0];
+    await page.setContent(`<input aria-label="Query" oninput="alert('Typed')">`);
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const ref = text.match(/textbox "Query" \[ref=([^\]]+)\]/)![1];
+
+    const result = await backend.callTool('browser_type', { element: 'Query', ref, text: 'value' });
+    expect(result.isError).not.toBe(true);
+    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"alert" dialog with message "Typed"') });
+  });
+
+  it('returns a dialog opened by browser_drag with the replay code', async () => {
+    await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
+    const page = browserContext.pages()[0];
+    await page.setContent(`<div role="button" aria-label="Source" style="width: 100px; height: 100px" onmousedown="alert('Dragging')">Source</div>
+      <div role="button" aria-label="Target" style="width: 100px; height: 100px">Target</div>`);
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const startRef = text.match(/button "Source" \[ref=([^\]]+)\]/)![1];
+    const endRef = text.match(/button "Target" \[ref=([^\]]+)\]/)![1];
+
+    // The unfixed tool resolved its replay locators after the drag, which the open dialog blocks indefinitely.
+    const drag = backend.callTool('browser_drag', { startElement: 'Source', startRef, endElement: 'Target', endRef });
+    let dragReturned = false;
+    void drag.then(() => { dragReturned = true; });
+    await vi.waitFor(() => expect(dragReturned).toBe(true), { timeout: 5000 });
+    const result = await drag;
+    expect(result.isError).not.toBe(true);
+    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining(`await page.getByRole('button', { name: 'Source' }).dragTo(page.getByRole('button', { name: 'Target' }));`) });
+    expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"alert" dialog with message "Dragging"') });
+    expect((await backend.callTool('browser_handle_dialog', { accept: true })).isError).not.toBe(true);
+  });
+
   it('stops a form at a file chooser without filling later fields after cancellation', async () => {
     await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
     const page = browserContext.pages()[0];
