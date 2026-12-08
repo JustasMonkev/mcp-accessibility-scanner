@@ -944,6 +944,7 @@ Perform click on a web page element.
 #### `browser_type`
 Type text into editable element.
 - Parameters: `element`, `ref`, `text`, `submit` (optional), `slowly` (optional)
+- If typing opens a native dialog, the response returns the pending dialog, and `submit` does not press Enter, even after the dialog is answered.
 
 #### `browser_hover`
 Hover over element on page.
@@ -952,6 +953,7 @@ Hover over element on page.
 #### `browser_drag`
 Perform drag and drop between two elements.
 - Parameters: `startElement`, `startRef`, `endElement`, `endRef`
+- If the drag opens a native dialog, the response returns the pending dialog with the replay code.
 
 #### `browser_drop`
 Simulate an external drag and drop of files or clipboard-like data onto an element, for testing drop zones that never see a drag start inside the page.
