@@ -1629,7 +1629,7 @@ describe('extension protocol v3', () => {
     expect(parseExtensionProtocolVersion('2')).toBe(2);
     expect(parseExtensionProtocolVersion(' 3 ')).toBe(3);
 
-    for (const invalid of ['0', '1', '4', '2.5', '3abc', 'v3', '-1'])
+    for (const invalid of ['0', '1', '02', '03', '4', '2.5', '3abc', 'v3', '-1'])
       expect(() => parseExtensionProtocolVersion(invalid)).toThrow(/Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION.*supported versions are 2 and 3/);
   });
 

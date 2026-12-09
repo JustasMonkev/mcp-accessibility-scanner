@@ -197,7 +197,7 @@ Device names supplied through `--device` or `PLAYWRIGHT_MCP_DEVICE` must match a
 
 ### Browser extension mode
 
-Use `--extension` to connect through the current [Playwright Extension](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md). The relay defaults to extension protocol v2 (compatible with both released v2 extensions and newer v2-compatibility builds that drop `chrome.debugger.detach` and `chrome.tabs.onRemoved`). Set `PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION=3` to use extension protocol v3 (pass-through flat-session CDP for extension builds containing [upstream change #44270](https://github.com/microsoft/playwright/pull/44270)); setting it to an unsupported value or outside extension mode (`--extension` or `--connect-tool`) fails at startup, and a blank/whitespace-only value is treated as unset.
+Use `--extension` to connect through the current [Playwright Extension](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md). The relay defaults to extension protocol v2 (compatible with both released v2 extensions and newer v2-compatibility builds that drop `chrome.debugger.detach` and `chrome.tabs.onRemoved`). Set `PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION=3` to use extension protocol v3 (pass-through flat-session CDP for extension builds containing [upstream change #44270](https://github.com/microsoft/playwright/pull/44270)); only trimmed `2` and `3` are accepted (leading-zero forms such as `03`, any other unsupported value, or setting it outside extension mode `--extension` / `--connect-tool` fails at startup), and a blank/whitespace-only value is treated as unset.
 
 ```bash
 npx --allow-scripts=re2 mcp-accessibility-scanner --extension
