@@ -46,7 +46,7 @@ describe('browser_handle_dialog', () => {
       modalStates: vi.fn().mockReturnValue([dialogState]),
       modalStatesMarkdown: vi.fn().mockReturnValue([]),
       clearModalState: vi.fn(),
-      waitForCompletion: vi.fn().mockImplementation(async (cb: () => Promise<void>) => await cb()),
+      waitForCompletionWithModalOpen: vi.fn().mockImplementation(async (cb: () => Promise<void>) => await cb()),
     } as any;
     mockContext = {
       currentTabOrDie: () => mockTab,

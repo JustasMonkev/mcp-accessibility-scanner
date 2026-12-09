@@ -243,6 +243,39 @@ describe('navigation interrupted by a load-time dialog', () => {
     await expect(page.getByLabel('Later').inputValue()).resolves.toBe('ready');
   });
 
+  it('handles a dialog that opens while a file chooser is already open', async () => {
+    await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
+    const page = browserContext.pages()[0];
+    await page.setContent(`<input type="file" aria-label="Upload" onclick="setTimeout(() => alert('Alert'), 100)">`);
+    await page.evaluate(() => { document.title = 'Title'; });
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const ref = text.match(/button "Upload"[^\n]*\[ref=([^\]]+)\]/)![1];
+
+    const clicked = await backend.callTool('browser_click', { element: 'Upload', ref });
+    expect(clicked.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('browser_file_upload') });
+    await vi.waitFor(async () => {
+      const pending = await backend.callTool('browser_wait_for', { time: 0.001 });
+      expect(pending.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"alert" dialog with message "Alert"') });
+    });
+
+    // An open dialog blocks the page, so it has to be answered before the file chooser.
+    const uploadFirst = await backend.callTool('browser_file_upload', { paths: [] });
+    expect(uploadFirst.isError).toBe(true);
+    expect(uploadFirst.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('browser_handle_dialog') });
+
+    const handled = await backend.callTool('browser_handle_dialog', { accept: true });
+    expect(handled.isError).not.toBe(true);
+    const handledText = handled.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(handledText).toContain('browser_file_upload');
+    expect(handledText).not.toContain('"alert" dialog');
+
+    expect((await backend.callTool('browser_file_upload', { paths: [] })).isError).not.toBe(true);
+    // The page answers only once the dialog is closed.
+    const evaluated = await backend.callTool('browser_evaluate', { function: '() => document.title' });
+    expect(evaluated.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"Title"') });
+  });
+
   it('names the blocked handler when a dialog appears and browser_handle_dialog is blocked', async () => {
     const blockedConfig = await resolveConfig({
       browser: { browserName: 'chromium', isolated: true },

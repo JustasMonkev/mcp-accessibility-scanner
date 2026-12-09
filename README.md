@@ -1152,11 +1152,13 @@ Wait for text to appear/disappear or time to pass.
 Handle browser dialogs (alerts, confirms, prompts).
 - Parameters: `accept` (boolean), `promptText` (optional)
 - If the dialog was already closed outside the session (e.g. dismissed manually in a headed browser), the call succeeds, reports the dialog as already closed, and clears its leftover state instead of failing.
+- If a dialog opens while a file chooser is already open, answer the dialog first: it is answered even though the chooser stays open, and the response then lists the chooser for `browser_file_upload`.
 
 #### `browser_file_upload`
 Upload files to the page.
 - Parameters: `paths` (array of absolute file paths)
 - If `setFiles` fails, the chooser stays available for another upload attempt; `paths: []` clears the selection and completes the chooser. A successful upload clears only that chooser and waits for page activity and the configured settle delay.
+- While a dialog is also open, the call is refused with guidance to use `browser_handle_dialog` first, because the dialog blocks the page.
 
 When an action opens a file chooser, its generated Playwright code installs a
 `filechooser` listener before the action and binds the resulting `fileChooser`.

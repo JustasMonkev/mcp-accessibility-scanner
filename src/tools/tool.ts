@@ -73,7 +73,9 @@ function modalStateMismatchError<Input extends ToolInputSchema>(tool: TabTool<In
   const openModalTypes = tab.modalStates().map(state => state.type);
   if (tool.clearsModalState && !openModalTypes.includes(tool.clearsModalState))
     return `Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`;
-  if (!tool.clearsModalState && openModalTypes.length)
+  // A tool is blocked by the modal states it does not clear. The dialog tool is the
+  // exception: an open dialog blocks the page, so it must be answered first.
+  if (tool.clearsModalState !== 'dialog' && openModalTypes.some(type => type !== tool.clearsModalState))
     return `Error: Tool "${tool.schema.name}" does not handle the modal state.`;
   return undefined;
 }
