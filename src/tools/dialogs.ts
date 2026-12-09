@@ -45,7 +45,7 @@ const handleDialog = defineTabTool({
       throw new Error('No dialog visible');
 
     tab.clearModalState(dialogState);
-    await tab.waitForCompletion(async () => {
+    await tab.waitForCompletionWithModalOpen(async () => {
       try {
         if (params.accept)
           await dialogState.dialog.accept(params.promptText);

@@ -469,7 +469,10 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private async _raceAgainstModalStates(action: () => Promise<unknown>): Promise<ModalState[]> {
     if (this.modalStates().length)
       return this.modalStates();
+    return await this._raceAgainstNewModalState(action);
+  }
 
+  private async _raceAgainstNewModalState(action: () => Promise<unknown>): Promise<ModalState[]> {
     const promise = new ManualPromise<ModalState[]>();
     const listener = (modalState: ModalState) => promise.resolve([modalState]);
     this.once(TabEvents.modalState, listener);
@@ -486,6 +489,12 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   async waitForCompletion(callback: () => Promise<unknown>, settleMs?: number) {
     await this._raceAgainstModalStates(() => waitForCompletion(this, callback, settleMs));
+  }
+
+  // For a tool that clears a modal state: it starts with one open, and another one,
+  // such as a file chooser under a dialog, may stay open. Only a new one interrupts it.
+  async waitForCompletionWithModalOpen(callback: () => Promise<unknown>) {
+    await this._raceAgainstNewModalState(() => waitForCompletion(this, callback));
   }
 
   async refLocator(params: { element: string, ref: string }): Promise<playwright.Locator> {
