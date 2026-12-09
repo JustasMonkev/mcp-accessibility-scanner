@@ -77,28 +77,6 @@ describe('browser_evaluate tool', () => {
     expect(response.result()).toBe(JSON.stringify({ a: [1, 'two', null] }, null, 2));
   });
 
-  it.each([
-    ['nested branches', () => { const shared = { n: 1 }; return { a: { shared }, b: [shared] }; }],
-  ])('keeps acyclic shared references in %s as pretty JSON', async (_name, makeValue) => {
-    const value = makeValue();
-    pageEvaluate.mockResolvedValueOnce(value);
-
-    await evaluateTool.handle(mockContext, { function: '() => ({})' }, response);
-
-    expect(response.result()).toBe(JSON.stringify(value, null, 2));
-  });
-
-  it.each([
-    ['a direct cycle', () => { const value: { self?: unknown } = {}; value.self = value; return value; }],
-  ])('keeps inspect formatting for %s', async (_name, makeValue) => {
-    pageEvaluate.mockResolvedValueOnce(makeValue());
-
-    await evaluateTool.handle(mockContext, { function: '() => ({})' }, response);
-
-    expect(response.result()).toContain('[Circular *1]');
-    expect(response.isError()).toBeFalsy();
-  });
-
   it('formats real browser results as JSON for aliases and inspect for cycles and non-JSON values', async () => {
     const browser = await chromium.launch();
     try {

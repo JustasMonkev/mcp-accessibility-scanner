@@ -156,7 +156,8 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   if (config.outputDir !== undefined && config.outputDir !== null && !String(config.outputDir).trim())
     throw new Error('outputDir must not be blank: provide a directory path, or omit the option to use a temp directory.');
   validateProfileDirName(config.browser.profileDirName);
-  validateCloseTabsOnDisconnect(config.closeTabsOnDisconnect);
+  if (typeof config.closeTabsOnDisconnect !== 'boolean')
+    throw new Error(`closeTabsOnDisconnect must be a boolean; got ${JSON.stringify(config.closeTabsOnDisconnect)}.`);
   applyDefaultChromiumSandbox(config);
   return config;
 }
@@ -230,11 +231,6 @@ async function resolveUploadDirs(uploadDirs: string[] | undefined): Promise<stri
 function validateProfileDirName(profileDirName: unknown): void {
   if (profileDirName !== undefined && (typeof profileDirName !== 'string' || !/^(?:Default|Profile \d+)$/.test(profileDirName)))
     throw new Error(`Invalid browser profile directory name ${JSON.stringify(profileDirName)}: must be a Chrome profile directory name such as "Default" or "Profile 1" (see "Profile Path" at chrome://version).`);
-}
-
-function validateCloseTabsOnDisconnect(closeTabsOnDisconnect: unknown): void {
-  if (closeTabsOnDisconnect !== undefined && typeof closeTabsOnDisconnect !== 'boolean')
-    throw new Error(`closeTabsOnDisconnect must be a boolean; got ${JSON.stringify(closeTabsOnDisconnect)}.`);
 }
 
 function applyDefaultChromiumSandbox(config: FullConfig): void {

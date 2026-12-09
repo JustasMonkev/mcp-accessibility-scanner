@@ -329,11 +329,9 @@ describe('audit_form_validation public tool', () => {
     expect(report.observed.feedback[0]).toMatchObject({ textPresent: false, exposed: true, changed: false });
   });
 
-  it.each([
-    '<p id=feedback role=status></p>',
-  ])('does not expose inactive slot fallback %s', async fallback => {
+  it('does not expose inactive slot fallback', async () => {
     await fixture(`<form novalidate><input id=email><button id=submit>Submit</button></form><div id=host><span>Assigned content</span></div><script>
-      host.attachShadow({mode:'open'}).innerHTML='<slot>${fallback}</slot>';
+      host.attachShadow({mode:'open'}).innerHTML='<slot><p id=feedback role=status></p></slot>';
       document.querySelector('form').onsubmit=e=>{e.preventDefault(); host.shadowRoot.querySelector('#feedback').textContent='Validation failed';};
     </script>`);
     const { report } = await run({ ...scenario, expectedFeedback: [{ selector: '#host #feedback', kind: 'status' }] });

@@ -52,31 +52,24 @@ async function resolveProgramContext(options: Record<string, unknown>, extension
   const config = await resolveCLIConfig(options);
   assertNetworkPolicySupported(config, !options.extension);
   const reachable = extensionProviderReachable ?? Boolean(options.extension || (options.connectTool && !options.vscode));
-  if (config.browser.profileDirName) {
+  const assertExtensionOptionReachable = (name: string) => {
     if (!reachable)
-      throw new Error('--profile-dir-name is only supported in extension mode (--extension or --connect-tool).');
+      throw new Error(`${name} is only supported in extension mode (--extension or --connect-tool).`);
+    if (config.browser.contextOptions?.storageState && !options.extension)
+      throw new Error(`${name} cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.`);
+    if ((config.network.allowedOrigins?.length || config.network.blockedOrigins?.length) && !options.extension)
+      throw new Error(`${name} cannot reach the extension provider with origin restrictions: the --connect-tool extension provider refuses origin restrictions at switch time. Drop the origin restrictions, or run --extension without them.`);
+  };
+  if (config.browser.profileDirName) {
+    assertExtensionOptionReachable('--profile-dir-name');
     if (!config.browser.userDataDir)
       throw new Error('--profile-dir-name requires --user-data-dir to name the profile directory inside it.');
-    if (config.browser.contextOptions?.storageState && !options.extension)
-      throw new Error('--profile-dir-name cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.');
   }
-  if (config.closeTabsOnDisconnect) {
-    if (!reachable)
-      throw new Error('--close-tabs-on-disconnect is only supported in extension mode (--extension or --connect-tool).');
-    if (config.browser.contextOptions?.storageState && !options.extension)
-      throw new Error('--close-tabs-on-disconnect cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.');
-    if ((config.network.allowedOrigins?.length || config.network.blockedOrigins?.length) && !options.extension)
-      throw new Error('--close-tabs-on-disconnect cannot reach the extension provider with origin restrictions: the --connect-tool extension provider rejects allowedOrigins/blockedOrigins at switch time. Drop the origin restrictions, or omit --close-tabs-on-disconnect.');
-  }
+  if (config.closeTabsOnDisconnect)
+    assertExtensionOptionReachable('--close-tabs-on-disconnect');
   const extensionProtocolVersion = parseExtensionProtocolVersion(process.env.PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION);
-  if (extensionProtocolVersion !== undefined) {
-    if (!reachable)
-      throw new Error('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode (--extension or --connect-tool).');
-    if (config.browser.contextOptions?.storageState && !options.extension)
-      throw new Error('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with a storage state: the --connect-tool extension provider refuses storage states at switch time. Drop the storage state, or run --extension without it.');
-    if ((config.network.allowedOrigins?.length || config.network.blockedOrigins?.length) && !options.extension)
-      throw new Error('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with origin restrictions: the --connect-tool extension provider refuses origin restrictions at switch time. Drop the origin restrictions, or run --extension without them.');
-  }
+  if (extensionProtocolVersion !== undefined)
+    assertExtensionOptionReachable('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION');
   const extensionContextFactory = new ExtensionContextFactory({
     browserChannel: config.browser.launchOptions.channel || 'chrome',
     userDataDir: config.browser.userDataDir,

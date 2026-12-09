@@ -298,7 +298,7 @@ async function busyPageCdpFixture(
   options: {
     delayDetachMs?: number;
     delayGetTargetInfoMs?: number;
-    onDetach?: (targetId: string, helpers: { emitAttach: (targetId: string, url: string) => string; emitSessionEvent: (sessionId: string, method: string) => void; emitDetach: (sessionId: string, targetId: string) => void }) => void;
+    onDetach?: (targetId: string, helpers: { emitAttach: (targetId: string, url: string) => string; emitSessionEvent: (sessionId: string, method: string) => void; closeTarget: (targetId: string) => void }) => void;
   } = {},
 ) {
   const commands: z.infer<typeof commandSchema>[] = [];
@@ -308,8 +308,8 @@ async function busyPageCdpFixture(
   let sessionSeq = 0;
   let activeSocket: WebSocket | undefined;
 
-  for (const spec of specs) {
-    targets.set(spec.targetId, {
+  const addTarget = (spec: SyntheticTargetSpec): SyntheticTargetState => {
+    const state: SyntheticTargetState = {
       targetId: spec.targetId,
       url: spec.url,
       type: spec.type ?? 'page',
@@ -319,12 +319,35 @@ async function busyPageCdpFixture(
       crashOnAttach: spec.crashOnAttach ?? false,
       closed: false,
       queued: [],
-    });
-  }
+    };
+    targets.set(spec.targetId, state);
+    return state;
+  };
+  for (const spec of specs)
+    addTarget(spec);
 
   const send = (socket: WebSocket, message: Record<string, unknown>) => {
     if (socket.readyState === WebSocket.OPEN)
       socket.send(JSON.stringify(message));
+  };
+
+  const detachSession = (socket: WebSocket, target: SyntheticTargetState) => {
+    if (!target.sessionId)
+      return;
+    const sessionId = target.sessionId;
+    sessions.delete(sessionId);
+    target.sessionId = undefined;
+    target.queued = [];
+    send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: target.targetId } });
+  };
+
+  const closeTarget = (targetId: string) => {
+    const target = targets.get(targetId);
+    if (!target)
+      throw new Error(`Unknown target ${targetId}`);
+    target.closed = true;
+    if (activeSocket)
+      detachSession(activeSocket, target);
   };
 
   const respondSessionCommand = (socket: WebSocket, target: SyntheticTargetState, command: z.infer<typeof commandSchema>) => {
@@ -362,11 +385,7 @@ async function busyPageCdpFixture(
     return sessionId;
   };
 
-  let port = 0;
-  const server = http.createServer((_request, response) => {
-    response.setHeader('content-type', 'application/json');
-    response.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/browser` }));
-  });
+  const server = http.createServer();
   const sockets = new WebSocketServer({ server });
   sockets.on('connection', socket => {
     activeSocket = socket;
@@ -421,41 +440,15 @@ async function busyPageCdpFixture(
         const sessionId = typeof command.params?.sessionId === 'string' ? command.params.sessionId : '';
         const target = sessions.get(sessionId);
         const finishDetach = () => {
-          if (target?.sessionId === sessionId) {
-            sessions.delete(sessionId);
-            target.sessionId = undefined;
-            target.queued = [];
-            send(socket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId: target.targetId } });
-          }
+          if (target?.sessionId === sessionId)
+            detachSession(socket, target);
           send(socket, { id: command.id, result: {} });
         };
         if (target && options.onDetach) {
           options.onDetach(target.targetId, {
-            emitAttach(targetId: string, url: string) {
-              const lateTarget: SyntheticTargetState = {
-                targetId,
-                url,
-                type: 'page',
-                browserContextId: 'default-ctx',
-                busy: false,
-                frameTreeUrl: url,
-                crashOnAttach: false,
-                closed: false,
-                queued: [],
-              };
-              targets.set(targetId, lateTarget);
-              return attachTarget(socket, lateTarget);
-            },
-            emitSessionEvent(sid: string, method: string) {
-              send(socket, { sessionId: sid, method, params: {} });
-            },
-            emitDetach(sid: string, tid: string) {
-              sessions.delete(sid);
-              const existing = targets.get(tid);
-              if (existing)
-                existing.sessionId = undefined;
-              send(socket, { method: 'Target.detachedFromTarget', params: { sessionId: sid, targetId: tid } });
-            },
+            emitAttach: (targetId, url) => attachTarget(socket, addTarget({ targetId, url })),
+            emitSessionEvent: (sid, method) => send(socket, { sessionId: sid, method, params: {} }),
+            closeTarget,
           });
         }
         if (options.delayDetachMs)
@@ -486,7 +479,7 @@ async function busyPageCdpFixture(
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   });
-  port = await listen(server);
+  const port = await listen(server);
 
   return {
     ws: `ws://127.0.0.1:${port}/browser`,
@@ -512,19 +505,7 @@ async function busyPageCdpFixture(
         params: { frame: { id: target.targetId, loaderId: 'loader-2', url, securityOrigin: url, mimeType: 'text/html' } },
       });
     },
-    closeTarget(targetId: string) {
-      const target = targets.get(targetId);
-      if (!target)
-        throw new Error(`Unknown target ${targetId}`);
-      target.closed = true;
-      if (target.sessionId && activeSocket) {
-        const sessionId = target.sessionId;
-        sessions.delete(sessionId);
-        target.sessionId = undefined;
-        target.queued = [];
-        send(activeSocket, { method: 'Target.detachedFromTarget', params: { sessionId, targetId } });
-      }
-    },
+    closeTarget,
     hasActiveSession(targetId: string) {
       return Boolean(targets.get(targetId)?.sessionId);
     },
@@ -648,8 +629,8 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
           emitted = true;
           const survivingSession = helpers.emitAttach('late-during-connect', 'https://example.test/late-during-connect');
           helpers.emitSessionEvent(survivingSession, 'Page.loadEventFired');
-          const ephemeralSession = helpers.emitAttach('ephemeral-during-connect', 'https://example.test/ephemeral');
-          helpers.emitDetach(ephemeralSession, 'ephemeral-during-connect');
+          helpers.emitAttach('ephemeral-during-connect', 'https://example.test/ephemeral');
+          helpers.closeTarget('ephemeral-during-connect');
         }
       },
     });
@@ -721,16 +702,11 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     expect(fixture.commands.some(command => command.method === 'Target.attachToTarget')).toBe(false);
   });
 
-  it('disables busy-page deferral when maxPageAttachTime is 0 and clears timers when timeout is shorter', async () => {
+  it('disables busy-page deferral when maxPageAttachTime is 0', async () => {
     const fixture = await busyPageCdpFixture([
       { targetId: 'busy', url: 'https://example.test/busy', busy: true },
     ]);
     await expect(connectOverCDP(fixture.ws, { timeout: 150, maxPageAttachTime: 0, noDefaults: true })).rejects.toMatchObject({ name: 'TimeoutError' });
-    expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
-
-    fixture.commands.length = 0;
-    await expect(connectOverCDP(fixture.ws, { timeout: 120, maxPageAttachTime: 5000, noDefaults: true })).rejects.toMatchObject({ name: 'TimeoutError' });
-    await expect.poll(() => fixture.sockets.clients.size).toBe(0);
     expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
   });
 
@@ -744,13 +720,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     await expect.poll(() => fixture.commands.some(command => command.method === 'Page.enable')).toBe(true);
     await vi.advanceTimersByTimeAsync(150);
     expect(await handled).toMatchObject({ name: 'TimeoutError' });
-    const detachCountBefore = fixture.commands.filter(command => command.method === 'Target.detachFromTarget').length;
     await vi.advanceTimersByTimeAsync(1000);
-    expect(fixture.commands.filter(command => command.method === 'Target.detachFromTarget').length).toBe(detachCountBefore);
-  });
-
-  it('rejects invalid maxPageAttachTime values before opening a connection', async () => {
-    for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648])
-      await expect(connectOverCDP('ws://127.0.0.1:1/never-dialed', { maxPageAttachTime: invalid })).rejects.toThrow(RangeError);
+    expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
   });
 });

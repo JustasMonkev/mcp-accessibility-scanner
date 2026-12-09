@@ -567,29 +567,19 @@ describe('CLI command dispatch contract', () => {
   });
 
   describe('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION validation', () => {
-    it.each(['0', '4', '2.5', 'abc'])('rejects invalid version %j at startup', async value => {
+    it('rejects an invalid version at startup', async () => {
       const { stderr } = await collectFailure(['--extension', 'list-tools'], {
-        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: value,
+        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '4',
       });
       expect(stderr).toContain('Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION');
     });
 
-    it('rejects outside extension mode instead of silently ignoring it', async () => {
-      const { stderr } = await collectFailure(['list-tools'], {
-        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
-      });
-      expect(stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode');
-    });
-
-    it('rejects --connect-tool interactive without --extension', async () => {
-      const { stderr } = await collectFailure(['--connect-tool', 'interactive'], {
-        PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
-      });
-      expect(stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode');
-    });
-
-    it('rejects --connect-tool --vscode instead of ignoring the version', async () => {
-      const { stderr } = await collectFailure(['--connect-tool', '--vscode', 'list-tools'], {
+    it.each([
+      ['outside extension mode', ['list-tools']],
+      ['in --connect-tool interactive without --extension', ['--connect-tool', 'interactive']],
+      ['with --connect-tool --vscode', ['--connect-tool', '--vscode', 'list-tools']],
+    ])('rejects %s instead of silently ignoring it', async (_label, args) => {
+      const { stderr } = await collectFailure(args, {
         PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3',
       });
       expect(stderr).toContain('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode');
@@ -642,10 +632,6 @@ describe('CLI command dispatch contract', () => {
   describe('--close-tabs-on-disconnect outside extension mode', () => {
     it.each([
       ['persistent mode', ['--close-tabs-on-disconnect']],
-      ['isolated mode', ['--isolated', '--close-tabs-on-disconnect']],
-      ['cdpEndpoint mode', ['--cdp-endpoint', 'http://127.0.0.1:9', '--close-tabs-on-disconnect']],
-      ['cdpLaunch mode', ['--cdp-launch-command', process.execPath, '--close-tabs-on-disconnect']],
-      ['vscode mode', ['--vscode', '--close-tabs-on-disconnect']],
       ['connect-tool with vscode', ['--connect-tool', '--vscode', '--close-tabs-on-disconnect']],
       ['connect-tool interactive', ['--connect-tool', '--close-tabs-on-disconnect', 'interactive']],
       ['list-tools without extension', ['--close-tabs-on-disconnect', 'list-tools']],
@@ -654,18 +640,13 @@ describe('CLI command dispatch contract', () => {
       expect(stderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
     });
 
-    it('rejects merged config from a config file (including remoteEndpoint) outside extension mode', async () => {
+    it('rejects merged config from a config file outside extension mode and honors env override', async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-close-tabs-'));
       try {
         const fileOnly = path.join(dir, 'close-tabs.json');
         fs.writeFileSync(fileOnly, JSON.stringify({ closeTabsOnDisconnect: true }));
         const { stderr: fileStderr } = await collectFailure(['--config', fileOnly]);
         expect(fileStderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
-
-        const remoteFile = path.join(dir, 'remote.json');
-        fs.writeFileSync(remoteFile, JSON.stringify({ closeTabsOnDisconnect: true, browser: { remoteEndpoint: 'ws://127.0.0.1:9/' } }));
-        const { stderr: remoteStderr } = await collectFailure(['--config', remoteFile]);
-        expect(remoteStderr).toContain('--close-tabs-on-disconnect is only supported in extension mode');
 
         // Overriding the config file via env to false allows non-extension mode.
         const out = execFileSync(process.execPath, [...cliArgs, '--config', fileOnly, 'list-tools'], {

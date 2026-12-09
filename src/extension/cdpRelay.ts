@@ -86,10 +86,6 @@ export type ExtensionBrowserOptions = {
   protocolVersion?: protocol.ProtocolVersion;
 };
 
-type ExtensionTransportConnection = {
-  close(message: string): void;
-};
-
 type ExtensionProtocolHandler = ExtensionProtocolV2 | ExtensionProtocolV3;
 
 export class CDPRelayServer {
@@ -104,7 +100,7 @@ export class CDPRelayServer {
   private _connectPagePrefix: string;
   private _wss: WebSocketServer;
   private _playwrightConnection: WebSocket | null = null;
-  private _extensionConnection: ExtensionTransportConnection | null = null;
+  private _extensionConnection: ExtensionConnection | null = null;
   private _handler!: ExtensionProtocolHandler;
   private _extensionConnectionPromise!: ManualPromise;
   private _launchedBrowser: ChildProcess | undefined;
@@ -113,9 +109,9 @@ export class CDPRelayServer {
     this._server = server;
     this._wsHost = httpAddressToString(server.address()).replace(/^http/, 'ws');
     this._browser = browser;
-    this._protocolVersion = browser.protocolVersion !== undefined
-      ? protocol.assertSupportedProtocolVersion(browser.protocolVersion)
-      : (protocol.parseExtensionProtocolVersion(process.env.PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION) ?? protocol.VERSION);
+    this._protocolVersion = browser.protocolVersion
+      ?? protocol.parseExtensionProtocolVersion(process.env.PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION)
+      ?? protocol.VERSION;
 
     const uuid = crypto.randomUUID();
     this._cdpPath = `/cdp/${uuid}`;
@@ -327,14 +323,14 @@ export class CDPRelayServer {
     void this._extensionConnectionPromise.catch(logUnhandledError);
     if (this._protocolVersion === 3) {
       this._handler = new ExtensionProtocolV3(message => {
-        if (!(this._extensionConnection instanceof CDPExtensionConnection))
+        if (!this._extensionConnection)
           throw new Error('Extension not connected');
-        this._extensionConnection.send(message);
+        this._extensionConnection.sendRaw(message);
       });
       return;
     }
     this._handler = new ExtensionProtocolV2((method, params) => {
-      if (!(this._extensionConnection instanceof ExtensionConnection))
+      if (!this._extensionConnection)
         throw new Error('Extension not connected');
       return this._extensionConnection.send(method as keyof ExtensionCommandV2, params);
     }, this._connectPagePrefix);
@@ -352,22 +348,6 @@ export class CDPRelayServer {
       return;
     }
     const handler = this._handler;
-    if (handler instanceof ExtensionProtocolV3) {
-      const connection = new CDPExtensionConnection(ws);
-      this._extensionConnection = connection;
-      connection.onclose = reason => {
-        if (this._extensionConnection !== connection)
-          return;
-        debugLogger('Extension WebSocket closed:', reason);
-        handler.onExtensionDisconnect(reason);
-        this._closePlaywrightConnection(`Extension disconnected: ${reason}`);
-        this._resetExtensionConnection();
-      };
-      connection.onmessage = message => handler.handleExtensionMessage(message);
-      handler.onExtensionConnect();
-      this._extensionConnectionPromise.resolve();
-      return;
-    }
     const connection = new ExtensionConnection(ws);
     this._extensionConnection = connection;
     connection.onclose = reason => {
@@ -378,7 +358,12 @@ export class CDPRelayServer {
       this._closePlaywrightConnection(`Extension disconnected: ${reason}`);
       this._resetExtensionConnection();
     };
-    connection.onmessage = (method, params) => handler.handleExtensionEvent(method, params);
+    if (handler instanceof ExtensionProtocolV3) {
+      connection.onrawmessage = message => handler.handleExtensionMessage(message);
+      handler.onExtensionConnect();
+    } else {
+      connection.onmessage = (method, params) => handler.handleExtensionEvent(method, params);
+    }
     this._extensionConnectionPromise.resolve();
   }
 
@@ -488,6 +473,7 @@ class ExtensionConnection {
   private _lastId = 0;
 
   onmessage?: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void;
+  onrawmessage?: (message: CDPMessage) => void;
   onclose?: (reason: string) => void;
 
   constructor(ws: WebSocket) {
@@ -497,11 +483,15 @@ class ExtensionConnection {
     this._ws.on('error', this._onError.bind(this));
   }
 
-  async send<M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']): Promise<any> {
+  sendRaw(message: object): void {
     if (this._ws.readyState !== WebSocket.OPEN)
       throw new Error(`Unexpected WebSocket state: ${this._ws.readyState}`);
+    this._ws.send(JSON.stringify(message));
+  }
+
+  async send<M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']): Promise<any> {
     const id = ++this._lastId;
-    this._ws.send(JSON.stringify({ id, method, params }));
+    this.sendRaw({ id, method, params });
     const error = new Error(`Protocol error: ${method}`);
     return new Promise((resolve, reject) => {
       this._callbacks.set(id, { resolve, reject, error });
@@ -516,7 +506,7 @@ class ExtensionConnection {
 
   private _onMessage(event: websocket.RawData) {
     const eventData = event.toString();
-    let parsedJson;
+    let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(eventData);
     } catch (e) {
@@ -524,8 +514,16 @@ class ExtensionConnection {
       this._ws.close();
       return;
     }
+    if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
+      debugLogger(`<closing ws> Closing websocket due to non-object message. eventData=${eventData}`);
+      this._ws.close();
+      return;
+    }
     try {
-      this._handleParsedMessage(parsedJson);
+      if (this.onrawmessage)
+        this.onrawmessage(parsedJson);
+      else
+        this._handleParsedMessage(parsedJson);
     } catch (e) {
       debugLogger(`<closing ws> Closing websocket due to failed onmessage callback. eventData=${eventData} e=${errorMessage(e)}`);
       this._ws.close();
@@ -567,66 +565,6 @@ class ExtensionConnection {
     for (const callback of this._callbacks.values())
       callback.reject(new Error('WebSocket closed'));
     this._callbacks.clear();
-  }
-}
-
-class CDPExtensionConnection {
-  private readonly _ws: WebSocket;
-
-  onmessage?: (message: CDPMessage) => void;
-  onclose?: (reason: string) => void;
-
-  constructor(ws: WebSocket) {
-    this._ws = ws;
-    this._ws.on('message', this._onMessage.bind(this));
-    this._ws.on('close', this._onClose.bind(this));
-    this._ws.on('error', this._onError.bind(this));
-  }
-
-  send(message: CDPMessage): void {
-    if (this._ws.readyState !== WebSocket.OPEN)
-      throw new Error(`Unexpected WebSocket state: ${this._ws.readyState}`);
-    this._ws.send(JSON.stringify(message));
-  }
-
-  close(message: string): void {
-    debugLogger('closing extension connection:', message);
-    if (this._ws.readyState === WebSocket.OPEN)
-      this._ws.close(1000, fitCloseReason(message));
-  }
-
-  private _onMessage(event: websocket.RawData): void {
-    const eventData = event.toString();
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(eventData);
-    } catch (e) {
-      debugLogger(`<closing ws> Closing websocket due to malformed JSON. eventData=${eventData} e=${errorMessage(e)}`);
-      this._ws.close();
-      return;
-    }
-    if (typeof parsedJson !== 'object' || parsedJson === null || Array.isArray(parsedJson)) {
-      debugLogger(`<closing ws> Closing websocket due to non-object CDP message. eventData=${eventData}`);
-      this._ws.close();
-      return;
-    }
-    try {
-      this.onmessage?.(parsedJson);
-    } catch (e) {
-      debugLogger(`<closing ws> Closing websocket due to failed onmessage callback. eventData=${eventData} e=${errorMessage(e)}`);
-      this._ws.close();
-    }
-  }
-
-  // The `ws` library emits 'close' with (code, reason), not a DOM CloseEvent.
-  private _onClose(code: number, reason: Buffer): void {
-    const message = reason.toString();
-    debugLogger(`<ws closed> code=${code} reason=${message}`);
-    this.onclose?.(message);
-  }
-
-  private _onError(event: websocket.ErrorEvent): void {
-    debugLogger(`<ws error> message=${event.message} type=${event.type} target=${event.target}`);
   }
 }
 

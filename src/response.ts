@@ -210,7 +210,6 @@ export class Response {
 
   async finish() {
     const currentTab = this._context.currentTab();
-    const fileChoosers = () => currentTab?.modalStates().filter(state => state.type === 'fileChooser') ?? [];
     // Report a dialog or file chooser opened by an action, even by one that returns no snapshot.
     if (this._code.length && !this._includeSnapshot && currentTab?.modalStates().length)
       this.setIncludeSnapshot();
@@ -220,7 +219,7 @@ export class Response {
       Promise.allSettled(tabsToUpdate.map(tab => tab.updateTitle())),
     ]);
     this._tabSnapshot = snapshot;
-    this._opensFileChooser = !!this._code.length && fileChoosers().some(state => !this._initialModalStates.has(state));
+    this._opensFileChooser = !!this._code.length && !!currentTab?.modalStates().some(state => state.type === 'fileChooser' && !this._initialModalStates.has(state));
     this._addDownloadErrors();
   }
 
