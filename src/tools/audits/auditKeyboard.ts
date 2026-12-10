@@ -824,29 +824,24 @@ async function activateInDocument(page: Page, activate: () => Promise<void>): Pr
   }
 }
 
-function readHistoryLength(page: Page): Promise<number> {
-  return page.evaluate(() => history.length);
-}
-
-async function replaceLocation(page: Page, url: string): Promise<void> {
-  await page.evaluate(target => window.location.replace(target), url);
-  await page.waitForURL(reached => reached.href === url, { waitUntil: 'domcontentloaded' });
-}
-
 function createSkipLinkNavigation(tab: Tab, pressKey: (key: PressableKey) => Promise<void>) {
+  const page = tab.page;
   let historyLengthBeforeActivation = 0;
   return {
     activateSkipLink: async (): Promise<boolean> => {
-      const activation = await activateInDocument(tab.page, () => pressKey('Enter'));
+      const activation = await activateInDocument(page, () => pressKey('Enter'));
       historyLengthBeforeActivation = activation.historyLength;
       return activation.replacedDocument;
     },
     restorePage: async (urlBefore: string): Promise<void> => {
-      if (await readHistoryLength(tab.page) === historyLengthBeforeActivation + 1)
+      if (await page.evaluate(() => history.length) === historyLengthBeforeActivation + 1)
         await tab.goBack({ waitUntil: 'domcontentloaded' });
       if (tab.url() === urlBefore)
         return;
-      await tab.waitForCompletion(() => replaceLocation(tab.page, urlBefore));
+      await tab.waitForCompletion(async () => {
+        await page.evaluate(url => window.location.replace(url), urlBefore);
+        await page.waitForURL(url => url.href === urlBefore, { waitUntil: 'domcontentloaded' });
+      });
     },
   };
 }

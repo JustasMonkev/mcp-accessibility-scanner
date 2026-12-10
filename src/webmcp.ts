@@ -555,15 +555,6 @@ function toolDefinition(scopeId: string, listing: FrameListing, target: Invocati
   };
 }
 
-function discoveryWork(page: playwright.Page): { frame: playwright.Frame, budget: DiscoveryBudget }[] {
-  const frames = page.frames().slice(0, limits.frames);
-  return frames.map((frame, index) => {
-    const tools = Math.floor(limits.tools / frames.length) + (index < limits.tools % frames.length ? 1 : 0);
-    const budget: DiscoveryBudget = { ...limits, tools, documentKey, documentId: randomUUID(), transferChars: tools * registrationChars + 256 };
-    return { frame, budget };
-  });
-}
-
 export async function listWebMCPTools(tab: Tab, scope: object = tab.context, reservedNames: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<WebMCPToolDefinition[]> {
   if (tab.isClosed() || tab.modalStates().length)
     return [];
@@ -572,7 +563,13 @@ export async function listWebMCPTools(tab: Tab, scope: object = tab.context, res
     scopeId = randomUUID();
     scopeIds.set(scope, scopeId);
   }
-  const work = discoveryWork(tab.page);
+  const page = tab.page;
+  const frames = page.frames().slice(0, limits.frames);
+  const work = frames.map((frame, index) => {
+    const tools = Math.floor(limits.tools / frames.length) + (index < limits.tools % frames.length ? 1 : 0);
+    const budget: DiscoveryBudget = { ...limits, tools, documentKey, documentId: randomUUID(), transferChars: tools * registrationChars + 256 };
+    return { frame, budget };
+  });
   const deadline = Date.now() + discoveryTimeoutMs;
   const collected = await withConcurrency(work, async ({ frame, budget }) => {
     signal?.throwIfAborted();

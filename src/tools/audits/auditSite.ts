@@ -1090,10 +1090,11 @@ const auditSite = defineTabTool({
     type: 'destructive',
   },
 
-  handle: async (tab, params, response, signal, context) => {
+  handle: async (tab, params, response, signal) => {
     signal?.throwIfAborted();
     assertRuleOptionsValid({ rules: params.withRules, disableRules: params.disableRules });
 
+    const context = response.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'audit-site');
     const scanStartedAt = Date.now();
     const startUrl = resolveStartUrl(params, tab.url());

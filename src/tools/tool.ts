@@ -37,7 +37,7 @@ export function defineTool<Input extends ToolInputSchema>(tool: Tool<Input>): To
 }
 
 export type TabTool<Input extends ToolInputSchema = ToolInputSchema> = Omit<Tool<Input>, 'handle'> & {
-  handle: (tab: Tab, params: z.output<Input>, response: Response, signal: AbortSignal | undefined, context: Context) => Promise<void>;
+  handle: (tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
 export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input>): Tool<Input> {
@@ -49,7 +49,7 @@ export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input
       if (modalError)
         response.addError(`${modalError}\n${tab.modalStatesMarkdown().join('\n')}`);
       else
-        await tool.handle(tab, params, response, signal, context);
+        await tool.handle(tab, params, response, signal);
     },
   };
 }

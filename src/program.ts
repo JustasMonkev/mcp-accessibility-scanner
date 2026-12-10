@@ -18,7 +18,7 @@ import readline from 'node:readline';
 
 import { program, Option } from 'commander';
 import * as mcpServer from './mcp/server.js';
-import { start } from './mcp/http.js';
+import { start } from './mcp/start.js';
 import { commaSeparatedList, resolveCLIConfig, semicolonSeparatedList, uploadDirectoryList } from './config.js';
 import { packageJSON } from './utils/package.js';
 import { Context } from './browser/context.js';

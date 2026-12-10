@@ -20,7 +20,7 @@ import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import * as mcpServer from '../mcp/server.js';
-import { start } from '../mcp/http.js';
+import { start } from '../mcp/start.js';
 import { ToolRelay } from '../mcp/toolRelay.js';
 import { ProxyClientOwner, SharedClientSlot } from '../mcp/sharedClientSlot.js';
 import { assertToolNotBlocked, isToolBlocked } from '../mcp/toolPolicy.js';

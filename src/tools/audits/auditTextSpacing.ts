@@ -195,8 +195,10 @@ async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerNam
     if (unstyled.length) {
       error = `the overrides could not be re-applied to ${unstyled.join(', ')}`;
     } else {
-      await tab.saveFullPageScreenshot(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`).then(
-          file => { path = file; },
+      const { context, page } = tab;
+      const file = await context.outputFile(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`);
+      await page.screenshot({ path: file, fullPage: true }).then(
+          () => { path = file; },
           captureError => { error = `the screenshot could not be captured (${errorMessage(captureError)})`; },
       );
     }
@@ -232,25 +234,23 @@ async function withPageLock<T>(page: Page, run: () => Promise<T>): Promise<T> {
   }
 }
 
-async function measurePage(page: Page, maxElements: number, layerName: string, response: Response): Promise<{ outcomes: FrameOutcome[], main: FrameOutcome | undefined }> {
+async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSpacingSchema>, response: Response, reportPath: string): Promise<void> {
+  const layerName = `${textSpacingLayerPrefix}${randomUUID().replaceAll('-', '')}`;
+  const page = tab.page;
   const frames = page.frames();
+
   let completed = 0;
   const outcomes = await withConcurrency(frames, async frame => {
-    const outcome = await measureFrame(frame, maxElements, layerName);
+    const outcome = await measureFrame(frame, params.maxElements, layerName);
     completed++;
     await response.reportProgress({ progress: completed, total: frames.length, message: `Measured text spacing in ${completed}/${frames.length} frame(s)` });
     return outcome;
   });
-  return { outcomes, main: outcomes.find(outcome => outcome.frame === page.mainFrame()) };
-}
-
-async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSpacingSchema>, response: Response, reportPath: string): Promise<void> {
-  const layerName = `${textSpacingLayerPrefix}${randomUUID().replaceAll('-', '')}`;
-  const { outcomes, main } = await measurePage(tab.page, params.maxElements, layerName, response);
 
   const cleanupFailures = await releaseFailedFrames(outcomes);
 
   const reloadWarning = cleanupFailures.length ? ` The page may still carry the spacing overrides (${cleanupFailures.join(', ')}): reload it.` : '';
+  const main = outcomes.find(outcome => outcome.frame === page.mainFrame());
   if (!main?.measurement)
     throw new Error(`Text spacing could not be measured in the main frame (${main?.error ?? 'frame not found'}); nothing was evaluated.${reloadWarning}`);
 
@@ -298,7 +298,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
       generatedAt: new Date().toISOString(),
     },
     elements: totals,
-    frames: { total: outcomes.length, unmeasured: unmeasuredFrames, partial: partialFrames },
+    frames: { total: frames.length, unmeasured: unmeasuredFrames, partial: partialFrames },
     overridesNotApplied: { count: blocked.length, elements: blocked },
     cleanupFailures,
     screenshotError,

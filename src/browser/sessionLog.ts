@@ -25,7 +25,7 @@ import { createUrlRedactor } from '../utils/url/urlRedaction.js';
 
 import type { FullConfig } from '../config.js';
 import type * as actions from './actions.js';
-import type { Tab, TabSnapshot } from './tab.js';
+import type { Tab, TabOwner, TabSnapshot } from './tab.js';
 import { printToStderr } from '../utils/terminal.js';
 
 export interface IFileStorage {
@@ -43,7 +43,7 @@ const nodeFileStorage: IFileStorage = {
 type LoggedToolCall = {
   readonly toolName: string;
   readonly toolArgs: Record<string, unknown>;
-  readonly context: object;
+  readonly context: TabOwner;
   result(): string;
   isError(): boolean | undefined;
   code(): string;
@@ -59,7 +59,7 @@ type LogEntry = {
     isError?: boolean;
   };
   userAction?: actions.Action;
-  source: object;
+  source: TabOwner;
   tab?: Tab;
   browserSessionId?: string;
   code: string;

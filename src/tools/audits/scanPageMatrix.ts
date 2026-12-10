@@ -466,10 +466,11 @@ const scanPageMatrix = defineTabTool({
   // temporary state as the final one.
   exclusive: true,
 
-  handle: async (tab, params, response, signal, context) => {
+  handle: async (tab, params, response, signal) => {
     signal?.throwIfAborted();
     assertRuleOptionsValid({ rules: params.withRules, disableRules: params.disableRules });
 
+    const context = response.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'scan-matrix');
     const variants = params.variants ?? defaultVariants;
     // Claimed before capturing, so an overlapping scan cannot record another

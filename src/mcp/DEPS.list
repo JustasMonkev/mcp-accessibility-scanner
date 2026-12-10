@@ -4,11 +4,14 @@
 [http.ts]
 ../utils/log.js
 ../utils/url/httpUrl.js
-../utils/terminal.js
+../utils/authToken.js
 
 [server.ts]
 ../utils/log.js
 ../utils/url/urlRedaction.js
+
+[start.ts]
+../utils/terminal.js
 
 [sharedClientSlot.ts]
 ../utils/log.js

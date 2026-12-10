@@ -21,7 +21,7 @@ import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright';
 import { devices } from 'playwright';
 import { toolNameList } from './mcp/toolPolicy.js';
-import { validateAuthToken } from './mcp/http.js';
+import { validateAuthToken } from './utils/authToken.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from './utils/fileUtils.js';
 
 import type { Config, ToolCapability } from '../config.js';

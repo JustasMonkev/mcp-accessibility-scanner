@@ -18,25 +18,27 @@ import { isUrlAllowedByOriginPolicy } from './utils/url/originPolicy.js';
 import type { Browser, BrowserContext, CDPSession } from 'playwright';
 import type { Config } from '../config.js';
 
+type PolicyConfig = Pick<Config, 'network'> & { browser: NonNullable<Config['browser']> & { browserName: 'chromium' | 'firefox' | 'webkit' } };
+
 const policyInstallations = new WeakMap<BrowserContext, Promise<void>>();
 const browserPolicies = new WeakMap<Browser, Promise<CDPSession>>();
 
-export function assertNetworkPolicySupported(config: Config, ownsBrowser = true): void {
+export function assertNetworkPolicySupported(config: PolicyConfig, ownsBrowser = true): void {
   if (!hasNetworkPolicy(config))
     return;
-  if (config.browser?.browserName !== 'chromium' || !ownsBrowser || config.browser.cdpEndpoint || config.browser.cdpLaunch || config.browser.remoteEndpoint)
+  if (config.browser.browserName !== 'chromium' || !ownsBrowser || config.browser.cdpEndpoint || config.browser.cdpLaunch || config.browser.remoteEndpoint)
     throw new Error('Origin restrictions require a locally launched Chromium browser. Restricted Firefox/WebKit, CDP, remote, extension, VS Code and custom-context connections are unsupported; no network policy was installed on the external browser.');
 }
 
-function hasNetworkPolicy(config: Config): boolean {
+function hasNetworkPolicy(config: PolicyConfig): boolean {
   return !!(config.network?.allowedOrigins?.length || config.network?.blockedOrigins?.length);
 }
 
-function isAllowed(config: Config, url: string): boolean {
+function isAllowed(config: PolicyConfig, url: string): boolean {
   return isUrlAllowedByOriginPolicy(config.network, url);
 }
 
-export function ensureNetworkPolicyRoutes(config: Config, context: BrowserContext): Promise<void> {
+export function ensureNetworkPolicyRoutes(config: PolicyConfig, context: BrowserContext): Promise<void> {
   if (!hasNetworkPolicy(config))
     return Promise.resolve();
   let installation = policyInstallations.get(context);
@@ -48,7 +50,7 @@ export function ensureNetworkPolicyRoutes(config: Config, context: BrowserContex
   return installation;
 }
 
-async function installPolicy(config: Config, context: BrowserContext): Promise<void> {
+async function installPolicy(config: PolicyConfig, context: BrowserContext): Promise<void> {
   assertNetworkPolicySupported(config);
   const browser = context.browser();
   if (browser?.browserType().name() !== 'chromium')
@@ -74,7 +76,7 @@ async function installPolicy(config: Config, context: BrowserContext): Promise<v
   });
 }
 
-async function installBrowserPolicy(config: Config, browser: Browser): Promise<CDPSession> {
+async function installBrowserPolicy(config: PolicyConfig, browser: Browser): Promise<CDPSession> {
   const session = await browser.newBrowserCDPSession();
   session.on('Fetch.requestPaused', event => {
     const command = isAllowed(config, event.request.url)

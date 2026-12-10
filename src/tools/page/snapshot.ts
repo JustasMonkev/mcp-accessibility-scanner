@@ -179,14 +179,15 @@ function buildAnnotationPlan(violations: AxeViolation[]) {
 
 async function annotateAndScreenshot(tab: Tab, violations: AxeViolation[], response: Response): Promise<string[]> {
   const { marks, totalNodes, unreachableNodes, queuedNodes } = buildAnnotationPlan(violations);
+  const { context, page } = tab;
+  const fileName = await context.outputFile(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
   const layerId = `mcp-a11y-annotation-layer-${crypto.randomUUID()}`;
   let markedNodes = 0;
-  let fileName: string;
   try {
-    markedNodes = await drawAnnotations(tab.page, layerId, marks);
-    fileName = await tab.saveFullPageScreenshot(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
+    markedNodes = await drawAnnotations(page, layerId, marks);
+    await page.screenshot({ path: fileName, fullPage: true });
   } finally {
-    await removeAnnotations(tab.page, layerId);
+    await removeAnnotations(page, layerId);
   }
 
   response.addFileResourceLink(fileName, {
