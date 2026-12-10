@@ -81,7 +81,7 @@ Most of the 179 findings need a test or a reviewer. These can be checked mechani
 | Finding (catalog section) | Check | Status |
 | --- | --- | --- |
 | Lockfile regenerated with another npm version dropped `libc` fields from native packages: #87, and #139, which merged 18 lost fields to `main` (section 9) | The lockfile guard now blocks any lost `os`, `cpu` or `libc` field, even with `ALLOW_LOCKFILE_CHANGE`. Replaying #139's lockfile through the guard fails it. | Added |
-| README not updated for new tools (section 11) | `tests/readme-tools.test.ts`: every registered tool is named in README.md. On `main`, 11 to 30 tools were undocumented for 106 consecutive changes (2025-07-22 to 2026-06-25), until the doc audit in PR #97. | Added |
+| README not updated for new tools (section 11) | `tests/tools/readme-tools.test.ts`: every registered tool is named in README.md. On `main`, 11 to 30 tools were undocumented for 106 consecutive changes (2025-07-22 to 2026-06-25), until the doc audit in PR #97. | Added |
 | Named ESM imports from the CommonJS `playwright-core/lib/coreBundle` (section 9, P1, #76) | oxlint `no-restricted-imports` with a message saying to use the default import | Proposed |
 | Numeric schema fields that accept 1.5 or −1 (sections 2 and 6) | A test that walks every tool's input schema and requires integers and bounds on count-like fields | Proposed |
 | `playwright`, `playwright-core` and `@playwright/test` on different versions (#124) | A version-alignment check, including the CI image tag | Low priority: 0 of 299 trees on `main` had a mismatch |

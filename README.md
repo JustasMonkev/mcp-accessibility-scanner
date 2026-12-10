@@ -1584,6 +1584,9 @@ To time the reading-order analyzer alone, build both revisions and run:
 node bench/reading-order-bench.mjs /tmp/baseline/lib/tools/audits/auditScreenReader.js lib/tools/audits/auditScreenReader.js
 ```
 
+For a baseline built before the `tools/audits/` move, pass
+`/tmp/baseline/lib/tools/auditScreenReader.js` instead.
+
 This checks identical results on fixed 400- and 2,000-sibling sorted, reversed,
 late-inversion, diagonal, fully overlapping and dense-cluster-with-outlier layouts,
 then alternates revisions for 10 warmups and 20 timed samples per layout.

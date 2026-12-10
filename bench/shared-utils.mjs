@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { median } from './statistics.mjs';
@@ -46,7 +47,8 @@ const roots = process.argv.slice(2);
 const results = [];
 for (const [module, name, fixture, args] of fixtures) {
   const runs = await Promise.all(roots.map(async root => {
-    const mod = await import(pathToFileURL(path.resolve(root, module + '.js')));
+    const file = path.resolve(root, module + '.js');
+    const mod = await import(pathToFileURL(existsSync(file) ? file : path.resolve(root, path.basename(module) + '.js')));
     const fn = mod[name] ?? (name === 'escapeWithQuotes' && args[1] === '"' ? value => JSON.stringify(value) : undefined);
     return () => fn(...args);
   }));
