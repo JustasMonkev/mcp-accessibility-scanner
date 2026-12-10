@@ -10,8 +10,8 @@ if (libs.length !== 2)
   throw new Error('Usage: node bench/screen-reader-measurement-bench.mjs <baseline-lib> <candidate-lib>');
 
 const builds = await Promise.all(libs.map(async lib => {
-  const { parseAriaSnapshot } = await import(pathToFileURL(path.join(lib, 'tools/auditScreenReader.js')));
-  const { measureScreenReaderElements } = await import(pathToFileURL(path.join(lib, 'tools/screenReaderMeasurement.js')));
+  const { parseAriaSnapshot } = await import(pathToFileURL(path.join(lib, 'tools/audits/auditScreenReader.js')));
+  const { measureScreenReaderElements } = await import(pathToFileURL(path.join(lib, 'tools/audits/screenReaderMeasurement.js')));
   return { lib, parseAriaSnapshot, measureScreenReaderElements, samplesMs: [] };
 }));
 

@@ -18,7 +18,7 @@ import debug from 'debug';
 
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { InProcessTransport } from './inProcessTransport.js';
-import { createUrlRedactor, redactToolResult } from '../utils/urlRedaction.js';
+import { createUrlRedactor, redactToolResult } from '../utils/url/urlRedaction.js';
 import { logUnhandledError } from '../utils/log.js';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';

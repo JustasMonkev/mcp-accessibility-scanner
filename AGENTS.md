@@ -7,10 +7,12 @@
 - Do not rename the published package, binary name, or exported tool names unless explicitly requested.
 - Update `README.md` when user-facing behavior, commands, configuration, or tool surfaces change.
 - Prefer editing source files in `src/`; do not hand-edit generated files in `lib/`.
-- `src/tools/`: MCP tool implementations, including accessibility scans and browser actions.
+- `src/tools/`: MCP tool implementations: `audits/` (accessibility scans and audits, with `audits/interaction/` for caller-defined scenarios), `page/` (page interaction and inspection), `browser/` (browser, tab, session and install control); `tool.ts` and `utils.ts` are shared by all of them.
+- `src/browser/`: browser lifecycle: context factory, browser sessions, context, tabs, session log and input recording.
 - `src/mcp/`: MCP transport/server helpers.
 - `src/extension/` and `src/vscode/`: editor/extension integration code.
-- `src/utils/`: shared utilities.
+- `src/utils/`: shared utilities, with `url/` for URL helpers and `crawl/` for the `audit_site` crawl helpers.
+- `tests/` mirrors `src/`: `tools/`, `browser/` (with `launch/`, `cdp/` and `recording/`), `mcp/`, `webmcp/`, `utils/`, `vscode/`, `extension/`, and `tooling/` for bench and harness scripts.
 - Use nearby Vitest coverage when adding or changing behavior that is already tested.
 - Install dependencies: `npm install`
 - Build: `npm run build`
@@ -21,7 +23,7 @@
 - Docker smoke test: `npm run test:docker`
 - Tool latency benchmark: `npm run bench` (see the Benchmarking section of `README.md`; build first, and compare revisions with `npm run bench:compare`)
 - TypeScript config is driven by `tsconfig.json` and `tsconfig.all.json`.
-- Accessibility behavior centers around Axe + Playwright integrations in `src/tools/axe.ts`, `src/tools/auditSite.ts`, `src/tools/auditKeyboard.ts`, and related helpers.
+- Accessibility behavior centers around Axe + Playwright integrations in `src/tools/audits/axe.ts`, `src/tools/audits/auditSite.ts`, `src/tools/audits/auditKeyboard.ts`, and related helpers.
 - Keep output and report paths compatible with the current README and CLI expectations.
 - Reuse existing helpers before introducing new abstractions.
 - Prefer targeted validation first, then broader checks if needed.

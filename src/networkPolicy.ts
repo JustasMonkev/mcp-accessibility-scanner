@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { isUrlAllowedByOriginPolicy } from './utils/originPolicy.js';
+import { isUrlAllowedByOriginPolicy } from './utils/url/originPolicy.js';
 import type { Browser, BrowserContext, CDPSession } from 'playwright';
 import type { Config } from '../config.js';
 

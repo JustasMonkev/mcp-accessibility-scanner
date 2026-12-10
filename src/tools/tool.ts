@@ -15,9 +15,9 @@
  */
 
 import type { z } from 'zod';
-import type { Context } from '../context.js';
+import type { Context } from '../browser/context.js';
 import type { ToolCapability } from '../../config.js';
-import type { ModalState, Tab } from '../tab.js';
+import type { ModalState, Tab } from '../browser/tab.js';
 import type { Response } from '../response.js';
 import type { ToolSchema } from '../mcp/tool.js';
 

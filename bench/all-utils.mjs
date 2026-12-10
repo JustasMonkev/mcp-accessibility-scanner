@@ -21,10 +21,10 @@ const files = new Map();
 const revisions = [];
 for (const root of roots) {
   const dir = path.join(root, 'lib/utils');
-  const names = (await readdir(dir)).filter(name => name.endsWith('.js')).sort().map(name => name.slice(0, -3));
-  const sourceNames = (await readdir(path.join(root, 'src/utils'))).filter(name => name.endsWith('.ts')).sort().map(name => name.slice(0, -3));
+  const names = (await readdir(dir, { recursive: true })).filter(name => name.endsWith('.js')).sort().map(name => name.slice(0, -3));
+  const sourceNames = (await readdir(path.join(root, 'src/utils'), { recursive: true })).filter(name => name.endsWith('.ts')).sort().map(name => name.slice(0, -3));
   assert.deepEqual(names, sourceNames, 'Build both checkouts before running the benchmarks');
-  const modules = new Map(names.map(name => [name, path.join(dir, name + '.js')]));
+  const modules = new Map(names.map(name => [path.basename(name), path.join(dir, name + '.js')]));
   modules.set('tools/utils', path.join(root, 'lib/tools/utils.js'));
   for (const file of modules.values())
     files.set(file, inspectModule(file));

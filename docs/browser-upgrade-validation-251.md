@@ -71,10 +71,10 @@ across both screenshot modes on the machine running the check.
 ```bash
 npm ci
 npx playwright install chromium firefox webkit
-npm test -- tests/cdp-frame-tree.integration.test.ts tests/browser-upgrade-controls.integration.test.ts
-MCP_TEST_BROWSER_CHANNEL=chrome npm test -- tests/browser-upgrade-controls.integration.test.ts
-MCP_TEST_BROWSER_NAME=firefox npm test -- tests/browser-upgrade-controls.integration.test.ts
-MCP_TEST_BROWSER_NAME=webkit npm test -- tests/browser-upgrade-controls.integration.test.ts
+npm test -- tests/browser/cdp/cdp-frame-tree.integration.test.ts tests/browser/launch/browser-upgrade-controls.integration.test.ts
+MCP_TEST_BROWSER_CHANNEL=chrome npm test -- tests/browser/launch/browser-upgrade-controls.integration.test.ts
+MCP_TEST_BROWSER_NAME=firefox npm test -- tests/browser/launch/browser-upgrade-controls.integration.test.ts
+MCP_TEST_BROWSER_NAME=webkit npm test -- tests/browser/launch/browser-upgrade-controls.integration.test.ts
 ```
 
 The Chrome command requires Chrome to be installed. These Vitest tests import
@@ -100,7 +100,7 @@ replacement for the protocol evidence below.
 Only on a **disposable Linux runner**, with the pinned Firefox installed:
 
 ```bash
-MCP_TEST_FIREFOX_CRASH=1 npm test -- tests/firefox-crash.integration.test.ts
+MCP_TEST_FIREFOX_CRASH=1 npm test -- tests/browser/launch/firefox-crash.integration.test.ts
 ```
 
 The crash probe walks descendants of the test-launched Firefox parent, rechecks

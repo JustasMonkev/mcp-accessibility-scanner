@@ -26,7 +26,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
 import { ManualPromise } from './manualPromise.js';
-import { isHttpUrl } from '../utils/httpUrl.js';
+import { isHttpUrl } from '../utils/url/httpUrl.js';
 import * as mcpServer from './server.js';
 import { printToStderr } from '../utils/terminal.js';
 

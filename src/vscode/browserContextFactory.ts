@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { assertReusedContextStorageStateSupported, assertStorageStateDoesNotResetUserProfile } from '../browserContextFactory.js';
-import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browserContextFactory.js';
+import { assertReusedContextStorageStateSupported, assertStorageStateDoesNotResetUserProfile } from '../browser/browserContextFactory.js';
+import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browser/browserContextFactory.js';
 import type { FullConfig } from '../config.js';
 import type { BrowserContext } from 'playwright-core';
 import { validateBrowserConnectConnectionString } from './validation.js';

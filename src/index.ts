@@ -17,7 +17,7 @@
 import { assertNetworkPolicySupported } from './networkPolicy.js';
 import { BrowserServerBackend } from './browserServerBackend.js';
 import { resolveConfig } from './config.js';
-import { contextFactory } from './browserContextFactory.js';
+import { contextFactory } from './browser/browserContextFactory.js';
 import * as mcpServer from './mcp/server.js';
 import { loadBundledSkills } from './skills.js';
 import { serverInstructions } from './tools.js';
@@ -25,7 +25,7 @@ import { packageJSON } from './utils/package.js';
 
 import type { Config } from '../config.js';
 import type { BrowserContext } from 'playwright';
-import type { BrowserContextFactory } from './browserContextFactory.js';
+import type { BrowserContextFactory } from './browser/browserContextFactory.js';
 import type { Server } from '@modelcontextprotocol/server';
 
 export async function createConnection(userConfig: Config = {}, contextGetter?: () => Promise<BrowserContext>): Promise<Server> {

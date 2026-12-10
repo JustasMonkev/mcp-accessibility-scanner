@@ -8,7 +8,7 @@ if (process.argv.length > 4)
 
 const files = process.argv.slice(2);
 if (!files.length)
-  files.push(path.join(import.meta.dirname, '../lib/tools/auditScreenReader.js'));
+  files.push(path.join(import.meta.dirname, '../lib/tools/audits/auditScreenReader.js'));
 const analyzers = await Promise.all(files.map(async file => ({
   file: path.resolve(file),
   run: (await import(pathToFileURL(path.resolve(file)))).analyzeScreenReader,

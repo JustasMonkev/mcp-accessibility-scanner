@@ -20,7 +20,7 @@ import { startHttpServer } from '../mcp/http.js';
 import { CDPRelayServer } from './cdpRelay.js';
 
 import type { ExtensionBrowserOptions } from './cdpRelay.js';
-import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browserContextFactory.js';
+import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browser/browserContextFactory.js';
 
 const debugLogger = debug('pw:mcp:relay');
 

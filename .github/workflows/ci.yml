@@ -83,7 +83,7 @@ jobs:
         run: npm test
 
       - name: Run native WebMCP integration
-        run: npm test -- tests/webmcp-browser.test.ts
+        run: npm test -- tests/webmcp/webmcp-browser.test.ts
         env:
           WEBMCP_BROWSER_TEST: '1'
           WEBMCP_BROWSER_NO_SANDBOX: '1'
@@ -92,17 +92,17 @@ jobs:
         run: npm run build
 
       - name: Verify client-certificate proxy routing
-        run: node tests/client-certificate-proxy-probe.mjs
+        run: node tests/browser/launch/client-certificate-proxy-probe.mjs
 
       - if: ${{ !cancelled() }}
         name: Strict shared-worker browser survival gate
-        run: npx vitest run tests/cdp-worker.integration.test.ts
+        run: npx vitest run tests/browser/cdp/cdp-worker.integration.test.ts
         env:
           MCP_TEST_SHARED_WORKER: '1'
 
       - if: ${{ !cancelled() }}
         name: Verify Firefox mobile screen configuration contracts
-        run: npx vitest run tests/playwright-165-accessibility.integration.test.ts
+        run: npx vitest run tests/tools/playwright-165-accessibility.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: firefox
 
@@ -141,7 +141,7 @@ jobs:
           docker exec "$cleanup_container_id" sh -c 'echo "PID1=$(cat /proc/1/comm)"'
           docker exec "$cleanup_container_id" sh -c 'test "$(cat /proc/1/comm)" = tail'
           docker exec "$cleanup_container_id" npm ci --include=dev --no-audit --no-fund
-          docker exec "$cleanup_container_id" npx vitest run tests/cdp-discard.integration.test.ts
+          docker exec "$cleanup_container_id" npx vitest run tests/browser/cdp/cdp-discard.integration.test.ts
 
   browser-regressions:
     name: Browser regressions (${{ matrix.os }}, ${{ matrix.channel }})
@@ -197,23 +197,23 @@ jobs:
       - run: npm ci
       - name: Verify CDP connection and process cleanup on Windows
         if: ${{ runner.os == 'Windows' && matrix.channel == 'chromium' }}
-        run: npx vitest run tests/cdp-discard.integration.test.ts tests/cdpConnection.test.ts
+        run: npx vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/browser/cdp/cdpConnection.test.ts
         env:
           MCP_TEST_HEADED_DISCARD: '0'
       - id: browser_install
         run: npx playwright install --with-deps ${{ matrix.channel }}
-      - run: npx vitest run tests/history-downloads.integration.test.ts
+      - run: npx vitest run tests/browser/history-downloads.integration.test.ts
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}
           DEBUG: pw:browser,pw:mcp:errors
       - if: ${{ !cancelled() && runner.os == 'Windows' && steps.browser_install.outcome == 'success' }}
         name: Verify native Windows architecture through MCP
-        run: npx vitest run tests/windows-architecture.integration.test.ts
+        run: npx vitest run tests/browser/launch/windows-architecture.integration.test.ts
         env:
           MCP_TEST_EXPECT_NATIVE_MACHINE: ${{ runner.arch }}
       - if: ${{ !cancelled() && runner.os == 'Windows' && steps.browser_install.outcome == 'success' }}
         name: Verify Windows networking through MCP
-        run: npx vitest run tests/windows-network.integration.test.ts
+        run: npx vitest run tests/browser/launch/windows-network.integration.test.ts
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}
 
@@ -265,18 +265,18 @@ jobs:
           NODE
 
       - run: npm ci
-      - run: node tests/webkit-network-probe.mjs
+      - run: node tests/browser/launch/webkit-network-probe.mjs
       # Independent checks: a probe or WebKit failure must not hide the others.
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/details-visibility.integration.test.ts
+        run: npx vitest run tests/tools/page/details-visibility.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: webkit
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/details-visibility.integration.test.ts
+        run: npx vitest run tests/tools/page/details-visibility.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: firefox
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/network-bodies.integration.test.ts
+        run: npx vitest run tests/tools/page/network-bodies.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: webkit
 
@@ -331,21 +331,21 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - if: ${{ matrix.browser != 'chromium' }}
-        run: npx vitest run tests/numpad-keys.integration.test.ts
+        run: npx vitest run tests/tools/page/numpad-keys.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/browser-upgrade-controls.integration.test.ts
+        run: npx vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
       - if: ${{ !cancelled() && matrix.browser == 'firefox' }}
         name: Verify Firefox client-certificate proxy combinations
-        run: npx vitest run tests/client-certificates.integration.test.ts
+        run: npx vitest run tests/browser/launch/client-certificates.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: firefox
 
       - if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.browser == 'firefox' }}
         name: Probe crashes only in this disposable runner's Firefox
-        run: npx vitest run tests/firefox-crash.integration.test.ts
+        run: npx vitest run tests/browser/launch/firefox-crash.integration.test.ts
         env:
           MCP_TEST_FIREFOX_CRASH: '1'

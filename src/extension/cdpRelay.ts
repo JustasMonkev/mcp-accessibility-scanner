@@ -26,7 +26,7 @@ import { httpAddressToString, parseAuthority } from '../mcp/http.js';
 import { logUnhandledError } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';
 import { rejectAfterTimeout, rejectOnAbort } from '../utils/timeout.js';
-import { isHttpUrl } from '../utils/httpUrl.js';
+import { isHttpUrl } from '../utils/url/httpUrl.js';
 import { ManualPromise } from '../mcp/manualPromise.js';
 import { ExtensionProtocolV2 } from './cdpRelayV2.js';
 import { ExtensionProtocolV3 } from './cdpRelayV3.js';
@@ -34,7 +34,7 @@ import * as protocol from './protocol.js';
 
 import type { Duplex } from 'node:stream';
 import type websocket from 'ws';
-import type { ClientInfo } from '../browserContextFactory.js';
+import type { ClientInfo } from '../browser/browserContextFactory.js';
 import type { CDPMessage } from './cdpRelayV2.js';
 import type { ExtensionCommandV2, ExtensionEventsV2 } from './protocol.js';
 

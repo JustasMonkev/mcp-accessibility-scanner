@@ -19,13 +19,13 @@ import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import debug from 'debug';
 
-import { renderModalStates } from './tab.js';
+import { renderModalStates } from './browser/tab.js';
 import { compressAriaSnapshot } from './utils/ariaCompression.js';
 import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
 
-import type { Tab, TabSnapshot } from './tab.js';
+import type { Tab, TabSnapshot } from './browser/tab.js';
 import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server';
-import type { Context } from './context.js';
+import type { Context } from './browser/context.js';
 import type { FullConfig } from './config.js';
 import type { CallToolRequestContext } from './mcp/server.js';
 

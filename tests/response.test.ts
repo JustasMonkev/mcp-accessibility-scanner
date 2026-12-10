@@ -19,8 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Response } from '../src/response.js';
-import { Context } from '../src/context.js';
-import type { Tab, TabSnapshot } from '../src/tab.js';
+import { Context } from '../src/browser/context.js';
+import type { Tab, TabSnapshot } from '../src/browser/tab.js';
 import type { ImageContent, ResourceLink, TextContent } from '@modelcontextprotocol/server';
 
 function expectTextContent(content: TextContent | ImageContent): TextContent {
