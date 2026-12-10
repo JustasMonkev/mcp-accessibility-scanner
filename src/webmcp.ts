@@ -16,7 +16,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
-import { withConcurrency } from './tools/axe.js';
+import { withConcurrency } from './tools/audits/axe.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 import { errorMessage } from './utils/errors.js';
 import { fromJsonSchema, specTypeSchemas } from '@modelcontextprotocol/server';
@@ -24,7 +24,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/
 import type { StandardSchemaWithJSON, Tool } from '@modelcontextprotocol/server';
 import type * as playwright from 'playwright';
 import type { Response } from './response.js';
-import type { Tab } from './tab.js';
+import type { Tab } from './browser/tab.js';
 
 const limits = { frames: 32, tools: 128, schemaBytes: 16 * 1024, resultBytes: 256 * 1024, description: 2048 };
 const registrationChars = limits.schemaBytes + 6 * (limits.description + 512) + 128;
@@ -446,7 +446,7 @@ type InvocationTarget = {
 };
 
 function frameStillCurrent(tab: Tab, frame: playwright.Frame, identity: string): boolean {
-  return frameIds.get(frame) === identity && !frame.isDetached() && !tab.page.isClosed() && tab.isCurrentTab();
+  return frameIds.get(frame) === identity && !frame.isDetached() && !tab.isClosed() && tab.isCurrentTab();
 }
 
 function assertFrameStillCurrent({ tab, frame, identity }: InvocationTarget): void {
@@ -556,14 +556,15 @@ function toolDefinition(scopeId: string, listing: FrameListing, target: Invocati
 }
 
 export async function listWebMCPTools(tab: Tab, scope: object = tab.context, reservedNames: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<WebMCPToolDefinition[]> {
-  if (tab.page.isClosed() || tab.modalStates().length)
+  if (tab.isClosed() || tab.modalStates().length)
     return [];
   let scopeId = scopeIds.get(scope);
   if (!scopeId) {
     scopeId = randomUUID();
     scopeIds.set(scope, scopeId);
   }
-  const frames = tab.page.frames().slice(0, limits.frames);
+  const page = tab.page;
+  const frames = page.frames().slice(0, limits.frames);
   const work = frames.map((frame, index) => {
     const tools = Math.floor(limits.tools / frames.length) + (index < limits.tools % frames.length ? 1 : 0);
     const budget: DiscoveryBudget = { ...limits, tools, documentKey, documentId: randomUUID(), transferChars: tools * registrationChars + 256 };

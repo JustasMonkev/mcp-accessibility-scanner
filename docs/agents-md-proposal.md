@@ -35,7 +35,7 @@ Also run when you touched:
 - `Dockerfile` or process cleanup: `npm run test:docker`
 - a tool's hot path: `npm run build && npm run bench:compare`
 
-`tests/*.integration.test.ts` for other browsers and operating systems run in CI (`.github/workflows/ci.yml`).
+`tests/**/*.integration.test.ts` for other browsers and operating systems run in CI (`.github/workflows/ci.yml`).
 If you could not run one locally, say so by name. Do not claim it passed.
 
 ## Modules and boundaries
@@ -61,7 +61,7 @@ type) instead of editing `DEPS.list`. Changing `DEPS.list` is an architecture de
 - Before designing a fix, check how the sibling implementations handle the same concern (the other browser providers,
   the other audit tools, both proxy adapters) and follow that pattern. If you deviate, say why.
 - One concept per file, named after it. Split by concept, not by size; a second concept is the reason to split. Do not
-  add a new concept to a file over 800 lines (`src/tools/auditSite.ts`); extract it.
+  add a new concept to a file over 800 lines (`src/tools/audits/auditSite.ts`); extract it.
 - Comment only where the code cannot explain itself: a non-obvious why, a format or edge case, a usage line for a
   script. Never restate what the next line does, and add no doc comments by default. Tool-required comments stay
   (license headers, `@internal` for knip).

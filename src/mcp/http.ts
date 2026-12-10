@@ -19,14 +19,14 @@ import net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
 import crypto from 'node:crypto';
-import { validateAuthToken } from '../config.js';
 
 import { testDebug } from '../utils/log.js';
+import { validateAuthToken } from '../utils/authToken.js';
 
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
 import { ManualPromise } from './manualPromise.js';
-import { isHttpUrl } from '../utils/httpUrl.js';
+import { isHttpUrl } from '../utils/url/httpUrl.js';
 import * as mcpServer from './server.js';
 
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
@@ -241,7 +241,7 @@ class SessionStore {
       body = await readJsonBody(req);
     } catch (error) {
       if (error instanceof BodyTooLargeError) {
-        const reusable = req.headers['content-length'] === undefined && await discardRequestBody(req);
+        const reusable = req.headers['content-length'] === undefined && await discardRequestBody(req, error.overflowBytes);
         if (res.destroyed)
           return;
         res.statusCode = 413;
@@ -354,18 +354,17 @@ function hasJsonContentType(req: http.IncomingMessage): boolean {
 const maxJsonBodyBytes = STDIO_DEFAULT_MAX_BUFFER_SIZE;
 
 class BodyTooLargeError extends Error {
-  constructor() {
+  constructor(readonly overflowBytes = 0) {
     super(`Request body exceeded maximum size of ${maxJsonBodyBytes} bytes`);
   }
 }
 
-function discardRequestBody(req: http.IncomingMessage): Promise<boolean> {
-  if (req.destroyed)
+function discardRequestBody(req: http.IncomingMessage, discardedBytes: number): Promise<boolean> {
+  if (req.destroyed || discardedBytes >= maxJsonBodyBytes)
     return Promise.resolve(false);
-  if (req.complete)
+  if (req.readableEnded)
     return Promise.resolve(true);
   return new Promise(resolve => {
-    let discardedBytes = 0;
     const discardTimer = setTimeout(() => finish(false), 1000);
     discardTimer.unref();
     const finish = (reusable: boolean) => {
@@ -400,7 +399,7 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buffer.length;
     if (totalBytes > maxJsonBodyBytes)
-      throw new BodyTooLargeError();
+      throw new BodyTooLargeError(totalBytes - maxJsonBodyBytes);
     chunks.push(buffer);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));

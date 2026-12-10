@@ -21,7 +21,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 import { resolveConfig, resolveCLIConfig, outputFile, parseCdpHeaders, resolveOutputDir, uploadDirectoryList } from '../src/config.js';
 import type { Config } from '../config.js';
-import { contextFactory } from '../src/browserContextFactory.js';
+import { contextFactory } from '../src/browser/browserContextFactory.js';
 
 async function writeConfigFile(config: Config): Promise<string> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-config-test-'));
@@ -426,7 +426,7 @@ describe('Config', () => {
 
     // Playwright 1.65 answers only proxy challenges with proxy credentials
     // (microsoft/playwright#43482), so the 1.63 leak warning was removed;
-    // tests/proxy-credentials.integration.test.ts checks the real browsers.
+    // tests/browser/launch/proxy-credentials.integration.test.ts checks the real browsers.
     it.each(['launch', 'context', 'both'])('applies %s proxy credentials without a startup warning', async level => {
       const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const config = await resolveConfig({ browser: {
@@ -1279,7 +1279,7 @@ describe('Config', () => {
     });
 
     it('rejects non-portable Windows reserved names on every platform', async () => {
-      const outputDir = path.join(os.tmpdir(), `mcp-invalid-output-${Date.now()}-${Math.random()}`);
+      const outputDir = path.join(os.tmpdir(), `mcp-invalid-output-${process.pid}-${Math.random()}`);
       const config = await resolveConfig({ outputDir });
 
       await expect(outputFile(config, 'NUL.png')).rejects.toThrow('portable, non-reserved');
@@ -1328,11 +1328,13 @@ describe('Config', () => {
       // The timestamped fallback used to be recomputed per call, scattering
       // one audit's screenshots, reports, traces and session logs across a
       // different temp directory per millisecond tick.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
       const config = await resolveConfig({});
 
       const first = await outputFile(config, 'screenshot.png');
       // Cross a millisecond tick so a recomputed timestamp would differ.
-      await new Promise(resolve => setTimeout(resolve, 5));
+      vi.advanceTimersByTime(5);
       const second = await outputFile(config, 'report.json');
 
       expect(path.dirname(second)).toBe(path.dirname(first));
@@ -1344,11 +1346,13 @@ describe('Config', () => {
       // object the WeakMap memo has never seen. Materializing the resolved
       // fallback into the serialized copy keeps the child's artifacts in the
       // parent's directory instead of a second temp root.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
       const config = await resolveConfig({});
       const parentFile = await outputFile(config, 'parent.txt');
 
       const childConfig = JSON.parse(JSON.stringify({ ...config, outputDir: resolveOutputDir(config) }));
-      await new Promise(resolve => setTimeout(resolve, 5));
+      vi.advanceTimersByTime(5);
       const childFile = await outputFile(childConfig, 'child.txt');
 
       expect(path.dirname(childFile)).toBe(path.dirname(parentFile));
@@ -1357,8 +1361,10 @@ describe('Config', () => {
     it('gives two server configurations distinct fallback directories', async () => {
       // Two servers in one process must not interleave artifacts: the
       // fallback is memoized per resolved config, not process-wide.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
       const first = await outputFile(await resolveConfig({}), 'file.txt');
-      await new Promise(resolve => setTimeout(resolve, 5));
+      vi.advanceTimersByTime(5);
       const second = await outputFile(await resolveConfig({}), 'file.txt');
 
       expect(path.dirname(first)).not.toBe(path.dirname(second));

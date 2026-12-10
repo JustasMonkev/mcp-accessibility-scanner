@@ -18,28 +18,29 @@ import readline from 'node:readline';
 
 import { program, Option } from 'commander';
 import * as mcpServer from './mcp/server.js';
+import { start } from './mcp/start.js';
 import { commaSeparatedList, resolveCLIConfig, semicolonSeparatedList, uploadDirectoryList } from './config.js';
 import { packageJSON } from './utils/package.js';
-import { Context } from './context.js';
-import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory, PersistentContextFactory, persistentProfileConflictRemedy } from './browserContextFactory.js';
+import { Context } from './browser/context.js';
+import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory, PersistentContextFactory, persistentProfileConflictRemedy } from './browser/browserContextFactory.js';
 import { ProxyBackend } from './mcp/proxyBackend.js';
 import { toolNameList } from './mcp/toolPolicy.js';
 import { SharedClientSlot } from './mcp/sharedClientSlot.js';
 import { BrowserServerBackend } from './browserServerBackend.js';
-import { SessionLog } from './sessionLog.js';
+import { SessionLog } from './browser/sessionLog.js';
 import { loadBundledSkills } from './skills.js';
-import { BrowserSessionRegistry } from './browserSessions.js';
+import { BrowserSessionRegistry } from './browser/browserSessions.js';
 import { assertNetworkPolicySupported } from './networkPolicy.js';
 import { ExtensionContextFactory } from './extension/extensionContextFactory.js';
 import { parseExtensionProtocolVersion } from './extension/protocol.js';
 import { filteredTools, serverInstructions } from './tools.js';
 import { logUnhandledError } from './utils/log.js';
-import { createUrlRedactor, redactToolResult } from './utils/urlRedaction.js';
+import { createUrlRedactor, redactToolResult } from './utils/url/urlRedaction.js';
 
 import { runVSCodeTools } from './vscode/host.js';
 import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
 import type { FullConfig } from './config.js';
-import type { BrowserContextFactory } from './browserContextFactory.js';
+import type { BrowserContextFactory } from './browser/browserContextFactory.js';
 import { printToStderr, printToStdout } from './utils/terminal.js';
 
 type ProgramContext = {
@@ -191,7 +192,7 @@ configureBaseProgram()
 
       const skills = await loadBundledSkills();
       if (options.extension) {
-        await mcpServer.start(browserBackendFactory(config, extensionContextFactory, {
+        await start(browserBackendFactory(config, extensionContextFactory, {
           name: 'Playwright w/ extension',
           title: 'Accessibility Scanner (browser extension)',
           nameInConfig: 'playwright-extension',
@@ -234,11 +235,11 @@ configureBaseProgram()
           create: () => new ProxyBackend(makeProviders(false), undefined, config),
           createStateless: () => new ProxyBackend(makeProviders(true), sharedSelection, config),
         };
-        await mcpServer.start(factory, config.server);
+        await start(factory, config.server);
         return;
       }
 
-      await mcpServer.start(browserBackendFactory(config, browserContextFactory, {
+      await start(browserBackendFactory(config, browserContextFactory, {
         name: 'Playwright',
         title: 'Accessibility Scanner',
         nameInConfig: 'playwright',

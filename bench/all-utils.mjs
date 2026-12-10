@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Console } from 'node:console';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Writable } from 'node:stream';
@@ -21,14 +21,18 @@ const files = new Map();
 const revisions = [];
 for (const root of roots) {
   const dir = path.join(root, 'lib/utils');
-  const names = (await readdir(dir)).filter(name => name.endsWith('.js')).sort().map(name => name.slice(0, -3));
-  const sourceNames = (await readdir(path.join(root, 'src/utils'))).filter(name => name.endsWith('.ts')).sort().map(name => name.slice(0, -3));
+  const names = (await readdir(dir, { recursive: true })).filter(name => name.endsWith('.js')).sort().map(name => name.slice(0, -3));
+  const sourceNames = (await readdir(path.join(root, 'src/utils'), { recursive: true })).filter(name => name.endsWith('.ts')).sort().map(name => name.slice(0, -3));
   assert.deepEqual(names, sourceNames, 'Build both checkouts before running the benchmarks');
-  const modules = new Map(names.map(name => [name, path.join(dir, name + '.js')]));
+  const modules = new Map(names.map(name => [path.basename(name), path.join(dir, name + '.js')]));
   modules.set('tools/utils', path.join(root, 'lib/tools/utils.js'));
   for (const file of modules.values())
     files.set(file, inspectModule(file));
-  revisions.push({ commit: execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), modules });
+  const tabFile = path.join(root, 'lib/browser/tab.js');
+  const pageHelpers = await access(tabFile).then(() => tabFile, () => undefined);
+  if (pageHelpers)
+    files.set(pageHelpers, inspectModule(pageHelpers));
+  revisions.push({ commit: execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), modules, pageHelpers });
 }
 const hooks = exposeInternals(files, profile);
 const callbackTimes = new Map();
@@ -131,6 +135,11 @@ try {
     for (const [name, file] of revision.modules) {
       const imported = await import(pathToFileURL(file));
       modules[name] = { ...imported.__benchPrivate, ...imported };
+    }
+    if (revision.pageHelpers) {
+      const tabModule = await import(pathToFileURL(revision.pageHelpers));
+      const { PageActivity, waitForCompletion, waitForDomOnlyWork, callOnPageNoTrace } = { ...tabModule.__benchPrivate, ...tabModule };
+      Object.assign(modules['tools/utils'], { PageActivity, waitForCompletion, waitForDomOnlyWork, callOnPageNoTrace });
     }
     allModules.push(modules);
     let sequence = 0;

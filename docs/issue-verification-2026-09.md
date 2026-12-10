@@ -2,7 +2,7 @@
 
 ## History references (#231)
 
-`tests/history-downloads.integration.test.ts` exercises direct Playwright APIs and
+`tests/browser/history-downloads.integration.test.ts` exercises direct Playwright APIs and
 the MCP protocol through an in-process transport, both over CDP and through a
 normally launched browser. Its local pages cover an initial plain reference,
 four consecutive back-navigation cycles using returned main-frame and iframe
@@ -38,7 +38,7 @@ changed. The original unsupported-mode reproduction remains available and is
 expected to fail on the pinned full browsers:
 
 ```sh
-MCP_TEST_ENABLE_BFCACHE=1 npx vitest run tests/history-downloads.integration.test.ts -t 'back navigation'
+MCP_TEST_ENABLE_BFCACHE=1 npx vitest run tests/browser/history-downloads.integration.test.ts -t 'back navigation'
 ```
 
 The opt-in probe logs `pageshow.persisted` and the observed Playwright frame list
@@ -148,7 +148,7 @@ or silently switch browsers to work around this failure.
 ```sh
 npm ci
 npx playwright install chromium
-npx vitest run tests/history-downloads.integration.test.ts
+npx vitest run tests/browser/history-downloads.integration.test.ts
 ```
 
 `MCP_TEST_BROWSER_CHANNEL` selects `chromium` (default), `chrome`, or `msedge`.
@@ -156,7 +156,7 @@ Those channels must be installed. For a restricted Linux container that supports
 only the bundled headless shell, the explicit control is:
 
 ```sh
-MCP_TEST_BROWSER_CHANNEL=chromium-headless-shell npx vitest run tests/history-downloads.integration.test.ts
+MCP_TEST_BROWSER_CHANNEL=chromium-headless-shell npx vitest run tests/browser/history-downloads.integration.test.ts
 ```
 
 The headless-shell control does not substitute for the full Chromium or Windows
@@ -196,7 +196,7 @@ distinguishes new documents from same-document history updates (including exact-
 pushState/replaceState) using the public Playwright API across browser engines; the
 next page is then audited once more in the fresh
 tab instead of being reported as failed. The tab the tool was called from is never touched. Regression tests in
-`tests/navigation-dialogs.test.ts` fail without the change. The crawl navigation timeout
+`tests/tools/session/navigation-dialogs.test.ts` fail without the change. The crawl navigation timeout
 still applies to pages that stall without a dialog. Separately, a navigation timeout that
 expired behind an unanswered dialog was delivered by `browser_console_messages` with a
 stack frame into this server's own files; it is now the message alone.
@@ -214,7 +214,7 @@ when client certificates are present, preserving an explicit context proxy
 override. A nonblank effective bypass list is rejected before browser creation;
 the upstream interceptor cannot honor it on this pin. Eight post-fix HTTP/HTTPS
 routing cases passed, including isolated and persistent contexts and no-certificate
-controls. Run `npm run build && node tests/client-certificate-proxy-probe.mjs`
+controls. Run `npm run build && node tests/browser/launch/client-certificate-proxy-probe.mjs`
 with OpenSSL and the pinned Chromium installed to repeat this matrix. All 103
 configuration tests passed; removing either proxy propagation or bypass rejection
 fails its regression. No real credentials or user profiles were used.
@@ -227,7 +227,7 @@ by missing system libraries; dependency installation cannot complete in this
 restricted container. This confirms the affected library version, not a local
 crash or vulnerability.
 
-`node tests/webkit-network-probe.mjs` runs a bounded HTTPS/WebSocket stress probe
+`node tests/browser/launch/webkit-network-probe.mjs` runs a bounded HTTPS/WebSocket stress probe
 on the pinned browser. CI installs WebKit and its system dependencies first.
 Hosted run 35691616856 completed all 200 rounds on WebKit 26.6 with 268
 cancelled subresources, open holder WebSockets and no recorded network errors.
@@ -295,7 +295,7 @@ initialization. Instead, the failure is now bounded and explained:
 - Unreachable endpoints keep their unchanged errors; they are not blamed on a
   tab.
 
-`tests/cdp-attach.integration.test.ts` covers the direct Playwright attach
+`tests/browser/cdp/cdp-attach.integration.test.ts` covers the direct Playwright attach
 and both MCP paths. The endpoint test uses `cdpTimeout: 2000`. The launch
 tests use `startupTimeoutMs: 3000` with `cdpTimeout` 1000 and 0, where the
 "launched application" forwards to the prepared browser. On 1.63.0 each MCP
@@ -310,7 +310,7 @@ therefore has to prove #42936. The note's wording names 1.63.0; revise it
 together with the upgrade.
 
 **Numpad keys through `browser_press_key`.** The test in
-`tests/numpad-keys.integration.test.ts` presses each key through the MCP tool
+`tests/tools/page/numpad-keys.integration.test.ts` presses each key through the MCP tool
 into a focused textarea. It records `key`, `code`, `location` and `keyCode`
 for `keydown`/`keyup`, plus the typed value. The expected model is
 Playwright's US layout: NumLock-off keys, Shift yields the digit or decimal
@@ -358,9 +358,9 @@ version, browser build or unmeasured platform must deliver the modeled events.
 Focused checks:
 
 ```sh
-npx vitest run tests/cdp-attach.integration.test.ts tests/numpad-keys.integration.test.ts
-MCP_TEST_BROWSER_NAME=firefox npx vitest run tests/numpad-keys.integration.test.ts
-MCP_TEST_BROWSER_NAME=webkit npx vitest run tests/numpad-keys.integration.test.ts
+npx vitest run tests/browser/cdp/cdp-attach.integration.test.ts tests/tools/page/numpad-keys.integration.test.ts
+MCP_TEST_BROWSER_NAME=firefox npx vitest run tests/tools/page/numpad-keys.integration.test.ts
+MCP_TEST_BROWSER_NAME=webkit npx vitest run tests/tools/page/numpad-keys.integration.test.ts
 ```
 
 ## WebKit nested details visibility (#246)
@@ -374,7 +374,7 @@ as visible to AI snapshots and `getByRole`. The upstream fix,
 checks every ancestor instead. It is unmerged, and 1.63.0 is still the latest
 stable release; only `1.64.0-alpha` builds follow it.
 
-`tests/details-visibility.integration.test.ts` resolves the server's own
+`tests/tools/page/details-visibility.integration.test.ts` resolves the server's own
 `--browser <engine> --isolated --headless --caps verify` configuration and
 drives it over MCP with the upstream fixture. With the outer details closed it
 checks the `browser_navigate` snapshot, `browser_find`,
@@ -413,8 +413,8 @@ WebKit and a Firefox control:
 
 ```sh
 npx playwright install --with-deps webkit firefox
-MCP_TEST_BROWSER_NAME=webkit npx vitest run tests/details-visibility.integration.test.ts
-MCP_TEST_BROWSER_NAME=firefox npx vitest run tests/details-visibility.integration.test.ts
+MCP_TEST_BROWSER_NAME=webkit npx vitest run tests/tools/page/details-visibility.integration.test.ts
+MCP_TEST_BROWSER_NAME=firefox npx vitest run tests/tools/page/details-visibility.integration.test.ts
 ```
 
 The fixture uses light DOM only. It does not show whether Axe or the custom

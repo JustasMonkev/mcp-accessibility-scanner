@@ -1,6 +1,10 @@
 [*]
-../utils/
+./**
+../utils/**
 
 # Existing exceptions, not a pattern: do not add more without deciding the boundary first.
-[auditSite.ts]
-../tab.js
+[audits/auditSite.ts]
+../browser/tab.js
+
+[page/files.ts]
+../browser/tab.js

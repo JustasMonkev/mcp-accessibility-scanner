@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
@@ -9,9 +10,10 @@ const libs = process.argv.slice(2).map(lib => path.resolve(lib));
 if (libs.length !== 2)
   throw new Error('Usage: node bench/screen-reader-measurement-bench.mjs <baseline-lib> <candidate-lib>');
 
+const auditModule = (lib, name) => pathToFileURL([path.join(lib, 'tools/audits', name), path.join(lib, 'tools', name)].find(file => existsSync(file)));
 const builds = await Promise.all(libs.map(async lib => {
-  const { parseAriaSnapshot } = await import(pathToFileURL(path.join(lib, 'tools/auditScreenReader.js')));
-  const { measureScreenReaderElements } = await import(pathToFileURL(path.join(lib, 'tools/screenReaderMeasurement.js')));
+  const { parseAriaSnapshot } = await import(auditModule(lib, 'auditScreenReader.js'));
+  const { measureScreenReaderElements } = await import(auditModule(lib, 'screenReaderMeasurement.js'));
   return { lib, parseAriaSnapshot, measureScreenReaderElements, samplesMs: [] };
 }));
 

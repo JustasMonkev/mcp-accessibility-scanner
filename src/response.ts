@@ -19,13 +19,14 @@ import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import debug from 'debug';
 
-import { renderModalStates } from './tab.js';
+import { renderModalStates } from './browser/tab.js';
 import { compressAriaSnapshot } from './utils/ariaCompression.js';
 import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
 
-import type { Tab, TabSnapshot } from './tab.js';
+import type { Tab, TabSnapshot } from './browser/tab.js';
 import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server';
-import type { Context } from './context.js';
+import type { Context } from './browser/context.js';
+import type { FullConfig } from './config.js';
 import type { CallToolRequestContext } from './mcp/server.js';
 
 type ProgressUpdate = {
@@ -43,6 +44,7 @@ export class Response {
   private _images: { contentType: string, data: Buffer }[] = [];
   private _resourceLinks: ResourceLink[] = [];
   private _context: Context;
+  private readonly _config: FullConfig;
   private _includeSnapshot = false;
   private _includeSnapshotCompress: boolean | undefined;
   private _includeSnapshotBoxes: boolean | undefined;
@@ -61,6 +63,7 @@ export class Response {
 
   constructor(context: Context, toolName: string, toolArgs: Record<string, unknown>, requestContext?: CallToolRequestContext, initialModalStates: TabSnapshot['modalStates'] = []) {
     this._context = context;
+    this._config = context.config;
     this._initialModalStates = new Set(initialModalStates);
     this.toolName = toolName;
     this.toolArgs = toolArgs;
@@ -71,8 +74,10 @@ export class Response {
     return this._context;
   }
 
-  addResult(result: string) {
+  addResult(result: string, structuredContent?: Record<string, unknown>) {
     this._result.push(result);
+    if (structuredContent)
+      this._structuredContent = structuredContent;
   }
 
   addNotice(notice: string) {
@@ -80,8 +85,8 @@ export class Response {
     this._result.push(notice);
   }
 
-  addError(error: string) {
-    this._result.push(error);
+  addError(error: string, structuredContent?: Record<string, unknown>) {
+    this.addResult(error, structuredContent);
     this._isError = true;
   }
 
@@ -118,9 +123,9 @@ export class Response {
   }
 
   formatFilePath(filePath: string): string {
-    if (this._context.config.filePaths === 'absolute')
+    if (this._config.filePaths === 'absolute')
       return resolve(filePath);
-    if (this._context.config.filePaths === 'relative')
+    if (this._config.filePaths === 'relative')
       return relative(process.cwd(), filePath) || '.';
     return filePath;
   }
@@ -166,10 +171,6 @@ export class Response {
     return this._resourceLinks;
   }
 
-  setStructuredContent(content: Record<string, unknown>) {
-    this._structuredContent = content;
-  }
-
   // Only expose a handle and publish its backing state when this call can return it.
   stageResult(text: string, content: Record<string, unknown>, publish: () => void) {
     this._stagedResult = { text, content, publish };
@@ -182,7 +183,7 @@ export class Response {
   setIncludeSnapshot(compress?: boolean, boxes?: boolean) {
     this._includeSnapshot = true;
     this._includeSnapshotCompress = compress;
-    this._includeSnapshotBoxes = boxes ?? this._context.config.snapshot?.boxes;
+    this._includeSnapshotBoxes = boxes ?? this._config.snapshot?.boxes;
   }
 
   setIncludeTabs() {
@@ -213,21 +214,21 @@ export class Response {
     // Report a dialog or file chooser opened by an action, even by one that returns no snapshot.
     if (this._code.length && !this._includeSnapshot && currentTab?.modalStates().length)
       this.setIncludeSnapshot();
-    const tabsToUpdate = this._tabsNeedingTitleRefresh(currentTab);
     const [snapshot] = await Promise.all([
       this._includeSnapshot && currentTab ? currentTab.captureSnapshot(this._includeSnapshotBoxes) : undefined,
-      Promise.allSettled(tabsToUpdate.map(tab => tab.updateTitle())),
+      this._refreshTabTitles(currentTab),
     ]);
     this._tabSnapshot = snapshot;
     this._opensFileChooser = !!this._code.length && !!currentTab?.modalStates().some(state => state.type === 'fileChooser' && !this._initialModalStates.has(state));
     this._addDownloadErrors();
   }
 
-  private _tabsNeedingTitleRefresh(currentTab: Tab | undefined): Tab[] {
+  private async _refreshTabTitles(currentTab: Tab | undefined): Promise<void> {
     const snapshotRefreshesCurrentTab = this._includeSnapshot ? currentTab : undefined;
     if (this._includeTabs)
-      return this._context.tabs().filter(tab => tab !== snapshotRefreshesCurrentTab);
-    return currentTab && !snapshotRefreshesCurrentTab ? [currentTab] : [];
+      await this._context.updateTabTitles(snapshotRefreshesCurrentTab);
+    else if (currentTab && !snapshotRefreshesCurrentTab)
+      await Promise.allSettled([currentTab.updateTitle()]);
   }
 
   private _addDownloadErrors() {
@@ -245,8 +246,7 @@ export class Response {
     this._stagedResult = undefined;
     if (staged) {
       this._requestContext?.signal.throwIfAborted();
-      this.addResult(staged.text);
-      this.setStructuredContent(staged.content);
+      this.addResult(staged.text, staged.content);
     }
     const response: string[] = [];
 
@@ -265,7 +265,7 @@ ${this.code()}
     }
 
     if (this._includeSnapshot || this._includeTabs)
-      response.push(...renderTabsMarkdown(this._context.tabs(), this._includeTabs));
+      response.push(...renderTabsMarkdown(this._context.tabListing(), this._includeTabs));
 
     if (this._tabSnapshot?.modalStates.length) {
       response.push(...renderModalStates(this._context, this._tabSnapshot.modalStates));
@@ -275,14 +275,14 @@ ${this.code()}
       response.push('');
     }
 
-    const imagesOnly = this._context.config.imageResponses === 'only' && this._images.length > 0 && !this._isError;
+    const imagesOnly = this._config.imageResponses === 'only' && this._images.length > 0 && !this._isError;
     const text = imagesOnly ? this._notices.join('\n') : response.join('\n');
     const content: CallToolResult['content'] = !imagesOnly || text ? [{ type: 'text', text }] : [];
 
     for (const link of this._resourceLinks)
       content.push(link);
 
-    if (this._context.config.imageResponses !== 'omit') {
+    if (this._config.imageResponses !== 'omit') {
       for (const image of this._images)
         content.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.contentType });
     }
@@ -337,7 +337,7 @@ function renderTabSnapshot(tabSnapshot: TabSnapshot, formatFilePath: (file: stri
   return lines.join('\n');
 }
 
-function renderTabsMarkdown(tabs: Tab[], force = false): string[] {
+function renderTabsMarkdown(tabs: ReturnType<Context['tabListing']>, force = false): string[] {
   if (tabs.length === 1 && !force)
     return [];
 
@@ -352,8 +352,8 @@ function renderTabsMarkdown(tabs: Tab[], force = false): string[] {
   const lines: string[] = ['### Open tabs'];
   for (let i = 0; i < tabs.length; i++) {
     const tab = tabs[i];
-    const current = tab.isCurrentTab() ? ' (current)' : '';
-    lines.push(`- ${i}:${current} [${truncateDataUrls(tab.lastTitle())}] (${truncateDataUrls(tab.page.url())})`);
+    const current = tab.current ? ' (current)' : '';
+    lines.push(`- ${i}:${current} [${truncateDataUrls(tab.title)}] (${truncateDataUrls(tab.url)})`);
   }
   lines.push('');
   return lines;

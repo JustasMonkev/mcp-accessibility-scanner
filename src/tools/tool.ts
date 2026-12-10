@@ -15,26 +15,11 @@
  */
 
 import type { z } from 'zod';
-import type { Context } from '../context.js';
-import type * as playwright from 'playwright';
+import type { Context } from '../browser/context.js';
 import type { ToolCapability } from '../../config.js';
-import type { Tab } from '../tab.js';
+import type { ModalState, Tab } from '../browser/tab.js';
 import type { Response } from '../response.js';
 import type { ToolSchema } from '../mcp/tool.js';
-
-type FileUploadModalState = {
-  type: 'fileChooser';
-  description: string;
-  fileChooser: playwright.FileChooser;
-};
-
-type DialogModalState = {
-  type: 'dialog';
-  description: string;
-  dialog: playwright.Dialog;
-};
-
-export type ModalState = FileUploadModalState | DialogModalState;
 
 type ToolInputSchema = z.Schema<Record<string, unknown>>;
 

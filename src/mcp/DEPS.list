@@ -2,14 +2,16 @@
 
 # Existing exceptions, not a pattern: do not add more without deciding the boundary first.
 [http.ts]
-../config.js
 ../utils/log.js
-../utils/httpUrl.js
+../utils/url/httpUrl.js
+../utils/authToken.js
 
 [server.ts]
 ../utils/log.js
+../utils/url/urlRedaction.js
+
+[start.ts]
 ../utils/terminal.js
-../utils/urlRedaction.js
 
 [sharedClientSlot.ts]
 ../utils/log.js

@@ -20,6 +20,7 @@ import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import * as mcpServer from '../mcp/server.js';
+import { start } from '../mcp/start.js';
 import { ToolRelay } from '../mcp/toolRelay.js';
 import { ProxyClientOwner, SharedClientSlot } from '../mcp/sharedClientSlot.js';
 import { assertToolNotBlocked, isToolBlocked } from '../mcp/toolPolicy.js';
@@ -30,8 +31,8 @@ import { packageJSON } from '../utils/package.js';
 import { resolveOutputDir } from '../config.js';
 import type { FullConfig } from '../config.js';
 import { BrowserServerBackend } from '../browserServerBackend.js';
-import { BrowserSessionRegistry } from '../browserSessions.js';
-import { assertStorageStateDoesNotResetUserProfile, contextFactory } from '../browserContextFactory.js';
+import { BrowserSessionRegistry } from '../browser/browserSessions.js';
+import { assertStorageStateDoesNotResetUserProfile, contextFactory } from '../browser/browserContextFactory.js';
 import { vscodeProfileConflictRemedy } from './browserContextFactory.js';
 import { assertNetworkPolicySupported } from '../networkPolicy.js';
 import { validateBrowserConnectConnectionString, validateBrowserConnectLib } from './validation.js';
@@ -275,5 +276,5 @@ export async function runVSCodeTools(config: FullConfig, registerExitCleanup?: (
     create: () => createBackend(false),
     createStateless: () => createBackend(true, sharedSlot),
   };
-  await mcpServer.start(serverBackendFactory, config.server);
+  await start(serverBackendFactory, config.server);
 }

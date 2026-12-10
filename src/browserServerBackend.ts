@@ -17,11 +17,11 @@
 import { z } from 'zod';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { FullConfig } from './config.js';
-import { BrowserSessionRegistry } from './browserSessions.js';
-import { Context } from './context.js';
+import { BrowserSessionRegistry } from './browser/browserSessions.js';
+import { Context } from './browser/context.js';
 import { logUnhandledError } from './utils/log.js';
 import { Response } from './response.js';
-import { SessionLog } from './sessionLog.js';
+import { SessionLog } from './browser/sessionLog.js';
 import { allTools, filteredTools } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
 import { assertToolNotBlocked } from './mcp/toolPolicy.js';
@@ -29,9 +29,9 @@ import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 
-import type { Tab } from './tab.js';
+import type { Tab } from './browser/tab.js';
 import type { Tool } from './tools/tool.js';
-import type { BrowserContextFactory } from './browserContextFactory.js';
+import type { BrowserContextFactory } from './browser/browserContextFactory.js';
 import type * as mcpServer from './mcp/server.js';
 import { rejectOnAbort } from './utils/timeout.js';
 import type { ServerBackend } from './mcp/server.js';

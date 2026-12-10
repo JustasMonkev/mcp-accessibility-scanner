@@ -19,8 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Response } from '../src/response.js';
-import type { Context } from '../src/context.js';
-import type { Tab, TabSnapshot } from '../src/tab.js';
+import { Context } from '../src/browser/context.js';
+import type { Tab, TabSnapshot } from '../src/browser/tab.js';
 import type { ImageContent, ResourceLink, TextContent } from '@modelcontextprotocol/server';
 
 function expectTextContent(content: TextContent | ImageContent): TextContent {
@@ -64,7 +64,9 @@ describe('Response', () => {
     mockContext = {
       currentTab: () => mockTab,
       currentTabOrDie: () => mockTab,
-      tabs: () => [mockTab],
+      _tabs: [mockTab],
+      tabListing: Context.prototype.tabListing,
+      updateTabTitles: Context.prototype.updateTabTitles,
       takeDownloadErrors: vi.fn().mockReturnValue([]),
       config: {
         imageResponses: 'allow',
@@ -78,11 +80,10 @@ describe('Response', () => {
           const response = new Response(mockContext, 'browser_take_screenshot', {});
           mockContext.config.imageResponses = mode;
           if (withResult) {
-            response.addResult('capture result');
+            response.addResult('capture result', { count: captures.length });
             response.addCode('await page.screenshot()');
           }
           response.addFileResourceLink('/tmp/report.json');
-          response.setStructuredContent({ count: captures.length });
           if (notice)
             response.addNotice('browser reopened');
           const contentTypes = captures.map((_, index) => index % 2 === 0 ? 'image/png' : 'image/webp');
@@ -103,7 +104,7 @@ describe('Response', () => {
             expect(serialized.content[0]).toEqual({ type: 'text', text: 'browser reopened' });
           expect(text.includes('failed to download')).toBe(lateFailure);
           expect(Boolean(serialized.isError)).toBe(lateFailure);
-          expect(serialized.structuredContent).toEqual({ count: captures.length });
+          expect(serialized.structuredContent).toEqual(withResult ? { count: captures.length } : undefined);
           expect(serialized.content.map(item => item.type)).toEqual([
             ...(expectText ? ['text'] : []),
             'resource_link',
@@ -157,7 +158,7 @@ describe('Response', () => {
         captureSnapshot: vi.fn(async () => ({ title: uri, url: 'https://example.com/', modalStates: [], ariaSnapshot: '- img "' + uri + '" [ref=e1]', downloads: [], consoleMessages: [] })),
       }));
       const current = slot % size;
-      const context = { ...mockContext, tabs: () => tabs, currentTab: () => tabs[current] } as unknown as Context;
+      const context = { ...mockContext, _tabs: tabs, currentTab: () => tabs[current] } as unknown as Context;
       const response = new Response(context, 'browser_snapshot', {});
       response.setIncludeSnapshot();
       if (tabsRequested)
@@ -373,7 +374,7 @@ describe('Response', () => {
         isCurrentTab: () => false,
         updateTitle: vi.fn().mockResolvedValue(undefined),
       } as any;
-      mockContext.tabs = () => [mockTab, otherTab];
+      Object.assign(mockContext, { _tabs: [mockTab, otherTab] });
       const response = new Response(mockContext, 'test_tool', {});
       response.setIncludeTabs();
 

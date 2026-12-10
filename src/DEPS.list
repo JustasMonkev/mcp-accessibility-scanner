@@ -1,7 +1,9 @@
 [*]
-./tools/
+./
+./browser/
+./tools/**
 ./mcp/
-./utils/
+./utils/**
 
 [program.ts]
 ***
