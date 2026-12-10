@@ -21,7 +21,7 @@ import { chromium, type Browser } from 'playwright';
 import { Tab, renderModalStates } from '../../src/browser/tab.js';
 import type { Context } from '../../src/browser/context.js';
 import { EventEmitter } from 'events';
-import navigateTools from '../../src/tools/browser/navigate.js';
+import navigateTools from '../../src/tools/session/navigate.js';
 import { Response } from '../../src/response.js';
 
 describe('Tab', () => {

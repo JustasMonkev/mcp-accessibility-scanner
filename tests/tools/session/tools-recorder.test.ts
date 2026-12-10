@@ -21,7 +21,7 @@ import { InputRecorder } from '../../../src/browser/inputRecorder.js';
 import { toMcpTool } from '../../../src/mcp/tool.js';
 import { Response } from '../../../src/response.js';
 import { SessionLog } from '../../../src/browser/sessionLog.js';
-import recorderTools from '../../../src/tools/browser/recorder.js';
+import recorderTools from '../../../src/tools/session/recorder.js';
 
 describe('Recorder tools', () => {
   const startTool = recorderTools.find(tool => tool.schema.name === 'browser_start_recording')!;

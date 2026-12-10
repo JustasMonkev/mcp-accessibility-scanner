@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, 'codex/issue-*']
     paths:
-      - 'src/tools/browser/install.ts'
+      - 'src/tools/session/install.ts'
       - 'src/browser/browserContextFactory.ts'
       - 'tests/browser/launch/windows-architecture.integration.test.ts'
       - 'tests/browser/launch/native-chrome.integration.test.ts'
@@ -80,7 +80,7 @@ jobs:
         run: npm run build
 
       - name: Verify real native architecture through MCP without running an installer
-        run: npx vitest run tests/tools/browser/tools-install.test.ts tests/browser/launch/windows-architecture.integration.test.ts
+        run: npx vitest run tests/tools/session/tools-install.test.ts tests/browser/launch/windows-architecture.integration.test.ts
 
       - name: Provision native Chrome only on disposable ARM64 runner
         run: |

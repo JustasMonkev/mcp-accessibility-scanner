@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import navigateTools from '../../../src/tools/browser/navigate.js';
+import navigateTools from '../../../src/tools/session/navigate.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
 import type { Tab } from '../../../src/browser/tab.js';

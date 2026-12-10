@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import tabsTools from '../../../src/tools/browser/tabs.js';
+import tabsTools from '../../../src/tools/session/tabs.js';
 import { Response } from '../../../src/response.js';
 import { Context } from '../../../src/browser/context.js';
 import type { Tab } from '../../../src/browser/tab.js';

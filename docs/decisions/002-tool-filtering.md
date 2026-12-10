@@ -19,5 +19,5 @@ Two ways to make page tools selectable were considered and left out. Restart-sta
 ## Verification
 
 - `tests/mcp/tool-policy.test.ts`: defaults, capability additions, overlap, invalid names, rejection of generated WebMCP names, direct-call rejection and MCP transport coverage for browser/extension/direct-proxy/VS Code paths; provider switches and refreshed lists; initialization instructions with and without blocked tools.
-- `tests/config.test.ts` and `tests/program.test.ts`: source replacement, explicit empty values, malformed lists, CLI help/dispatch and validation before listeners start.
-- `tests/browser/tab.test.ts` and `tests/tools/browser/navigation-dialogs.test.ts`: modal-state guidance when the handler is available and when it is blocked, including a real dialog.
+- `tests/config.test.ts` and `tests/program/program.test.ts`: source replacement, explicit empty values, malformed lists, CLI help/dispatch and validation before listeners start.
+- `tests/browser/tab.test.ts` and `tests/tools/session/navigation-dialogs.test.ts`: modal-state guidance when the handler is available and when it is blocked, including a real dialog.

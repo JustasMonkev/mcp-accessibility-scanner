@@ -196,7 +196,7 @@ distinguishes new documents from same-document history updates (including exact-
 pushState/replaceState) using the public Playwright API across browser engines; the
 next page is then audited once more in the fresh
 tab instead of being reported as failed. The tab the tool was called from is never touched. Regression tests in
-`tests/tools/browser/navigation-dialogs.test.ts` fail without the change. The crawl navigation timeout
+`tests/tools/session/navigation-dialogs.test.ts` fail without the change. The crawl navigation timeout
 still applies to pages that stall without a dialog. Separately, a navigation timeout that
 expired behind an unanswered dialog was delivered by `browser_console_messages` with a
 stack frame into this server's own files; it is now the message alone.

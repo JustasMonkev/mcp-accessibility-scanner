@@ -19,7 +19,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import installTools from '../../../src/tools/browser/install.js';
+import installTools from '../../../src/tools/session/install.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
 

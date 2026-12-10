@@ -1329,12 +1329,12 @@ transports and editor providers. To write reports when tests fail, run
 
 The default report measures code in Vitest's test workers. `src/program.ts` and
 `src/vscode/main.ts` can show 0% because the built entry points run in child
-processes. `tests/program.test.ts` exercises the CLI and starts the VS Code child
+processes. `tests/program/program.test.ts` exercises the CLI and starts the VS Code child
 in its `--vscode` provider-switch test.
 
 Browser and provider coverage depends on the environment. The Linux CI browser
 image exercises full Chromium launches in `tests/browser/cdp/cdp-attach.integration.test.ts`
-and `tests/shutdown.integration.test.ts`, including CDP attach, profile cleanup
+and `tests/program/shutdown.integration.test.ts`, including CDP attach, profile cleanup
 and shutdown. Restricted Linux runners that deny Unix socket creation can block
 Chromium startup and cause these suites to fail.
 
@@ -1392,7 +1392,7 @@ its failure and concurrency tests:
 
 ```bash
 npx playwright install chromium
-npx vitest run tests/browser/recording/recorder.integration.test.ts tests/browser/context.test.ts tests/browser/browserSessions.test.ts tests/browser/launch/browserContextFactory.test.ts tests/tools/browser/tools-recorder.test.ts tests/browser/recording/sessionLog.test.ts
+npx vitest run tests/browser/recording/recorder.integration.test.ts tests/browser/context.test.ts tests/browser/browserSessions.test.ts tests/browser/launch/browserContextFactory.test.ts tests/tools/session/tools-recorder.test.ts tests/browser/recording/sessionLog.test.ts
 ```
 
 The real-browser tests cover concurrent starts, duplicate-start rejection,
