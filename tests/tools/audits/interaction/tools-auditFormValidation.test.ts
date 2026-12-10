@@ -570,7 +570,6 @@ it('aborts a pending DOM read without waiting for the page or leaving a scenario
   await fixture('<input id=email><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>');
   const controller = new AbortController();
   await page.exposeFunction('cancelAudit', () => controller.abort());
-  // The read blocks the renderer in a synchronous request the test answers only after the audit returns.
   const held: http.ServerResponse[] = [];
   const blocking = Promise.withResolvers<void>();
   const release = () => {

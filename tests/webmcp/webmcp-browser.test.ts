@@ -83,7 +83,6 @@ browserTests('WebMCP browser boundary', () => {
       const cancellable = tools.find(tool => tool.schema.description?.endsWith('hang-1'))!;
       const controller = new AbortController();
       const pending = cancellable.handle({}, response, controller.signal);
-      // Cancel once the page is running the call.
       await page.frames()[1].waitForFunction(() => document.documentElement.dataset.hangs === '1');
       controller.abort();
       await pending;

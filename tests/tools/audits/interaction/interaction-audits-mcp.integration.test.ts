@@ -243,7 +243,6 @@ it('admits interactive audits exclusively per browser context and releases admis
   await cancelledAuditStarted;
   controller.abort();
   await cancelledAudit.catch(() => undefined);
-  // The cancelled audit releases the session's admission once it unwinds.
   await vi.waitFor(async () => {
     const afterCancellation = await client.callTool({ name: 'browser_evaluate', arguments: {
       function: '() => "released"',

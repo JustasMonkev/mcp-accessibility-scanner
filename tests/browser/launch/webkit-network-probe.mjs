@@ -27,7 +27,6 @@ import { WebSocketServer } from 'ws';
 // A clean run is stress-test evidence, not proof the native race is absent.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-webkit-network-'));
 const sockets = new Set();
-// Slow subresources stay pending until their page cancels them or the probe ends them.
 const pendingSubresources = new Set();
 const networkErrors = [];
 let browser;
@@ -67,7 +66,6 @@ try {
   websocketServer = new WebSocketServer({ server });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `https://127.0.0.1:${server.address().port}`;
-  // Every browser wait below carries its own timeout; the CI job's timeout bounds the whole probe.
   browser = await webkit.launch({ timeout: 30_000 });
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   context.on('page', page => {
@@ -80,7 +78,6 @@ try {
     await page.goto(`${origin}/holder`, { waitUntil: 'domcontentloaded', timeout: 10_000 });
     await page.waitForFunction(() => window.socketOpened, null, { timeout: 10_000 });
   }));
-  // The holders' own subresources have served their purpose; only the navigating page's stay pending.
   for (const response of pendingSubresources)
     response.end();
   const navigating = await context.newPage();

@@ -29,8 +29,6 @@ const playwrightCoreVersion: string = require('playwright-core/package.json').ve
 const browsers: Browser[] = [];
 const backends: BrowserServerBackend[] = [];
 let origin: string;
-// The busy tab's main thread spins until a worker sees the test release it:
-// the worker reports the spin through /spinning and long-polls /unblock.
 const busyTab = { spinning: Promise.withResolvers<void>(), release: () => {} };
 const busyWorker = `onmessage = async ({ data: { flags, origin } }) => {
   postMessage('ready');
@@ -219,10 +217,7 @@ describe('CDP attach with a tab without a renderer (#244)', () => {
   });
 });
 
-/**
- * A disposable browser with one healthy tab and one whose renderer is busy
- * until the test calls `busyTab.release()`.
- */
+/** A disposable browser with one healthy tab and one whose renderer is busy. */
 async function launchWithBusyTab() {
   busyTab.spinning = Promise.withResolvers<void>();
   const port = await freePort();

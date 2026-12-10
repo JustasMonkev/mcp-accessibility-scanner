@@ -137,7 +137,6 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
       }
     } finally {
       if (child?.exitCode === null && child.signalCode === null) {
-        // A browser that accepted Browser.close exits by itself; kill one that never got it.
         const exited = once(child, 'exit');
         if (!closeRequested)
           child.kill('SIGKILL');

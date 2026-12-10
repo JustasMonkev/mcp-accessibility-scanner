@@ -118,7 +118,6 @@ describe('audit_site session cookie loss', () => {
   });
 
   it('still reports a cookie deleted before its expiry passed', async () => {
-    // Pin the clock the expiry check reads, an hour before the cookie expires.
     const now = new Date('2026-06-01T12:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'], now });
     onTestFinished(() => {

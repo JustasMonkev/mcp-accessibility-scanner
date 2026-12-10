@@ -14,8 +14,6 @@
  * limitations under the License.
  */
 
-// Shared mock browser context for the Context unit tests (context*.test.ts).
-
 import { EventEmitter } from 'events';
 import { vi } from 'vitest';
 import { resolveConfig } from '../../src/config.js';
@@ -39,8 +37,6 @@ export function newPageRegisteringTab(browserContext: EventEmitter) {
   });
 }
 
-// A fresh default config, a mock browser context whose newPage() registers a
-// tab, and a factory that hands that context out.
 export async function createMockBrowserContext() {
   const defaultConfig = await resolveConfig({});
   const mockBrowserContext: any = new EventEmitter();

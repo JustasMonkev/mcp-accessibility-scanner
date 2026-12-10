@@ -110,7 +110,6 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       pending.get(message.id)?.(message);
       pending.delete(message.id);
     });
-    // A call that never gets a response fails the test on its timeout.
     const call = (method: string, params: Record<string, unknown>) => new Promise<FixtureResponse>(resolve => {
       const requestId = ++id;
       pending.set(requestId, resolve);
@@ -138,7 +137,6 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       await exited;
       await fs.rm(directory, { recursive: true, force: true });
     };
-    // A test that times out never reaches the finally block below.
     onTestFinished(cleanup);
     try {
       const initialized = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'shutdown-test', version: '1' } });

@@ -56,13 +56,6 @@ export function snapshotOf(entries: { role: string; ref: string }[]): string {
   return ['- generic:', ...entries.map(entry => `  - ${entry.role} [ref=${entry.ref}]`)].join('\n');
 }
 
-/**
- * A fake page whose refs and frames answer after the delays the options give.
- * Those delays, and the measurement's own deadlines, run on Vitest's fake
- * clock: creating a harness installs it, so the test decides how much time
- * passes (`vi.advanceTimersByTimeAsync`, `vi.runAllTimersAsync`), and a file
- * that uses the harness restores the real clock after each test.
- */
 export function createToolHarness(options: {
   snapshot: string;
   factsFor?: (ref: string, nameMeasured: boolean) => Partial<ElementFacts>;
@@ -84,7 +77,6 @@ export function createToolHarness(options: {
   ownerFrameDelayMs?: number;
 }) {
   vi.useFakeTimers();
-  /** Lets `ms` of fake time pass; without a delay, only yields to other work. */
   const elapse = async (ms: number | undefined) => {
     if (ms)
       await new Promise(resolve => setTimeout(resolve, ms));

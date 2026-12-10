@@ -1208,8 +1208,6 @@ describe('mcp http transport hardening', () => {
           client.write('\r\n');
         }
         client.end('0\r\n\r\n');
-        // Read nothing until the server is done with the connection: a 413 it
-        // closed the socket on before delivering would be lost by then.
         await serverSocketClosed;
         client.resume();
 
@@ -1594,8 +1592,6 @@ describe('mcp http transport hardening', () => {
       await client.connect(transport);
       if (!transport.sessionId)
         throw new Error('Expected initialized session');
-      // The test runs the clock past the ping timeout instead of waiting it
-      // out; the clock still advances on its own for the HTTP client's timers.
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
       onTestFinished(() => { vi.useRealTimers(); });
       const request = fc.constantFrom('list', 'call', 'no-stream GET');
@@ -1642,7 +1638,6 @@ describe('mcp http transport hardening', () => {
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { fetch: noStreamFetch });
     const previousPingTimeout = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
     process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = '20';
-    // The test runs the clock past the ping timeout instead of waiting it out.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     onTestFinished(() => { vi.useRealTimers(); });
 

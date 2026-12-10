@@ -148,7 +148,6 @@ let runs = 0;
 async function run(mode: string, args: string[] = [], cancel = false, extraEnv: Record<string, string> = {}) {
   const pidFile = path.join(fixtureDir, `${mode}-${++runs}.pid`);
   const defaultOnly = args.includes('--only') ? [] : ['--only', 'browser_navigate'];
-  // Node kills a runner that is still going after 10 seconds, so a hung run fails instead of stalling the suite.
   const child = spawn(process.execPath, [runner, ...defaultOnly, ...args], {
     env: { ...process.env, CODEX_BIN: binary, MCP_HARNESS_RESULTS_DIR: fixtureDir, LUNA_CASE: mode, LUNA_PID_FILE: pidFile, ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -164,7 +163,6 @@ async function run(mode: string, args: string[] = [], cancel = false, extraEnv: 
   });
   try {
     if (cancel) {
-      // Interrupt once the fake CLI has started (and, for parallel runs, both children have).
       await vi.waitFor(() => {
         expect(fs.existsSync(pidFile)).toBe(true);
         if (extraEnv.LUNA_CHILDREN_FILE)

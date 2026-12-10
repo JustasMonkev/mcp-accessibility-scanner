@@ -85,7 +85,6 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
     tab, page, frames, context,
     setRegistrations: (value: Record<string, unknown>[]) => { registrations = value; },
     setExecute: (value: (input: unknown) => unknown) => { execute = value; },
-    /** Holds every evaluation until the returned release is called. */
     holdEvaluations: () => {
       const gate = Promise.withResolvers<void>();
       evaluationGate = gate.promise;
@@ -212,7 +211,6 @@ describe('WebMCP discovery and identity', () => {
     const h = harness([registration()], 40);
     const release = h.holdEvaluations();
     const listing = listWebMCPTools(h.tab);
-    // Every evaluation the limit admits is now held, and the rest are queued behind them.
     await vi.waitFor(() => assert.equal(h.active(), 4));
     release();
     const tools = await listing;
@@ -368,7 +366,6 @@ describe('WebMCP discovery and identity', () => {
     assert.deepEqual(baseNames(await listWebMCPTools(h.tab)), ['webmcp_valid']);
   });
 
-  // The time limit is the bound: ajv-formats' url expression backtracks for seconds on this input.
   it('advertises formats without evaluating them outside the page', { timeout: 500 }, async () => {
     const schema = { type: 'object', properties: { value: { type: 'string', format: 'url' }, format: { type: 'string', enum: ['a'] } }, required: ['format'] };
     const h = harness([{ ...registration('link'), inputSchema: schema }]);
@@ -646,7 +643,7 @@ describe('WebMCP execution boundaries', () => {
     const [tool] = await listWebMCPTools(h.tab);
     const frame = h.frames[0];
     const evaluate = frame.evaluate;
-    // A closed connection rejects the evaluation once the page is running it; the page keeps running it.
+    // A closed connection rejects the evaluation; the page keeps running it.
     frame.evaluate = async (fn, arg) => {
       void evaluate(fn, arg).catch(() => {});
       await executing.promise;
@@ -687,7 +684,6 @@ describe('WebMCP execution boundaries', () => {
     first.resolve({ done: true });
   });
 
-  // The time limit is the bound on the interrupted validation; the call is cut off at 500 ms.
   it.each(['recursive', 'unique'])('interrupts argument validation that a page schema makes slow (%s)', { timeout: 2000 }, async name => {
     let nested: unknown[] = [];
     for (let depth = 0; depth < 26; depth++)

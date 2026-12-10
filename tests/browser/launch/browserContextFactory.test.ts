@@ -355,7 +355,6 @@ describe('browserContextFactory', () => {
       }));
       const failure = expect(factory.createContext(clientInfo, new AbortController().signal))
           .rejects.toThrow(/^Failed to start CDP launch command "missing-app": spawn missing-app ENOENT\. Check that the application is installed/);
-      // The spawn fails once the factory is waiting on the process, long before the startup deadline.
       await vi.waitFor(() => expect(missing.listenerCount('error')).toBeGreaterThan(0));
       missing.emit('error', missingExecutable());
       await settlesWithin(5_000, failure);
@@ -389,7 +388,6 @@ describe('browserContextFactory', () => {
           .mockImplementationOnce(() => firstAttach.promise)
           .mockResolvedValue(browser);
       const attaching = factory.createContext(clientInfo, new AbortController().signal);
-      // The launcher exits while the first attach is still pending, and that attach then fails.
       await vi.waitFor(() => expect(connectOverCDP).toHaveBeenCalledTimes(1));
       launcher.emit('exit', 0, null);
       firstAttach.reject(new Error('connect ECONNREFUSED'));

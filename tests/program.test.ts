@@ -149,7 +149,6 @@ describe('interactive session recording', () => {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...env },
     });
-    // A CLI that never exits fails the test on its timeout; this stops it then.
     onTestFinished(() => { child.kill('SIGKILL'); });
     let stdout = '';
     let stderr = '';
@@ -208,8 +207,7 @@ describe('interactive session recording', () => {
       repl.child.stdout.pause();
       const evaluate = { function: '() => "x".repeat(1_500_000) + ["TAIL", "MARKER"].join("-")' };
       repl.child.stdin.end(`browser_evaluate ${JSON.stringify(evaluate)}\n`);
-      // Read nothing until the process would have exited unflushed: shutdown
-      // writes the session log right before it waits for stdout to drain.
+      // Read nothing until well after the process would have exited unflushed.
       await vi.waitFor(() => expect(sessionText(outputDir)).toContain('### Tool call: browser_evaluate'), { timeout: 20_000, interval: 50 });
       repl.child.stdout.resume();
       await repl.exited;
@@ -228,8 +226,6 @@ describe('interactive session recording', () => {
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-interactive-sigterm-'));
     try {
       const repl = await startNavigatedRepl(outputDir);
-      // Lines are handled in order, and an invalid one is rejected before any
-      // tool runs: once its error is printed, the wait has been dispatched.
       repl.child.stdin.write('browser_wait_for {"time":20}\nbrowser_wait_for {not json}\n');
       await vi.waitFor(() => expect(repl.stderr()).toContain('Invalid JSON: {not json}'));
       repl.child.kill('SIGTERM');
@@ -711,10 +707,10 @@ describe('CLI command dispatch contract', () => {
       const child = spawn(process.execPath, [...cliArgs, ...args, '--host', '127.0.0.1', '--port', '0'], { stdio: 'pipe' });
       let stderr = '';
       let started = false;
-      // A server that never announces its URL fails the test on its timeout.
-      // It must be killed then: the test's finally-cleanup only sees a child
-      // once startServer has returned, so it would otherwise keep running —
-      // and holding its port — for the rest of the test run.
+      // The timeout must kill the child: the test's finally-cleanup only
+      // sees a child once startServer has returned, so a server that never
+      // announced its URL would otherwise keep running — and holding its
+      // port — for the rest of the test run.
       onTestFinished(() => {
         if (!started)
           child.kill('SIGKILL');

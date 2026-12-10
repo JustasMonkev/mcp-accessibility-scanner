@@ -216,9 +216,6 @@ export function createHarness(
 
 export const auditSiteTool = auditSiteTools.find(entry => entry.schema.name === 'audit_site')!;
 
-// createHarness drives every crawl tab through one mock page with one current
-// URL, so its tests crawl one page at a time; concurrent crawls have their own
-// multi-tab harness in tools-auditSite-concurrent.test.ts.
 export const tool = {
   schema: auditSiteTool.schema,
   handle: (context: any, params: any, response: any) => auditSiteTool.handle(context, { ...params, concurrency: 1 }, response),
@@ -233,8 +230,6 @@ export const parseParams = (overrides: Record<string, unknown> = {}) =>
     ...overrides,
   });
 
-// Run in each suite's beforeEach: drops the previous test's spies and stubbed
-// fetch, and captures report writes instead of touching the disk.
 export function resetAuditSiteMocks() {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

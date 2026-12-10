@@ -457,7 +457,7 @@ function watchUnhandledRejections() {
   const listener = (reason: unknown) => reasons.push(reason);
   process.on('unhandledRejection', listener);
   return async () => {
-    // Node reports an unhandled rejection once the microtask queue drains, before the next macrotask.
+    // Node reports an unhandled rejection after the microtask queue drains.
     await new Promise(resolve => setTimeout(resolve, 0));
     process.off('unhandledRejection', listener);
     return reasons;
@@ -580,8 +580,6 @@ it('holds the idle release while a download is still streaming, then releases an
   await first.pages()[0].evaluate(() => localStorage.setItem('previousLaunch', 'saved'));
   let released = false;
   first.once('close', () => { released = true; });
-  // With the save incomplete the context counts it as pending, which holds the
-  // idle release, so the browser must not be released underneath it and must stay usable.
   const context = tracked.mock.contexts[0] as Context;
   expect(context.hasPendingDownloads()).toBe(true);
   expect(released).toBe(false);

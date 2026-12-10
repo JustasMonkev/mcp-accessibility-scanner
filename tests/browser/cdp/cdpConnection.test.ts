@@ -297,7 +297,6 @@ type SyntheticTargetState = {
 async function busyPageCdpFixture(
   specs: SyntheticTargetSpec[],
   options: {
-    /** Replies to these browser commands wait until the test calls `releaseHeldReplies()`. */
     hold?: Array<'Target.detachFromTarget' | 'Target.getTargetInfo'>;
     onDetach?: (targetId: string, helpers: { emitAttach: (targetId: string, url: string) => string; emitSessionEvent: (sessionId: string, method: string) => void; closeTarget: (targetId: string) => void }) => void;
   } = {},
@@ -524,7 +523,6 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       { targetId: 'busy', url: 'https://example.test/busy', busy: true },
     ]);
     const connect = vi.spyOn(chromium, 'connectOverCDP');
-    // The connect timeout is the bound: the busy page must not hold the connection past it.
     const browser = await connectOverCDP(fixture.ws, { timeout: 2000, maxPageAttachTime: 120, noDefaults: true });
     browsers.push(browser);
 
@@ -634,7 +632,6 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       { targetId: 'closes-before-reattach', url: 'https://example.test/a', busy: true },
       { targetId: 'closes-after-reattach', url: 'https://example.test/b', busy: true },
     ], {
-      // The detaches complete only after connectOverCDP resolves.
       hold: ['Target.detachFromTarget'],
       onDetach: targetId => {
         if (targetId === 'closes-before-reattach')
@@ -661,7 +658,6 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     const fixture = await busyPageCdpFixture([
       { targetId: 'busy', url: 'https://example.test/busy', busy: true },
     ], {
-      // connectOverCDP is still connecting when the attach budget expires.
       hold: ['Target.getTargetInfo'],
       onDetach: (_targetId, helpers) => {
         if (!emitted) {

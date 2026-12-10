@@ -53,7 +53,6 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a p
     await expect(fs.writeFile(path.join(cache, 'must-not-write'), 'probe')).rejects.toMatchObject({ code: 'EACCES' });
     vi.stubEnv('PLAYWRIGHT_BROWSERS_PATH', cache);
     await client.connect(await wrapInProcess(backend));
-    // The request timeout is the bound: a read-only cache must fail the install within 5s.
     const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 5000 });
     const text = JSON.stringify(result.content);
     process.stdout.write(JSON.stringify({ scenario: 'read-only-browser-cache', platform: process.platform, machine: os.machine(), node: process.version,

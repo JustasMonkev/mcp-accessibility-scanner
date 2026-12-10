@@ -6,9 +6,7 @@ import * as axe from '../../../../src/tools/audits/axe.js';
 import { auditSiteTool, createAxeResult, createViolation, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 // Every crawl tab gets a page of its own, with its own current URL, and
-// navigations take as long as `delayFor` says on a fake clock, so pages finish
-// out of order. The clock jumps to the next navigation's end whenever the
-// crawl is idle, so the order is the same on every run and costs no real time.
+// navigations take as long as `delayFor` says, so pages finish out of order.
 function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
   delayFor?: (url: string) => number;
   cookies?: () => { name: string, path?: string }[];

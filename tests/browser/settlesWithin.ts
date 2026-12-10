@@ -16,11 +16,6 @@
 
 import { expect } from 'vitest';
 
-/**
- * Waits for `operation` and returns its result, failing the test when it has
- * not settled within `timeout` ms. The bound is vitest's own `expect.poll`
- * timeout, so a test can bound one stage without reading the clock.
- */
 export async function settlesWithin<T>(timeout: number, operation: Promise<T>): Promise<T> {
   let settled = false;
   const tracked = operation.finally(() => {

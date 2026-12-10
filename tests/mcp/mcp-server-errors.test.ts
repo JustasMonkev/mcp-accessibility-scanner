@@ -153,7 +153,6 @@ describe('mcp server error mapping', () => {
   });
 
   it('stops heartbeating instead of closing when the client rejects ping as method-not-found', async () => {
-    // The test runs the clock past the heartbeat interval instead of waiting it out.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     onTestFinished(() => { vi.useRealTimers(); });
     await withPingTimeout('1000', async () => {
@@ -173,7 +172,7 @@ describe('mcp server error mapping', () => {
         await client.callTool({ name: 'some_tool', arguments: {} });
         await vi.waitFor(() => expect(pingHandler).toHaveBeenCalledTimes(1), { timeout: 1000, interval: 10 });
 
-        // Run past the 3s re-beat interval: the heartbeat must not retry.
+        // Wait past the 3s re-beat interval: the heartbeat must not retry.
         await vi.advanceTimersByTimeAsync(3200);
         expect(pingHandler).toHaveBeenCalledTimes(1);
         expect(backend.serverClosed).not.toHaveBeenCalled();
