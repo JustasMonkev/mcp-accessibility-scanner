@@ -276,6 +276,44 @@ describe('navigation interrupted by a load-time dialog', () => {
     expect(evaluated.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"Title"') });
   });
 
+  it('navigates with browser_navigate while a file chooser is open', async () => {
+    await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
+    const page = browserContext.pages()[0];
+    await page.setContent(`<input type="file" aria-label="Upload">`);
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const ref = text.match(/button "Upload"[^\n]*\[ref=([^\]]+)\]/)![1];
+    const clicked = await backend.callTool('browser_click', { element: 'Upload', ref });
+    expect(clicked.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('browser_file_upload') });
+
+    const navigated = await backend.callTool('browser_navigate', { url: 'http://fixture.local/after' });
+    expect(navigated.isError).not.toBe(true);
+    const navigatedText = navigated.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    expect(navigatedText).toContain('await page.goto(');
+    expect(navigatedText).toContain('- Page URL: http://fixture.local/after');
+    expect(navigatedText).not.toContain('File chooser');
+  });
+
+  it('drops a file chooser when the page navigates away', async () => {
+    await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' });
+    const page = browserContext.pages()[0];
+    await page.setContent(`<input type="file" aria-label="Upload" onclick="setTimeout(() => location.href = 'http://fixture.local/after', 300)">`);
+    const snapshot = await backend.callTool('browser_snapshot', {});
+    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const ref = text.match(/button "Upload"[^\n]*\[ref=([^\]]+)\]/)![1];
+    const clicked = await backend.callTool('browser_click', { element: 'Upload', ref });
+    expect(clicked.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('browser_file_upload') });
+
+    await vi.waitFor(async () => {
+      const current = await backend.callTool('browser_snapshot', {});
+      expect(current.isError).not.toBe(true);
+      const currentText = current.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+      expect(currentText).toContain('- Page URL: http://fixture.local/after');
+      expect(currentText).not.toContain('File chooser');
+    });
+    expect((await backend.callTool('browser_navigate', { url: 'http://fixture.local/form' })).isError).not.toBe(true);
+  });
+
   it('names the blocked handler when a dialog appears and browser_handle_dialog is blocked', async () => {
     const blockedConfig = await resolveConfig({
       browser: { browserName: 'chromium', isolated: true },

@@ -116,6 +116,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (!frame.parentFrame()) {
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
+        // A dialog or a file chooser belongs to the document that opened it.
+        this._modalStates = [];
       }
     });
     listen('console', event => this._handleConsoleMessage(messageToConsoleMessage(event)));
@@ -296,7 +298,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
    * shows the previous document. With `returnOnDialog`, resolves `undefined`.
    */
   async navigate(url: string, options?: { returnOnDialog?: boolean }): Promise<NavigationOutcome | undefined> {
-    if (options?.returnOnDialog && this.modalStates().length)
+    // An open dialog blocks navigation in some browsers, such as WebKit and chrome-headless-shell.
+    // An open file chooser does not, and navigating away drops it.
+    if (options?.returnOnDialog && this._javaScriptBlocked())
       throw new Error(`Cannot navigate while a modal state is present.\n${this.modalStatesMarkdown().join('\n')}`);
     this._markRequestsNavigation();
     this._clearCollectedArtifacts();
@@ -308,7 +312,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private async _navigateReturningOnDialog(start: () => Promise<unknown>): Promise<ModalState[]> {
     let navigation: Promise<unknown> | undefined;
-    const modalStates = await this._raceAgainstModalStates(async () => {
+    // browser_navigate may start with a file chooser open, so only a new modal state interrupts it.
+    const modalStates = await this._raceAgainstNewModalState(async () => {
       navigation = start();
       await navigation;
     });
