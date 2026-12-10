@@ -907,7 +907,7 @@ Every frame is measured, cross-origin iframes included, at most four at a time w
 Navigate to a URL.
 - Parameters: `url` (string)
 - Non-2xx main-document responses are shown as an `HTTP status` line in page state.
-- If a page opens a dialog while loading, navigation returns the pending dialog so you can resolve it with `browser_handle_dialog`. It does not dismiss the dialog automatically, and the interrupted response omits the `page.goto` replay snippet. A navigation attempt while a modal is already open fails with handling guidance. If the interrupted navigation later fails, the error appears in page console messages unless the document has changed.
+- If a page opens a dialog while loading, navigation returns the pending dialog so you can resolve it with `browser_handle_dialog`. It does not dismiss the dialog automatically, and the interrupted response omits the `page.goto` replay snippet. A navigation attempt while a dialog is already open fails with handling guidance. An open file chooser does not block it: navigating away drops the chooser. If the interrupted navigation later fails, the error appears in page console messages unless the document has changed.
 
 #### `browser_navigate_back`
 Go back to the previous page.
@@ -1159,6 +1159,7 @@ Upload files to the page.
 - Parameters: `paths` (array of absolute file paths)
 - If `setFiles` fails, the chooser stays available for another upload attempt; `paths: []` clears the selection and completes the chooser. A successful upload clears only that chooser and waits for page activity and the configured settle delay.
 - While a dialog is also open, the call is refused with guidance to use `browser_handle_dialog` first, because the dialog blocks the page.
+- A chooser belongs to the document that opened it. When the page navigates away, by itself or through `browser_navigate`, the chooser is dropped and other tools are no longer blocked.
 
 When an action opens a file chooser, its generated Playwright code installs a
 `filechooser` listener before the action and binds the resulting `fileChooser`.
