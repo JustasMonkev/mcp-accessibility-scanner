@@ -17,15 +17,12 @@
 import debug from 'debug';
 
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { httpAddressToString, installHttpTransport, startHttpServer } from './http.js';
 import { InProcessTransport } from './inProcessTransport.js';
 import { createUrlRedactor, redactToolResult } from '../utils/urlRedaction.js';
 import { logUnhandledError } from '../utils/log.js';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
-import { printToStderr } from '../utils/terminal.js';
 export type { Server } from '@modelcontextprotocol/server';
 export type { Tool, CallToolResult, CallToolRequest } from '@modelcontextprotocol/server';
 
@@ -208,33 +205,4 @@ function addServerListener(server: Server, event: 'close' | 'initialized', liste
     oldListener?.();
     listener();
   };
-}
-
-export async function start(serverBackendFactory: ServerBackendFactory, options: { host?: string; port?: number; authToken?: string }) {
-  if (options.port === undefined) {
-    await connect(serverBackendFactory, new StdioServerTransport(), false);
-    return;
-  }
-
-  const httpServer = await startHttpServer(options);
-  try {
-    await installHttpTransport(httpServer, serverBackendFactory, { authToken: options.authToken });
-  } catch (error) {
-    await new Promise<void>(resolve => httpServer.close(() => resolve()));
-    throw error;
-  }
-  const url = httpAddressToString(httpServer.address());
-
-  const clientConfig: { url: string; headers?: { Authorization: string } } = {
-    url: `${url}/mcp`
-  };
-  if (options.authToken !== undefined)
-    clientConfig.headers = { Authorization: 'Bearer <YOUR_AUTH_TOKEN>' };
-  const mcpConfig = { mcpServers: { [serverBackendFactory.nameInConfig]: clientConfig } };
-  const message = [
-    `Listening on ${url}`,
-    options.authToken !== undefined ? 'Put this in your client config and replace <YOUR_AUTH_TOKEN> locally with your configured token:' : 'Put this in your client config:',
-    JSON.stringify(mcpConfig, undefined, 2),
-  ].join('\n');
-  printToStderr(message);
 }

@@ -660,7 +660,7 @@ describe('ProxyBackend', () => {
       const toAlternate = backend.callTool('browser_connect', { name: 'alternate' });
       // Let the alternate switch get as far as it can before the default
       // handshake completes.
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 0));
 
       releaseDefault();
       expect((await toDefault).isError).not.toBe(true);
@@ -736,7 +736,7 @@ describe('ProxyBackend', () => {
       await vi.waitFor(() => expect(defaults).toHaveLength(defaultsBefore + 1));
       gate = undefined;
       const toAlternate = request2.callTool('browser_connect', { name: 'alternate' });
-      await new Promise(resolve => setTimeout(resolve, 10));
+      await new Promise(resolve => setTimeout(resolve, 0));
       // The later switch waits its turn behind the default handshake.
       expect(alternates).toHaveLength(1);
 

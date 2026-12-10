@@ -29,6 +29,7 @@ import { expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
 import { resolveConfig } from '../src/config.js';
+import { settlesWithin } from './settlesWithin.js';
 
 it('detaches an orphan worker without terminating the CDP client (#303)', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -145,17 +146,11 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
     backend = new BrowserServerBackend(config, contextFactory(config));
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'shared-worker-lifecycle', version: '1' });
     stage = 'mcp-attach';
-    const started = Date.now();
-    const created = await backend.callTool('browser_tabs', { action: 'new' });
-    const elapsedMs = Date.now() - started;
-    process.stdout.write(JSON.stringify({ case: 'terminated-shared-worker-attach', elapsedMs, result: created }) + '\n');
-    expect(elapsedMs).toBeLessThan(5000);
-    const listingStarted = Date.now();
-    const tools = await backend.listTools({ signal: AbortSignal.timeout(3000) });
+    const created = await settlesWithin(5000, backend.callTool('browser_tabs', { action: 'new' }));
+    process.stdout.write(JSON.stringify({ case: 'terminated-shared-worker-attach', result: created }) + '\n');
+    const tools = await settlesWithin(5000, backend.listTools({ signal: AbortSignal.timeout(3000) }));
     expect(tools.some(tool => tool.name === 'browser_snapshot')).toBe(true);
-    const listingElapsedMs = Date.now() - listingStarted;
-    expect(listingElapsedMs).toBeLessThan(5000);
-    process.stdout.write(JSON.stringify({ case: 'post-attach-tools-list', elapsedMs: listingElapsedMs, available: tools.length }) + '\n');
+    process.stdout.write(JSON.stringify({ case: 'post-attach-tools-list', available: tools.length }) + '\n');
     expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
     stage = 'mcp-navigate';
     const navigated = await backend.callTool('browser_navigate', { url: `${origin}/followup` });

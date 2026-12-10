@@ -195,9 +195,8 @@ async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerNam
     if (unstyled.length) {
       error = `the overrides could not be re-applied to ${unstyled.join(', ')}`;
     } else {
-      const file = await tab.context.outputFile(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`);
-      await tab.page.screenshot({ path: file, fullPage: true }).then(
-          () => { path = file; },
+      await tab.saveFullPageScreenshot(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`).then(
+          file => { path = file; },
           captureError => { error = `the screenshot could not be captured (${errorMessage(captureError)})`; },
       );
     }
@@ -233,22 +232,25 @@ async function withPageLock<T>(page: Page, run: () => Promise<T>): Promise<T> {
   }
 }
 
-async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSpacingSchema>, response: Response, reportPath: string): Promise<void> {
-  const layerName = `${textSpacingLayerPrefix}${randomUUID().replaceAll('-', '')}`;
-  const frames = tab.page.frames();
-
+async function measurePage(page: Page, maxElements: number, layerName: string, response: Response): Promise<{ outcomes: FrameOutcome[], main: FrameOutcome | undefined }> {
+  const frames = page.frames();
   let completed = 0;
   const outcomes = await withConcurrency(frames, async frame => {
-    const outcome = await measureFrame(frame, params.maxElements, layerName);
+    const outcome = await measureFrame(frame, maxElements, layerName);
     completed++;
     await response.reportProgress({ progress: completed, total: frames.length, message: `Measured text spacing in ${completed}/${frames.length} frame(s)` });
     return outcome;
   });
+  return { outcomes, main: outcomes.find(outcome => outcome.frame === page.mainFrame()) };
+}
+
+async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSpacingSchema>, response: Response, reportPath: string): Promise<void> {
+  const layerName = `${textSpacingLayerPrefix}${randomUUID().replaceAll('-', '')}`;
+  const { outcomes, main } = await measurePage(tab.page, params.maxElements, layerName, response);
 
   const cleanupFailures = await releaseFailedFrames(outcomes);
 
   const reloadWarning = cleanupFailures.length ? ` The page may still carry the spacing overrides (${cleanupFailures.join(', ')}): reload it.` : '';
-  const main = outcomes.find(outcome => outcome.frame === tab.page.mainFrame());
   if (!main?.measurement)
     throw new Error(`Text spacing could not be measured in the main frame (${main?.error ?? 'frame not found'}); nothing was evaluated.${reloadWarning}`);
 
@@ -290,13 +292,13 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   const report = {
     version: 'v1',
     metadata: {
-      url: tab.page.url(),
+      url: tab.url(),
       options: params,
       overrides: textSpacingOverrides,
       generatedAt: new Date().toISOString(),
     },
     elements: totals,
-    frames: { total: frames.length, unmeasured: unmeasuredFrames, partial: partialFrames },
+    frames: { total: outcomes.length, unmeasured: unmeasuredFrames, partial: partialFrames },
     overridesNotApplied: { count: blocked.length, elements: blocked },
     cleanupFailures,
     screenshotError,
@@ -318,11 +320,11 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
     mimeType: 'image/png',
   }) : null;
 
-  response.setStructuredContent({
+  const structuredContent = {
     kind: 'audit_text_spacing',
     report: reportResource,
     screenshot: screenshotResource,
-    page: { url: tab.page.url() },
+    page: { url: tab.url() },
     summary: {
       elementsCandidates: totals.candidates,
       elementsMeasured: totals.measured,
@@ -339,7 +341,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
     },
     findings: listedFindings,
     reportUri: reportResource.uri,
-  });
+  };
 
   response.addCode('// Applied the WCAG 1.4.12 text spacing overrides, compared text geometry before and after, then removed them.');
   response.addResult([
@@ -365,7 +367,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
     '',
     `JSON report: ${reportResource.path}`,
     ...(screenshotResource ? [`Screenshot (overrides applied): ${screenshotResource.path}`] : []),
-  ].join('\n'));
+  ].join('\n'), structuredContent);
 }
 
 const auditTextSpacing = defineTabTool({

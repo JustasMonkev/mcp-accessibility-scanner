@@ -394,13 +394,10 @@ describe('Snapshot Tools', () => {
     const context = findContext(lines.join('\n'));
     const response = findResponse();
 
-    const start = performance.now();
     await findTool.handle(context as any, { text: 'Target' }, response as any);
-    const elapsed = performance.now() - start;
 
-    expect(elapsed).toBeLessThan(1500);
     expect(response.addResult).toHaveBeenCalledWith(expect.stringContaining('Found 3000 matches for "Target":'));
-  });
+  }, 1500);
 
   it('should reject browser_find argument errors in the schema', () => {
     const missing = findTool.schema.inputSchema.safeParse({});
@@ -903,7 +900,7 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page annotated 
       return screenshot(options);
     });
     const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn() };
-    const tab = { page, context: { outputFile: async (name: string) => path.join(outputDir, name) } };
+    const tab = { page, context: { outputFile: async (name: string) => path.join(outputDir, name) }, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
     const bodyBefore = await page.evaluate(() => document.body.innerHTML);
     await scanPageTool.handle({ currentTabOrDie: () => tab } as any, scanParams() as any, response as any);
     const bodyAfter = await page.evaluate(() => document.body.innerHTML);
@@ -1089,6 +1086,7 @@ function scanHarness(options: { violations?: any[], markedNodes?: number, screen
   const tab = {
     page: { evaluate, screenshot },
     context: { outputFile: vi.fn(async () => '/out/annotated.png') },
+    saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot,
   };
 
   return {

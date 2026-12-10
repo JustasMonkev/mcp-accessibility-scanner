@@ -19,7 +19,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import fc from 'fast-check';
 
@@ -110,13 +110,36 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       pending.get(message.id)?.(message);
       pending.delete(message.id);
     });
-    const call = (method: string, params: Record<string, unknown>) => new Promise<FixtureResponse>((resolve, reject) => {
+    // A call that never gets a response fails the test on its timeout.
+    const call = (method: string, params: Record<string, unknown>) => new Promise<FixtureResponse>(resolve => {
       const requestId = ++id;
-      const timer = setTimeout(() => { pending.delete(requestId); reject(new Error(`Timed out on ${method}: ${stderr}`)); }, 15_000);
-      pending.set(requestId, message => { clearTimeout(timer); resolve(message); });
+      pending.set(requestId, resolve);
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) + '\n');
     });
     let pids: number[] = [];
+    let cleaned = false;
+    const cleanup = async () => {
+      if (cleaned)
+        return;
+      cleaned = true;
+      lines.close();
+      if (child.exitCode === null && child.signalCode === null) {
+        pids = [...new Set([...pids, ...descendants(child.pid!)])];
+        child.kill('SIGKILL');
+      }
+      for (const pid of pids.filter(alive)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH')
+            throw error;
+        }
+      }
+      await exited;
+      await fs.rm(directory, { recursive: true, force: true });
+    };
+    // A test that times out never reaches the finally block below.
+    onTestFinished(cleanup);
     try {
       const initialized = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'shutdown-test', version: '1' } });
       expect(initialized.error, stderr).toBeUndefined();
@@ -143,21 +166,7 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
         await expect(fs.stat(browserDirectory)).rejects.toThrow();
       expect(await fs.readFile(sentinel, 'utf8')).toBe('retain');
     } finally {
-      lines.close();
-      if (child.exitCode === null && child.signalCode === null) {
-        pids = [...new Set([...pids, ...descendants(child.pid!)])];
-        child.kill('SIGKILL');
-      }
-      for (const pid of pids.filter(alive)) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch (error) {
-          if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH')
-            throw error;
-        }
-      }
-      await exited;
-      await fs.rm(directory, { recursive: true, force: true });
+      await cleanup();
     }
   }
 });

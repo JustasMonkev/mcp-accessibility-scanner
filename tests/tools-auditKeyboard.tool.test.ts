@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import auditKeyboardTools from '../src/tools/auditKeyboard.js';
 import { Response } from '../src/response.js';
+import { Tab } from '../src/tab.js';
 import type { FocusPoint } from '../src/tools/auditKeyboard.js';
 
 function focusPoint(overrides: Partial<FocusPoint>): FocusPoint {
@@ -75,6 +76,8 @@ function createHarness(sequence: FocusPoint[], requestContext?: any) {
     waitForCompletion: vi.fn(async (callback: () => Promise<void>) => await callback()),
     page,
     context: { outputFile },
+    url: Tab.prototype.url,
+    saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot,
   };
 
   const context: any = {

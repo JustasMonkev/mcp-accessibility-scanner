@@ -19,15 +19,16 @@ import net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
 import crypto from 'node:crypto';
-import { validateAuthToken } from '../config.js';
 
 import { testDebug } from '../utils/log.js';
 
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
 import { ManualPromise } from './manualPromise.js';
 import { isHttpUrl } from '../utils/httpUrl.js';
 import * as mcpServer from './server.js';
+import { printToStderr } from '../utils/terminal.js';
 
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 import type { ServerBackendFactory } from './server.js';
@@ -76,6 +77,41 @@ export function httpAddressToString(address: string | net.AddressInfo | null): s
   return `http://${resolvedHost}:${resolvedPort}`;
 }
 
+export async function start(serverBackendFactory: ServerBackendFactory, options: { host?: string; port?: number; authToken?: string }) {
+  if (options.port === undefined) {
+    await mcpServer.connect(serverBackendFactory, new StdioServerTransport(), false);
+    return;
+  }
+
+  const httpServer = await startHttpServer(options);
+  try {
+    await installHttpTransport(httpServer, serverBackendFactory, { authToken: options.authToken });
+  } catch (error) {
+    await new Promise<void>(resolve => httpServer.close(() => resolve()));
+    throw error;
+  }
+  const url = httpAddressToString(httpServer.address());
+
+  const clientConfig: { url: string; headers?: { Authorization: string } } = {
+    url: `${url}/mcp`
+  };
+  if (options.authToken !== undefined)
+    clientConfig.headers = { Authorization: 'Bearer <YOUR_AUTH_TOKEN>' };
+  const mcpConfig = { mcpServers: { [serverBackendFactory.nameInConfig]: clientConfig } };
+  const message = [
+    `Listening on ${url}`,
+    options.authToken !== undefined ? 'Put this in your client config and replace <YOUR_AUTH_TOKEN> locally with your configured token:' : 'Put this in your client config:',
+    JSON.stringify(mcpConfig, undefined, 2),
+  ].join('\n');
+  printToStderr(message);
+}
+
+export function validateAuthToken(token: string | undefined): void {
+  if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)))
+    throw new Error('server.authToken must be a non-blank Bearer token without whitespace.');
+}
+
+/** @public */
 export async function installHttpTransport(httpServer: http.Server, serverBackendFactory: ServerBackendFactory, options?: { authToken?: string }) {
   validateAuthToken(options?.authToken);
   const address = httpServer.address();

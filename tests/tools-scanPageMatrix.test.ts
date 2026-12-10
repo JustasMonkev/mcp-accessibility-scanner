@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import scanPageMatrixTools from '../src/tools/scanPageMatrix.js';
+import { Context } from '../src/context.js';
 import { Response } from '../src/response.js';
 import { renderModalStates } from '../src/tab.js';
 import * as axe from '../src/tools/axe.js';
@@ -65,15 +66,22 @@ function createMatrixHarness(outputFile: string, requestContext?: any) {
     reload: vi.fn(async () => undefined),
   };
   const resolveOutputFile = vi.fn(async (_name?: string) => outputFile);
+  const context = {
+    currentTabOrDie: vi.fn(() => mockTab),
+    config: {},
+    outputFile: resolveOutputFile,
+    holdExclusiveUntil: vi.fn(),
+    claimPage,
+    hasTool: Context.prototype.hasTool,
+  };
   const mockTab = {
     page: mockPage,
     waitForTimeout: vi.fn(async () => undefined),
     modalStates: vi.fn(() => []),
     on: vi.fn(),
     off: vi.fn(),
-    context: { outputFile: resolveOutputFile, holdExclusiveUntil: vi.fn(), claimPage },
+    context,
   };
-  const context = { currentTabOrDie: vi.fn(() => mockTab), config: {} };
   return { context, mockPage, response: new Response(context as any, 'scan_page_matrix', {}, requestContext) };
 }
 

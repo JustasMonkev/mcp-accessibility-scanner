@@ -51,8 +51,10 @@ browserTests('WebMCP browser boundary', () => {
               { name: 'hang', description: `hang-${index}`, inputSchema: { type: 'object' } },
             ],
             executeTool: async (tool: { name: string }, input: string) => {
-              if (tool.name === 'hang')
+              if (tool.name === 'hang') {
+                document.documentElement.dataset.hangs = String(Number(document.documentElement.dataset.hangs ?? 0) + 1);
                 return new Promise(() => {});
+              }
               return JSON.stringify({ frame: index, name: tool.name, input: JSON.parse(input) });
             },
           } });
@@ -61,7 +63,7 @@ browserTests('WebMCP browser boundary', () => {
       const context = {};
       // SAFETY: the actual Page handles evaluation; only the surrounding Tab policy is a fixture.
       const tab = { page, context, modalStates: () => [], operationTimeout: () => 100,
-        isCurrentTab: () => true } as unknown as Tab;
+        isCurrentTab: () => true, isClosed: () => page.isClosed() } as unknown as Tab;
       const tools = await listWebMCPTools(tab);
       assert.equal(tools.length, 6);
       assert.equal(new Set(tools.map(tool => tool.schema.name)).size, 6);
@@ -81,7 +83,9 @@ browserTests('WebMCP browser boundary', () => {
       const cancellable = tools.find(tool => tool.schema.description?.endsWith('hang-1'))!;
       const controller = new AbortController();
       const pending = cancellable.handle({}, response, controller.signal);
-      setTimeout(() => controller.abort(), 10);
+      // Cancel once the page is running the call.
+      await page.frames()[1].waitForFunction(() => document.documentElement.dataset.hangs === '1');
+      controller.abort();
       await pending;
       assert.match(errors.pop()!, /cancelled/);
       await page.goto('about:blank');

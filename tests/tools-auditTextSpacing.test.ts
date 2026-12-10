@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import auditTextSpacingTools, { buildTextSpacingFindings } from '../src/tools/auditTextSpacing.js';
 import { Response } from '../src/response.js';
+import { Tab } from '../src/tab.js';
 import {
   applyTextSpacing,
   measureTextSpacing,
@@ -98,7 +99,7 @@ describe('audit_text_spacing screenshot failure handling', () => {
           throw new Error('Protocol error: capture failed');
       }),
     };
-    const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` } };
+    const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` }, url: Tab.prototype.url, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
     const context: any = { currentTabOrDie: () => tab, config: {} };
     const written: string[] = [];
     vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file: any) => {
@@ -239,7 +240,7 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
     const main = frameOf(true, async () => mainMeasurement);
     const child = frameOf(false, childMeasure);
     const page = { frames: () => [main, child], mainFrame: () => main, url: () => 'https://example.com/', screenshot: vi.fn() };
-    const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` } };
+    const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` }, url: Tab.prototype.url, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
     const context: any = { currentTabOrDie: () => tab, config: {} };
     const written: { file: string; data: string }[] = [];
     vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file: any, data: any) => {

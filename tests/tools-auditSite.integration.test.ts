@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import auditSiteTools from '../src/tools/auditSite.js';
+import { Context } from '../src/context.js';
 import { Response } from '../src/response.js';
 import * as axe from '../src/tools/axe.js';
 
@@ -72,6 +73,7 @@ describe('audit_site integration', () => {
 
     const crawlTab: any = {
       page: crawlPage,
+      url: () => crawlPage.url(),
       navigate: vi.fn(async (url: string) => {
         currentUrl = url;
       }),
@@ -86,6 +88,7 @@ describe('audit_site integration', () => {
       page: {
         url: vi.fn(() => 'https://example.com/'),
       },
+      url: () => originalTab.page.url(),
       modalStates: vi.fn(() => []),
     };
 
@@ -93,6 +96,7 @@ describe('audit_site integration', () => {
     const context = {
       currentTabOrDie: vi.fn(() => originalTab),
       tabs: vi.fn(() => tabs),
+      _tabs: tabs,
       newTab: vi.fn(async () => {
         tabs.push(crawlTab);
         return crawlTab;
@@ -102,6 +106,8 @@ describe('audit_site integration', () => {
         return '';
       }),
       selectTab: vi.fn(async () => undefined),
+      closeTabIfOpen: Context.prototype.closeTabIfOpen,
+      selectTabIfOpen: Context.prototype.selectTabIfOpen,
       outputFile: vi.fn(async () => reportPath),
       config: {},
     };

@@ -21,6 +21,7 @@ import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright';
 import { devices } from 'playwright';
 import { toolNameList } from './mcp/toolPolicy.js';
+import { validateAuthToken } from './mcp/http.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from './utils/fileUtils.js';
 
 import type { Config, ToolCapability } from '../config.js';
@@ -653,11 +654,6 @@ export function uploadDirectoryList(value: string | undefined): string[] | undef
   if (value === undefined)
     return undefined;
   return value === '' ? [] : value.split(';').map(dir => dir.trim());
-}
-
-export function validateAuthToken(token: string | undefined): void {
-  if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)))
-    throw new Error('server.authToken must be a non-blank Bearer token without whitespace.');
 }
 
 export function commaSeparatedList(value: string | undefined): string[] | undefined {

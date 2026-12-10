@@ -29,12 +29,43 @@ const playwrightCoreVersion: string = require('playwright-core/package.json').ve
 const browsers: Browser[] = [];
 const backends: BrowserServerBackend[] = [];
 let origin: string;
+// The busy tab's main thread spins until a worker sees the test release it:
+// the worker reports the spin through /spinning and long-polls /unblock.
+const busyTab = { spinning: Promise.withResolvers<void>(), release: () => {} };
+const busyWorker = `onmessage = async ({ data: { flags, origin } }) => {
+  postMessage('ready');
+  Atomics.wait(flags, 1, 0);
+  await fetch(origin + '/spinning');
+  await fetch(origin + '/unblock');
+  Atomics.store(flags, 0, 1);
+};`;
+const isolated = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' };
 const server = http.createServer((request, response) => {
+  if (request.url === '/busy-worker.js') {
+    response.writeHead(200, { 'content-type': 'text/javascript', ...isolated });
+    response.end(busyWorker);
+    return;
+  }
+  if (request.url === '/spinning') {
+    busyTab.spinning.resolve();
+    response.end();
+    return;
+  }
+  if (request.url === '/unblock') {
+    busyTab.release = () => {
+      busyTab.release = () => {};
+      response.end();
+    };
+    return;
+  }
+  if (request.url === '/busy') {
+    response.writeHead(200, { 'content-type': 'text/html', ...isolated });
+    response.end('<title>Busy tab</title><p>Busy page body</p>');
+    return;
+  }
   response.writeHead(200, { 'content-type': 'text/html' });
   if (request.url === '/healthy')
     response.end('<title>Healthy tab</title><p>Still here</p>');
-  else if (request.url === '/busy')
-    response.end('<title>Busy tab</title><p>Busy page body</p>');
   else
     response.end('<title>Doomed tab</title>');
 });
@@ -46,6 +77,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  busyTab.release();
   for (const backend of backends.splice(0))
     backend.serverClosed();
   await Promise.all(browsers.splice(0).map(browser => browser.close()));
@@ -187,8 +219,12 @@ describe('CDP attach with a tab without a renderer (#244)', () => {
   });
 });
 
-/** A disposable browser with one healthy tab and one whose renderer is busy. */
-async function launchWithBusyTab(spinMs: number) {
+/**
+ * A disposable browser with one healthy tab and one whose renderer is busy
+ * until the test calls `busyTab.release()`.
+ */
+async function launchWithBusyTab() {
+  busyTab.spinning = Promise.withResolvers<void>();
   const port = await freePort();
   browsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
   const endpoint = `http://127.0.0.1:${port}`;
@@ -198,35 +234,38 @@ async function launchWithBusyTab(spinMs: number) {
     await (await context.newPage()).goto(`${origin}/healthy`);
     const busy = await context.newPage();
     await busy.goto(`${origin}/busy`);
-    await busy.evaluate((duration: number) => {
+    await busy.evaluate(async () => {
+      const flags = new Int32Array(new SharedArrayBuffer(8));
+      const worker = new Worker('/busy-worker.js');
+      await new Promise(resolve => {
+        worker.onmessage = resolve;
+        worker.postMessage({ flags, origin: location.origin });
+      });
       setTimeout(() => {
-        const end = Date.now() + duration;
-        while (Date.now() < end) {}
+        Atomics.store(flags, 1, 1);
+        Atomics.notify(flags, 1);
+        while (Atomics.load(flags, 0) === 0) {}
         document.title = 'Unblocked tab';
-      }, 50);
-    }, spinMs);
+      }, 0);
+    });
   } finally {
     await setup.close();
   }
-  await new Promise(resolve => setTimeout(resolve, 150));
+  await busyTab.spinning.promise;
   return endpoint;
 }
 
 describe('CDP attach with a busy renderer tab (#393)', () => {
-  it('bounds --cdp-endpoint attach at 10s by default and lists the late tab in browser_tabs once unblocked', async () => {
-    const endpoint = await launchWithBusyTab(13_500);
+  it('attaches --cdp-endpoint past a still-busy tab within cdpTimeout by default and lists the late tab in browser_tabs once unblocked', async () => {
+    const endpoint = await launchWithBusyTab();
     const config = await resolveConfig({ browser: { cdpEndpoint: endpoint, cdpTimeout: 25_000 }, timeouts: { settle: 50 } });
     const backend = new BrowserServerBackend(config, contextFactory(config));
     backends.push(backend);
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
 
-    const started = Date.now();
     const firstList = await backend.callTool('browser_tabs', { action: 'list' });
-    const elapsed = Date.now() - started;
     const firstText = firstList.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
     expect(firstList.isError, firstText).not.toBe(true);
-    expect(elapsed).toBeGreaterThanOrEqual(9500);
-    expect(elapsed).toBeLessThan(12_500);
     expect(firstText).toContain(`${origin}/healthy`);
     expect(firstText).not.toContain(`${origin}/busy`);
 
@@ -235,6 +274,7 @@ describe('CDP attach with a busy renderer tab (#393)', () => {
     expect(snapshot.isError, snapshotText).not.toBe(true);
     expect(snapshotText).toContain('Still here');
 
+    busyTab.release();
     await expect.poll(async () => {
       const listed = await backend.callTool('browser_tabs', { action: 'list' });
       return listed.content.filter(item => item.type === 'text').map(item => item.text).join('\n');

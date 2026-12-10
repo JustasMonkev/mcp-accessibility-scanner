@@ -1279,7 +1279,7 @@ describe('Config', () => {
     });
 
     it('rejects non-portable Windows reserved names on every platform', async () => {
-      const outputDir = path.join(os.tmpdir(), `mcp-invalid-output-${Date.now()}-${Math.random()}`);
+      const outputDir = path.join(os.tmpdir(), `mcp-invalid-output-${process.pid}-${Math.random()}`);
       const config = await resolveConfig({ outputDir });
 
       await expect(outputFile(config, 'NUL.png')).rejects.toThrow('portable, non-reserved');
@@ -1328,11 +1328,13 @@ describe('Config', () => {
       // The timestamped fallback used to be recomputed per call, scattering
       // one audit's screenshots, reports, traces and session logs across a
       // different temp directory per millisecond tick.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
       const config = await resolveConfig({});
 
       const first = await outputFile(config, 'screenshot.png');
       // Cross a millisecond tick so a recomputed timestamp would differ.
-      await new Promise(resolve => setTimeout(resolve, 5));
+      vi.advanceTimersByTime(5);
       const second = await outputFile(config, 'report.json');
 
       expect(path.dirname(second)).toBe(path.dirname(first));
@@ -1344,11 +1346,13 @@ describe('Config', () => {
       // object the WeakMap memo has never seen. Materializing the resolved
       // fallback into the serialized copy keeps the child's artifacts in the
       // parent's directory instead of a second temp root.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
       const config = await resolveConfig({});
       const parentFile = await outputFile(config, 'parent.txt');
 
       const childConfig = JSON.parse(JSON.stringify({ ...config, outputDir: resolveOutputDir(config) }));
-      await new Promise(resolve => setTimeout(resolve, 5));
+      vi.advanceTimersByTime(5);
       const childFile = await outputFile(childConfig, 'child.txt');
 
       expect(path.dirname(childFile)).toBe(path.dirname(parentFile));
@@ -1357,8 +1361,10 @@ describe('Config', () => {
     it('gives two server configurations distinct fallback directories', async () => {
       // Two servers in one process must not interleave artifacts: the
       // fallback is memoized per resolved config, not process-wide.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => { vi.useRealTimers(); });
       const first = await outputFile(await resolveConfig({}), 'file.txt');
-      await new Promise(resolve => setTimeout(resolve, 5));
+      vi.advanceTimersByTime(5);
       const second = await outputFile(await resolveConfig({}), 'file.txt');
 
       expect(path.dirname(first)).not.toBe(path.dirname(second));

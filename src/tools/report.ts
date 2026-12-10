@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { safeIsoTimestampForFileName } from '../utils/fileUtils.js';
 
-import type { Context } from '../context.js';
+import type { TabOwner } from '../tab.js';
 import type { Response } from '../response.js';
 
 export type JsonReportResource = {
@@ -12,7 +12,7 @@ export type JsonReportResource = {
   mimeType: string | null;
 };
 
-export async function reserveReportPath(context: Context, response: Response, reportFile: string | undefined, defaultPrefix: string): Promise<string> {
+export async function reserveReportPath(context: Pick<TabOwner, 'outputFile'>, response: Response, reportFile: string | undefined, defaultPrefix: string): Promise<string> {
   const userChoseName = reportFile !== undefined;
   const reportPath = await context.outputFile(reportFile ?? `${defaultPrefix}-${safeIsoTimestampForFileName()}.json`, userChoseName);
   if (userChoseName)

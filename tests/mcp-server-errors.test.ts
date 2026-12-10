@@ -15,7 +15,7 @@
  */
 
 import fc from 'fast-check';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/client';
 import { createServer, wrapInProcess, type ServerBackend } from '../src/mcp/server.js';
 import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
@@ -153,6 +153,9 @@ describe('mcp server error mapping', () => {
   });
 
   it('stops heartbeating instead of closing when the client rejects ping as method-not-found', async () => {
+    // The test runs the clock past the heartbeat interval instead of waiting it out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
     await withPingTimeout('1000', async () => {
       const backend = {
         initialize: vi.fn(async () => undefined),
@@ -170,8 +173,8 @@ describe('mcp server error mapping', () => {
         await client.callTool({ name: 'some_tool', arguments: {} });
         await vi.waitFor(() => expect(pingHandler).toHaveBeenCalledTimes(1), { timeout: 1000, interval: 10 });
 
-        // Wait past the 3s re-beat interval: the heartbeat must not retry.
-        await new Promise(resolve => setTimeout(resolve, 3200));
+        // Run past the 3s re-beat interval: the heartbeat must not retry.
+        await vi.advanceTimersByTimeAsync(3200);
         expect(pingHandler).toHaveBeenCalledTimes(1);
         expect(backend.serverClosed).not.toHaveBeenCalled();
 
@@ -189,7 +192,7 @@ describe('mcp server error mapping', () => {
           expect(pingHandler).toHaveBeenCalledTimes(1);
           expect(backend.serverClosed).not.toHaveBeenCalled();
         }), { numRuns: 6, examples: [[[true, false, true]]] });
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await vi.advanceTimersByTimeAsync(100);
         expect(pingHandler).toHaveBeenCalledTimes(1);
         expect(backend.serverClosed).not.toHaveBeenCalled();
       } finally {

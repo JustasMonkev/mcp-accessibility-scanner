@@ -20,7 +20,7 @@ import crypto from 'crypto';
 import dns from 'dns';
 import http from 'http';
 import net, { type Socket } from 'net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
@@ -1179,6 +1179,9 @@ describe('mcp http transport hardening', () => {
       const requestCompleted = new Promise<boolean>(resolve => {
         server.once('request', request => request.once('close', () => resolve(request.complete)));
       });
+      const serverSocketClosed = new Promise<void>(resolve => {
+        server.once('connection', (socket: Socket) => socket.once('close', () => resolve()));
+      });
       const client = net.connect(port, '127.0.0.1');
       try {
         const responseChunks: Buffer[] = [];
@@ -1205,7 +1208,10 @@ describe('mcp http transport hardening', () => {
           client.write('\r\n');
         }
         client.end('0\r\n\r\n');
-        setTimeout(() => client.resume(), 100);
+        // Read nothing until the server is done with the connection: a 413 it
+        // closed the socket on before delivering would be lost by then.
+        await serverSocketClosed;
+        client.resume();
 
         expectCompleteRaw413(await response);
         expect(await requestCompleted).toBe(true);
@@ -1588,6 +1594,10 @@ describe('mcp http transport hardening', () => {
       await client.connect(transport);
       if (!transport.sessionId)
         throw new Error('Expected initialized session');
+      // The test runs the clock past the ping timeout instead of waiting it
+      // out; the clock still advances on its own for the HTTP client's timers.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+      onTestFinished(() => { vi.useRealTimers(); });
       const request = fc.constantFrom('list', 'call', 'no-stream GET');
       await fc.assert(fc.asyncProperty(fc.array(request, { minLength: 1, maxLength: 5 }), async actions => {
         const before = callTool.mock.calls.length;
@@ -1599,7 +1609,7 @@ describe('mcp http transport hardening', () => {
           else
             expect((await sendRequest(port, { sessionId: transport.sessionId, accept: 'application/json' })).statusCode).toBe(406);
         }
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await vi.advanceTimersByTimeAsync(50);
         await client.callTool({ name: 'probe', arguments: {} });
         expect(callTool).toHaveBeenCalledTimes(before + actions.filter(action => action === 'call').length + 1);
         expect(listRoots).not.toHaveBeenCalled();
@@ -1632,6 +1642,9 @@ describe('mcp http transport hardening', () => {
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { fetch: noStreamFetch });
     const previousPingTimeout = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
     process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = '20';
+    // The test runs the clock past the ping timeout instead of waiting it out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
 
     try {
       await client.connect(transport);
@@ -1644,7 +1657,7 @@ describe('mcp http transport hardening', () => {
       expect(rejectedStream.statusCode).toBe(400);
 
       await client.callTool({ name: 'probe', arguments: {} });
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await vi.advanceTimersByTimeAsync(50);
       await client.callTool({ name: 'probe', arguments: {} });
       expect(callTool).toHaveBeenCalledTimes(2);
     } finally {

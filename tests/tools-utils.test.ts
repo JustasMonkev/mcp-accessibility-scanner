@@ -18,7 +18,8 @@ import fc from 'fast-check';
 import fs from 'fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { chromium, type Browser } from 'playwright';
-import { waitForCompletion, generateLocator, callOnPageNoTrace } from '../src/tools/utils.js';
+import { generateLocator } from '../src/tools/utils.js';
+import { callOnPageNoTrace, waitForCompletion } from '../src/tab.js';
 import type { Tab } from '../src/tab.js';
 import { EventEmitter } from 'events';
 
@@ -65,22 +66,30 @@ describe('Tool Utils', () => {
 
   describe('waitForCompletion', () => {
     it('should wait for pending requests to finish', async () => {
-      const order: string[] = [];
-      const callback = vi.fn().mockImplementation(() => {
-        const request = { url: 'https://api.example.com' };
-        mockPage.emit('request', request);
-        setTimeout(() => {
-          order.push('finished');
-          mockPage.emit('requestfinished', request);
-        }, 10);
-        return Promise.resolve('result');
-      });
+      vi.useFakeTimers();
+      try {
+        const order: string[] = [];
+        const callback = vi.fn().mockImplementation(() => {
+          const request = { url: 'https://api.example.com' };
+          mockPage.emit('request', request);
+          setTimeout(() => {
+            order.push('finished');
+            mockPage.emit('requestfinished', request);
+          }, 10);
+          return Promise.resolve('result');
+        });
 
-      const result = await waitForCompletion(mockTab, callback);
-      order.push('returned');
+        const pending = waitForCompletion(mockTab, callback).then(result => {
+          order.push('returned');
+          return result;
+        });
+        await vi.advanceTimersByTimeAsync(10);
 
-      expect(result).toBe('result');
-      expect(order).toEqual(['finished', 'returned']);
+        expect(await pending).toBe('result');
+        expect(order).toEqual(['finished', 'returned']);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should timeout after 10 seconds', async () => {
@@ -139,19 +148,26 @@ describe('Tool Utils', () => {
     it('should settle for work the action scheduled rather than started', async () => {
       // A click handler whose fetch fires from a timer has issued no request by
       // the time its own promise resolves; the quiet window still catches it.
-      mockTab.context.config.timeouts.settle = 25;
-      const request = { url: 'https://api.example.com' };
-      const callback = vi.fn().mockImplementation(() => {
-        setTimeout(() => {
-          mockPage.emit('request', request);
-          mockPage.emit('requestfinished', request);
-        }, 5);
-        return Promise.resolve('result');
-      });
+      vi.useFakeTimers();
+      try {
+        mockTab.context.config.timeouts.settle = 25;
+        const request = { url: 'https://api.example.com' };
+        const callback = vi.fn().mockImplementation(() => {
+          setTimeout(() => {
+            mockPage.emit('request', request);
+            mockPage.emit('requestfinished', request);
+          }, 5);
+          return Promise.resolve('result');
+        });
 
-      await waitForCompletion(mockTab, callback);
+        const pending = waitForCompletion(mockTab, callback);
+        await vi.advanceTimersByTimeAsync(25);
+        await pending;
 
-      expect(mockTab.waitForTimeout).toHaveBeenCalledWith(25);
+        expect(mockTab.waitForTimeout).toHaveBeenCalledWith(25);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should settle after a main-frame navigation', async () => {
@@ -185,24 +201,32 @@ describe('Tool Utils', () => {
     });
 
     it('should skip waitForTimeout when settle delay is zero while still awaiting in-flight requests', async () => {
-      mockTab.context.config.timeouts.settle = 0;
-      const order: string[] = [];
-      const callback = vi.fn().mockImplementation(() => {
-        const request = { url: 'https://api.example.com' };
-        mockPage.emit('request', request);
-        setTimeout(() => {
-          order.push('finished');
-          mockPage.emit('requestfinished', request);
-        }, 10);
-        return Promise.resolve('result');
-      });
+      vi.useFakeTimers();
+      try {
+        mockTab.context.config.timeouts.settle = 0;
+        const order: string[] = [];
+        const callback = vi.fn().mockImplementation(() => {
+          const request = { url: 'https://api.example.com' };
+          mockPage.emit('request', request);
+          setTimeout(() => {
+            order.push('finished');
+            mockPage.emit('requestfinished', request);
+          }, 10);
+          return Promise.resolve('result');
+        });
 
-      const result = await waitForCompletion(mockTab, callback, 0);
-      order.push('returned');
+        const pending = waitForCompletion(mockTab, callback, 0).then(result => {
+          order.push('returned');
+          return result;
+        });
+        await vi.advanceTimersByTimeAsync(10);
 
-      expect(result).toBe('result');
-      expect(order).toEqual(['finished', 'returned']);
-      expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
+        expect(await pending).toBe('result');
+        expect(order).toEqual(['finished', 'returned']);
+        expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it.each([false, true])('awaits requests delivered after a zero-settle callback (earlier request already finished: %s)', async earlierRequest => {

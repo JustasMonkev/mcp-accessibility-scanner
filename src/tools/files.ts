@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { z } from 'zod';
 import { defineTabTool } from './tool.js';
-import { waitForCompletion as waitForCompletionEvenWithModalOpen } from './utils.js';
+import { waitForCompletion as waitForCompletionEvenWithModalOpen } from '../tab.js';
 
 import type { FullConfig } from '../config.js';
 

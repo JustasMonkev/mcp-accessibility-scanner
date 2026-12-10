@@ -6,6 +6,8 @@
 import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -568,24 +570,44 @@ it('aborts a pending DOM read without waiting for the page or leaving a scenario
   await fixture('<input id=email><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>');
   const controller = new AbortController();
   await page.exposeFunction('cancelAudit', () => controller.abort());
-  await page.evaluate(() => {
-    let reads = 0;
-    Object.defineProperty(document.querySelector('#email'), 'readOnly', { get() {
-      document.documentElement.dataset.readOnlyReads = String(++reads);
-      window.cancelAudit();
-      const end = Date.now() + 1500;
-      while (Date.now() < end) {}
-      return false;
-    } });
+  // The read blocks the renderer in a synchronous request the test answers only after the audit returns.
+  const held: http.ServerResponse[] = [];
+  const blocking = Promise.withResolvers<void>();
+  const release = () => {
+    for (const response of held.splice(0))
+      response.writeHead(200, { 'access-control-allow-origin': '*' }).end();
+  };
+  const server = http.createServer((_, response) => {
+    held.push(response);
+    blocking.resolve();
   });
-  const started = Date.now();
-  const { report } = await run(scenario, controller.signal);
-  expect(Date.now() - started).toBeLessThan(700);
-  expect(report).toMatchObject({ outcome: 'incomplete', incomplete: ['aborted'], submitAttempted: false });
-  expect(page.listenerCount('framenavigated')).toBe(0);
-  expect(await page.evaluate(() => document.documentElement.dataset.readOnlyReads)).toBe('1');
-  expect(await page.locator('#email').inputValue()).toBe('');
-  expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    await page.evaluate(url => {
+      let reads = 0;
+      Object.defineProperty(document.querySelector('#email'), 'readOnly', { get() {
+        document.documentElement.dataset.readOnlyReads = String(++reads);
+        window.cancelAudit();
+        const request = new XMLHttpRequest();
+        request.open('GET', url, false);
+        request.send();
+        return false;
+      } });
+    }, `http://127.0.0.1:${(server.address() as AddressInfo).port}/release`);
+    const { report } = await run(scenario, controller.signal);
+    await blocking.promise;
+    expect(held).toHaveLength(1);
+    expect(report).toMatchObject({ outcome: 'incomplete', incomplete: ['aborted'], submitAttempted: false });
+    expect(page.listenerCount('framenavigated')).toBe(0);
+    release();
+    expect(await page.evaluate(() => document.documentElement.dataset.readOnlyReads)).toBe('1');
+    expect(await page.locator('#email').inputValue()).toBe('');
+    expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
+  } finally {
+    release();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
 
 it('bounds a stalled handle cleanup instead of waiting without limit', async () => {

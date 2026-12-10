@@ -502,7 +502,7 @@ const auditScreenReader = defineTabTool({
       title: 'Audit screen reader JSON report',
       description: 'JSON report for heuristic browser accessibility-tree name quality and reading-order findings (not real screen-reader output).',
     });
-    response.setStructuredContent({
+    const structuredContent = {
       kind: 'audit_screen_reader',
       report: reportResource,
       page: {
@@ -521,10 +521,10 @@ const auditScreenReader = defineTabTool({
       findings: result.findings,
       inconclusiveNames: result.inconclusiveNames,
       reportUri: reportResource.uri,
-    });
+    };
 
     response.addCode('// Read the accessibility tree with page.ariaSnapshot() and compared names and geometry against reading order.');
-    response.addResult(renderScreenReaderSummary(result, measurement, totalFindings, params, reportResource.path));
+    response.addResult(renderScreenReaderSummary(result, measurement, totalFindings, params, reportResource.path), structuredContent);
   },
 });
 

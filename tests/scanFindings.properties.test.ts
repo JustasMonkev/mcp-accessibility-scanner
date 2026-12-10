@@ -25,7 +25,7 @@ it('property: the retention boundary counts UTF-8 evidence bytes, and refuses th
     const payload = cap + margin - overhead;
     const bytes = Buffer.byteLength(unit);
     node.html = unit.repeat(Math.floor(payload / bytes)) + 'a'.repeat(payload % bytes);
-    stageScanFindings(response, findings([node]), []);
+    stageScanFindings(context, response, findings([node]), []);
     const result = response.serialize().structuredContent!;
     expect(result.rules).toEqual(index);
     if (margin > 0) {
@@ -48,7 +48,7 @@ it('property: paginated evidence reconstructs both outcomes exactly and only suc
         const makeContext = () => ({ config: {}, takeDownloadErrors: () => [] } as unknown as Context);
         const context = makeContext();
         const scan = new Response(context, 'scan_page', {});
-        stageScanFindings(scan, findings(violations), findings(incomplete));
+        stageScanFindings(context, scan, findings(violations), findings(incomplete));
         const { scanId } = scan.serialize().structuredContent!;
         expect(typeof scanId).toBe('string');
         const read = async (session: Context, outcome: 'violation' | 'incomplete', offset: number) => {
@@ -60,7 +60,7 @@ it('property: paginated evidence reconstructs both outcomes exactly and only suc
         await expect(read(makeContext(), 'violation', 0)).rejects.toThrow(/Scan unavailable/);
 
         const next = new Response(context, 'scan_page', {});
-        stageScanFindings(next, [], []);
+        stageScanFindings(context, next, [], []);
         if (failure) {
           next.addError('scan interrupted');
           expect(next.serialize().structuredContent).toBeUndefined();

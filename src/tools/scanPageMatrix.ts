@@ -2,7 +2,6 @@ import { rejectOnAbort } from '../utils/timeout.js';
 import { z } from 'zod';
 import type * as playwright from 'playwright';
 import { defineTabTool } from './tool.js';
-import type { ModalState } from './tool.js';
 import { reserveReportPath, writeJsonReport } from './report.js';
 import type { JsonReportResource } from './report.js';
 import {
@@ -19,7 +18,8 @@ import {
   type AxeViolation,
 } from './axe.js';
 
-import type { Tab } from '../tab.js';
+import type { ModalState, Tab } from '../tab.js';
+import type { Context } from '../context.js';
 import type { Response } from '../response.js';
 import { logUnhandledError } from '../utils/log.js';
 
@@ -161,14 +161,18 @@ async function setZoom(page: playwright.Page, zoom: string): Promise<void> {
 
 // A canceled restore stops at its next step, so a page left to other clients
 // is not reset once a dialog that paused it closes.
-async function restorePageState(page: playwright.Page, original: PageState, canceled: AbortSignal): Promise<void> {
-  canceled.throwIfAborted();
-  if (original.viewport)
-    await page.setViewportSize(original.viewport);
-  canceled.throwIfAborted();
-  await page.emulateMedia(original.media);
-  canceled.throwIfAborted();
-  await setZoom(page, original.zoom);
+async function applyPageState(page: playwright.Page, state: PageState, signal: AbortSignal | undefined, reload = false): Promise<void> {
+  signal?.throwIfAborted();
+  if (state.viewport)
+    await page.setViewportSize(state.viewport);
+  signal?.throwIfAborted();
+  await page.emulateMedia(state.media);
+  signal?.throwIfAborted();
+  if (reload) {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    signal?.throwIfAborted();
+  }
+  await setZoom(page, state.zoom);
 }
 
 // Where a dialog interrupted the scan. Before any variant was applied there
@@ -181,7 +185,7 @@ const dialogPhaseWhere = {
 
 // The modal-state guidance names the tool that answers the dialog, or says
 // this server blocks it; context.tools leaves out blocked tools.
-function dialogInterruption(tab: Tab, phase: DialogPhase): Error {
+function dialogInterruption(tab: Tab, context: Context, phase: DialogPhase): Error {
   if (phase === 'capture') {
     return new Error([
       'The page opened a dialog while the matrix scan was reading its original viewport, media and zoom, so the scan stopped before applying any variant; the page was not changed.',
@@ -189,7 +193,7 @@ function dialogInterruption(tab: Tab, phase: DialogPhase): Error {
     ].join('\n'));
   }
   const where = typeof phase === 'object' ? `during variant "${phase.variant}"` : dialogPhaseWhere[phase];
-  const teardown = tab.context.tools.some(tool => tool.schema.name === 'browser_close') ? ' Closing the browser with browser_close cancels the restore instead.' : '';
+  const teardown = context.hasTool('browser_close') ? ' Closing the browser with browser_close cancels the restore instead.' : '';
   return new Error([
     `The page opened a dialog ${where} that the matrix scan does not answer, so the scan stopped. The paused page cannot be restored until the dialog closes; the server will attempt to restore the original viewport, media and zoom once it does, so verify them before continuing.${teardown}`,
     ...tab.modalStatesMarkdown(),
@@ -197,7 +201,7 @@ function dialogInterruption(tab: Tab, phase: DialogPhase): Error {
 }
 
 // A dialog pauses the page, so every page command issued after it waits.
-function watchForDialog(tab: Tab) {
+function watchForDialog(tab: Tab, context: Context) {
   const controller = new AbortController();
   const { promise: opened, resolve: open } = Promise.withResolvers<void>();
   let dialog: ModalState | undefined;
@@ -214,6 +218,7 @@ function watchForDialog(tab: Tab) {
     onModalState(present);
   return {
     signal: controller.signal,
+    interruption: (phase: DialogPhase) => dialogInterruption(tab, context, phase),
     guard: async <T>(work: Promise<T>, phase: DialogPhase): Promise<T> => {
       // Work can also fail because the dialog aborted it; report the dialog either way.
       const outcome = await Promise.race([work.then(value => ({ value })), opened]).catch((error: unknown) => {
@@ -221,7 +226,7 @@ function watchForDialog(tab: Tab) {
           throw error;
       });
       if (dialog)
-        throw dialogInterruption(tab, phase);
+        throw dialogInterruption(tab, context, phase);
       return (outcome as { value: T }).value;
     },
     dispose: () => tab.off('modalState', onModalState),
@@ -271,7 +276,7 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
     // a dialog stays open the restore finishes in the background, still
     // holding the page claim, so the call can report the dialog now. Closing
     // the browser context cancels it.
-    const restore = inFlight.catch(() => {}).then(() => restorePageState(tab.page, original, canceled));
+    const restore = inFlight.catch(() => {}).then(() => applyPageState(tab.page, original, canceled));
     trackRestore(restore);
     if (!dialog.signal.aborted) {
       await dialog.guard(restore, 'restore');
@@ -280,23 +285,17 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
   }
   // A dialog opened after the last guarded step left the restore waiting on it.
   if (!restoredInCall)
-    throw dialogInterruption(tab, 'finishing');
+    throw dialog.interruption('finishing');
   return variantResults;
 }
 
 async function scanVariant(tab: Tab, variant: Variant, original: PageState, params: ScanPageMatrixParams, signal?: AbortSignal): Promise<VariantScan> {
-  signal?.throwIfAborted();
-  const viewport = variant.viewport ?? original.viewport;
-  if (viewport)
-    await tab.page.setViewportSize(viewport);
-  signal?.throwIfAborted();
   const media = normalizeMedia(variant.media, original.media);
-  await tab.page.emulateMedia(media);
-  signal?.throwIfAborted();
-  if (params.reloadBetweenVariants)
-    await tab.page.reload({ waitUntil: 'domcontentloaded' });
-  signal?.throwIfAborted();
-  await setZoom(tab.page, variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom);
+  await applyPageState(tab.page, {
+    viewport: variant.viewport ?? original.viewport,
+    media,
+    zoom: variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom,
+  }, signal, params.reloadBetweenVariants);
   await rejectOnAbort(() => tab.waitForTimeout(params.waitAfterApplyMs), signal);
 
   signal?.throwIfAborted();
@@ -467,19 +466,19 @@ const scanPageMatrix = defineTabTool({
   // temporary state as the final one.
   exclusive: true,
 
-  handle: async (tab, params, response, signal) => {
+  handle: async (tab, params, response, signal, context) => {
     signal?.throwIfAborted();
     assertRuleOptionsValid({ rules: params.withRules, disableRules: params.disableRules });
 
-    const reportPath = await reserveReportPath(tab.context, response, params.reportFile, 'scan-matrix');
+    const reportPath = await reserveReportPath(context, response, params.reportFile, 'scan-matrix');
     const variants = params.variants ?? defaultVariants;
     // Claimed before capturing, so an overlapping scan cannot record another
     // scan's variant as the original state, and other clients sharing the
     // page cannot change it under this scan.
-    const claim = tab.context.claimPage('scan_page_matrix', tab.page);
+    const claim = context.claimPage('scan_page_matrix', tab.page);
     // Watched before the first page read: a dialog opened by that read pauses
     // it, and nothing would report it.
-    const dialog = watchForDialog(tab);
+    const dialog = watchForDialog(tab, context);
     let restored: Promise<void> = Promise.resolve();
     let variantResults: VariantResult[];
     try {
@@ -494,7 +493,7 @@ const scanPageMatrix = defineTabTool({
       dialog.dispose();
       // After a dialog the restore can outlive this call; until it settles,
       // other tools could change the page and have their changes overwritten.
-      tab.context.holdExclusiveUntil('scan_page_matrix', restored);
+      context.holdExclusiveUntil('scan_page_matrix', restored);
       void restored.catch(error => {
         if (!claim.canceled.aborted)
           logUnhandledError(error);
@@ -510,10 +509,10 @@ const scanPageMatrix = defineTabTool({
       description: 'JSON report containing per-variant Axe results and baseline deltas.',
     });
     signal?.throwIfAborted();
-    response.setStructuredContent(matrixStructuredContent(report, reportResource, params.includeIncomplete));
+    const structuredContent = matrixStructuredContent(report, reportResource, params.includeIncomplete);
 
     response.addCode('// Applied viewport/media/zoom variants and compared Axe deltas against baseline.');
-    response.addResult(renderMatrixTable(variantResults, params.includeIncomplete, reportResource.path));
+    response.addResult(renderMatrixTable(variantResults, params.includeIncomplete, reportResource.path), structuredContent);
   },
 });
 

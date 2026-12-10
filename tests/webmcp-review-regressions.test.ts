@@ -54,7 +54,7 @@ function modalHarness(event?: string) {
     },
   };
   // SAFETY: only these page and tab operations are used by the adapter.
-  const tab = { page, context: {}, modalStates: () => [], operationTimeout: () => 30, isCurrentTab: () => true } as unknown as Tab;
+  const tab = { page, context: {}, modalStates: () => [], operationTimeout: () => 30, isCurrentTab: () => true, isClosed: () => page.isClosed() } as unknown as Tab;
   const errors: string[] = [];
   const results: string[] = [];
   // SAFETY: invocation writes through these two Response methods only.
@@ -162,7 +162,7 @@ describe('WebMCP aggregate discovery budget', () => {
         };
       });
       // SAFETY: exercises the production in-page collector and concurrency path with serializing frame fixtures.
-      const tab = { page, context: {}, modalStates: () => [], isCurrentTab: () => true } as unknown as Tab;
+      const tab = { page, context: {}, modalStates: () => [], isCurrentTab: () => true, isClosed: () => page.isClosed() } as unknown as Tab;
       const tools = await listWebMCPTools(tab);
       const inspected = sizes.slice(0, 32);
       const expected = inspected.reduce((sum, count, index) => {

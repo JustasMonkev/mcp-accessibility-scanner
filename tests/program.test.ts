@@ -15,7 +15,7 @@
  */
 
 import fc from 'fast-check';
-import { beforeAll, describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect, onTestFinished, vi } from 'vitest';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -149,14 +149,15 @@ describe('interactive session recording', () => {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...env },
     });
+    // A CLI that never exits fails the test on its timeout; this stops it then.
+    onTestFinished(() => { child.kill('SIGKILL'); });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += String(chunk); });
     child.stderr.on('data', chunk => { stderr += String(chunk); });
-    const exited = new Promise<number>((resolve, reject) => {
-      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('interactive CLI did not exit')); }, 30_000);
+    const exited = new Promise<void>((resolve, reject) => {
       child.on('error', reject);
-      child.on('exit', () => { clearTimeout(timer); resolve(Date.now()); });
+      child.on('exit', () => resolve());
     });
     child.stdin.write('browser_navigate {"url":"data:text/html,<p>ready</p>"}\n');
     await new Promise<void>((resolve, reject) => {
@@ -174,7 +175,7 @@ describe('interactive session recording', () => {
       child.stderr.on('data', check);
       void exited.then(() => fail('exited before navigating'), reject);
     });
-    return { child, exited, stdout: () => stdout };
+    return { child, exited, stdout: () => stdout, stderr: () => stderr };
   }
 
   const sessionText = (outputDir: string) => {
@@ -207,10 +208,9 @@ describe('interactive session recording', () => {
       repl.child.stdout.pause();
       const evaluate = { function: '() => "x".repeat(1_500_000) + ["TAIL", "MARKER"].join("-")' };
       repl.child.stdin.end(`browser_evaluate ${JSON.stringify(evaluate)}\n`);
-      // Read nothing until well after the process would have exited unflushed.
-      let timer: NodeJS.Timeout | undefined;
-      await Promise.race([repl.exited, new Promise(resolve => { timer = setTimeout(resolve, 5_000); })]);
-      clearTimeout(timer);
+      // Read nothing until the process would have exited unflushed: shutdown
+      // writes the session log right before it waits for stdout to drain.
+      await vi.waitFor(() => expect(sessionText(outputDir)).toContain('### Tool call: browser_evaluate'), { timeout: 20_000, interval: 50 });
       repl.child.stdout.resume();
       await repl.exited;
       await closed;
@@ -228,11 +228,13 @@ describe('interactive session recording', () => {
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-interactive-sigterm-'));
     try {
       const repl = await startNavigatedRepl(outputDir);
-      repl.child.stdin.write('browser_wait_for {"time":20}\n');
-      await new Promise(resolve => setTimeout(resolve, 300));
-      const signaledAt = Date.now();
+      // Lines are handled in order, and an invalid one is rejected before any
+      // tool runs: once its error is printed, the wait has been dispatched.
+      repl.child.stdin.write('browser_wait_for {"time":20}\nbrowser_wait_for {not json}\n');
+      await vi.waitFor(() => expect(repl.stderr()).toContain('Invalid JSON: {not json}'));
       repl.child.kill('SIGTERM');
-      expect(await repl.exited - signaledAt).toBeLessThan(8_000);
+      await vi.waitFor(() => expect(repl.child.exitCode ?? repl.child.signalCode).not.toBeNull(), { timeout: 8_000, interval: 50 });
+      await repl.exited;
       expect(repl.stdout()).not.toContain('Waited for 20 seconds');
       expect(sessionText(outputDir)).toContain('### Tool call: browser_navigate');
     } finally {
@@ -708,29 +710,27 @@ describe('CLI command dispatch contract', () => {
       // miss an environment proxy's NO_PROXY matching in Node's fetch.
       const child = spawn(process.execPath, [...cliArgs, ...args, '--host', '127.0.0.1', '--port', '0'], { stdio: 'pipe' });
       let stderr = '';
-      const url = await new Promise<string>((resolve, reject) => {
-        // The timeout must kill the child: the test's finally-cleanup only
-        // sees a child once startServer has returned, so a server that never
-        // announced its URL would otherwise keep running — and holding its
-        // port — for the rest of the test run.
-        const timer = setTimeout(() => {
+      let started = false;
+      // A server that never announces its URL fails the test on its timeout.
+      // It must be killed then: the test's finally-cleanup only sees a child
+      // once startServer has returned, so it would otherwise keep running —
+      // and holding its port — for the rest of the test run.
+      onTestFinished(() => {
+        if (!started)
           child.kill('SIGKILL');
-          reject(new Error(`server did not start:\n${stderr}`));
-        }, 25_000);
+      });
+      const url = await new Promise<string>((resolve, reject) => {
         child.stderr.on('data', (data: Buffer) => {
           stderr += data.toString();
           const match = stderr.match(/Listening on (http:\S+)/);
           if (match) {
-            clearTimeout(timer);
+            started = true;
             resolve(match[1]);
           }
         });
         // No kill needed here: 'close' only fires once the child has already
         // exited and its stdio streams are closed.
-        child.on('close', () => {
-          clearTimeout(timer);
-          reject(new Error(`server exited early:\n${stderr}`));
-        });
+        child.on('close', () => reject(new Error(`server exited early:\n${stderr}`)));
       });
       return { child, url };
     }

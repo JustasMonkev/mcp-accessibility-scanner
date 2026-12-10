@@ -18,7 +18,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { allTools } from '../src/tools.js';
 
@@ -143,33 +143,40 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
 
+let runs = 0;
+
 async function run(mode: string, args: string[] = [], cancel = false, extraEnv: Record<string, string> = {}) {
-  const pidFile = path.join(fixtureDir, `${mode}-${Date.now()}.pid`);
+  const pidFile = path.join(fixtureDir, `${mode}-${++runs}.pid`);
   const defaultOnly = args.includes('--only') ? [] : ['--only', 'browser_navigate'];
+  // Node kills a runner that is still going after 10 seconds, so a hung run fails instead of stalling the suite.
   const child = spawn(process.execPath, [runner, ...defaultOnly, ...args], {
     env: { ...process.env, CODEX_BIN: binary, MCP_HARNESS_RESULTS_DIR: fixtureDir, LUNA_CASE: mode, LUNA_PID_FILE: pidFile, ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 10_000,
+    killSignal: 'SIGKILL',
   });
   let output = '';
   child.stdout.on('data', data => output += data.toString());
   child.stderr.on('data', data => output += data.toString());
-  const cancelTimer = cancel ? setInterval(() => {
-    const childrenReady = !extraEnv.LUNA_CHILDREN_FILE || (fs.existsSync(extraEnv.LUNA_CHILDREN_FILE) && fs.readFileSync(extraEnv.LUNA_CHILDREN_FILE, 'utf8').trim().split('\n').length === 2);
-    if (fs.existsSync(pidFile) && childrenReady) {
-      clearInterval(cancelTimer);
+  const closed = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  try {
+    if (cancel) {
+      // Interrupt once the fake CLI has started (and, for parallel runs, both children have).
+      await vi.waitFor(() => {
+        expect(fs.existsSync(pidFile)).toBe(true);
+        if (extraEnv.LUNA_CHILDREN_FILE)
+          expect(fs.readFileSync(extraEnv.LUNA_CHILDREN_FILE, 'utf8').trim().split('\n')).toHaveLength(2);
+      }, { timeout: 10_000, interval: 100 });
       child.kill('SIGINT');
     }
-  }, 100) : undefined;
-  const deadline = setTimeout(() => child.kill('SIGKILL'), 10_000);
-  try {
-    const code = await new Promise<number | null>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', resolve);
-    });
+    const code = await closed;
     return { code, output, pid: fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : undefined };
   } finally {
-    clearTimeout(deadline);
-    clearInterval(cancelTimer);
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL');
     const results = output.match(/Results directory: (.+)/)?.[1];
     if (results && path.dirname(results) === path.join(fixtureDir, 'mcp-tool-loop-results'))
       fs.rmSync(results, { recursive: true, force: true });

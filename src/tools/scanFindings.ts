@@ -42,7 +42,7 @@ function fitsBudget(findings: Findings[], indexBytes: number): boolean {
   return bytes <= maxEvidenceBytes;
 }
 
-export function stageScanFindings(response: Response, violations: AxeViolation[], incomplete: AxeViolation[]) {
+export function stageScanFindings(context: Context, response: Response, violations: AxeViolation[], incomplete: AxeViolation[]) {
   const findings: Findings[] = [
     ...violations.map(({ id, nodes }) => ({ outcome: 'violation' as const, ruleId: id, nodes })),
     ...incomplete.map(({ id, nodes }) => ({ outcome: 'incomplete' as const, ruleId: id, nodes })),
@@ -50,14 +50,13 @@ export function stageScanFindings(response: Response, violations: AxeViolation[]
   const rules = findings.map(({ outcome, ruleId, nodes }) => ({ outcome, ruleId, count: nodes.length }));
   if (!fitsBudget(findings, Buffer.byteLength(JSON.stringify(rules)))) {
     const reason = 'Evidence exceeds the 1 MiB retention budget; no nodes from this scan were retained.';
-    response.setStructuredContent({ scanId: null, rules, reason });
-    response.addResult(`Findings not retained: ${reason}`);
+    response.addResult(`Findings not retained: ${reason}`, { scanId: null, rules, reason });
     return;
   }
 
   const scanId = `scan_${randomUUID()}`;
   response.stageResult(`Retained scan: ${scanId} (get_scan_findings)`, { scanId, rules }, () => {
-    latestScan.set(response.context, { scanId, findings });
+    latestScan.set(context, { scanId, findings });
   });
 }
 
@@ -90,7 +89,6 @@ export const getScanFindings = defineTool({
     const nodes = rule.nodes.slice(offset, offset + limit);
     const end = offset + nodes.length;
     const page = { scanId, ruleId, outcome, offset, total, nextOffset: end < total ? end : null, nodes };
-    response.setStructuredContent(page);
-    response.addResult(JSON.stringify(page, null, 2));
+    response.addResult(JSON.stringify(page, null, 2), page);
   },
 });

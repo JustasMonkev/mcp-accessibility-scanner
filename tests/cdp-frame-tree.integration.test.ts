@@ -54,6 +54,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
   });
   let child: ReturnType<typeof spawn> | undefined;
   let attached: Awaited<ReturnType<ReturnType<typeof contextFactory>['createContext']>> | undefined;
+  let closeRequested = false;
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const address = server.address();
@@ -129,20 +130,18 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
         if (browser?.isConnected()) {
           const cdp = await browser.newBrowserCDPSession();
           await cdp.send('Browser.close');
+          closeRequested = true;
         }
       } finally {
         await attached?.close();
       }
     } finally {
       if (child?.exitCode === null && child.signalCode === null) {
-        const ownedChild = child;
-        const exited = once(ownedChild, 'exit');
-        const deadline = setTimeout(() => ownedChild.kill('SIGKILL'), 5000);
-        try {
-          await exited;
-        } finally {
-          clearTimeout(deadline);
-        }
+        // A browser that accepted Browser.close exits by itself; kill one that never got it.
+        const exited = once(child, 'exit');
+        if (!closeRequested)
+          child.kill('SIGKILL');
+        await exited;
       }
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));

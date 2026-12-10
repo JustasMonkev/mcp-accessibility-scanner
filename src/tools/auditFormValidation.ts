@@ -257,8 +257,8 @@ const auditFormValidation = defineTabTool({
       manualReview: ['Confirm native browser validation feedback when nativeValidationPossible is true; invalid event cancellation and tooltip rendering are not certified.', 'Verify actual screen reader announcement timing and content; DOM semantics do not certify announcements.', 'Review error wording, correction suggestions, and whether a focused summary identifies each invalid field.', 'Only the explicit scenario was exercised; other fields, interactions, frames, and transient feedback may need testing.'],
     };
     const resource = await writeJsonReport(response, reportPath, report, { name: 'audit-form-validation-report', title: 'Form validation audit', description: 'Observed form error associations, dynamic feedback semantics, and focus evidence; no submitted values or feedback text.' });
-    response.setStructuredContent({ kind: 'audit_form_validation', interactionMode: params.interactionMode, report: resource, outcome: report.outcome, summary: { fieldCount: fields.length, feedbackCount: feedback.length, findingCount: report.findings.length, incomplete }, reportUri: resource.uri });
-    response.addResult(`Form validation audit: ${report.outcome}. Findings: ${report.findings.length}. This check is limited to DOM/live-region signals; verify announcements and error suggestions manually.\nJSON report: ${resource.path}`);
+    const structuredContent = { kind: 'audit_form_validation', interactionMode: params.interactionMode, report: resource, outcome: report.outcome, summary: { fieldCount: fields.length, feedbackCount: feedback.length, findingCount: report.findings.length, incomplete }, reportUri: resource.uri };
+    response.addResult(`Form validation audit: ${report.outcome}. Findings: ${report.findings.length}. This check is limited to DOM/live-region signals; verify announcements and error suggestions manually.\nJSON report: ${resource.path}`, structuredContent);
   },
 });
 

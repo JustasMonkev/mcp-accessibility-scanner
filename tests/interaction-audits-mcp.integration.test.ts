@@ -18,7 +18,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { contextFactory } from '../src/browserContextFactory.js';
@@ -243,18 +243,13 @@ it('admits interactive audits exclusively per browser context and releases admis
   await cancelledAuditStarted;
   controller.abort();
   await cancelledAudit.catch(() => undefined);
-  let released = false;
-  for (let attempt = 0; attempt < 20; attempt++) {
+  // The cancelled audit releases the session's admission once it unwinds.
+  await vi.waitFor(async () => {
     const afterCancellation = await client.callTool({ name: 'browser_evaluate', arguments: {
       function: '() => "released"',
     } });
-    if (!afterCancellation.isError) {
-      released = true;
-      break;
-    }
-    await new Promise(resolve => setTimeout(resolve, cancelledAuditAdmissionPollIntervalMs));
-  }
-  expect(released).toBe(true);
+    expect(afterCancellation.isError).not.toBe(true);
+  }, { interval: cancelledAuditAdmissionPollIntervalMs });
   const cancelledReport = JSON.parse(await fs.readFile(path.join(directory, 'cancelled-keyboard.json'), 'utf8'));
   expect(cancelledReport.status).toBe('incomplete');
   expect(cancelledReport.reason).toBe('The scenario was cancelled.');

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { JSHandle } from 'playwright';
+import type { JSHandle, Page } from 'playwright';
 import { defineTabTool } from './tool.js';
 import { fileResource, reserveReportPath, writeJsonReport } from './report.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from '../utils/fileUtils.js';
@@ -764,19 +764,19 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
 const executionContextGone = /Execution context was destroyed|Cannot find context/;
 const documentReplaced = /JSHandles can be evaluated only in the context they were created|Execution context was destroyed/;
 
-function createFocusReader(tab: Tab, options: Pick<KeyboardAuditOptions, 'checkTargetSize' | 'checkFocusObscured'>) {
+function createFocusReader(page: Page, options: Pick<KeyboardAuditOptions, 'checkTargetSize' | 'checkFocusObscured'>) {
   let focusState: JSHandle<FocusIdentityState> | undefined;
   let documentId = 0;
 
   const ensureFocusState = async () => {
     if (!focusState) {
-      focusState = await tab.page.evaluateHandle(() => ({ identities: new WeakMap<Element, number>(), nextId: 0 }));
+      focusState = await page.evaluateHandle(() => ({ identities: new WeakMap<Element, number>(), nextId: 0 }));
       documentId++;
     }
     return focusState;
   };
 
-  const evaluateFocusPoint = (state: JSHandle<FocusIdentityState>) => tab.page.evaluate(collectFocusPoint, {
+  const evaluateFocusPoint = (state: JSHandle<FocusIdentityState>) => page.evaluate(collectFocusPoint, {
     checkTargetSize: options.checkTargetSize,
     checkFocusObscured: options.checkFocusObscured,
     minTargetSize: MIN_TARGET_SIZE_PX,
@@ -807,34 +807,46 @@ function createFocusReader(tab: Tab, options: Pick<KeyboardAuditOptions, 'checkT
   };
 }
 
+async function activateInDocument(page: Page, activate: () => Promise<void>): Promise<{ historyLength: number, replacedDocument: boolean }> {
+  const documentState = await page.evaluateHandle(() => ({ document, historyLength: history.length }));
+  try {
+    const historyLength = await documentState.evaluate(state => state.historyLength);
+    await activate();
+    try {
+      return { historyLength, replacedDocument: !await page.evaluate(state => state.document === document, documentState) };
+    } catch (error) {
+      if (error instanceof Error && documentReplaced.test(error.message))
+        return { historyLength, replacedDocument: true };
+      throw error;
+    }
+  } finally {
+    await documentState.dispose();
+  }
+}
+
+function readHistoryLength(page: Page): Promise<number> {
+  return page.evaluate(() => history.length);
+}
+
+async function replaceLocation(page: Page, url: string): Promise<void> {
+  await page.evaluate(target => window.location.replace(target), url);
+  await page.waitForURL(reached => reached.href === url, { waitUntil: 'domcontentloaded' });
+}
+
 function createSkipLinkNavigation(tab: Tab, pressKey: (key: PressableKey) => Promise<void>) {
   let historyLengthBeforeActivation = 0;
   return {
     activateSkipLink: async (): Promise<boolean> => {
-      const documentState = await tab.page.evaluateHandle(() => ({ document, historyLength: history.length }));
-      try {
-        historyLengthBeforeActivation = await documentState.evaluate(state => state.historyLength);
-        await pressKey('Enter');
-        try {
-          return !await tab.page.evaluate(state => state.document === document, documentState);
-        } catch (error) {
-          if (error instanceof Error && documentReplaced.test(error.message))
-            return true;
-          throw error;
-        }
-      } finally {
-        await documentState.dispose();
-      }
+      const activation = await activateInDocument(tab.page, () => pressKey('Enter'));
+      historyLengthBeforeActivation = activation.historyLength;
+      return activation.replacedDocument;
     },
     restorePage: async (urlBefore: string): Promise<void> => {
-      if (await tab.page.evaluate(() => history.length) === historyLengthBeforeActivation + 1)
+      if (await readHistoryLength(tab.page) === historyLengthBeforeActivation + 1)
         await tab.goBack({ waitUntil: 'domcontentloaded' });
-      if (tab.page.url() === urlBefore)
+      if (tab.url() === urlBefore)
         return;
-      await tab.waitForCompletion(async () => {
-        await tab.page.evaluate(url => window.location.replace(url), urlBefore);
-        await tab.page.waitForURL(url => url.href === urlBefore, { waitUntil: 'domcontentloaded' });
-      });
+      await tab.waitForCompletion(() => replaceLocation(tab.page, urlBefore));
     },
   };
 }
@@ -936,15 +948,11 @@ const auditKeyboard = defineTabTool({
   handle: async (tab, params, response) => {
     const { reportFile, settleAfterKeyMs, ...auditOptions } = params;
     const reportPath = await reserveReportPath(tab.context, response, reportFile, 'audit-keyboard');
-    const focusReader = createFocusReader(tab, auditOptions);
+    const focusReader = createFocusReader(tab.page, auditOptions);
     const pressKey = async (key: PressableKey) => {
       await tab.waitForCompletion(() => tab.page.keyboard.press(key), settleAfterKeyMs);
     };
-    const captureScreenshot = async (label: string): Promise<string> => {
-      const fileName = await tab.context.outputFile(`${sanitizeForFilePath(label)}-${safeIsoTimestampForFileName()}.png`);
-      await tab.page.screenshot({ path: fileName, fullPage: true });
-      return fileName;
-    };
+    const captureScreenshot = (label: string): Promise<string> => tab.saveFullPageScreenshot(`${sanitizeForFilePath(label)}-${safeIsoTimestampForFileName()}.png`);
 
     let result: KeyboardAuditResult;
     try {
@@ -959,7 +967,7 @@ const auditKeyboard = defineTabTool({
             message: `Processed keyboard step ${stop.step}/${params.maxTabs}: ${stop.key}`,
           });
         },
-        getCurrentUrl: async () => tab.page.url(),
+        getCurrentUrl: async () => tab.url(),
         captureScreenshot,
       });
     } finally {
@@ -969,7 +977,7 @@ const auditKeyboard = defineTabTool({
     const report = {
       version: 'v1',
       metadata: {
-        url: tab.page.url(),
+        url: tab.url(),
         options: params,
         generatedAt: new Date().toISOString(),
       },
@@ -987,19 +995,19 @@ const auditKeyboard = defineTabTool({
       description: `Screenshot captured for keyboard audit issue ${index + 1}.`,
       mimeType: 'image/png',
     }));
-    response.setStructuredContent({
+    const structuredContent = {
       kind: 'audit_keyboard',
       report: reportResource,
       page: {
-        url: tab.page.url(),
+        url: tab.url(),
       },
       summary: keyboardAuditSummary(result),
       screenshots: screenshotResources,
       reportUri: reportResource.uri,
-    });
+    };
 
     response.addCode('// Pressed Tab/Shift+Tab and audited focus behavior heuristics.');
-    response.addResult(renderKeyboardSummary(result, auditOptions.checkFocusTrap, response, reportResource.path));
+    response.addResult(renderKeyboardSummary(result, auditOptions.checkFocusTrap, response, reportResource.path), structuredContent);
   },
 });
 

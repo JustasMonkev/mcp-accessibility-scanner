@@ -59,8 +59,8 @@ describe('session log folders', () => {
       const log = new SessionLog('/unused', storage);
       const sessionContext = { options: { browserSessionId: handle(1) } } as any;
       const defaultContext = { options: {} } as any;
-      const sessionTab = { context: sessionContext, page: { url: () => 'https://session.example/' } } as any;
-      const defaultTab = { context: defaultContext, page: { url: () => 'https://default.example/' } } as any;
+      const sessionTab = { context: sessionContext, url: () => 'https://session.example/' } as any;
+      const defaultTab = { context: defaultContext, url: () => 'https://default.example/' } as any;
 
       log.logUserAction({ name: 'fill', text: 'session-1' } as any, sessionTab, `await page.fill('#a', 'session-1');`, false);
       log.logUserAction({ name: 'fill', text: 'default-1' } as any, defaultTab, `await page.fill('#b', 'default-1');`, false);
@@ -93,8 +93,8 @@ describe('session log folders', () => {
       };
       const log = new SessionLog('/unused', storage);
       const context = { options: {} } as any;
-      const firstTab = { context, page: { url: () => 'https://first.example/' } } as any;
-      const secondTab = { context, page: { url: () => 'https://second.example/' } } as any;
+      const firstTab = { context, url: () => 'https://first.example/' } as any;
+      const secondTab = { context, url: () => 'https://second.example/' } as any;
 
       log.logUserAction({ name: 'click' } as any, firstTab, 'first action', false);
       log.logUserAction({ name: 'click' } as any, secondTab, 'second action', false);
@@ -117,7 +117,7 @@ describe('session log folders', () => {
       const log = new SessionLog(folder);
       const tab = {
         context: { options: {} },
-        page: { url: () => 'https://fixture.test/' },
+        url: () => 'https://fixture.test/',
       } as Parameters<SessionLog['logUserAction']>[1];
       const sessionFile = path.join(folder, 'session.md');
 
@@ -152,7 +152,7 @@ describe('session log folders', () => {
         appendFile: async (file, text) => { files.set(file, (files.get(file) ?? '') + text); },
       });
       const tabs = Array.from({ length: 3 }, (_, i) => ({
-        context: { options: { browserSessionId: 'bs_' + handle.slice(0, -1) + i } }, page: { url: () => 'about:blank' },
+        context: { options: { browserSessionId: 'bs_' + handle.slice(0, -1) + i } }, url: () => 'about:blank',
       } as Parameters<SessionLog['logUserAction']>[1]));
       const expected: number[] = [];
       const latest = new Map<number, number>();
@@ -180,7 +180,7 @@ describe('session log folders', () => {
   it.each([false, true])('renders snapshots and coalesced recorder rewrites without changing the recorded action (enabled: %s)', async enabled => {
     vi.useFakeTimers();
     try {
-      const tab = { context: { options: {} }, page: { url: () => 'https://fixture.test/' } } as Parameters<SessionLog['logUserAction']>[1];
+      const tab = { context: { options: {} }, url: () => 'https://fixture.test/' } as Parameters<SessionLog['logUserAction']>[1];
       const files = new Map<string, string>();
       const storage = {
         readFile: async (file: string) => files.get(file) ?? '',
@@ -240,16 +240,16 @@ describe('session log folders', () => {
       log.logResponse({
         context: { options: {} }, toolName: 'get_scan_findings', toolArgs: { scanId },
         result: () => JSON.stringify({ scanId }), isError: () => false, code: () => '', tabSnapshot: () => undefined,
-      } as any);
+      });
       log.logResponse({
         context: { options: {} }, toolName: 'browser_session_open', toolArgs: {},
         result: () => `Opened browser session ${handle(3)}.`, isError: () => false, code: () => '', tabSnapshot: () => undefined,
-      } as any);
+      });
       log.logResponse({
         context: { options: {} }, toolName: 'browser_tabs', toolArgs: { action: 'list', browserSessionId: handle(4) },
         result: () => 'ok', isError: () => false, code: () => '', tabSnapshot: () => undefined,
-      } as any);
-      const tab = { context: { options: { browserSessionId: handle(3) } }, page: { url: () => 'https://example.com/' } } as any;
+      });
+      const tab = { context: { options: { browserSessionId: handle(3) } }, url: () => 'https://example.com/' } as any;
       log.logUserAction({ name: 'fill', text: 'H' } as any, tab, "await page.fill('#name', 'H');", false);
       await vi.advanceTimersByTimeAsync(1000);
       log.logUserAction({ name: 'fill', text: 'Hi' } as any, tab, "await page.fill('#name', 'Hi');", true);
@@ -320,7 +320,7 @@ describe('session log folders', () => {
       };
       const log = new SessionLog('/unused', storage);
       const context = { options: {} } as any;
-      const tab = { context, page: { url: () => 'https://a.example/' } } as any;
+      const tab = { context, url: () => 'https://a.example/' } as any;
       const navigate = { name: 'navigate', url: 'https://a.example/' } as any;
 
       log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
@@ -332,7 +332,7 @@ describe('session log folders', () => {
         isError: () => false,
         code: () => "await page.goto('https://b.example/');",
         tabSnapshot: () => ({ url: 'https://b.example/', ariaSnapshot: '' }),
-      } as any);
+      });
       log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
       log.logUserAction({ name: 'click' } as any, tab, "await page.getByText('Ready').click();", false);
       log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
@@ -456,6 +456,8 @@ describe('session log folders', () => {
       // Shutdown exited before the debounced batch, and before snapshot writes
       // that were never awaited, reached disk.
       const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-a11y-session-flush-'));
+      // Each write starts 50 ms of test-controlled time after it is issued.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
         const slowly = <T>(write: () => Promise<T>) => new Promise<T>((resolve, reject) => setTimeout(() => write().then(resolve, reject), 50));
         const storage = {
@@ -465,7 +467,10 @@ describe('session log folders', () => {
         };
         const log = new SessionLog(folder, storage);
         log.logResponse(response(1, '- text: final snapshot'));
-        await SessionLog.flushAll();
+        let flushed = false;
+        void SessionLog.flushAll().then(() => { flushed = true; });
+        // Each check advances the fake clock, letting the next slow write start.
+        await vi.waitFor(() => expect(flushed).toBe(true));
         expect(await fs.promises.readFile(path.join(folder, 'session.md'), 'utf-8')).toContain('### Tool call: browser_snapshot');
         expect(await fs.promises.readFile(path.join(folder, '001.snapshot.yml'), 'utf-8')).toBe('- text: final snapshot');
         // Nothing is left for a later flush.
@@ -486,7 +491,8 @@ describe('session log folders', () => {
         appendFile: vi.fn(async (_file: string, content: string) => {
           if (!appended.length)
             log.logResponse(response(2));
-          await new Promise(resolve => setTimeout(resolve, 20));
+          // Still in flight while flushAll() waits for it.
+          await new Promise(resolve => setTimeout(resolve, 0));
           appended.push(content);
         }),
       };

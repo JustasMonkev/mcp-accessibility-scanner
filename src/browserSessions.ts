@@ -20,11 +20,6 @@ import { logUnhandledError } from './utils/log.js';
 
 import type { Context } from './context.js';
 
-export type BrowserSessionBroker = {
-  open(): Promise<string>;
-  close(id: string): Promise<void>;
-};
-
 const defaultSessionTtlMs = 30 * 60 * 1000;
 
 /** @public */

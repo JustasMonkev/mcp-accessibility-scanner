@@ -16,13 +16,11 @@
 
 import { SaxesParser } from '@rubensworks/saxes';
 
-import type { ConsoleMessage } from '../tab.js';
-
 const maxDataUrlMetadataLength = 120;
 
-const compactConsoleMessages = new WeakMap<ConsoleMessage, string>();
+const compactConsoleMessages = new WeakMap<object, string>();
 
-export function formatConsoleMessage(message: ConsoleMessage): string {
+export function formatConsoleMessage(message: object): string {
   const cached = compactConsoleMessages.get(message);
   if (cached !== undefined)
     return cached;

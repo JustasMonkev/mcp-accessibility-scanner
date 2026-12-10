@@ -15,19 +15,46 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import type * as playwright from 'playwright';
 import type { Request, Response } from 'playwright';
-import { callOnPageNoTrace, waitForCompletion } from './tools/utils.js';
 import { logUnhandledError } from './utils/log.js';
 import { errorMessage } from './utils/errors.js';
 import { ManualPromise } from './mcp/manualPromise.js';
 import { isToolBlocked } from './mcp/toolPolicy.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from './utils/fileUtils.js';
-import { rejectAfterTimeout } from './utils/timeout.js';
-import type { ModalState } from './tools/tool.js';
+import { rejectAfterTimeout, settleWithin } from './utils/timeout.js';
 
-import type { Context } from './context.js';
+import type { FullConfig } from './config.js';
+
+type FileUploadModalState = {
+  type: 'fileChooser';
+  description: string;
+  fileChooser: playwright.FileChooser;
+};
+
+type DialogModalState = {
+  type: 'dialog';
+  description: string;
+  dialog: playwright.Dialog;
+};
+
+export type ModalState = FileUploadModalState | DialogModalState;
+
+export type ToolInfo = {
+  schema: { name: string };
+  clearsModalState?: ModalState['type'];
+};
+
+export type TabOwner = {
+  readonly config: FullConfig;
+  readonly modalStateTools: ToolInfo[];
+  readonly options: { readonly browserSessionId?: string };
+  currentTab(): Tab | undefined;
+  outputFile(name: string, exclusive?: boolean): Promise<string>;
+  trackPendingDownload(promise: Promise<unknown>, filename?: string): void;
+};
 
 export const TabEvents = {
   modalState: 'modalState'
@@ -82,7 +109,7 @@ function uniqueDownloadFileName(suggestedFilename: string): string {
 }
 
 export class Tab extends EventEmitter<TabEventsInterface> {
-  readonly context: Context;
+  readonly context: TabOwner;
   readonly page: playwright.Page;
   private _lastTitle = 'about:blank';
   private _consoleMessages: ConsoleMessage[] = [];
@@ -103,7 +130,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _pageListeners: { event: string, listener: (...args: any[]) => void }[] = [];
 
-  constructor(context: Context, page: playwright.Page, onPageClose: (tab: Tab) => void) {
+  constructor(context: TabOwner, page: playwright.Page, onPageClose: (tab: Tab) => void) {
     super();
     this.context = context;
     this.page = page;
@@ -153,7 +180,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   modalStates(): ModalState[] {
-    return this._modalStates;
+    return this._modalStates.slice();
   }
 
   setModalState(modalState: ModalState) {
@@ -272,6 +299,20 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   lastTitle(): string {
     return this._lastTitle;
+  }
+
+  url(): string {
+    return this.page.url();
+  }
+
+  isClosed(): boolean {
+    return this.page.isClosed();
+  }
+
+  async saveFullPageScreenshot(fileName: string): Promise<string> {
+    const path = await this.context.outputFile(fileName);
+    await this.page.screenshot({ path, fullPage: true });
+    return path;
   }
 
   setDefaultTimeout(timeout: number) {
@@ -591,7 +632,7 @@ function navigationFailureToConsoleMessage(error: unknown): ConsoleMessage {
   return { type: undefined, text, toString: () => `Error: ${text}` };
 }
 
-export function renderModalStates(context: Context, modalStates: ModalState[]): string[] {
+export function renderModalStates(context: Pick<TabOwner, 'config' | 'modalStateTools'>, modalStates: ModalState[]): string[] {
   const result: string[] = ['### Modal state'];
   if (modalStates.length === 0)
     result.push('- There is no modal state present');
@@ -604,4 +645,104 @@ export function renderModalStates(context: Context, modalStates: ModalState[]): 
       result.push(`- [${description}]: can be handled by the "${tool?.schema.name}" tool`);
   }
   return result;
+}
+
+const scheduledWorkWindowMs = 100;
+// A short window for protocol events already on their way, not a DOM settle delay.
+const zeroSettleDeliveryGraceMs = 2;
+const pageActivityTimeoutMs = 10_000;
+const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
+
+export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500): Promise<R> {
+  const activity = new PageActivity(tab);
+  try {
+    const result = await callback();
+    await activity.waitUntilIdle(Math.min(scheduledWorkWindowMs, settleMs));
+    await waitForDomOnlyWork(tab, settleMs);
+    return result;
+  } finally {
+    activity.dispose();
+  }
+}
+
+class PageActivity {
+  private readonly _tab: Tab;
+  private readonly _inFlightRequests = new Set<Request>();
+  private _sawRequest = false;
+  private _mainFrameNavigated = false;
+  private _waitingForIdle = false;
+  private readonly _idle = Promise.withResolvers<void>();
+  private readonly _firstActivity = Promise.withResolvers<void>();
+  private readonly _timeout: ReturnType<typeof setTimeout>;
+
+  constructor(tab: Tab) {
+    this._tab = tab;
+    tab.page.on('request', this._onRequest);
+    tab.page.on('requestfinished', this._onRequestSettled);
+    tab.page.on('requestfailed', this._onRequestSettled);
+    tab.page.on('framenavigated', this._onFrameNavigated);
+    this._timeout = setTimeout(() => {
+      this.dispose();
+      this._idle.resolve();
+    }, pageActivityTimeoutMs);
+  }
+
+  async waitUntilIdle(firstActivityWindowMs: number): Promise<void> {
+    const zeroSettle = firstActivityWindowMs <= 0;
+    if (zeroSettle)
+      await setImmediate();
+    if (!this._sawRequest && !this._mainFrameNavigated)
+      await settleWithin(this._firstActivity.promise, zeroSettle ? zeroSettleDeliveryGraceMs : firstActivityWindowMs);
+    this._waitingForIdle = true;
+    if (!this._inFlightRequests.size && !this._mainFrameNavigated)
+      this._idle.resolve();
+    await this._idle.promise;
+  }
+
+  dispose(): void {
+    this._tab.page.off('request', this._onRequest);
+    this._tab.page.off('requestfinished', this._onRequestSettled);
+    this._tab.page.off('requestfailed', this._onRequestSettled);
+    this._tab.page.off('framenavigated', this._onFrameNavigated);
+    clearTimeout(this._timeout);
+  }
+
+  private _onRequest = (request: Request) => {
+    this._sawRequest = true;
+    this._inFlightRequests.add(request);
+    this._firstActivity.resolve();
+  };
+
+  private _onRequestSettled = (request: Request) => {
+    this._inFlightRequests.delete(request);
+    if (this._waitingForIdle && !this._inFlightRequests.size)
+      this._idle.resolve();
+  };
+
+  private _onFrameNavigated = (frame: playwright.Frame) => {
+    this._firstActivity.resolve();
+    if (frame.parentFrame())
+      return;
+    this._mainFrameNavigated = true;
+    this.dispose();
+    void this._tab.waitForLoadState('load').then(this._idle.resolve);
+  };
+}
+
+async function waitForDomOnlyWork(tab: Tab, settleMs: number): Promise<void> {
+  if (settleMs <= 0 || tab.page.isClosed())
+    return;
+  try {
+    await tab.waitForTimeout(settleMs);
+  } catch (error) {
+    const pageClosedWhileSettling = tab.page.isClosed() && error instanceof Error && targetClosedMessage.test(error.message);
+    if (!pageClosedWhileSettling)
+      throw error;
+  }
+}
+
+/** @public */
+export async function callOnPageNoTrace<T>(page: playwright.Page, callback: (page: playwright.Page) => Promise<T>): Promise<T> {
+  const internalPage = page as playwright.Page & { _wrapApiCall: (callback: () => Promise<T>, options: { internal: boolean }) => Promise<T> };
+  return await internalPage._wrapApiCall(() => callback(page), { internal: true });
 }

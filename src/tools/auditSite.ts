@@ -9,6 +9,7 @@ import { reserveReportPath, writeJsonReport } from './report.js';
 import type { JsonReportResource } from './report.js';
 import type { Response as ToolResponse } from '../response.js';
 import { TabEvents, type Tab } from '../tab.js';
+import type { Context } from '../context.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { HtmlPatternGroups } from '../utils/htmlPatterns.js';
 import { logUnhandledError } from '../utils/log.js';
@@ -230,8 +231,7 @@ function parseSitemapUrl(input: string, base: URL, scope: CrawlScope, config: Fu
     throw new Error(`Sitemap URL must use http:// or https://. Received "${input}".`);
   if (url.username || url.password)
     throw new Error('Sitemap URL must not contain credentials.');
-  if (!scope.allowsOrigin(url) || scope.excludesPath(url))
-    throw new Error(`Sitemap URL "${input}" is outside the allowed crawl scope (start origin ${scope.startUrl.origin}).`);
+  scope.assertIncludes(url, `Sitemap URL "${input}"`);
   if (!isUrlAllowedByOriginPolicy(config.network, url.href))
     throw new Error(`Sitemap URL "${input}" is blocked by the server network policy.`);
   url.hash = '';
@@ -349,14 +349,9 @@ function dialogFailure(description: string): Error {
   return new Error(`The page opened a dialog that the crawl does not answer, so it was not audited: ${shown}`);
 }
 
-function watchForDialog(tab: Tab, requestedUrl: string) {
-  let listener: ((state: { type: string, description: string }) => void) | undefined;
-  let fired = false;
+function watchNavigationCommit(page: Page, requestedUrl: string) {
   let navigationResponse: Response | undefined;
   let committed = false;
-  let raisedByOutgoingDocument = false;
-  const hasOutgoingDocument = tab.page.url() !== 'about:blank';
-  let navigationMayHaveStarted = false;
   const withoutFragment = (url: string) => url.split('#')[0];
   const requested = withoutFragment(new URL(requestedUrl).href);
   const isRequestedNavigation = (request: Request) => {
@@ -368,10 +363,32 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   };
   const onResponse = (response: Response) => {
     const request = response.request();
-    if (request.isNavigationRequest() && response.frame() === tab.page.mainFrame() && isRequestedNavigation(request))
+    if (request.isNavigationRequest() && response.frame() === page.mainFrame() && isRequestedNavigation(request))
       navigationResponse = response;
   };
-  tab.page.on('response', onResponse);
+  page.on('response', onResponse);
+  return {
+    detectCommit: () => page.addInitScript(({ onNewDocument }) => {
+      if (window === window.top)
+        void onNewDocument(location.href).catch(() => {});
+    }, {
+      onNewDocument: async (url: string) => {
+        if (navigationResponse && !navigationResponse.request().redirectedTo() && withoutFragment(url) === withoutFragment(navigationResponse.url()))
+          committed = true;
+      },
+    }, { exposeFunctions: true }),
+    committed: () => committed,
+    stop: () => page.off('response', onResponse),
+  };
+}
+
+function watchForDialog(tab: Tab, requestedUrl: string) {
+  let listener: ((state: { type: string, description: string }) => void) | undefined;
+  let fired = false;
+  let raisedByOutgoingDocument = false;
+  const hasOutgoingDocument = tab.url() !== 'about:blank';
+  let navigationMayHaveStarted = false;
+  const navigation = watchNavigationCommit(tab.page, requestedUrl);
   const failed = new Promise<never>((_, reject) => {
     const present = openDialog(tab);
     if (present) {
@@ -384,21 +401,13 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
       if (state.type !== 'dialog')
         return;
       fired = true;
-      raisedByOutgoingDocument = !navigationMayHaveStarted || (hasOutgoingDocument && !committed);
+      raisedByOutgoingDocument = !navigationMayHaveStarted || (hasOutgoingDocument && !navigation.committed());
       reject(dialogFailure(state.description));
     };
     tab.on(TabEvents.modalState, listener);
   });
   failed.catch(() => {});
-  const initScript = tab.page.addInitScript(({ onNewDocument }) => {
-    if (window === window.top)
-      void onNewDocument(location.href).catch(() => {});
-  }, {
-    onNewDocument: async (url: string) => {
-      if (navigationResponse && !navigationResponse.request().redirectedTo() && withoutFragment(url) === withoutFragment(navigationResponse.url()))
-        committed = true;
-    },
-  }, { exposeFunctions: true });
+  const initScript = navigation.detectCommit();
   return {
     ready: () => Promise.race([initScript.then(() => {
       navigationMayHaveStarted = true;
@@ -411,7 +420,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
         const disposal = initScript.then(script => script.dispose()).catch(logUnhandledError);
         await rejectOnAbort(() => Promise.race([disposal, failed]), signal).catch(() => {});
       }
-      tab.page.off('response', onResponse);
+      navigation.stop();
       if (listener)
         tab.off(TabEvents.modalState, listener);
     },
@@ -442,7 +451,12 @@ class CrawlScope {
     });
   }
 
-  allowsOrigin(candidate: URL): boolean {
+  assertIncludes(url: URL, description: string): void {
+    if (!this._allowsOrigin(url) || this._excludesPath(url))
+      throw new Error(`${description} is outside the allowed crawl scope (start origin ${this.startUrl.origin}).`);
+  }
+
+  private _allowsOrigin(candidate: URL): boolean {
     if (!this._params.sameOriginOnly)
       return true;
     if (!this._params.includeSubdomains)
@@ -451,7 +465,7 @@ class CrawlScope {
     return hostMatch && candidate.protocol === this.startUrl.protocol;
   }
 
-  excludesPath(candidate: URL): boolean {
+  private _excludesPath(candidate: URL): boolean {
     const path = candidate.pathname + candidate.search;
     return this._excludePatterns.some(pattern => pattern.test(path));
   }
@@ -466,7 +480,7 @@ class CrawlScope {
         url.searchParams.delete(key);
     }
     url.searchParams.sort();
-    if (!this.allowsOrigin(url) || this.excludesPath(url))
+    if (!this._allowsOrigin(url) || this._excludesPath(url))
       return null;
     return url.toString();
   }
@@ -528,7 +542,7 @@ class CrawlFrontier {
 }
 
 class OrderedLinkCommits {
-  dequeued = 0;
+  private _dequeued = 0;
   private _committed = 0;
   private readonly _pending = new Map<number, DiscoveredLinks>();
   private readonly _waiters: (() => void)[] = [];
@@ -536,7 +550,11 @@ class OrderedLinkCommits {
   constructor(private readonly _onCommit: (discovered: DiscoveredLinks) => void) {}
 
   get allCommitted(): boolean {
-    return this._committed === this.dequeued;
+    return this._committed === this._dequeued;
+  }
+
+  nextSequence(): number {
+    return this._dequeued++;
   }
 
   commit(sequence: number, discovered: DiscoveredLinks): void {
@@ -635,16 +653,15 @@ class SessionLossDetector {
   }
 }
 
-function assertSitemapFetchSupported(context: Tab['context']): void {
-  const browser = context.config.browser;
-  const factory = context.options.browserContextFactory;
-  if (browser.remoteEndpoint || browser.cdpEndpoint || factory.sharedContext || ('name' in factory && factory.name === 'vscode'))
+function assertSitemapFetchSupported(config: FullConfig, sharesExternalBrowserContext: boolean): void {
+  const browser = config.browser;
+  if (browser.remoteEndpoint || browser.cdpEndpoint || sharesExternalBrowserContext)
     throw new Error('Sitemap fetches run on the MCP host and do not support remoteEndpoint, cdpEndpoint, --extension, browser_connect providers, or custom contexts from createConnection(config, contextGetter). Use the provided URL strategy instead.');
   if (browser.launchOptions.proxy || browser.contextOptions.proxy)
     throw new Error('Sitemap fetches do not support browser proxies. Use the provided URL strategy when a proxy is required.');
 }
 
-async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: AuditSiteParams, context: Tab['context'], signal?: AbortSignal): Promise<void> {
+async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: AuditSiteParams, context: Context, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   const startUrl = scope.startUrl;
   if (params.strategy === 'provided') {
@@ -652,7 +669,7 @@ async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: 
     return;
   }
   if (params.strategy === 'sitemap') {
-    assertSitemapFetchSupported(context);
+    assertSitemapFetchSupported(context.config, context.sharesExternalBrowserContext());
     const validateUrl = (input: string, base: URL) => parseSitemapUrl(input, base, scope, context.config);
     const sitemapUrl = validateUrl(params.sitemapUrl ?? new URL('sitemap.xml', startUrl).toString(), startUrl);
     frontier.enqueueListed(await extractSitemapPages(sitemapUrl, validateUrl, signal), params.pageSelection);
@@ -706,7 +723,7 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
   }
   await rejectOnAbort(() => dialogWatch.guard(tab.waitForTimeout(params.waitAfterNavigationMs)), signal);
 
-  const reachedUrl = tab.page.url();
+  const reachedUrl = tab.url();
   if (!scope.admit(reachedUrl))
     throw new Error(`Requested URL "${item.url}" reached "${truncateDataUrls(reachedUrl)}", which is outside the allowed crawl scope or matches excludePathPatterns. The destination was not audited.`);
 
@@ -729,10 +746,9 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
   return { violations: violations.deduped, incomplete: incomplete?.deduped ?? null };
 }
 
-async function closeTabIfOpen(context: Tab['context'], tab: Tab | undefined): Promise<void> {
-  const index = tab ? context.tabs().indexOf(tab) : -1;
-  if (index !== -1)
-    await context.closeTab(index).catch(logUnhandledError);
+async function closeTabIfOpen(context: Context, tab: Tab | undefined): Promise<void> {
+  if (tab)
+    await context.closeTabIfOpen(tab).catch(logUnhandledError);
 }
 
 function topSummaryEntries(violations: SummaryViolation[]) {
@@ -882,7 +898,7 @@ function renderSiteSummary(report: SiteReport, pagesWithUnscannedFrames: PageRep
 }
 
 type CrawlSetup = {
-  context: Tab['context'];
+  context: Context;
   params: AuditSiteParams;
   scope: CrawlScope;
   frontier: CrawlFrontier;
@@ -972,7 +988,7 @@ class SiteCrawl {
         await rejectOnAbort(() => this._linkCommits.waitForCommit(), signal);
         continue;
       }
-      await this._auditPage(worker, item, this._linkCommits.dequeued++);
+      await this._auditPage(worker, item, this._linkCommits.nextSequence());
     }
   }
 
@@ -1002,7 +1018,7 @@ class SiteCrawl {
     const report = newPageReport(item);
     this.pages[sequence] = report;
     const tab = await this._readyTab(worker, item);
-    const urlBeforeNavigation = tab.page.url();
+    const urlBeforeNavigation = tab.url();
     const dialogWatch = watchForDialog(tab, item.url);
     let retry = false;
     try {
@@ -1022,7 +1038,7 @@ class SiteCrawl {
       await dialogWatch.stop(this._setup.signal);
       worker.abandoned = dialogWatch.fired();
       if (!this._setup.signal?.aborted) {
-        const reachedUrl = tab.page.url();
+        const reachedUrl = tab.url();
         let url = item.url;
         if (dialogWatch.raisedByOutgoingDocument())
           url = urlBeforeNavigation;
@@ -1074,14 +1090,13 @@ const auditSite = defineTabTool({
     type: 'destructive',
   },
 
-  handle: async (tab, params, response, signal) => {
+  handle: async (tab, params, response, signal, context) => {
     signal?.throwIfAborted();
     assertRuleOptionsValid({ rules: params.withRules, disableRules: params.disableRules });
 
-    const context = tab.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'audit-site');
     const scanStartedAt = Date.now();
-    const startUrl = resolveStartUrl(params, tab.page.url());
+    const startUrl = resolveStartUrl(params, tab.url());
     const scope = new CrawlScope(startUrl, params);
     const frontier = new CrawlFrontier(scope, params.maxPages);
     await seedFrontier(frontier, scope, params, context, signal);
@@ -1100,9 +1115,7 @@ const auditSite = defineTabTool({
       await crawl.run();
     } finally {
       await crawl?.closeTabs();
-      const originalTabIndex = context.tabs().indexOf(tab);
-      if (originalTabIndex !== -1)
-        await context.selectTab(originalTabIndex).catch(logUnhandledError);
+      await context.selectTabIfOpen(tab).catch(logUnhandledError);
     }
 
     signal?.throwIfAborted();
@@ -1130,10 +1143,10 @@ const auditSite = defineTabTool({
       description: 'Aggregated JSON report for the site accessibility crawl.',
     });
     signal?.throwIfAborted();
-    response.setStructuredContent(siteStructuredContent(report, reportResource, pagesWithUnscannedFrames, scannedPagesByViolations));
+    const structuredContent = siteStructuredContent(report, reportResource, pagesWithUnscannedFrames, scannedPagesByViolations);
 
     response.addCode('// Crawled pages in a temporary tab and aggregated Axe violations.');
-    response.addResult(renderSiteSummary(report, pagesWithUnscannedFrames, scannedPagesByViolations, reportResource.path));
+    response.addResult(renderSiteSummary(report, pagesWithUnscannedFrames, scannedPagesByViolations, reportResource.path), structuredContent);
   },
 });
 

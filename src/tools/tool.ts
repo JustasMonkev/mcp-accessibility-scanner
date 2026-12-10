@@ -16,25 +16,10 @@
 
 import type { z } from 'zod';
 import type { Context } from '../context.js';
-import type * as playwright from 'playwright';
 import type { ToolCapability } from '../../config.js';
-import type { Tab } from '../tab.js';
+import type { ModalState, Tab } from '../tab.js';
 import type { Response } from '../response.js';
 import type { ToolSchema } from '../mcp/tool.js';
-
-type FileUploadModalState = {
-  type: 'fileChooser';
-  description: string;
-  fileChooser: playwright.FileChooser;
-};
-
-type DialogModalState = {
-  type: 'dialog';
-  description: string;
-  dialog: playwright.Dialog;
-};
-
-export type ModalState = FileUploadModalState | DialogModalState;
 
 type ToolInputSchema = z.Schema<Record<string, unknown>>;
 
@@ -52,7 +37,7 @@ export function defineTool<Input extends ToolInputSchema>(tool: Tool<Input>): To
 }
 
 export type TabTool<Input extends ToolInputSchema = ToolInputSchema> = Omit<Tool<Input>, 'handle'> & {
-  handle: (tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
+  handle: (tab: Tab, params: z.output<Input>, response: Response, signal: AbortSignal | undefined, context: Context) => Promise<void>;
 };
 
 export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input>): Tool<Input> {
@@ -64,7 +49,7 @@ export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input
       if (modalError)
         response.addError(`${modalError}\n${tab.modalStatesMarkdown().join('\n')}`);
       else
-        await tool.handle(tab, params, response, signal);
+        await tool.handle(tab, params, response, signal, context);
     },
   };
 }

@@ -19,10 +19,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium, type Browser, type BrowserContext } from 'playwright';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
+import { Context } from '../src/context.js';
 import { contextFactory, type BrowserContextFactory } from '../src/browserContextFactory.js';
 import { resolveConfig, type FullConfig } from '../src/config.js';
 import { wrapInProcess } from '../src/mcp/server.js';
@@ -456,8 +457,8 @@ function watchUnhandledRejections() {
   const listener = (reason: unknown) => reasons.push(reason);
   process.on('unhandledRejection', listener);
   return async () => {
-    // Node reports an unhandled rejection after the microtask queue drains.
-    await new Promise(resolve => setTimeout(resolve, 100));
+    // Node reports an unhandled rejection once the microtask queue drains, before the next macrotask.
+    await new Promise(resolve => setTimeout(resolve, 0));
     process.off('unhandledRejection', listener);
     return reasons;
   };
@@ -571,15 +572,18 @@ it('holds the idle release while a download is still streaming, then releases an
   const outputDir = path.join(directory, 'downloads');
   const config = await persistentConfig(profile, outputDir, 500);
   const { factory, launched } = trackedFactory(config);
+  const tracked = vi.spyOn(Context.prototype, 'trackPendingDownload');
+  onTestFinished(() => tracked.mockRestore());
   const client = await connect(config, factory);
   await startSlowDownload(client);
   const first = launched[0];
   await first.pages()[0].evaluate(() => localStorage.setItem('previousLaunch', 'saved'));
   let released = false;
   first.once('close', () => { released = true; });
-  // Several idle windows pass with the save incomplete: the browser must not be
-  // released underneath it, and must stay usable.
-  await new Promise(resolve => setTimeout(resolve, 2000));
+  // With the save incomplete the context counts it as pending, which holds the
+  // idle release, so the browser must not be released underneath it and must stay usable.
+  const context = tracked.mock.contexts[0] as Context;
+  expect(context.hasPendingDownloads()).toBe(true);
   expect(released).toBe(false);
   expect(first.browser()!.isConnected()).toBe(true);
   expect(await call(client, 'browser_snapshot')).toContain('Slow download fixture');

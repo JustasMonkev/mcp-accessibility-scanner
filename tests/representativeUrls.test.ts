@@ -226,10 +226,8 @@ describe('selectRepresentativeUrls', () => {
 
   it('merges a flat list of single pages as one part', () => {
     const urls = Array.from({ length: 100000 }, (_, index) => `https://example.com/page-${index}`);
-    const startedAt = performance.now();
     expect(selectRepresentativeUrls(urls, 200)).toEqual(urls.slice(0, 200));
-    expect(performance.now() - startedAt).toBeLessThan(5000);
-  });
+  }, 5000);
 
   it('walks a 20,000-segment URL path without exhausting the stack', () => {
     const deep = `https://example.com/${Array.from({ length: 20000 }, (_, index) => `s${index}`).join('/')}`;
@@ -294,10 +292,8 @@ describe('selectRepresentativeUrls', () => {
 
   it('handles a large list within the maximum budget quickly', () => {
     const urls = Array.from({ length: 20000 }, (_, index) => `https://example.com/section-${index % 40}/page-${index}`);
-    const startedAt = performance.now();
     const selected = selectRepresentativeUrls(urls, 200);
     expect(selected).toHaveLength(200);
     expect(new Set(selected.map(url => url.split('/')[3])).size).toBe(40);
-    expect(performance.now() - startedAt).toBeLessThan(5000);
-  });
+  }, 5000);
 });

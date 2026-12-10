@@ -91,14 +91,10 @@ it(`reports consumed response body metadata without replaying requests (${browse
         cases.push(['/large', 'GET', 15_000_000]);
       for (const [route, method, size] of cases) {
         const consumed = await page.evaluate(async ({ route, method }) => {
-          const controller = new AbortController();
-          const deadline = setTimeout(() => controller.abort(), 2000);
           try {
-            return (await (await fetch(route, { method, signal: controller.signal })).arrayBuffer()).byteLength;
+            return (await (await fetch(route, { method })).arrayBuffer()).byteLength;
           } catch {
             return -1;
-          } finally {
-            clearTimeout(deadline);
           }
         }, { route, method });
         expect(consumed).toBe(size);

@@ -18,7 +18,6 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import vm from 'node:vm';
-import { setTimeout as delay } from 'node:timers/promises';
 import { describe, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { BrowserSessionRegistry } from '../src/browserSessions.js';
@@ -66,7 +65,7 @@ function contextHarness(label: string) {
     },
   };
   const context = {
-    config: {}, currentTab: () => tab, tabs: () => [tab],
+    config: {}, currentTab: () => tab,
     beginToolCall: () => { ++busy; return () => --busy; },
     runToolCall: (_endToolCall: () => void, work: () => Promise<unknown>) => work(),
     currentTabOrDie: () => tab,
@@ -78,7 +77,7 @@ function contextHarness(label: string) {
     dispose: async () => { disposed = true; },
   };
   const tab = { context, page, modalStates: () => [], operationTimeout: () => 25,
-    isCurrentTab: () => true, updateTitle: async () => undefined,
+    isCurrentTab: () => true, isClosed: () => page.isClosed(), updateTitle: async () => undefined,
   };
   return { context, tab, calls: () => calls, busy: () => busy, reads: () => reads, disposed: () => disposed,
     evaluations: () => evaluations, transferredBytes: () => transferredBytes, received: () => received,
@@ -512,10 +511,7 @@ describe('WebMCP backend scope and argument contracts', () => {
     await h.backend.listTools(request('bs_a'));
     a.removeTools();
     await h.backend.callTool(defaultTool.name, input, request());
-    const deadline = Date.now() + 500;
-    while (!h.notifications() && Date.now() < deadline)
-      await delay(5);
-    assert.equal(h.notifications(), 1);
+    await vi.waitFor(() => assert.equal(h.notifications(), 1));
     assert.deepEqual(await h.backend.listTools(request('bs_a')), []);
     h.backend.serverClosed();
   });

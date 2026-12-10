@@ -1054,7 +1054,8 @@ describe('extension protocol v2', () => {
           new AbortController().signal);
       let settled = false;
       void connecting.then(() => settled = true, () => settled = true);
-      await new Promise(resolve => setTimeout(resolve, 20));
+      // The approval page has been opened; the connection waits for the extension.
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
       expect(settled).toBe(false);
 
       const args = vi.mocked(spawn).mock.calls[0][1] as string[];
@@ -1334,15 +1335,17 @@ describe('extension protocol v2', () => {
     });
     const relay = new CDPRelayServer(server, { browserChannel: 'chromium', userDataDir, profileDirName: 'Profile 1' });
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(new Error('test timeout')), 1000);
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
           { name: 'test-client', version: '1.0.0' },
           controller.signal);
+      // Rejected up front, not left waiting for an extension that never connects.
+      let settled = false;
+      void connecting.then(() => settled = true, () => settled = true);
+      await expect.poll(() => settled, { timeout: 1000 }).toBe(true);
       await expect(connecting).rejects.toThrow('Playwright Extension is not installed in profile "Profile 1"');
       expect(spawn).not.toHaveBeenCalled();
     } finally {
-      clearTimeout(abortTimer);
       controller.abort(new Error('test cleanup'));
       relay.stop();
       await new Promise<void>(resolve => server.close(() => resolve()));
@@ -1420,15 +1423,17 @@ describe('extension protocol v2', () => {
     });
     const relay = new CDPRelayServer(server, { browserChannel: 'chromium', userDataDir, profileDirName: 'Profile 1' });
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(new Error('test timeout')), 250);
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
           { name: 'test-client', version: '1.0.0' },
           controller.signal);
+      // Rejected up front, not left waiting for an extension that never connects.
+      let settled = false;
+      void connecting.then(() => settled = true, () => settled = true);
+      await expect.poll(() => settled, { timeout: 250 }).toBe(true);
       await expect(connecting).rejects.toThrow('Playwright Extension is not installed in profile "Profile 1"');
       expect(spawn).not.toHaveBeenCalled();
     } finally {
-      clearTimeout(abortTimer);
       controller.abort(new Error('test cleanup'));
       relay.stop();
       await new Promise<void>(resolve => server.close(() => resolve()));

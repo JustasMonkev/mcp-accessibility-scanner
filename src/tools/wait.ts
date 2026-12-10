@@ -18,8 +18,8 @@ import { z } from 'zod';
 import { defineTool } from './tool.js';
 import { rejectOnAbort } from '../utils/timeout.js';
 
+import type { Page } from 'playwright';
 import type { Response } from '../response.js';
-import type { Tab } from '../tab.js';
 
 const maxWaitSeconds = 30;
 
@@ -53,7 +53,7 @@ const wait = defineTool({
     ];
 
     if (conditions.length) {
-      await waitForFirstTextCondition(tab, conditions, seconds, response, signal);
+      await waitForFirstTextCondition(tab.page, conditions, seconds, response, signal);
     } else if (seconds) {
       response.addCode(`await new Promise(f => setTimeout(f, ${seconds} * 1000));`);
       await sleep(seconds * 1000, signal);
@@ -65,14 +65,14 @@ const wait = defineTool({
   },
 });
 
-async function waitForFirstTextCondition(tab: Tab, conditions: TextCondition[], seconds: number | undefined, response: Response, signal?: AbortSignal): Promise<void> {
+async function waitForFirstTextCondition(page: Page, conditions: TextCondition[], seconds: number | undefined, response: Response, signal?: AbortSignal): Promise<void> {
   const timeout = seconds ? seconds * 1000 : undefined;
   response.addCode(replayableTextWait(conditions, timeout));
 
   const cancelLosers = new AbortController();
   const waitSignal = signal ? AbortSignal.any([signal, cancelLosers.signal]) : cancelLosers.signal;
   const waits = conditions.map(async ({ text, state }) => {
-    await tab.page.getByText(text).first().waitFor({ state, timeout, signal: waitSignal });
+    await page.getByText(text).first().waitFor({ state, timeout, signal: waitSignal });
     return `Waited for ${text}`;
   });
   try {

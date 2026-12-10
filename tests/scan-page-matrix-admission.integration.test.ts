@@ -114,25 +114,6 @@ function text(result: Awaited<ReturnType<Client['callTool']>>): string {
   return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
 }
 
-function withinMs<T>(promise: Promise<T>, ms: number, description: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${description} did not return within ${ms}ms`)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-async function evaluateUntil(target: Client, expression: string, expected: string): Promise<string> {
-  let last = '';
-  for (let attempt = 0; attempt < 50; attempt++) {
-    last = text(await target.callTool({ name: 'browser_evaluate', arguments: { function: expression } }));
-    if (last.includes(expected))
-      return last;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  return last;
-}
-
 // One server, two connections: each gets its own MCP context, but both attach
 // to the browser's existing context and so share its pages.
 async function withSharedBrowser(run: (connect: (name: string) => Promise<Client>) => Promise<void>): Promise<void> {
@@ -225,23 +206,23 @@ it('reports a dialog opened by a variant and restores the original state once it
 
   // The alert pauses the page, so every later page command waits on it; the
   // scan must not hold the context until something answers the dialog.
-  const scan = await withinMs(client.callTool({ name: 'scan_page_matrix', arguments: {
+  const scan = await client.callTool({ name: 'scan_page_matrix', arguments: {
     reportFile: 'dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
     variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 }, media: { colorScheme: 'dark' }, zoomPercent: 150 }],
-  } }), 15_000, 'scan_page_matrix');
+  } }, { timeout: 15_000 });
   expect(scan.isError).toBe(true);
   expect(text(scan)).toContain('opened a dialog during variant "narrow"');
   expect(text(scan)).toContain('narrow layout');
   await expect(fs.access(path.join(directory, 'dialog.json'))).rejects.toThrow();
 
   // The restore is still pending, so a page change now would be overwritten by it.
-  const resize = await withinMs(client.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } }), 15_000, 'browser_resize');
+  const resize = await client.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } }, { timeout: 15_000 });
   expect(resize.isError).toBe(true);
   expect(text(resize)).toContain('busy because "scan_page_matrix" requires exclusive access');
 
-  const answered = await withinMs(client.callTool({ name: 'browser_handle_dialog', arguments: { accept: true } }), 15_000, 'browser_handle_dialog');
+  const answered = await client.callTool({ name: 'browser_handle_dialog', arguments: { accept: true } }, { timeout: 15_000 });
   expect(answered.isError, text(answered)).not.toBe(true);
-  expect(await evaluateUntil(client, state, '1280x720 zoom=none dark=false')).toContain('1280x720 zoom=none dark=false');
+  await expect.poll(async () => text(await client.callTool({ name: 'browser_evaluate', arguments: { function: state } })), { timeout: 5000, interval: 100 }).toContain('1280x720 zoom=none dark=false');
 
   // The page claim is released after the restore, so the page can be scanned again.
   const again = await client.callTool({ name: 'scan_page_matrix', arguments: {
@@ -252,7 +233,7 @@ it('reports a dialog opened by a variant and restores the original state once it
   // Once restored, page changes are admitted and survive.
   const resized = await client.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } });
   expect(resized.isError, text(resized)).not.toBe(true);
-  expect(await evaluateUntil(client, state, '900x600')).toContain('900x600 zoom=none dark=false');
+  await expect.poll(async () => text(await client.callTool({ name: 'browser_evaluate', arguments: { function: state } })), { timeout: 5000, interval: 100 }).toContain('900x600 zoom=none dark=false');
   await client.callTool({ name: 'browser_resize', arguments: { width: 1280, height: 720 } });
 });
 
@@ -272,7 +253,9 @@ it('property: another client sharing the page cannot change it while a matrix sc
       variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
     } });
     // Hold the variant's reload, not a wall-clock timer, while the other client tries different calls.
-    const resume = await withinMs(held.promise, 5000, 'matrix variant reload').finally(() => { nextDarkReload = undefined; });
+    const reloadOrResult = await Promise.race([held.promise, firstScan]).finally(() => { nextDarkReload = undefined; });
+    expect(typeof reloadOrResult, 'scan_page_matrix returned before its variant reload').toBe('function');
+    const resume = reloadOrResult as () => void;
     try {
       const competitors = [
         { name: 'browser_emulate_media', arguments: { colorScheme: 'light' } },
@@ -405,10 +388,10 @@ it('lets browser_close tear down a restore left waiting on a dialog when browser
     const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dialog` } });
     expect(navigated.isError, text(navigated)).not.toBe(true);
 
-    const scan = await withinMs(blocked.callTool({ name: 'scan_page_matrix', arguments: {
+    const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
       reportFile: 'blocked-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
       variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
-    } }), 15_000, 'scan_page_matrix');
+    } }, { timeout: 15_000 });
     expect(scan.isError).toBe(true);
     expect(text(scan)).toContain('opened a dialog during variant "narrow"');
     // The guidance must not send the client to a tool this server rejects.
@@ -416,9 +399,9 @@ it('lets browser_close tear down a restore left waiting on a dialog when browser
     expect(text(scan)).not.toMatch(/answer it with browser_handle_dialog|can be handled by/);
 
     // Ordinary page changes still wait for the restore, but teardown cancels it.
-    const resize = await withinMs(blocked.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } }), 15_000, 'browser_resize');
+    const resize = await blocked.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } }, { timeout: 15_000 });
     expect(text(resize)).toContain('busy because "scan_page_matrix" requires exclusive access');
-    const closed = await withinMs(blocked.callTool({ name: 'browser_close', arguments: {} }), 15_000, 'browser_close');
+    const closed = await blocked.callTool({ name: 'browser_close', arguments: {} }, { timeout: 15_000 });
     expect(closed.isError, text(closed)).not.toBe(true);
 
     const reopened = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/` } });
@@ -439,17 +422,17 @@ it('reports a dialog opened while the original state is read, leaving nothing fo
     const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/alert-on-read` } });
     expect(navigated.isError, text(navigated)).not.toBe(true);
 
-    const scan = await withinMs(blocked.callTool({ name: 'scan_page_matrix', arguments: {
+    const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
       reportFile: 'capture-dialog.json', withRules: ['image-alt'],
       variants: [{ name: 'baseline' }, { name: 'dark', media: { colorScheme: 'dark' } }],
-    } }), 15_000, 'scan_page_matrix');
+    } }, { timeout: 15_000 });
     expect(scan.isError).toBe(true);
     expect(text(scan)).toContain('opened a dialog while the matrix scan was reading its original viewport, media and zoom');
     expect(text(scan)).toContain('media read');
     expect(text(scan)).not.toContain('attempt to restore');
     await expect(fs.access(path.join(directory, 'capture-dialog.json'))).rejects.toThrow();
 
-    const closed = await withinMs(blocked.callTool({ name: 'browser_close', arguments: {} }), 15_000, 'browser_close');
+    const closed = await blocked.callTool({ name: 'browser_close', arguments: {} }, { timeout: 15_000 });
     expect(closed.isError, text(closed)).not.toBe(true);
   } finally {
     await blocked.callTool({ name: 'browser_close', arguments: {} }).catch(() => {});
@@ -468,15 +451,15 @@ it('lets browser_session_close close a session whose restore waits on a dialog n
     const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dialog`, browserSessionId } });
     expect(navigated.isError, text(navigated)).not.toBe(true);
 
-    const scan = await withinMs(blocked.callTool({ name: 'scan_page_matrix', arguments: {
+    const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
       browserSessionId, reportFile: 'session-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
       variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
-    } }), 15_000, 'scan_page_matrix');
+    } }, { timeout: 15_000 });
     expect(scan.isError).toBe(true);
     expect(text(scan)).toContain('opened a dialog during variant "narrow"');
 
     // Only the background restore remains, and closing the session cancels it.
-    const closed = await withinMs(blocked.callTool({ name: 'browser_session_close', arguments: { browserSessionId } }), 15_000, 'browser_session_close');
+    const closed = await blocked.callTool({ name: 'browser_session_close', arguments: { browserSessionId } }, { timeout: 15_000 });
     expect(closed.isError, text(closed)).not.toBe(true);
     const after = await blocked.callTool({ name: 'browser_tabs', arguments: { action: 'list', browserSessionId } });
     expect(text(after)).toContain('Unknown browserSessionId');

@@ -32,7 +32,7 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
   let received: unknown;
   let active = 0;
   let maximumActive = 0;
-  let evaluationDelay = 0;
+  let evaluationGate: Promise<void> | undefined;
   let transferred = 0;
   let execute: (input: unknown) => unknown = input => ({ echoed: input });
   const page = Object.assign(new EventEmitter(), { frames: () => frames, isClosed: () => false });
@@ -59,8 +59,7 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
         ++active;
         maximumActive = Math.max(maximumActive, active);
         try {
-          if (evaluationDelay)
-            await delay(evaluationDelay);
+          await evaluationGate;
           const evaluate = vm.runInContext(`(${fn.toString()})`, sandbox);
           let serialized: string;
           try {
@@ -81,13 +80,21 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
   });
   const context = {};
   // SAFETY: only the listed Page/Tab operations are reached by the WebMCP adapter.
-  const tab = { page, context, modalStates: () => [], operationTimeout: () => 30, isCurrentTab: () => true } as unknown as Tab;
+  const tab = { page, context, modalStates: () => [], operationTimeout: () => 30, isCurrentTab: () => true, isClosed: () => page.isClosed() } as unknown as Tab;
   return {
     tab, page, frames, context,
     setRegistrations: (value: Record<string, unknown>[]) => { registrations = value; },
     setExecute: (value: (input: unknown) => unknown) => { execute = value; },
-    setEvaluationDelay: (value: number) => { evaluationDelay = value; },
-    calls: () => calls, received: () => received, maximumActive: () => maximumActive, transferred: () => transferred,
+    /** Holds every evaluation until the returned release is called. */
+    holdEvaluations: () => {
+      const gate = Promise.withResolvers<void>();
+      evaluationGate = gate.promise;
+      return () => {
+        evaluationGate = undefined;
+        gate.resolve();
+      };
+    },
+    calls: () => calls, received: () => received, active: () => active, maximumActive: () => maximumActive, transferred: () => transferred,
   };
 }
 
@@ -105,14 +112,6 @@ function registration(name = 'echo', description = name) {
 
 function baseNames(tools: WebMCPToolDefinition[]) {
   return tools.map(tool => tool.schema.name.replace(/_[a-f0-9]{20}$/, '')).sort();
-}
-
-async function until(check: () => boolean) {
-  const deadline = Date.now() + 1500;
-  while (!check()) {
-    assert.ok(Date.now() < deadline, 'condition did not become true');
-    await delay(5);
-  }
 }
 
 describe('WebMCP discovery and identity', () => {
@@ -211,8 +210,12 @@ describe('WebMCP discovery and identity', () => {
 
   it('bounds frame concurrency and frame count', async () => {
     const h = harness([registration()], 40);
-    h.setEvaluationDelay(2);
-    const tools = await listWebMCPTools(h.tab);
+    const release = h.holdEvaluations();
+    const listing = listWebMCPTools(h.tab);
+    // Every evaluation the limit admits is now held, and the rest are queued behind them.
+    await vi.waitFor(() => assert.equal(h.active(), 4));
+    release();
+    const tools = await listing;
     assert.equal(tools.length, 32);
     assert.ok(h.maximumActive() <= 4);
   });
@@ -365,17 +368,16 @@ describe('WebMCP discovery and identity', () => {
     assert.deepEqual(baseNames(await listWebMCPTools(h.tab)), ['webmcp_valid']);
   });
 
-  it('advertises formats without evaluating them outside the page', async () => {
+  // The time limit is the bound: ajv-formats' url expression backtracks for seconds on this input.
+  it('advertises formats without evaluating them outside the page', { timeout: 500 }, async () => {
     const schema = { type: 'object', properties: { value: { type: 'string', format: 'url' }, format: { type: 'string', enum: ['a'] } }, required: ['format'] };
     const h = harness([{ ...registration('link'), inputSchema: schema }]);
     const [tool] = await listWebMCPTools(h.tab);
     assert.deepEqual(tool.schema.inputSchema, schema);
     // Backtracks for seconds in ajv-formats' url expression, within the argument size limit.
     const input = { value: `http://${'a:'.repeat(40000)}@!`, format: 'a' };
-    const started = performance.now();
     const r = response();
     await tool.handle(input, r.value);
-    assert.ok(performance.now() - started < 500, `validation took ${performance.now() - started}ms`);
     assert.equal(r.errors.length, 0);
     assert.deepEqual(h.received(), input);
     // Only the format keyword is dropped: a property named `format` is still validated.
@@ -457,7 +459,7 @@ describe('WebMCP discovery and identity', () => {
     // The deadline is taken first and each frame checks it once; the fourth
     // reading is the first compilation's, and the next one is past it.
     let readings = 0;
-    const start = Date.now();
+    const start = 1_700_000_000_000;
     const now = vi.spyOn(Date, 'now').mockImplementation(() => ++readings <= 3 ? start : start + 60_000);
     try {
       assert.equal((await listWebMCPTools(h.tab)).length, 1);
@@ -636,14 +638,18 @@ describe('WebMCP execution boundaries', () => {
   it('keeps refusing a call whose browser connection dropped while the page action runs', async () => {
     const h = harness([registration()]);
     const first = Promise.withResolvers<unknown>();
-    h.setExecute(() => first.promise);
+    const executing = Promise.withResolvers<void>();
+    h.setExecute(() => {
+      executing.resolve();
+      return first.promise;
+    });
     const [tool] = await listWebMCPTools(h.tab);
     const frame = h.frames[0];
     const evaluate = frame.evaluate;
-    // A closed connection rejects the evaluation; the page keeps running it.
+    // A closed connection rejects the evaluation once the page is running it; the page keeps running it.
     frame.evaluate = async (fn, arg) => {
       void evaluate(fn, arg).catch(() => {});
-      await delay(5);
+      await executing.promise;
       throw new Error('Target page, context or browser has been closed');
     };
     const dropped = response();
@@ -681,7 +687,8 @@ describe('WebMCP execution boundaries', () => {
     first.resolve({ done: true });
   });
 
-  it('interrupts argument validation that a page schema makes slow', async () => {
+  // The time limit is the bound on the interrupted validation; the call is cut off at 500 ms.
+  it.each(['recursive', 'unique'])('interrupts argument validation that a page schema makes slow (%s)', { timeout: 2000 }, async name => {
     let nested: unknown[] = [];
     for (let depth = 0; depth < 26; depth++)
       nested = [nested];
@@ -694,18 +701,15 @@ describe('WebMCP execution boundaries', () => {
     ]);
     const tools = await listWebMCPTools(h.tab);
     assert.deepEqual(baseNames(tools), ['webmcp_recursive', 'webmcp_unique']);
-    const inputs = [{ value: nested }, { value: Array.from({ length: 20000 }, (_, x) => ({ x })) }];
-    for (const [index, tool] of tools.entries()) {
-      const started = performance.now();
-      const r = response();
-      await tool.handle(inputs[index], r.value);
-      assert.ok(performance.now() - started < 2000, `validation took ${performance.now() - started}ms`);
-      assert.match(r.errors.join(''), /validation exceeded 500 ms/);
-      const valid = response();
-      await tool.handle({ value: [] }, valid.value);
-      assert.equal(valid.errors.length, 0);
-    }
-    assert.equal(h.calls(), 2);
+    const inputs: Record<string, Record<string, unknown>> = { recursive: { value: nested }, unique: { value: Array.from({ length: 20000 }, (_, x) => ({ x })) } };
+    const tool = tools.find(tool => baseNames([tool])[0] === `webmcp_${name}`)!;
+    const r = response();
+    await tool.handle(inputs[name], r.value);
+    assert.match(r.errors.join(''), /validation exceeded 500 ms/);
+    const valid = response();
+    await tool.handle({ value: [] }, valid.value);
+    assert.equal(valid.errors.length, 0);
+    assert.equal(h.calls(), 1);
   });
 
   it('does not execute an already-cancelled call', async () => {
@@ -721,12 +725,17 @@ describe('WebMCP execution boundaries', () => {
 
   it('releases the caller when cancellation arrives during execution', async () => {
     const h = harness([registration()]);
-    h.setExecute(() => new Promise(() => {}));
+    const executing = Promise.withResolvers<void>();
+    h.setExecute(() => {
+      executing.resolve();
+      return new Promise(() => {});
+    });
     const [tool] = await listWebMCPTools(h.tab);
     const controller = new AbortController();
     const r = response();
     const pending = tool.handle({}, r.value, controller.signal);
-    await until(() => h.calls() === 1);
+    await executing.promise;
+    assert.equal(h.calls(), 1);
     controller.abort();
     await pending;
     assert.match(r.errors.join(''), /cancelled/);
@@ -847,11 +856,11 @@ describe('WebMCP list-change observation', () => {
     try {
       const h = harness([registration()]);
       tools = await listWebMCPTools(h.tab);
-      await until(() => notices === 1);
+      await vi.waitFor(() => assert.equal(notices, 1));
       await observer.refresh();
       assert.equal(notices, 1);
       tools = [];
-      await until(() => notices === 2);
+      await vi.waitFor(() => assert.equal(notices, 2));
     } finally {
       observer.dispose();
     }

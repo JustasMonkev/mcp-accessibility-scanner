@@ -18,6 +18,7 @@ import readline from 'node:readline';
 
 import { program, Option } from 'commander';
 import * as mcpServer from './mcp/server.js';
+import { start } from './mcp/http.js';
 import { commaSeparatedList, resolveCLIConfig, semicolonSeparatedList, uploadDirectoryList } from './config.js';
 import { packageJSON } from './utils/package.js';
 import { Context } from './context.js';
@@ -191,7 +192,7 @@ configureBaseProgram()
 
       const skills = await loadBundledSkills();
       if (options.extension) {
-        await mcpServer.start(browserBackendFactory(config, extensionContextFactory, {
+        await start(browserBackendFactory(config, extensionContextFactory, {
           name: 'Playwright w/ extension',
           title: 'Accessibility Scanner (browser extension)',
           nameInConfig: 'playwright-extension',
@@ -234,11 +235,11 @@ configureBaseProgram()
           create: () => new ProxyBackend(makeProviders(false), undefined, config),
           createStateless: () => new ProxyBackend(makeProviders(true), sharedSelection, config),
         };
-        await mcpServer.start(factory, config.server);
+        await start(factory, config.server);
         return;
       }
 
-      await mcpServer.start(browserBackendFactory(config, browserContextFactory, {
+      await start(browserBackendFactory(config, browserContextFactory, {
         name: 'Playwright',
         title: 'Accessibility Scanner',
         nameInConfig: 'playwright',

@@ -53,16 +53,14 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a p
     await expect(fs.writeFile(path.join(cache, 'must-not-write'), 'probe')).rejects.toMatchObject({ code: 'EACCES' });
     vi.stubEnv('PLAYWRIGHT_BROWSERS_PATH', cache);
     await client.connect(await wrapInProcess(backend));
-    const started = performance.now();
-    const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 8000 });
-    const elapsedMs = performance.now() - started;
+    // The request timeout is the bound: a read-only cache must fail the install within 5s.
+    const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 5000 });
     const text = JSON.stringify(result.content);
     process.stdout.write(JSON.stringify({ scenario: 'read-only-browser-cache', platform: process.platform, machine: os.machine(), node: process.version,
-      playwright: playwrightPackage.version, playwrightCore: playwrightCorePackage.version, elapsedMs, isError: result.isError }) + '\n');
+      playwright: playwrightPackage.version, playwrightCore: playwrightCorePackage.version, isError: result.isError }) + '\n');
     expect(result.isError).toBe(true);
     expect(text).toMatch(/EACCES|EROFS/);
     expect(text).toContain('Failed to install browser');
-    expect(elapsedMs).toBeLessThan(5000);
     expect(children).toHaveLength(1);
     expect(children[0].exitCode).not.toBeNull();
     expect(children[0].exitCode).not.toBe(0);

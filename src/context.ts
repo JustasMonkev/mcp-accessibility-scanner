@@ -22,6 +22,7 @@ import { logUnhandledError, testDebug } from './utils/log.js';
 import { errorMessage } from './utils/errors.js';
 import { createShortGuid } from './utils/guid.js';
 import { Tab } from './tab.js';
+import type { ToolInfo } from './tab.js';
 import { outputFile } from './config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from './networkPolicy.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
@@ -30,9 +31,7 @@ import { InputRecorder, recorderBufferMs } from './inputRecorder.js';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from './utils/timeout.js';
 
 import type { FullConfig } from './config.js';
-import type { Tool } from './tools/tool.js';
 import type { BrowserContextFactory, ClientInfo, ContextHandle } from './browserContextFactory.js';
-import type { BrowserSessionBroker } from './browserSessions.js';
 import type { SessionLog } from './sessionLog.js';
 import type { RecordedAction, Recording, RecordingTarget } from './inputRecorder.js';
 
@@ -175,9 +174,14 @@ async function releaseTrace(browserContext: playwright.BrowserContext): Promise<
   }
 }
 
+type BrowserSessionBroker = {
+  open(): Promise<string>;
+  close(id: string): Promise<void>;
+};
+
 type ContextOptions = {
-  tools: Tool[];
-  modalStateTools?: Tool[];
+  tools: ToolInfo[];
+  modalStateTools?: ToolInfo[];
   config: FullConfig;
   browserContextFactory: BrowserContextFactory;
   sessionLog: (() => Promise<SessionLog | undefined>) | undefined;
@@ -188,8 +192,8 @@ type ContextOptions = {
 };
 
 export class Context {
-  readonly tools: Tool[];
-  readonly modalStateTools: Tool[];
+  readonly tools: ToolInfo[];
+  readonly modalStateTools: ToolInfo[];
   readonly config: FullConfig;
   readonly options: ContextOptions;
   private _browserContextPromise: Promise<ContextHandle> | undefined;
@@ -248,6 +252,14 @@ export class Context {
 
   tabs(): Tab[] {
     return this._tabs;
+  }
+
+  tabListing(): { title: string, url: string, current: boolean }[] {
+    return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() }));
+  }
+
+  async updateTabTitles(except?: Tab): Promise<void> {
+    await Promise.allSettled(this._tabs.filter(tab => tab !== except).map(tab => tab.updateTitle()));
   }
 
   useTabs(): Tab[] {
@@ -473,6 +485,18 @@ export class Context {
       throw new Error('Recording is already in progress.');
   }
 
+  async selectTabIfOpen(tab: Tab): Promise<void> {
+    const index = this._tabs.indexOf(tab);
+    if (index !== -1)
+      await this.selectTab(index);
+  }
+
+  async closeTabIfOpen(tab: Tab): Promise<void> {
+    const index = this._tabs.indexOf(tab);
+    if (index !== -1)
+      await this.closeTab(index);
+  }
+
   async closeTab(index: number | undefined): Promise<string> {
     const tab = index === undefined ? this._currentTab : this._tabs[index];
     if (!tab)
@@ -671,6 +695,15 @@ export class Context {
         this._pageClaims.delete(page);
     });
     return { release, canceled: claim.canceled.signal };
+  }
+
+  sharesExternalBrowserContext(): boolean {
+    const factory = this._browserContextFactory;
+    return !!factory.sharedContext || ('name' in factory && factory.name === 'vscode');
+  }
+
+  hasTool(name: string): boolean {
+    return this.tools.some(tool => tool.schema.name === name);
   }
 
   private _answersDialog(name: string): boolean {

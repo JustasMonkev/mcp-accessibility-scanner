@@ -18,7 +18,6 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { Response } from './response.js';
 import { createShortGuid } from './utils/guid.js';
 import { logUnhandledError } from './utils/log.js';
 import { outputFile } from './config.js';
@@ -26,7 +25,6 @@ import { createUrlRedactor } from './utils/urlRedaction.js';
 
 import type { FullConfig } from './config.js';
 import type * as actions from './actions.js';
-import type { Context } from './context.js';
 import type { Tab, TabSnapshot } from './tab.js';
 import { printToStderr } from './utils/terminal.js';
 
@@ -42,6 +40,16 @@ const nodeFileStorage: IFileStorage = {
   appendFile: (filePath, content) => fs.promises.appendFile(filePath, content),
 };
 
+type LoggedToolCall = {
+  readonly toolName: string;
+  readonly toolArgs: Record<string, unknown>;
+  readonly context: object;
+  result(): string;
+  isError(): boolean | undefined;
+  code(): string;
+  tabSnapshot(): Pick<TabSnapshot, 'url' | 'ariaSnapshot'> | undefined;
+};
+
 type LogEntry = {
   toolCall?: {
     toolName: string;
@@ -51,7 +59,7 @@ type LogEntry = {
     isError?: boolean;
   };
   userAction?: actions.Action;
-  source: Context;
+  source: object;
   tab?: Tab;
   browserSessionId?: string;
   code: string;
@@ -121,7 +129,7 @@ export class SessionLog {
     return new SessionLog(sessionFolder, nodeFileStorage, config.redactUrlParams);
   }
 
-  logResponse(response: Response, meta?: Record<string, unknown>) {
+  logResponse(response: LoggedToolCall, meta?: Record<string, unknown>) {
     const entry: LogEntry = {
       toolCall: {
         toolName: response.toolName,
@@ -182,7 +190,7 @@ export class SessionLog {
       browserSessionId: source.options.browserSessionId,
       code,
       tabSnapshot: {
-        url: tab.page.url(),
+        url: tab.url(),
         ariaSnapshot: action.ariaSnapshot || '',
       },
     };

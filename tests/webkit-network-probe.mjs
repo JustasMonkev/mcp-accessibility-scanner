@@ -27,12 +27,12 @@ import { WebSocketServer } from 'ws';
 // A clean run is stress-test evidence, not proof the native race is absent.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-webkit-network-'));
 const sockets = new Set();
-const delays = new Set();
+// Slow subresources stay pending until their page cancels them or the probe ends them.
+const pendingSubresources = new Set();
 const networkErrors = [];
 let browser;
 let server;
 let websocketServer;
-let deadline;
 let completed = 0;
 let cancelledSubresources = 0;
 try {
@@ -46,11 +46,9 @@ try {
     if (request.url.startsWith('/slow')) {
       response.writeHead(200, { 'content-type': 'application/javascript' });
       response.write('/* pending chunk */');
-      const timer = setTimeout(() => { delays.delete(timer); response.end(); }, 2000);
-      delays.add(timer);
+      pendingSubresources.add(response);
       response.once('close', () => {
-        clearTimeout(timer);
-        delays.delete(timer);
+        pendingSubresources.delete(response);
         if (!response.writableEnded)
           cancelledSubresources++;
       });
@@ -69,11 +67,8 @@ try {
   websocketServer = new WebSocketServer({ server });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `https://127.0.0.1:${server.address().port}`;
+  // Every browser wait below carries its own timeout; the CI job's timeout bounds the whole probe.
   browser = await webkit.launch({ timeout: 30_000 });
-  deadline = setTimeout(() => {
-    networkErrors.push('Probe exceeded 120 seconds');
-    void browser.close().catch(error => networkErrors.push(`Timed-out browser cleanup failed: ${error.message}`));
-  }, 120_000);
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   context.on('page', page => {
     page.on('crash', () => networkErrors.push('Page crashed'));
@@ -85,6 +80,9 @@ try {
     await page.goto(`${origin}/holder`, { waitUntil: 'domcontentloaded', timeout: 10_000 });
     await page.waitForFunction(() => window.socketOpened, null, { timeout: 10_000 });
   }));
+  // The holders' own subresources have served their purpose; only the navigating page's stay pending.
+  for (const response of pendingSubresources)
+    response.end();
   const navigating = await context.newPage();
   for (let round = 0; round < 200; round++) {
     await Promise.all([
@@ -101,12 +99,11 @@ try {
   process.stdout.write(JSON.stringify({ platform: process.platform, arch: process.arch, browser: browser.version(),
     executable: webkit.executablePath(), completed, cancelledSubresources, networkErrors, result: 'no crash observed; native race not ruled out' }) + '\n');
 } finally {
-  clearTimeout(deadline);
   try {
     await browser?.close();
   } finally {
-    for (const timer of delays)
-      clearTimeout(timer);
+    for (const response of pendingSubresources)
+      response.end();
     for (const client of websocketServer?.clients ?? [])
       client.terminate();
     for (const socket of sockets)

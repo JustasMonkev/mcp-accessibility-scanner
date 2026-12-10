@@ -350,10 +350,20 @@ describe('navigation interrupted by a load-time dialog', () => {
 
   it('delivers a navigation timeout that lands while the dialog is open, without server stack frames', async () => {
     config.timeouts.navigationTimeout = 500;
-    const navigation = await backend.callTool('browser_navigate', { url: 'http://fixture.local/alert' });
-    expect(navigation.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"alert" dialog with message "During load"') });
+    const navigate = Tab.prototype.navigate;
+    let tab: Tab | undefined;
+    const interception = vi.spyOn(Tab.prototype, 'navigate').mockImplementation(function(this: Tab, ...args) {
+      tab = this;
+      return navigate.apply(this, args);
+    });
+    try {
+      const navigation = await backend.callTool('browser_navigate', { url: 'http://fixture.local/alert' });
+      expect(navigation.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"alert" dialog with message "During load"') });
+    } finally {
+      interception.mockRestore();
+    }
     // The goto timeout expires while nobody has answered the dialog.
-    await new Promise(resolve => setTimeout(resolve, 900));
+    await vi.waitFor(() => expect(tab!.consoleMessages().map(message => message.text)).toContainEqual(expect.stringContaining('Navigation failed after dialog interruption')), { timeout: 5000 });
 
     const handled = await backend.callTool('browser_handle_dialog', { accept: true });
     expect(handled.isError).not.toBe(true);

@@ -348,22 +348,20 @@ export class CDPRelayServer {
       return;
     }
     const handler = this._handler;
-    const connection = new ExtensionConnection(ws);
-    this._extensionConnection = connection;
-    connection.onclose = reason => {
+    const messages: ExtensionMessages = handler instanceof ExtensionProtocolV3
+      ? { raw: message => handler.handleExtensionMessage(message) }
+      : { event: (method, params) => handler.handleExtensionEvent(method, params) };
+    const connection = new ExtensionConnection(ws, messages, reason => {
       if (this._extensionConnection !== connection)
         return;
       debugLogger('Extension WebSocket closed:', reason);
       handler.onExtensionDisconnect(reason);
       this._closePlaywrightConnection(`Extension disconnected: ${reason}`);
       this._resetExtensionConnection();
-    };
-    if (handler instanceof ExtensionProtocolV3) {
-      connection.onrawmessage = message => handler.handleExtensionMessage(message);
+    });
+    this._extensionConnection = connection;
+    if (handler instanceof ExtensionProtocolV3)
       handler.onExtensionConnect();
-    } else {
-      connection.onmessage = (method, params) => handler.handleExtensionEvent(method, params);
-    }
     this._extensionConnectionPromise.resolve();
   }
 
@@ -467,17 +465,21 @@ type ExtensionResponse = {
   error?: string;
 };
 
+type ExtensionMessages =
+  | { raw: (message: CDPMessage) => void }
+  | { event: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void };
+
 class ExtensionConnection {
   private readonly _ws: WebSocket;
+  private readonly _messages: ExtensionMessages;
+  private readonly _onDisconnect: (reason: string) => void;
   private readonly _callbacks = new Map<number, { resolve: (o: any) => void, reject: (e: Error) => void, error: Error }>();
   private _lastId = 0;
 
-  onmessage?: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void;
-  onrawmessage?: (message: CDPMessage) => void;
-  onclose?: (reason: string) => void;
-
-  constructor(ws: WebSocket) {
+  constructor(ws: WebSocket, messages: ExtensionMessages, onDisconnect: (reason: string) => void) {
     this._ws = ws;
+    this._messages = messages;
+    this._onDisconnect = onDisconnect;
     this._ws.on('message', this._onMessage.bind(this));
     this._ws.on('close', this._onClose.bind(this));
     this._ws.on('error', this._onError.bind(this));
@@ -520,8 +522,8 @@ class ExtensionConnection {
       return;
     }
     try {
-      if (this.onrawmessage)
-        this.onrawmessage(parsedJson);
+      if ('raw' in this._messages)
+        this._messages.raw(parsedJson);
       else
         this._handleParsedMessage(parsedJson);
     } catch (e) {
@@ -543,8 +545,8 @@ class ExtensionConnection {
       }
     } else if (object.id) {
       debugLogger('← Extension: unexpected response', object);
-    } else {
-      this.onmessage?.(object.method as keyof ExtensionEventsV2, object.params);
+    } else if ('event' in this._messages) {
+      this._messages.event(object.method as keyof ExtensionEventsV2, object.params);
     }
   }
 
@@ -553,7 +555,7 @@ class ExtensionConnection {
     const message = reason.toString();
     debugLogger(`<ws closed> code=${code} reason=${message}`);
     this._dispose();
-    this.onclose?.(message);
+    this._onDisconnect(message);
   }
 
   private _onError(event: websocket.ErrorEvent) {

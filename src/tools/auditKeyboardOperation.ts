@@ -230,7 +230,6 @@ const auditKeyboardOperation = defineTabTool({
       title: 'Keyboard operation scenario report',
       description: 'Expected-outcome checks for a caller-supplied keyboard scenario.',
     });
-    response.setStructuredContent({ kind: 'audit_keyboard_operation', ...report, report: resource, reportUri: resource.uri });
     const passedSteps = steps.filter(step => step.status === 'passed').length;
     const summary = [
       `Keyboard scenario: ${status}. ${passedSteps}/${steps.length} steps passed; ${findings.length} finding(s).`,
@@ -239,10 +238,11 @@ const auditKeyboardOperation = defineTabTool({
       'Results cover only this scenario, not conformance.',
       `JSON report: ${resource.path}`,
     ].join(' ');
+    const structuredContent = { kind: 'audit_keyboard_operation', ...report, report: resource, reportUri: resource.uri };
     if (status === 'incomplete')
-      response.addError(`${summary}\n${reason}`);
+      response.addError(`${summary}\n${reason}`, structuredContent);
     else
-      response.addResult(summary);
+      response.addResult(summary, structuredContent);
   },
 });
 

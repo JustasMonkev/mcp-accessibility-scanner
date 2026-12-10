@@ -75,6 +75,7 @@ import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported,
 import { ExtensionContextFactory } from '../src/extension/extensionContextFactory.js';
 import { VSCodeBrowserContextFactory } from '../src/vscode/browserContextFactory.js';
 import { resolveConfig } from '../src/config.js';
+import { settlesWithin } from './settlesWithin.js';
 
 // The stable persistent profile is discriminated per workspace by a hash of
 // the server's own working directory (see _createUserDataDir).
@@ -347,18 +348,17 @@ describe('browserContextFactory', () => {
       // unhandled EventEmitter error that terminated the MCP server; the pinned
       // path kept retrying until the startup deadline.
       const missing = createMockChildProcess();
-      spawnMock.mockImplementationOnce(() => {
-        setTimeout(() => missing.emit('error', missingExecutable()), 20);
-        return missing;
-      });
+      spawnMock.mockImplementationOnce(() => missing);
       connectOverCDP.mockRejectedValue(new Error('connect ECONNREFUSED'));
       const factory = contextFactory(await resolveConfig({
         browser: { isolated: true, cdpLaunch: { command: 'missing-app', port, startupTimeoutMs: 60_000 } },
       }));
-      const started = Date.now();
-      await expect(factory.createContext(clientInfo, new AbortController().signal))
+      const failure = expect(factory.createContext(clientInfo, new AbortController().signal))
           .rejects.toThrow(/^Failed to start CDP launch command "missing-app": spawn missing-app ENOENT\. Check that the application is installed/);
-      expect(Date.now() - started).toBeLessThan(5_000);
+      // The spawn fails once the factory is waiting on the process, long before the startup deadline.
+      await vi.waitFor(() => expect(missing.listenerCount('error')).toBeGreaterThan(0));
+      missing.emit('error', missingExecutable());
+      await settlesWithin(5_000, failure);
 
       // The factory stays usable once the application is fixed.
       const browser = createMockBrowser(createMockBrowserContext());
@@ -371,26 +371,29 @@ describe('browserContextFactory', () => {
 
     it('fails promptly when the launched command exits unsuccessfully, and keeps waiting after a clean hand-off exit', async () => {
       const crashed = createMockChildProcess();
-      spawnMock.mockImplementationOnce(() => {
-        setTimeout(() => crashed.emit('exit', 3, null), 20);
-        return crashed;
-      });
+      spawnMock.mockImplementationOnce(() => crashed);
       connectOverCDP.mockRejectedValue(new Error('connect ECONNREFUSED'));
       const factory = contextFactory(await resolveConfig({ browser: { cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 60_000 } } }));
-      await expect(factory.createContext(clientInfo, new AbortController().signal))
+      const failure = expect(factory.createContext(clientInfo, new AbortController().signal))
           .rejects.toThrow('CDP launch command "open" exited with code 3 before its CDP endpoint http://127.0.0.1:9222 became available.');
+      await vi.waitFor(() => expect(connectOverCDP).toHaveBeenCalled());
+      crashed.emit('exit', 3, null);
+      await failure;
 
       // `open -a <App>` exits 0 right after handing off to the application.
       const launcher = createMockChildProcess();
-      spawnMock.mockImplementationOnce(() => {
-        setTimeout(() => launcher.emit('exit', 0, null), 0);
-        return launcher;
-      });
+      spawnMock.mockImplementationOnce(() => launcher);
       const browser = createMockBrowser(createMockBrowserContext());
+      const firstAttach = Promise.withResolvers<never>();
       connectOverCDP.mockReset()
-          .mockImplementationOnce(() => new Promise((_, reject) => setTimeout(() => reject(new Error('connect ECONNREFUSED')), 30)))
+          .mockImplementationOnce(() => firstAttach.promise)
           .mockResolvedValue(browser);
-      const result = await factory.createContext(clientInfo, new AbortController().signal);
+      const attaching = factory.createContext(clientInfo, new AbortController().signal);
+      // The launcher exits while the first attach is still pending, and that attach then fails.
+      await vi.waitFor(() => expect(connectOverCDP).toHaveBeenCalledTimes(1));
+      launcher.emit('exit', 0, null);
+      firstAttach.reject(new Error('connect ECONNREFUSED'));
+      const result = await attaching;
       expect(connectOverCDP).toHaveBeenCalledTimes(2);
       await result.close();
     });
@@ -1170,6 +1173,10 @@ describe('browserContextFactory', () => {
   });
 
   describe('storage-state page replacement deadline', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    });
+
     // A context whose every closed page makes another one appear: the sweep
     // replaced newly arriving pages until a batch found none, so a continuing
     // stream of tabs made the first tool call wait forever.
@@ -1213,7 +1220,6 @@ describe('browserContextFactory', () => {
     }
 
     it('fails the whole replacement phase at one deadline and stops admitting new pages', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       const browserContext = createTabStreamContext();
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const factory = contextFactory(await resolveConfig({ browser: { contextOptions: { storageState: '/tmp/auth.json' } } }));
@@ -1230,7 +1236,6 @@ describe('browserContextFactory', () => {
     });
 
     it('lets replacements still in flight settle before removing the disposable profile', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       const browserContext = createTabStreamContext({ hangAfter: 3 });
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);

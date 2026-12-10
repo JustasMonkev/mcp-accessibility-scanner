@@ -19,9 +19,10 @@ import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import { chromium, type Browser, type ConnectOverCDPOptions } from 'playwright';
+import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { connectOverCDP, filterAutoAttach } from '../src/utils/cdpConnection.js';
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -296,8 +297,8 @@ type SyntheticTargetState = {
 async function busyPageCdpFixture(
   specs: SyntheticTargetSpec[],
   options: {
-    delayDetachMs?: number;
-    delayGetTargetInfoMs?: number;
+    /** Replies to these browser commands wait until the test calls `releaseHeldReplies()`. */
+    hold?: Array<'Target.detachFromTarget' | 'Target.getTargetInfo'>;
     onDetach?: (targetId: string, helpers: { emitAttach: (targetId: string, url: string) => string; emitSessionEvent: (sessionId: string, method: string) => void; closeTarget: (targetId: string) => void }) => void;
   } = {},
 ) {
@@ -307,6 +308,13 @@ async function busyPageCdpFixture(
   const browserSessions = new Set<string>();
   let sessionSeq = 0;
   let activeSocket: WebSocket | undefined;
+  const heldReplies: Array<() => void> = [];
+  const reply = (method: string, respond: () => void) => {
+    if (options.hold?.some(held => held === method))
+      heldReplies.push(respond);
+    else
+      respond();
+  };
 
   const addTarget = (spec: SyntheticTargetSpec): SyntheticTargetState => {
     const state: SyntheticTargetState = {
@@ -415,11 +423,7 @@ async function busyPageCdpFixture(
         return;
       }
       if (command.method === 'Target.getTargetInfo') {
-        const reply = () => send(socket, { id: command.id, result: { targetInfo: { type: 'browser' } } });
-        if (options.delayGetTargetInfoMs)
-          setTimeout(reply, options.delayGetTargetInfoMs);
-        else
-          reply();
+        reply(command.method, () => send(socket, { id: command.id, result: { targetInfo: { type: 'browser' } } }));
         return;
       }
       if (command.method === 'Target.attachToBrowserTarget') {
@@ -451,10 +455,7 @@ async function busyPageCdpFixture(
             closeTarget,
           });
         }
-        if (options.delayDetachMs)
-          setTimeout(finishDetach, options.delayDetachMs);
-        else
-          finishDetach();
+        reply(command.method, finishDetach);
         return;
       }
       if (command.method === 'Target.attachToTarget') {
@@ -485,6 +486,10 @@ async function busyPageCdpFixture(
     ws: `ws://127.0.0.1:${port}/browser`,
     commands,
     sockets,
+    releaseHeldReplies() {
+      for (const respond of heldReplies.splice(0))
+        respond();
+    },
     unblock(targetId: string) {
       const target = targets.get(targetId);
       if (!target || !activeSocket)
@@ -519,12 +524,10 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       { targetId: 'busy', url: 'https://example.test/busy', busy: true },
     ]);
     const connect = vi.spyOn(chromium, 'connectOverCDP');
-    const started = Date.now();
-    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 120, noDefaults: true });
+    // The connect timeout is the bound: the busy page must not hold the connection past it.
+    const browser = await connectOverCDP(fixture.ws, { timeout: 2000, maxPageAttachTime: 120, noDefaults: true });
     browsers.push(browser);
-    const elapsed = Date.now() - started;
 
-    expect(elapsed).toBeLessThan(2000);
     // Forward-compatibility: never forward maxPageAttachTime to Playwright 1.65.1's connectOverCDP.
     const passedOptions = connect.mock.calls[0]?.[1];
     expect(passedOptions).not.toHaveProperty('maxPageAttachTime');
@@ -546,6 +549,39 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       'https://example.test/healthy',
       'https://example.test/busy',
     ]);
+  });
+
+  it('gives up on a busy page after 10s by default', async () => {
+    const fixture = await busyPageCdpFixture([
+      { targetId: 'busy', url: 'https://example.test/busy', busy: true },
+    ]);
+    const busyPageAttaching = once(fixture.sockets, 'connection').then(([socket]: [WebSocket]) => new Promise<void>(resolve => {
+      socket.on('message', () => {
+        if (fixture.commands.some(command => command.method === 'Runtime.runIfWaitingForDebugger' && command.sessionId?.startsWith('busy-')))
+          resolve();
+      });
+    }));
+    const upstreamSend = vi.spyOn(coreBundle.server.WebSocketTransport.prototype, 'send');
+    onTestFinished(() => upstreamSend.mockRestore());
+    const detachRequests = () => upstreamSend.mock.calls.filter(([message]) => message.method === 'Target.detachFromTarget').length;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let connected = false;
+    const connecting = connectOverCDP(fixture.ws, { timeout: 0, noDefaults: true }).then(browser => {
+      connected = true;
+      browsers.push(browser);
+      return browser;
+    });
+    await busyPageAttaching;
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(detachRequests()).toBe(0);
+    expect(connected).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(detachRequests()).toBe(1);
+    vi.useRealTimers();
+    const browser = await connecting;
+    expect(browser.contexts()[0].pages()).toEqual([]);
   });
 
   it('defers multiple busy tabs and reports each as it unblocks', async () => {
@@ -598,7 +634,8 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       { targetId: 'closes-before-reattach', url: 'https://example.test/a', busy: true },
       { targetId: 'closes-after-reattach', url: 'https://example.test/b', busy: true },
     ], {
-      delayDetachMs: 40,
+      // The detaches complete only after connectOverCDP resolves.
+      hold: ['Target.detachFromTarget'],
       onDetach: targetId => {
         if (targetId === 'closes-before-reattach')
           fixture.closeTarget('closes-before-reattach');
@@ -608,6 +645,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     browsers.push(browser);
     const context = browser.contexts()[0];
     expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
+    fixture.releaseHeldReplies();
 
     // Wait for closes-after-reattach to be re-attached, then close it while still busy.
     await expect.poll(() => fixture.hasActiveSession('closes-after-reattach')).toBe(true);
@@ -623,7 +661,8 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     const fixture = await busyPageCdpFixture([
       { targetId: 'busy', url: 'https://example.test/busy', busy: true },
     ], {
-      delayGetTargetInfoMs: 180,
+      // connectOverCDP is still connecting when the attach budget expires.
+      hold: ['Target.getTargetInfo'],
       onDetach: (_targetId, helpers) => {
         if (!emitted) {
           emitted = true;
@@ -634,7 +673,10 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
         }
       },
     });
-    const browser = await connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 60, noDefaults: true });
+    const connecting = connectOverCDP(fixture.ws, { timeout: 5000, maxPageAttachTime: 60, noDefaults: true });
+    await expect.poll(() => emitted).toBe(true);
+    fixture.releaseHeldReplies();
+    const browser = await connecting;
     browsers.push(browser);
     const context = browser.contexts()[0];
 

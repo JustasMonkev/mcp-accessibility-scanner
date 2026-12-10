@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import tabsTools from '../src/tools/tabs.js';
 import { Response } from '../src/response.js';
-import type { Context } from '../src/context.js';
+import { Context } from '../src/context.js';
 import type { Tab } from '../src/tab.js';
 
 describe('Tabs Tools', () => {
@@ -52,7 +52,8 @@ describe('Tabs Tools', () => {
 
     mockContext = {
       currentTabOrDie: () => mockTab1,
-      tabs: () => [mockTab1, mockTab2],
+      _tabs: [mockTab1, mockTab2],
+      tabListing: Context.prototype.tabListing,
       useTabs: vi.fn(() => [mockTab1, mockTab2]),
       newTab: vi.fn().mockResolvedValue(mockTab2),
       manageExistingTab: vi.fn().mockResolvedValue(undefined),

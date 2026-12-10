@@ -594,6 +594,7 @@ describe('axe helpers', () => {
     let activeScope = 0;
     let maxCoverage = 0;
     let maxScope = 0;
+    vi.useFakeTimers();
     const pause = () => new Promise(resolve => setTimeout(resolve, 5));
     const frames = Array.from({ length: 8 }, (_, index) => {
       const frame = makeFrame({}, `https://example.com/${index}`);
@@ -620,8 +621,14 @@ describe('axe helpers', () => {
       return frame;
     });
 
-    expect((await runAxeScan(pageWithSelectorCounts({}, frames))).unscannedFrames).toHaveLength(frames.length);
-    expect({ maxCoverage, maxScope }).toEqual({ maxCoverage: 4, maxScope: 4 });
+    try {
+      const scan = runAxeScan(pageWithSelectorCounts({}, frames));
+      await vi.runAllTimersAsync();
+      expect((await scan).unscannedFrames).toHaveLength(frames.length);
+      expect({ maxCoverage, maxScope }).toEqual({ maxCoverage: 4, maxScope: 4 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reuses a live installer without retrying errors thrown by the engine', async () => {

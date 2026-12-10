@@ -23,6 +23,7 @@ import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright';
 import { BrowserServerBackend } from '../src/browserServerBackend.js';
 import { resolveConfig } from '../src/config.js';
+import { settlesWithin } from './settlesWithin.js';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')
@@ -175,8 +176,7 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
     const origin = `http://127.0.0.1:${address.port}`;
     await page.route(`${origin}/abort`, route => route.abort('aborted'));
     for (const route of ['/ok', '/abort', '/ok', '/stall', '/ok']) {
-      const started = Date.now();
-      const result = await backend.callTool('browser_navigate', { url: origin + route });
+      const result = await settlesWithin(15000, backend.callTool('browser_navigate', { url: origin + route }));
       const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
       if (route === '/ok') {
         expect(result.isError, text).not.toBe(true);
@@ -188,11 +188,9 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
         else
           expect(text).not.toContain('Timeout');
       }
-      expect(Date.now() - started).toBeLessThan(15000);
-      process.stdout.write(JSON.stringify({ route, elapsed: Date.now() - started, error: result.isError === true }) + '\n');
+      process.stdout.write(JSON.stringify({ route, error: result.isError === true }) + '\n');
     }
     if (browserName === 'webkit') {
-      const started = Date.now();
       let lostAborts = 0;
       let deliveredAborts = 0;
       for (let round = 0; round < 350; round++) {
@@ -225,7 +223,7 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
           await fresh.close();
         }
       }
-      process.stdout.write(JSON.stringify({ webkitFreshNavigations: 350, successfulFirstNavigations: 350 - lostAborts - deliveredAborts, lostAborts, deliveredAborts, elapsed: Date.now() - started }) + '\n');
+      process.stdout.write(JSON.stringify({ webkitFreshNavigations: 350, successfulFirstNavigations: 350 - lostAborts - deliveredAborts, lostAborts, deliveredAborts }) + '\n');
     }
   } finally {
     server.closeAllConnections();
@@ -237,30 +235,22 @@ it.skipIf(!mac14WebKit)('characterizes actual macOS 14 WebKit page setup (#42964
   browser = await browserType.launch();
   const context = await browser.newContext();
   const creating = context.newPage().then(page => ({ page }), (error: unknown) => ({ error }));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    // On r2251, the failed initialization can leave newPage pending until the
-    // browser closes. Bound our own disposable browser, not the user's session.
-    const first = await Promise.race([
-      creating,
-      new Promise<'stalled'>(resolve => { timer = setTimeout(() => resolve('stalled'), 5000); }),
-    ]);
-    if (first === 'stalled')
-      await browser.close();
-    const result = await creating;
-    if (knownPageSetupFailure) {
-      if (!('error' in result) || !(result.error instanceof Error))
-        throw new Error('Expected the pinned WebKit page-setup error');
-      expect(result.error.message).toContain('Unknown setting: PushAPIEnabled');
-      process.stdout.write(JSON.stringify({ mac14WebKit: 'known-PushAPIEnabled-setup-failure', stalled: first === 'stalled', error: result.error.message, ...versions }) + '\n');
-    } else {
-      expect(first).not.toBe('stalled');
-      if (!('page' in result))
-        throw result.error;
-      await result.page.goto('data:text/html,<h1>WebKit page created</h1>');
-      expect(await result.page.locator('h1').textContent()).toBe('WebKit page created');
-    }
-  } finally {
-    clearTimeout(timer);
+  // On r2251, the failed initialization can leave newPage pending until the
+  // browser closes. Bound our own disposable browser, not the user's session.
+  const stalled = await settlesWithin(5000, creating).then(() => false, () => true);
+  if (stalled)
+    await browser.close();
+  const result = await creating;
+  if (knownPageSetupFailure) {
+    if (!('error' in result) || !(result.error instanceof Error))
+      throw new Error('Expected the pinned WebKit page-setup error');
+    expect(result.error.message).toContain('Unknown setting: PushAPIEnabled');
+    process.stdout.write(JSON.stringify({ mac14WebKit: 'known-PushAPIEnabled-setup-failure', stalled, error: result.error.message, ...versions }) + '\n');
+  } else {
+    expect(stalled).toBe(false);
+    if (!('page' in result))
+      throw result.error;
+    await result.page.goto('data:text/html,<h1>WebKit page created</h1>');
+    expect(await result.page.locator('h1').textContent()).toBe('WebKit page created');
   }
 }, 60000);

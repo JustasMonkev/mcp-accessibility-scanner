@@ -116,7 +116,7 @@ const scanPage = defineTool({
     }
 
     if (params.retainFindings)
-      stageScanFindings(response, violations.deduped, incomplete?.deduped ?? []);
+      stageScanFindings(context, response, violations.deduped, incomplete?.deduped ?? []);
   },
 });
 
@@ -179,12 +179,12 @@ function buildAnnotationPlan(violations: AxeViolation[]) {
 
 async function annotateAndScreenshot(tab: Tab, violations: AxeViolation[], response: Response): Promise<string[]> {
   const { marks, totalNodes, unreachableNodes, queuedNodes } = buildAnnotationPlan(violations);
-  const fileName = await tab.context.outputFile(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
   const layerId = `mcp-a11y-annotation-layer-${crypto.randomUUID()}`;
   let markedNodes = 0;
+  let fileName: string;
   try {
     markedNodes = await drawAnnotations(tab.page, layerId, marks);
-    await tab.page.screenshot({ path: fileName, fullPage: true });
+    fileName = await tab.saveFullPageScreenshot(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
   } finally {
     await removeAnnotations(tab.page, layerId);
   }
@@ -334,7 +334,7 @@ const find = defineTabTool({
     const lines = (await tab.page.ariaSnapshot({ mode: 'ai' })).split('\n');
     const matchedLines = lines.flatMap((line, index) => matches(line) ? [index] : []);
     if (!matchedLines.length) {
-      await writeFindResult(tab, params.filename, response, `No matches found for ${query}.`);
+      await writeFindResult(tab.context, params.filename, response, `No matches found for ${query}.`);
       return;
     }
 
@@ -344,7 +344,7 @@ const find = defineTabTool({
     const header = shownMatches.length < matchedLines.length
       ? `Found ${matchedLines.length} ${matchWord} for ${query} (showing first ${shownMatches.length}):`
       : `Found ${matchedLines.length} ${matchWord} for ${query}:`;
-    await writeFindResult(tab, params.filename, response, `${header}\n\n${snippets.join('\n\n----\n\n')}`);
+    await writeFindResult(tab.context, params.filename, response, `${header}\n\n${snippets.join('\n\n----\n\n')}`);
   },
 });
 
@@ -401,12 +401,12 @@ function mergedContextWindows(matches: number[], lineCount: number): { start: nu
   return windows;
 }
 
-async function writeFindResult(tab: Tab, filename: string | undefined, response: Response, result: string) {
+async function writeFindResult(context: Tab['context'], filename: string | undefined, response: Response, result: string) {
   if (filename === undefined) {
     response.addResult(result);
     return;
   }
-  const file = await tab.context.outputFile(filename, true);
+  const file = await context.outputFile(filename, true);
   response.deleteFileOnError(file);
   await fs.promises.writeFile(file, result, 'utf-8');
   response.addFileResourceLink(file, { title: 'Find results', mimeType: 'text/plain' });
