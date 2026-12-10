@@ -29,7 +29,7 @@ import { expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
-import { settlesWithin } from '../settlesWithin.js';
+import { settlesWithin } from '../../helpers/settlesWithin.js';
 
 it('detaches an orphan worker without terminating the CDP client (#303)', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });

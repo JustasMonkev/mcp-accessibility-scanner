@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import { expect, it, vi } from 'vitest';
-import { extractSitemapPages } from '../../src/utils/crawl/sitemap.js';
+import { extractSitemapPages } from '../../../src/utils/crawl/sitemap.js';
 
 it('charges redirects and child manifests to the same request budget and names the failing manifest', async () => {
   await fc.assert(fc.asyncProperty(fc.integer({ min: 12, max: 32 }), fc.integer({ min: 0, max: 3 }), async (count, redirects) => {

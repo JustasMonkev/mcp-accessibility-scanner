@@ -1,14 +1,10 @@
 import fc from 'fast-check';
 import fs from 'fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import auditScreenReaderTools, { parseAriaSnapshot } from '../../../../src/tools/audits/auditScreenReader.js';
 import { Response } from '../../../../src/response.js';
 import { measureScreenReaderElements } from '../../../../src/tools/audits/screenReaderMeasurement.js';
 import { createToolHarness, rect, snapshotOf } from './auditScreenReaderHarness.js';
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 describe('screen-reader measurement contract', () => {
   it('property: the Axe name build uses the actual owner’s deadline: ten seconds on main, one on children', async () => {

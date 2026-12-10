@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { HtmlPatternGroups, htmlTokens, semanticSignature, withinEditDistance } from '../../src/utils/crawl/htmlPatterns.js';
+import { HtmlPatternGroups, htmlTokens, semanticSignature, withinEditDistance } from '../../../src/utils/crawl/htmlPatterns.js';
 
 function editDistance(a: string[], b: string[]): number {
   const table = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));

@@ -23,9 +23,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { createConnection } from '../src/index.js';
+import { createConnection } from '../../src/index.js';
+import { descendants } from '../helpers/processes.js';
 
-const rootDir = path.resolve(__dirname, '..');
+const rootDir = path.resolve(__dirname, '../..');
 const cliArgs = [path.join(rootDir, 'cli.js')];
 
 beforeAll(() => {
@@ -208,7 +209,11 @@ describe('interactive session recording', () => {
       const evaluate = { function: '() => "x".repeat(1_500_000) + ["TAIL", "MARKER"].join("-")' };
       repl.child.stdin.end(`browser_evaluate ${JSON.stringify(evaluate)}\n`);
       // Read nothing until well after the process would have exited unflushed.
-      await vi.waitFor(() => expect(sessionText(outputDir)).toContain('### Tool call: browser_evaluate'), { timeout: 20_000, interval: 50 });
+      await vi.waitFor(() => {
+        expect(descendants(repl.child.pid!)).toEqual([]);
+        expect(sessionText(outputDir)).toContain('### Tool call: browser_evaluate');
+      }, { timeout: 20_000, interval: 50 });
+      expect(repl.child.exitCode ?? repl.child.signalCode).toBeNull();
       repl.child.stdout.resume();
       await repl.exited;
       await closed;

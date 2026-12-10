@@ -1638,7 +1638,7 @@ describe('mcp http transport hardening', () => {
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { fetch: noStreamFetch });
     const previousPingTimeout = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
     process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = '20';
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
     onTestFinished(() => { vi.useRealTimers(); });
 
     try {

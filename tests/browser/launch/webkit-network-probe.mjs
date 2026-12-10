@@ -27,11 +27,12 @@ import { WebSocketServer } from 'ws';
 // A clean run is stress-test evidence, not proof the native race is absent.
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-webkit-network-'));
 const sockets = new Set();
-const pendingSubresources = new Set();
+const delays = new Set();
 const networkErrors = [];
 let browser;
 let server;
 let websocketServer;
+let deadline;
 let completed = 0;
 let cancelledSubresources = 0;
 try {
@@ -45,9 +46,12 @@ try {
     if (request.url.startsWith('/slow')) {
       response.writeHead(200, { 'content-type': 'application/javascript' });
       response.write('/* pending chunk */');
-      pendingSubresources.add(response);
+      const delay = AbortSignal.timeout(2000);
+      delay.onabort = () => { delays.delete(delay); response.end(); };
+      delays.add(delay);
       response.once('close', () => {
-        pendingSubresources.delete(response);
+        delay.onabort = null;
+        delays.delete(delay);
         if (!response.writableEnded)
           cancelledSubresources++;
       });
@@ -67,6 +71,11 @@ try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `https://127.0.0.1:${server.address().port}`;
   browser = await webkit.launch({ timeout: 30_000 });
+  deadline = AbortSignal.timeout(120_000);
+  deadline.onabort = () => {
+    networkErrors.push('Probe exceeded 120 seconds');
+    void browser.close().catch(error => networkErrors.push(`Timed-out browser cleanup failed: ${error.message}`));
+  };
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   context.on('page', page => {
     page.on('crash', () => networkErrors.push('Page crashed'));
@@ -78,8 +87,6 @@ try {
     await page.goto(`${origin}/holder`, { waitUntil: 'domcontentloaded', timeout: 10_000 });
     await page.waitForFunction(() => window.socketOpened, null, { timeout: 10_000 });
   }));
-  for (const response of pendingSubresources)
-    response.end();
   const navigating = await context.newPage();
   for (let round = 0; round < 200; round++) {
     await Promise.all([
@@ -96,11 +103,13 @@ try {
   process.stdout.write(JSON.stringify({ platform: process.platform, arch: process.arch, browser: browser.version(),
     executable: webkit.executablePath(), completed, cancelledSubresources, networkErrors, result: 'no crash observed; native race not ruled out' }) + '\n');
 } finally {
+  if (deadline)
+    deadline.onabort = null;
   try {
     await browser?.close();
   } finally {
-    for (const response of pendingSubresources)
-      response.end();
+    for (const delay of delays)
+      delay.onabort = null;
     for (const client of websocketServer?.clients ?? [])
       client.terminate();
     for (const socket of sockets)

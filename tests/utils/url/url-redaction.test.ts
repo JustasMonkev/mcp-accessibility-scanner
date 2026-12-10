@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { createUrlRedactor, redactToolResult } from '../../src/utils/url/urlRedaction.js';
+import { createUrlRedactor, redactToolResult } from '../../../src/utils/url/urlRedaction.js';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 
 describe('URL parameter redaction', () => {

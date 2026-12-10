@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { isUrlAllowedByOriginPolicy } from '../../src/utils/url/originPolicy.js';
+import { isUrlAllowedByOriginPolicy } from '../../../src/utils/url/originPolicy.js';
 
 describe('isUrlAllowedByOriginPolicy', () => {
   it('compares the policy port to the effective port, independently of URL serialization', () => {

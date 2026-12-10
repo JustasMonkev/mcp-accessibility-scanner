@@ -456,9 +456,9 @@ describe('session log folders', () => {
       // Shutdown exited before the debounced batch, and before snapshot writes
       // that were never awaited, reached disk.
       const folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-a11y-session-flush-'));
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       try {
-        const slowly = <T>(write: () => Promise<T>) => new Promise<T>((resolve, reject) => setTimeout(() => write().then(resolve, reject), 50));
+        const writesHeld = Promise.withResolvers<void>();
+        const slowly = <T>(write: () => Promise<T>) => writesHeld.promise.then(write);
         const storage = {
           readFile: (file: string) => fs.promises.readFile(file, 'utf-8'),
           writeFile: (file: string, content: string) => slowly(() => fs.promises.writeFile(file, content)),
@@ -467,8 +467,11 @@ describe('session log folders', () => {
         const log = new SessionLog(folder, storage);
         log.logResponse(response(1, '- text: final snapshot'));
         let flushed = false;
-        void SessionLog.flushAll().then(() => { flushed = true; });
-        await vi.waitFor(() => expect(flushed).toBe(true));
+        const flushing = SessionLog.flushAll().then(() => { flushed = true; });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(flushed).toBe(false);
+        writesHeld.resolve();
+        await flushing;
         expect(await fs.promises.readFile(path.join(folder, 'session.md'), 'utf-8')).toContain('### Tool call: browser_snapshot');
         expect(await fs.promises.readFile(path.join(folder, '001.snapshot.yml'), 'utf-8')).toBe('- text: final snapshot');
         // Nothing is left for a later flush.

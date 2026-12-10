@@ -657,10 +657,11 @@ describe('ProxyBackend', () => {
       const toDefault = backend.callTool('browser_connect', { name: 'default' });
       await vi.waitFor(() => expect(defaults).toHaveLength(2));
       gate = undefined;
+      const queued = vi.spyOn(backend as unknown as { _queueSharedSwitch: (apply: () => Promise<void>) => Promise<void> }, '_queueSharedSwitch');
       const toAlternate = backend.callTool('browser_connect', { name: 'alternate' });
       // Let the alternate switch get as far as it can before the default
       // handshake completes.
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
 
       releaseDefault();
       expect((await toDefault).isError).not.toBe(true);
@@ -735,8 +736,9 @@ describe('ProxyBackend', () => {
       const toDefault = request1.callTool('browser_connect', { name: 'default' });
       await vi.waitFor(() => expect(defaults).toHaveLength(defaultsBefore + 1));
       gate = undefined;
+      const queued = vi.spyOn(shared.slot, 'replace');
       const toAlternate = request2.callTool('browser_connect', { name: 'alternate' });
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
       // The later switch waits its turn behind the default handshake.
       expect(alternates).toHaveLength(1);
 

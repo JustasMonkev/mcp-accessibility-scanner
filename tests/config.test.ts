@@ -426,7 +426,7 @@ describe('Config', () => {
 
     // Playwright 1.65 answers only proxy challenges with proxy credentials
     // (microsoft/playwright#43482), so the 1.63 leak warning was removed;
-    // tests/proxy-credentials.integration.test.ts checks the real browsers.
+    // tests/browser/launch/proxy-credentials.integration.test.ts checks the real browsers.
     it.each(['launch', 'context', 'both'])('applies %s proxy credentials without a startup warning', async level => {
       const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const config = await resolveConfig({ browser: {

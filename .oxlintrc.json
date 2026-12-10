@@ -289,8 +289,8 @@
         "tests/tools/audits/tools-scanPageMatrix.test.ts",
         "tests/tools/audits/keyboard/tools-auditKeyboard.test.ts",
         "tests/tools/audits/site/tools-auditSite.integration.test.ts",
-        "tests/utils/htmlPatterns.test.ts",
-        "tests/utils/representativeUrls.test.ts",
+        "tests/utils/crawl/htmlPatterns.test.ts",
+        "tests/utils/crawl/representativeUrls.test.ts",
         "bench/**",
         "scripts/**"
       ],

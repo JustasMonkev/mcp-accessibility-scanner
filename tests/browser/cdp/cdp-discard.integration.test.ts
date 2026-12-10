@@ -28,6 +28,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
+import { settlesWithin } from '../../helpers/settlesWithin.js';
 
 const stageTimeout = 15000;
 const browsers: Browser[] = [];
@@ -48,6 +49,8 @@ const server = http.createServer((request, response) => {
 
 type Target = { id: string; type: string; url: string; webSocketDebuggerUrl: string };
 type CdpReply = { id?: number; error?: { message: string }; result?: { result?: { value?: unknown }; exceptionDetails?: unknown; targetInfo?: unknown } };
+
+const bounded = <T>(operation: Promise<T>) => settlesWithin(stageTimeout, operation);
 
 type RunProcessCommand = (command: string, args: string[], options: { timeout: number; windowsHide: boolean }) => Promise<unknown>;
 
@@ -71,7 +74,7 @@ async function stopOwnedProcessTree(child: ChildProcess, platform = process.plat
     }
   }
   if (child.exitCode === null && child.signalCode === null)
-    await once(child, 'exit');
+    await bounded(once(child, 'exit'));
   stoppedProcessTrees.add(child);
 }
 
@@ -98,11 +101,11 @@ async function nativeTabs(endpoint: string) {
 async function connectRaw(target: Pick<Target, 'webSocketDebuggerUrl'>) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   sockets.push(socket);
-  await once(socket, 'open');
+  await bounded(once(socket, 'open'));
   let nextId = 0;
   return async (method: string, params: Record<string, unknown> = {}) => {
     const id = ++nextId;
-    const reply = await new Promise<CdpReply>((resolve, reject) => {
+    const reply = await bounded(new Promise<CdpReply>((resolve, reject) => {
       const onMessage = (data: WebSocket.RawData) => {
         const response: CdpReply = JSON.parse(data.toString());
         if (response.id !== id)
@@ -115,7 +118,7 @@ async function connectRaw(target: Pick<Target, 'webSocketDebuggerUrl'>) {
       };
       socket.on('message', onMessage);
       socket.send(JSON.stringify({ id, method, params }));
-    });
+    }));
     expect(reply.result?.exceptionDetails).toBeUndefined();
     return reply.result;
   };
@@ -132,7 +135,7 @@ async function launchWithDiscardedTab() {
   ], { detached: true, stdio: 'ignore' });
   processes.push(child);
   launchPorts.push(port);
-  await once(child, 'spawn');
+  await bounded(once(child, 'spawn'));
   const endpoint = `http://127.0.0.1:${port}`;
   await expect.poll(async () => {
     try {
@@ -199,7 +202,7 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
     for (const socket of sockets.splice(0))
       socket.terminate();
     const cleanup = await Promise.allSettled([
-      ...browsers.splice(0).map(browser => browser.close()),
+      ...browsers.splice(0).map(browser => bounded(browser.close())),
       ...processes.splice(0).map(child => stopOwnedProcessTree(child)),
     ]);
     const stopped = await Promise.allSettled(launchPorts.splice(0).map(port => expect.poll(async () => {
@@ -221,7 +224,7 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
 
   it('raw Playwright attach omits the discarded tab and can use the healthy tab', async () => {
     const { endpoint, tabs, readNativeState } = await launchWithDiscardedTab();
-    const browser = await chromium.connectOverCDP(endpoint, { timeout: 10000 });
+    const browser = await bounded(chromium.connectOverCDP(endpoint, { timeout: 10000 }));
     browsers.push(browser);
     const pages = browser.contexts()[0].pages();
     const healthy = pages.find(page => page.url() === `${origin}/healthy`);
@@ -258,16 +261,16 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
       });
       const backend = new BrowserServerBackend(config, contextFactory(config));
       backends.push(backend);
-      await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
-      const result = await backend.callTool('browser_tabs', { action: 'list' });
+      await bounded(backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' }));
+      const result = await bounded(backend.callTool('browser_tabs', { action: 'list' }));
       expect(result.isError, toolText(result)).not.toBe(true);
       expect(toolText(result)).toContain(`${origin}/healthy`);
       const healthyLine = toolText(result).split('\n').find(line => line.includes(`${origin}/healthy`));
       const healthyIndex = healthyLine?.match(/^- (\d+):/);
       expect(healthyIndex).toBeTruthy();
-      const selected = await backend.callTool('browser_tabs', { action: 'select', index: Number(healthyIndex![1]) });
+      const selected = await bounded(backend.callTool('browser_tabs', { action: 'select', index: Number(healthyIndex![1]) }));
       expect(selected.isError, toolText(selected)).not.toBe(true);
-      const followup = await backend.callTool('browser_evaluate', { function: '() => document.querySelector("p").textContent' });
+      const followup = await bounded(backend.callTool('browser_evaluate', { function: '() => document.querySelector("p").textContent' }));
       expect(followup.isError, toolText(followup)).not.toBe(true);
       expect(toolText(followup)).toContain('Still here');
       const native = await readNativeState();
@@ -295,7 +298,7 @@ describe('native browser fixture process cleanup', () => {
       setInterval(() => {}, 1000);`;
     const child = spawn(process.execPath, ['-e', source], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
     owned.push(child);
-    const [data] = await once(child.stdout, 'data');
+    const [data] = await bounded(once(child.stdout, 'data'));
     const descendantPid = Number(data.toString().trim());
     expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true);
     return { child, descendantPid };
@@ -372,7 +375,7 @@ describe('native browser fixture process cleanup', () => {
     const runCommand = vi.fn(async () => {
       const exited = once(child, 'exit');
       child.kill('SIGKILL');
-      await exited;
+      await bounded(exited);
       throw new Error('taskkill could not find the root');
     });
     try {
@@ -399,7 +402,7 @@ describe('native browser fixture process cleanup', () => {
   it.skipIf(process.platform === 'win32')('tolerates a POSIX group that exits before cleanup', async () => {
     const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
     owned.push(child);
-    await once(child, 'exit');
+    await bounded(once(child, 'exit'));
     await expect(stopOwnedProcessTree(child)).resolves.toBeUndefined();
   });
 

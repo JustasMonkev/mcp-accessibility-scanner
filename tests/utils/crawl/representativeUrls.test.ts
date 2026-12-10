@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { selectRepresentativeUrls as selectWithStatus } from '../../src/utils/crawl/representativeUrls.js';
+import { selectRepresentativeUrls as selectWithStatus } from '../../../src/utils/crawl/representativeUrls.js';
 
 function selectRepresentativeUrls(urls: readonly string[], k: number): string[] {
   const { urls: selected, complete } = selectWithStatus(urls, k);

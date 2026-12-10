@@ -20,7 +20,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { chromium } from 'playwright';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
@@ -67,6 +67,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
       '--headless=new', '--no-sandbox', '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--remote-debugging-port=0',
       `--user-data-dir=${directory}`, `${origin}/`,
     ], { stdio: 'ignore' });
+    onTestFinished(() => { child?.kill('SIGKILL'); });
     await once(child, 'spawn');
     await expect.poll(() => ready, { timeout: 15000 }).toBe(true);
     const port = Number((await fs.readFile(path.join(directory, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);

@@ -23,7 +23,7 @@ import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
-import { settlesWithin } from '../settlesWithin.js';
+import { settlesWithin } from '../../helpers/settlesWithin.js';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')

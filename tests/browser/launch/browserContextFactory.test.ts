@@ -75,7 +75,7 @@ import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported,
 import { ExtensionContextFactory } from '../../../src/extension/extensionContextFactory.js';
 import { VSCodeBrowserContextFactory } from '../../../src/vscode/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
-import { settlesWithin } from '../settlesWithin.js';
+import { settlesWithin } from '../../helpers/settlesWithin.js';
 
 // The stable persistent profile is discriminated per workspace by a hash of
 // the server's own working directory (see _createUserDataDir).

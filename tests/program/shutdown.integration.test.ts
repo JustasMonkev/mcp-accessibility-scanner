@@ -22,8 +22,10 @@ import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import fc from 'fast-check';
+import { descendants } from '../helpers/processes.js';
+import { settlesWithin } from '../helpers/settlesWithin.js';
 
-const rootDir = path.resolve(__dirname, '..');
+const rootDir = path.resolve(__dirname, '../..');
 const triggers = ['stdin', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const fixtureResponseSchema = z.object({
   id: z.number().optional(),
@@ -31,15 +33,6 @@ const fixtureResponseSchema = z.object({
   result: z.object({ isError: z.boolean().optional() }).loose().optional(),
 });
 type FixtureResponse = z.infer<typeof fixtureResponseSchema>;
-
-function descendants(pid: number): number[] {
-  const rows = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' })
-      .trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
-  const result = [pid];
-  for (let i = 0; i < result.length; i++)
-    result.push(...rows.filter(([, parent]) => parent === result[i]).map(([child]) => child));
-  return result.slice(1);
-}
 
 function alive(pid: number): boolean {
   try {
@@ -110,10 +103,12 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       pending.get(message.id)?.(message);
       pending.delete(message.id);
     });
-    const call = (method: string, params: Record<string, unknown>) => new Promise<FixtureResponse>(resolve => {
+    const call = (method: string, params: Record<string, unknown>) => settlesWithin(15_000, new Promise<FixtureResponse>(resolve => {
       const requestId = ++id;
       pending.set(requestId, resolve);
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) + '\n');
+    })).catch((error: unknown) => {
+      throw new Error(`Timed out on ${method}: ${stderr}`, { cause: error });
     });
     let pids: number[] = [];
     let cleaned = false;

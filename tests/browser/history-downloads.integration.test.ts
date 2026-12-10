@@ -27,6 +27,7 @@ import { Context } from '../../src/browser/context.js';
 import { contextFactory, type BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
 import { resolveConfig, type FullConfig } from '../../src/config.js';
 import { wrapInProcess } from '../../src/mcp/server.js';
+import { settlesWithin } from '../helpers/settlesWithin.js';
 
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL || 'chromium';
 const enableBFCache = process.env.MCP_TEST_ENABLE_BFCACHE === '1';
@@ -456,7 +457,8 @@ function watchUnhandledRejections() {
   const reasons: unknown[] = [];
   const listener = (reason: unknown) => reasons.push(reason);
   process.on('unhandledRejection', listener);
-  return async () => {
+  return async (client: Client) => {
+    await call(client, 'browser_close');
     // Node reports an unhandled rejection after the microtask queue drains.
     await new Promise(resolve => setTimeout(resolve, 0));
     process.off('unhandledRejection', listener);
@@ -510,7 +512,7 @@ it.each(['context', 'browser'] as const)('reports a named error when the %s is c
   expect(snapshotted.isError, textOf(snapshotted)).not.toBe(true);
   expect(textOf(snapshotted)).toContain('Slow download fixture');
   await client.ping();
-  expect(await stopWatching()).toEqual([]);
+  expect(await stopWatching(client)).toEqual([]);
 }, 60_000);
 
 it('relaunches the same persistent profile after the idle release and saves exact bytes both times #230', async () => {
@@ -563,7 +565,7 @@ it('relaunches the same persistent profile after the idle release and saves exac
   expect(secondBrowser.isConnected()).toBe(true);
   expect(afterSave).toContain('Downloaded file second.txt');
   await client.ping();
-  expect(await stopWatching()).toEqual([]);
+  expect(await stopWatching(client)).toEqual([]);
 }, 90_000);
 
 it('holds the idle release while a download is still streaming, then releases and relaunches #230', async () => {
@@ -582,9 +584,15 @@ it('holds the idle release while a download is still streaming, then releases an
   first.once('close', () => { released = true; });
   const context = tracked.mock.contexts[0] as Context;
   expect(context.hasPendingDownloads()).toBe(true);
+  const witnessConfig = await persistentConfig(path.join(directory, 'witness'), path.join(directory, 'witness-downloads'), 500);
+  const witness = trackedFactory(witnessConfig);
+  await call(await connect(witnessConfig, witness.factory), 'browser_navigate', { url: `${origin}/slow-downloads` });
+  await expect.poll(() => witness.launched[0].browser()!.isConnected(), { timeout: 15_000 }).toBe(false);
   expect(released).toBe(false);
   expect(first.browser()!.isConnected()).toBe(true);
-  expect(await call(client, 'browser_snapshot')).toContain('Slow download fixture');
+  const snapshot = await settlesWithin(10_000, call(client, 'browser_snapshot'));
+  expect(snapshot).toContain('Slow download fixture');
+  expect(snapshot).not.toContain('released after inactivity');
   slowDownload!.finish();
   await expect.poll(() => savedFiles(outputDir), { timeout: 10_000 }).toEqual([{ file: expect.stringMatching(/^slow-.*\.txt$/), bytes: slowDownloadBytes }]);
   // Only once the save settled does the idle release proceed.
@@ -596,5 +604,5 @@ it('holds the idle release while a download is still streaming, then releases an
   expect(await launched[1].pages()[0].evaluate(() => localStorage.getItem('previousLaunch'))).toBe('saved');
   expect(await call(client, 'browser_snapshot')).toContain('Slow download fixture');
   await client.ping();
-  expect(await stopWatching()).toEqual([]);
+  expect(await stopWatching(client)).toEqual([]);
 }, 90_000);

@@ -1,4 +1,4 @@
-import { vi } from 'vitest';
+import { onTestFinished, vi } from 'vitest';
 import {
   analyzeScreenReader,
   type ElementFacts,
@@ -77,6 +77,9 @@ export function createToolHarness(options: {
   ownerFrameDelayMs?: number;
 }) {
   vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const elapse = async (ms: number | undefined) => {
     if (ms)
       await new Promise(resolve => setTimeout(resolve, ms));

@@ -12,7 +12,7 @@
 - `src/mcp/`: MCP transport/server helpers.
 - `src/extension/` and `src/vscode/`: editor/extension integration code.
 - `src/utils/`: shared utilities, with `url/` for URL helpers and `crawl/` for the `audit_site` crawl helpers.
-- `tests/` mirrors `src/`: `tools/`, `browser/` (with `launch/`, `cdp/` and `recording/`), `mcp/`, `webmcp/`, `utils/`, `vscode/`, `extension/`, and `tooling/` for bench and harness scripts.
+- `tests/` mirrors `src/`: `tools/`, `browser/` (with `launch/`, `cdp/` and `recording/`), `mcp/`, `webmcp/`, `utils/` (with `url/` and `crawl/`), `vscode/`, `extension/`, `program/` and `networkPolicy/` for the root modules with several test files, `helpers/` for shared test helpers, and `tooling/` for bench and harness scripts.
 - Use nearby Vitest coverage when adding or changing behavior that is already tested.
 - Install dependencies: `npm install`
 - Build: `npm run build`

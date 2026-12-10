@@ -22,14 +22,14 @@ import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/client';
 import { SKILLS_EXTENSION_ID } from '@modelcontextprotocol/server/ext/skills';
 
-import { createServer } from '../../src/mcp/server.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
-import { allTools } from '../../src/tools.js';
-import { loadBundledSkills } from '../../src/skills.js';
+import { createServer } from '../src/mcp/server.js';
+import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
+import { allTools } from '../src/tools.js';
+import { loadBundledSkills } from '../src/skills.js';
 
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 
-const repoRoot = path.join(import.meta.dirname, '..', '..');
+const repoRoot = path.join(import.meta.dirname, '..');
 const bundledSkillsRoot = path.join(repoRoot, 'skills');
 const skillUri = 'skill://accessibility-audit/SKILL.md';
 const anyResult = z.looseObject({});

@@ -197,7 +197,7 @@ jobs:
       - run: npm ci
       - name: Verify CDP connection and process cleanup on Windows
         if: ${{ runner.os == 'Windows' && matrix.channel == 'chromium' }}
-        run: npx vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/browser/cdp/cdpConnection.test.ts
+        run: npx vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/utils/cdpConnection.test.ts
         env:
           MCP_TEST_HEADED_DISCARD: '0'
       - id: browser_install
