@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { truncateDataUrls } from '../../utils/dataUrl.js';
 
-import type { ElementHandle, Frame, JSHandle, Page } from 'playwright';
+import type { ElementHandle, Frame, JSHandle, Page } from 'playwright-core';
 
 declare global {
   interface Window {

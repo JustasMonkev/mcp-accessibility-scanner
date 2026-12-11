@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import type { Config } from '../../config.js';
 import type { Context } from '../../src/browser/context.js';
 import { outputFile, resolveConfig } from '../../src/config.js';

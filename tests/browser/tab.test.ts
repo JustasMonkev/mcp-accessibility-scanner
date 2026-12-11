@@ -17,7 +17,7 @@
 import fc from 'fast-check';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import { Tab, renderModalStates } from '../../src/browser/tab.js';
 import type { Context } from '../../src/browser/context.js';
 import { EventEmitter } from 'events';

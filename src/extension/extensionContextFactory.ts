@@ -15,7 +15,7 @@
  */
 
 import debug from 'debug';
-import * as playwright from 'playwright';
+import * as playwright from 'playwright-core';
 import { startHttpServer } from '../mcp/http.js';
 import { CDPRelayServer } from './cdpRelay.js';
 

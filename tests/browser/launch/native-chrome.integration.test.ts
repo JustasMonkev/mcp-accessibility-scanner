@@ -21,7 +21,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
-import playwrightPackage from 'playwright/package.json' with { type: 'json' };
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
@@ -82,7 +81,7 @@ it.skipIf(process.platform !== 'win32' || !executablePath)(
         await client.ping({ timeout: 2000 });
         process.stdout.write(JSON.stringify({ scenario: 'native-chrome-mcp-navigation-and-axe', platform: process.platform,
           release: os.release(), machine: os.machine(), node: process.version, nodeArchitecture: process.arch,
-          playwright: playwrightPackage.version, playwrightCore: playwrightCorePackage.version,
+          playwrightCore: playwrightCorePackage.version,
           executablePath, chromePEMachine: `0x${machine.toString(16)}`, browserVersion, axeRule: 'image-alt', violations: 1 }) + '\n');
       } finally {
         try {

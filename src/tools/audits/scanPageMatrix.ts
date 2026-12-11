@@ -1,6 +1,6 @@
 import { rejectOnAbort } from '../../utils/timeout.js';
 import { z } from 'zod';
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 import { defineTabTool } from '../tool.js';
 import { reserveReportPath, writeJsonReport } from './report.js';
 import type { JsonReportResource } from './report.js';

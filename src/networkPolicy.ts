@@ -15,7 +15,7 @@
  */
 
 import { isUrlAllowedByOriginPolicy } from './utils/url/originPolicy.js';
-import type { Browser, BrowserContext, CDPSession } from 'playwright';
+import type { Browser, BrowserContext, CDPSession } from 'playwright-core';
 import type { Config } from '../config.js';
 
 type PolicyConfig = Pick<Config, 'network'> & { browser: NonNullable<Config['browser']> & { browserName: 'chromium' | 'firefox' | 'webkit' } };

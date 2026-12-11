@@ -21,7 +21,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { Context } from '../../src/browser/context.js';
 import { contextFactory, type BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
@@ -32,7 +32,7 @@ import { settlesWithin } from '../helpers/settlesWithin.js';
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL || 'chromium';
 const enableBFCache = process.env.MCP_TEST_ENABLE_BFCACHE === '1';
 const require = createRequire(import.meta.url);
-const versions = { playwright: require('playwright/package.json').version, playwrightCore: require('playwright-core/package.json').version };
+const versions = { playwrightCore: require('playwright-core/package.json').version };
 const restoreProbe = '<script>addEventListener("pageshow", e => document.body.dataset.restored = String(e.persisted))</script>';
 const downloadBytes = Buffer.from('Local download: verified after profile reuse.\n');
 // Distinct bytes per launch prove that each saved file came from its own download.

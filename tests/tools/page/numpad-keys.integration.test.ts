@@ -16,7 +16,7 @@
 
 import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
-import * as playwright from 'playwright';
+import * as playwright from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
 
@@ -24,7 +24,6 @@ const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')
   throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit, got ${browserName}`);
 const require = createRequire(import.meta.url);
-const playwrightVersion: string = require('playwright/package.json').version;
 const playwrightCoreVersion: string = require('playwright-core/package.json').version;
 
 // Playwright's US layout: unshifted numpad keys act with NumLock off, Shift
@@ -109,6 +108,6 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
   }
   const pin = `${playwrightCoreVersion}/${browserName}`;
   const browserVersion = browser.version();
-  process.stdout.write(JSON.stringify({ pin, playwrightVersion, browserVersion, platform: process.platform, found, observed }) + '\n');
+  process.stdout.write(JSON.stringify({ pin, playwrightCoreVersion, browserVersion, platform: process.platform, found, observed }) + '\n');
   expect(found).toEqual([]);
 });

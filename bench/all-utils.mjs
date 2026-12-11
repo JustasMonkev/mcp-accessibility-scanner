@@ -118,7 +118,7 @@ try {
   // Select only this disposable profile for the Linux channel-discovery fixture.
   process.env.CHROME_USER_DATA_DIR = directory;
   process.env.DEBUG = '';
-  const { chromium } = await import('playwright');
+  const { chromium } = await import('playwright-core');
   context = await chromium.launchPersistentContext(directory, {
     executablePath: process.env.CHROME_HEADLESS_SHELL || undefined,
     headless: true, chromiumSandbox: false, args: ['--remote-debugging-port=0'],

@@ -17,7 +17,7 @@
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, expect, it, vi } from 'vitest';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
 import { runClientCertificateProxyProbe } from './client-certificate-proxy-probe.mjs';
@@ -36,7 +36,6 @@ it.skipIf(!canRun)(`preserves mTLS and proxy routing or rejects unsupported pers
   const results = await runClientCertificateProxyProbe({ contextFactory, resolveConfig, browserName });
   process.stdout.write(JSON.stringify({
     node: process.version, platform: process.platform,
-    playwright: require('playwright/package.json').version,
     playwrightCore: require('playwright-core/package.json').version,
     results,
   }) + '\n');

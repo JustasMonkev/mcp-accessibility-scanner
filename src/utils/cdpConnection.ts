@@ -18,7 +18,7 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import path from 'node:path';
-import { chromium, errors, type ConnectOverCDPOptions } from 'playwright';
+import { chromium, errors, type ConnectOverCDPOptions } from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createGuid } from './guid.js';

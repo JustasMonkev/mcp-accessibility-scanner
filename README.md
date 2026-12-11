@@ -982,7 +982,7 @@ Press a key on the keyboard.
 Record browser actions and return them as Playwright JavaScript. Start the server with `--caps devtools`, call `browser_start_recording`, perform the flow, then call `browser_stop_recording`.
 
 Multi-tab recordings include the `context.newPage()` declarations needed by generated page aliases.
-Recorded assertions include the `playwright/test` `expect` setup they need to run.
+Recorded assertions use `expect` from `playwright/test`. Install `playwright` as a dev dependency in the project that runs the recording; the scanner installs only `playwright-core`.
 
 Handshake-free HTTP clients must first call `browser_session_open`, then pass its `browserSessionId` to both recording tools so the recording survives across requests. Modes that cannot open separate browser sessions, such as `--extension` and non-isolated CDP attach, need a stateful MCP connection for recording.
 
@@ -1351,12 +1351,12 @@ The Linux `test` and `webkit-regressions` CI jobs use the official
 and system dependencies, rather than downloading browsers during each job.
 They run as `pwuser` so Firefox can use GitHub's user-owned home directory.
 Keep both image tags in `.github/workflows/ci.yml` aligned with the pinned
-`playwright` and `playwright-core` versions. Native-runner browser matrices and
+`playwright-core` version. Native-runner browser matrices and
 the package's Docker smoke test remain separate; branded Chrome and Edge are
 not included in the Playwright image. See the
 [Playwright Docker guidance](https://playwright.dev/docs/docker).
 
-The pinned packages and CI images target **1.65.1**. The browser-specific
+The pinned package and CI images target **1.65.1**. The browser-specific
 measurements below were recorded with 1.65.0 and remain historical context.
 Keep the local `InputRecorder` hub and the existing factory reference
 counts: multiple MCP clients share one client-side browser context, while the hub
@@ -1391,7 +1391,7 @@ Install the pinned Chromium browser, then run the real recorder gate alongside
 its failure and concurrency tests:
 
 ```bash
-npx playwright install chromium
+npx playwright-core install chromium
 npx vitest run tests/browser/recording/recorder.integration.test.ts tests/browser/context.test.ts tests/browser/browserSessions.test.ts tests/browser/launch/browserContextFactory.test.ts tests/tools/session/tools-recorder.test.ts tests/browser/recording/sessionLog.test.ts
 ```
 

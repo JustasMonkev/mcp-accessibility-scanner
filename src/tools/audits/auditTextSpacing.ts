@@ -19,7 +19,7 @@ import { truncateDataUrls } from '../../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 import { rejectAfterTimeout, settleWithin } from '../../utils/timeout.js';
 
-import type { Frame, Page } from 'playwright';
+import type { Frame, Page } from 'playwright-core';
 import type { Tab } from '../../browser/tab.js';
 import type { Response } from '../../response.js';
 import type {

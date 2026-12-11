@@ -17,7 +17,7 @@
 import fc from 'fast-check';
 import fs from 'fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import { generateLocator } from '../../src/tools/utils.js';
 import { callOnPageNoTrace, waitForCompletion } from '../../src/browser/tab.js';
 import type { Tab } from '../../src/browser/tab.js';

@@ -25,7 +25,7 @@ import { resolveConfig } from '../../../src/config.js';
 import { Tab } from '../../../src/browser/tab.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
-import type { Page } from 'playwright';
+import type { Page } from 'playwright-core';
 
 const uploadFile = uploadFileTools.find(entry => entry.schema.name === 'browser_file_upload')!;
 

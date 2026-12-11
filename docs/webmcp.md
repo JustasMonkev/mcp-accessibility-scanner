@@ -57,7 +57,7 @@ npm run build
 For the browser-boundary fixture, install the pinned Chromium build, then run:
 
 ```bash
-npx playwright install chromium
+npx playwright-core install chromium
 WEBMCP_BROWSER_TEST=1 npm test -- tests/webmcp/webmcp-browser.test.ts
 ```
 

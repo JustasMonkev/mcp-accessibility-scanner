@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { rejectOnAbort } from '../../utils/timeout.js';
 import RE2 from 're2';
-import type { Page, Request, Response } from 'playwright';
+import type { Page, Request, Response } from 'playwright-core';
 import type { FullConfig } from '../../config.js';
 import { z } from 'zod';
 import { defineTabTool } from '../tool.js';

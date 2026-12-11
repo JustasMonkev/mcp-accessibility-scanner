@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { pages } from './fixture.mjs';
 import { median } from './statistics.mjs';
 

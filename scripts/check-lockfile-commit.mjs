@@ -33,7 +33,7 @@ if (['1', 'true', 'yes'].includes(process.env.ALLOW_LOCKFILE_CHANGE ?? '')) {
 console.error('package-lock.json is staged. Review it before committing:');
 console.error('  - every added or updated package is intentional');
 console.error('  - no new install scripts appear in the dependency tree');
-console.error('  - playwright and playwright-core stay on the same exact version');
+console.error('  - playwright-core stays on an exact version');
 const changes = summarizeChanges(before, after);
 if (changes.length > 0) {
   console.error('\nPackage changes:');

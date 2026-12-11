@@ -24,7 +24,7 @@ import { serverInstructions } from './tools.js';
 import { packageJSON } from './utils/package.js';
 
 import type { Config } from '../config.js';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext } from 'playwright-core';
 import type { BrowserContextFactory } from './browser/browserContextFactory.js';
 import type { Server } from '@modelcontextprotocol/server';
 

@@ -65,7 +65,7 @@ jobs:
       - name: Verify preinstalled browsers
         run: |
           node --input-type=module <<'NODE'
-          import { chromium, firefox, webkit } from 'playwright';
+          import { chromium, firefox, webkit } from 'playwright-core';
           for (const browserType of [chromium, firefox, webkit]) {
             const browser = await browserType.launch({ headless: true });
             console.log(`${browserType.name()}: ${browser.version()}`);
@@ -201,7 +201,7 @@ jobs:
         env:
           MCP_TEST_HEADED_DISCARD: '0'
       - id: browser_install
-        run: npx playwright install --with-deps ${{ matrix.channel }}
+        run: npx playwright-core install --with-deps ${{ matrix.channel }}
       - run: npx vitest run tests/browser/history-downloads.integration.test.ts
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}
@@ -329,7 +329,7 @@ jobs:
           NODE
 
       - run: npm ci
-      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npx playwright-core install --with-deps ${{ matrix.browser }}
       - if: ${{ matrix.browser != 'chromium' }}
         run: npx vitest run tests/tools/page/numpad-keys.integration.test.ts
         env:

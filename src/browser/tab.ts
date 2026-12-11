@@ -16,8 +16,8 @@
 
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
-import type * as playwright from 'playwright';
-import type { Request, Response } from 'playwright';
+import type * as playwright from 'playwright-core';
+import type { Request, Response } from 'playwright-core';
 import { logUnhandledError } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';
 import { ManualPromise } from '../mcp/manualPromise.js';

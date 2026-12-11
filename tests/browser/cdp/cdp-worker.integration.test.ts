@@ -24,7 +24,7 @@ import { connectOverCDP } from '../../../src/utils/cdpConnection.js';
 import http from 'node:http';
 import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
-import { chromium, type Browser, type BrowserServer } from 'playwright';
+import { chromium, type Browser, type BrowserServer } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
@@ -57,7 +57,7 @@ it('detaches an orphan worker without terminating the CDP client (#303)', async 
     const address = server.address();
     if (!address || typeof address === 'string')
       throw new Error('Expected TCP WebSocket server');
-    const script = `import { chromium } from 'playwright';
+    const script = `import { chromium } from 'playwright-core';
       const browser = await chromium.connectOverCDP(process.argv[1], { timeout: 2000 });
       const session = await browser.newBrowserCDPSession();
       const result = await session.send('Browser.getVersion');

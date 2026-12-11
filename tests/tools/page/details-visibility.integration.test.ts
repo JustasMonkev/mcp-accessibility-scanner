@@ -23,7 +23,7 @@ import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { Client } from '@modelcontextprotocol/client';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveCLIConfig } from '../../../src/config.js';
@@ -38,7 +38,7 @@ if (!['chromium', 'firefox', 'webkit'].includes(browser))
 // real-browser tests; an explicitly requested engine must not skip silently.
 const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
 const require = createRequire(import.meta.url);
-const versions = { playwright: require('playwright/package.json').version, playwrightCore: require('playwright-core/package.json').version };
+const versions = { playwrightCore: require('playwright-core/package.json').version };
 const summary = (index: number) => ['Outer section', 'Inner section'][index] ?? `Section ${index}`;
 const server = http.createServer((request, response) => {
   const states = /^\/([01]{1,6})$/.exec(request.url ?? '')?.[1] ?? '01';

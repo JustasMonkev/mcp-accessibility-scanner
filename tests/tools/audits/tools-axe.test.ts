@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -320,7 +320,7 @@ describe('axe helpers', () => {
     // server replays it with, and an unpinned npx command resolves whatever is
     // newest. Fails when the dependency pin moves without the docs.
     const ownPackage = await import('../../../package.json', { with: { type: 'json' } });
-    const playwrightPin = ownPackage.default.dependencies.playwright;
+    const playwrightPin = ownPackage.default.dependencies['playwright-core'];
     for (const file of ['../../../README.md', '../../../SKILL.md']) {
       const text = fs.readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf-8');
       const codegenCommands = text.match(/npx playwright\S* codegen/g) ?? [];

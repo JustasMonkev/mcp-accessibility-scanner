@@ -16,7 +16,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 
 import { logUnhandledError, testDebug } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';

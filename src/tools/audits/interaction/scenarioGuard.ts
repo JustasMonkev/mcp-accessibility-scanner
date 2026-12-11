@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import type { Frame, JSHandle } from 'playwright';
+import type { Frame, JSHandle } from 'playwright-core';
 import type { Tab } from '../../../browser/tab.js';
 import { rejectAfterTimeout, rejectOnAbort } from '../../../utils/timeout.js';
 

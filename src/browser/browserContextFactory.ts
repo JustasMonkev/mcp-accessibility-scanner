@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 
-import * as playwright from 'playwright';
+import * as playwright from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 
 import { logUnhandledError, testDebug } from '../utils/log.js';

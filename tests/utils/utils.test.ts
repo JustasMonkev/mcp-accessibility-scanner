@@ -15,7 +15,7 @@
  */
 
 import fs from 'fs';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import { describe, it, expect } from 'vitest';
 import { createGuid, createHash, createShortGuid } from '../../src/utils/guid.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes } from '../../src/utils/fileUtils.js';

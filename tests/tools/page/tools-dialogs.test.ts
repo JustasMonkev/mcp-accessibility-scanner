@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import dialogTools from '../../../src/tools/page/dialogs.js';
 import { Response } from '../../../src/response.js';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';

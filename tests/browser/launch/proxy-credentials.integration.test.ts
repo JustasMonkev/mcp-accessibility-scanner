@@ -22,7 +22,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveCLIConfig } from '../../../src/config.js';
@@ -38,7 +38,7 @@ if (!['chromium', 'firefox', 'webkit'].includes(browser))
   throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit; got ${JSON.stringify(browser)}`);
 const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
 const require = createRequire(import.meta.url);
-const versions = { playwright: require('playwright/package.json').version, playwrightCore: require('playwright-core/package.json').version };
+const versions = { playwrightCore: require('playwright-core/package.json').version };
 
 const encoded = Buffer.from('proxy-user:proxy-secret').toString('base64');
 const siteAuthorization: (string | null)[] = [];

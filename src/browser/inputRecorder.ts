@@ -17,7 +17,7 @@
 import { logUnhandledError } from '../utils/log.js';
 import * as javascript from '../utils/codegen.js';
 
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 import type * as actions from './actions.js';
 import type { SessionLog } from './sessionLog.js';
 import type { Tab } from './tab.js';

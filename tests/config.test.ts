@@ -1182,7 +1182,7 @@ describe('Config', () => {
     });
 
     it('leaves the shared Playwright device descriptor untouched when CLI options override it', async () => {
-      const { devices } = await import('playwright');
+      const { devices } = await import('playwright-core');
       const descriptor = structuredClone(devices['iPhone 15']);
 
       const config = await resolveCLIConfig({ device: 'iPhone 15', userAgent: 'custom-agent', viewportSize: '800,600' });

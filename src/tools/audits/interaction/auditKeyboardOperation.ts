@@ -16,7 +16,7 @@
 
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import type { Page } from 'playwright';
+import type { Page } from 'playwright-core';
 import { defineTabTool } from '../../tool.js';
 import { reserveReportPath, writeJsonReport } from '../report.js';
 import { typeIntoFocusedElement } from './keyboardInput.js';

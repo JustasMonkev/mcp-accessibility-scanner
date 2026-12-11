@@ -21,7 +21,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
-import playwrightPackage from 'playwright/package.json';
 import playwrightCorePackage from 'playwright-core/package.json';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
@@ -93,7 +92,7 @@ it.skipIf(!enabled).each([true, false])('completes bounded Chromium TCP churn th
     expect(followup.isError, JSON.stringify(followup.content)).not.toBe(true);
     expect(JSON.stringify(followup.content)).toContain('Network fixture /page/11');
     process.stdout.write(JSON.stringify({ scenario: 'bounded-network-churn', platform: process.platform, release: os.release(), machine: os.machine(),
-      node: process.version, playwright: playwrightPackage.version, playwrightCore: playwrightCorePackage.version,
+      node: process.version, playwrightCore: playwrightCorePackage.version,
       channel, isolated, browserVersion, navigations: 12, resourceResponses: requests.length }) + '\n');
   } finally {
     await client.close();

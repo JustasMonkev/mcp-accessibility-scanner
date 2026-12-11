@@ -61,7 +61,7 @@ describe('Common Tools', () => {
     });
 
     it('replaying browser_close closes every tab of the owning context but leaves other contexts open', async () => {
-      const { chromium } = await import('playwright');
+      const { chromium } = await import('playwright-core');
       const browser = await chromium.launch();
       try {
         const other = await browser.newPage();

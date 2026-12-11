@@ -16,7 +16,7 @@
 
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Config } from './config.js';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext } from 'playwright-core';
 
 export declare function createConnection(config?: Config, contextGetter?: () => Promise<BrowserContext>): Promise<McpServer['server']>;
 export {};

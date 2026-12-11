@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import type { ElementHandle, Page } from 'playwright';
+import type { ElementHandle, Page } from 'playwright-core';
 import axe from 'axe-core';
 import type { Bounded, ScenarioGuard } from './scenarioGuard.js';
 

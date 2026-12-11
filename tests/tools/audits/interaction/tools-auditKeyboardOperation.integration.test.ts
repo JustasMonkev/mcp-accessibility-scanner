@@ -21,10 +21,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import auditKeyboardOperationTools from '../../../../src/tools/audits/interaction/auditKeyboardOperation.js';
 import { Response } from '../../../../src/response.js';
-import type { Browser, BrowserContext, Page } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
 import type { Context } from '../../../../src/browser/context.js';
 import type { ModalState } from '../../../../src/tools/tool.js';
 
