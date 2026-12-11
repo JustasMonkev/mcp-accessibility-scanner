@@ -47,6 +47,10 @@ function focusPoint(overrides: Partial<FocusPoint>): FocusPoint {
 
 function createHarness(sequence: FocusPoint[], requestContext?: any) {
   let index = 0;
+  const focusState = {
+    evaluate: vi.fn(async () => true),
+    dispose: vi.fn(async () => undefined),
+  };
   const documentState = {
     evaluate: vi.fn(async () => 1),
     dispose: vi.fn(async () => undefined),
@@ -57,10 +61,7 @@ function createHarness(sequence: FocusPoint[], requestContext?: any) {
       index++;
       return point;
     }),
-    evaluateHandle: vi.fn(async () => documentState).mockResolvedValueOnce({
-      evaluate: vi.fn(async () => true),
-      dispose: vi.fn(async () => undefined),
-    }),
+    evaluateHandle: vi.fn(async (): Promise<typeof focusState | typeof documentState> => documentState).mockResolvedValueOnce(focusState),
     waitForURL: vi.fn(async () => undefined),
     keyboard: {
       press: vi.fn(async (_key: string) => undefined),

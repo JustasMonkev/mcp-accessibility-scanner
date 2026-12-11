@@ -151,6 +151,7 @@ describe('audit_site sitemaps and representative pages', () => {
     expect(report.pages.map((page: { url: string }) => page.url)).toEqual(pages);
     const sources = selected.map(path => base + (path.startsWith('blog/') ? 'maps/blog.xml' : 'maps/pages.xml'));
     expect(report.pages.map((page: { discoveredFrom: string }) => page.discoveredFrom)).toEqual(sources);
+    expect(report.summary.totals.skippedUrls).toBe(6 - pages.length);
     expect(report.representativeSelection).toEqual(pageSelection === 'representative' ? { candidates: 5, selected: 3, complete: true } : null);
   });
 

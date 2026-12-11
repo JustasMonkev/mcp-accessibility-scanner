@@ -22,6 +22,7 @@ import { resolveConfig } from '../../src/config.js';
 import { Context } from '../../src/browser/context.js';
 import { Response } from '../../src/response.js';
 import { allTools } from '../../src/tools.js';
+import { toolByName } from '../helpers/tool.js';
 import type { BrowserContextFactory, ContextHandle } from '../../src/browser/browserContextFactory.js';
 import { EventEmitter } from 'events';
 import { createMockBrowserContext, createMockPage, newPageRegisteringTab } from './contextHarness.js';
@@ -298,7 +299,7 @@ describe('Context', () => {
 
   describe('browser_tabs on a fresh shared context', () => {
     it('mutates precisely the listed page at a requested index on first attach, even for identical URLs', async () => {
-      const browserTabs = allTools.find(tool => tool.schema.name === 'browser_tabs')!;
+      const browserTabs = toolByName(allTools, 'browser_tabs');
       const pageIndex = fc.integer({ min: 2, max: 7 }).chain(count => fc.tuple(fc.constant(count), fc.integer({ min: 0, max: count - 1 })));
       await fc.assert(fc.asyncProperty(pageIndex, fc.constantFrom('select', 'close'), async ([count, index], action) => {
         const pages = Array.from({ length: count }, () => {

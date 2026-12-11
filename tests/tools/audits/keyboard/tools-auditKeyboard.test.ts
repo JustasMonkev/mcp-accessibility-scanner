@@ -257,7 +257,7 @@ describe('runKeyboardFocusAudit', () => {
     ];
 
     let index = 0;
-    const pressKey = vi.fn(async () => undefined);
+    const pressKey = vi.fn<Parameters<typeof runKeyboardFocusAudit>[1]['pressKey']>(async () => undefined);
     await runKeyboardFocusAudit({
       maxTabs: 4,
       includeShiftTab: true,

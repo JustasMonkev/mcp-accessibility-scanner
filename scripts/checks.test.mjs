@@ -150,6 +150,19 @@ describe('check-pinned-deps', () => {
     const result = run('check-pinned-deps.mjs', project({}, { ...manifest, devDependencies: { local: 'file:../local', aliased: 'npm:zod@4.6.7' } }));
     assert.equal(result.status, 0, result.output);
   });
+
+  test('checks nested packages but not scratch copies or separate checkouts', () => {
+    const unpinned = JSON.stringify({ dependencies: { example: '^1.0.0' } });
+    const result = run('check-pinned-deps.mjs', project({
+      'packages/example/package.json': unpinned,
+      'tmp/copy/package.json': unpinned,
+      'external/checkout/.git': 'gitdir: ../git',
+      'external/checkout/package.json': unpinned,
+    }));
+    assert.equal(result.status, 1);
+    assert.match(result.output, /packages.*example.*package\.json/);
+    assert.doesNotMatch(result.output, /copy|checkout/);
+  });
 });
 
 describe('check-lockfile-commit', () => {

@@ -25,6 +25,7 @@ import { Context } from '../src/browser/context.js';
 import { BrowserSessionRegistry } from '../src/browser/browserSessions.js';
 import { resolveConfig } from '../src/config.js';
 import { allTools } from '../src/tools.js';
+import { toolByName } from './helpers/tool.js';
 import type { ToolCapability } from '../config.js';
 
 const unusedFactory = {
@@ -32,6 +33,19 @@ const unusedFactory = {
     throw new Error('browser should not be launched in this test');
   },
 } as any;
+
+describe('BrowserServerBackend.listTools', () => {
+  it('keeps built-in schemas and routing properties separate across backends', async () => {
+    const config = await resolveConfig({});
+    const list = () => new BrowserServerBackend(config, unusedFactory).listTools();
+    const first = (await list()).find(tool => tool.name === 'browser_navigate')!;
+    const second = (await list()).find(tool => tool.name === 'browser_navigate')!;
+
+    expect(second).toEqual(first);
+    expect(second.inputSchema.properties!.url).not.toBe(first.inputSchema.properties!.url);
+    expect(second.inputSchema.properties!.browserSessionId).not.toBe(first.inputSchema.properties!.browserSessionId);
+  });
+});
 
 describe('BrowserServerBackend.callTool', () => {
   afterEach(() => {
@@ -78,7 +92,7 @@ describe('BrowserServerBackend.callTool', () => {
   it.each([0, -1, 1.5])('rejects browser_find maxResults %s before invoking the handler', async maxResults => {
     const config = await resolveConfig({});
     const backend = new BrowserServerBackend(config, unusedFactory);
-    const tool = allTools.find(candidate => candidate.schema.name === 'browser_find')!;
+    const tool = toolByName(allTools, 'browser_find');
     const handle = vi.spyOn(tool, 'handle');
 
     await expect(backend.callTool('browser_find', { text: 'Target', maxResults }))
@@ -119,7 +133,7 @@ describe('BrowserServerBackend.callTool', () => {
 
   it('removes reserved output files when a tool fails', async () => {
     const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-reservation-'));
-    const tool = allTools.find(candidate => candidate.schema.name === 'browser_default_timeout')!;
+    const tool = toolByName(allTools, 'browser_default_timeout');
     const originalHandle = tool.handle;
     try {
       tool.handle = async (context, _params, response) => {

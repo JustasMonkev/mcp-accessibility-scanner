@@ -27,7 +27,7 @@ const install = installTools[0];
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const architecture = Object.getOwnPropertyDescriptor(process, 'arch')!;
 let nativeArchitecture = 'Arm64';
-let architectureError: Error | null = null;
+let architectureError: childProcess.ExecException | null = null;
 
 function context(browser: Partial<Context['config']['browser']> = {}): Context {
   return { config: { browser } } as Context;
@@ -116,7 +116,7 @@ describe('browser_install platform selection', () => {
   });
 
   it.each(['PowerShell unavailable'])('fails closed when architecture detection fails: %s', async message => {
-    architectureError = new Error(message);
+    architectureError = Object.assign(new Error(message), { cmd: 'powershell.exe' });
     const ctx = context({ launchOptions: { channel: 'chrome-beta' } });
     await expect(install.handle(ctx, {}, new Response(ctx, 'browser_install', {})))
         .rejects.toThrow(/Cannot verify.*Windows.*executablePath/);

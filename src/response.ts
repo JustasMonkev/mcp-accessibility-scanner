@@ -271,7 +271,7 @@ ${this.code()}
       response.push(...renderModalStates(this._context, this._tabSnapshot.modalStates));
       response.push('');
     } else if (this._tabSnapshot) {
-      response.push(renderTabSnapshot(this._tabSnapshot, file => this.formatFilePath(file), { compress: this._includeSnapshotCompress }));
+      appendTabSnapshot(response, this._tabSnapshot, file => this.formatFilePath(file), { compress: this._includeSnapshotCompress });
       response.push('');
     }
 
@@ -297,8 +297,7 @@ ${this.code()}
   }
 }
 
-function renderTabSnapshot(tabSnapshot: TabSnapshot, formatFilePath: (file: string) => string, options: { compress?: boolean } = {}): string {
-  const lines: string[] = [];
+function appendTabSnapshot(lines: string[], tabSnapshot: TabSnapshot, formatFilePath: (file: string) => string, options: { compress?: boolean } = {}): void {
   const ariaSnapshot = options.compress ? compressAriaSnapshot(tabSnapshot.ariaSnapshot).output : tabSnapshot.ariaSnapshot;
 
   if (tabSnapshot.consoleMessages.length) {
@@ -333,8 +332,6 @@ function renderTabSnapshot(tabSnapshot: TabSnapshot, formatFilePath: (file: stri
   lines.push('```yaml');
   lines.push(truncateDataUrls(ariaSnapshot));
   lines.push('```');
-
-  return lines.join('\n');
 }
 
 function renderTabsMarkdown(tabs: ReturnType<Context['tabListing']>, force = false): string[] {

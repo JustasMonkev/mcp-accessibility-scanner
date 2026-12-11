@@ -502,6 +502,19 @@ async function runAxeInPage({ context, options }: { context: axe.ElementContext 
   if (!window.axe)
     throw new Error('axe-core is not loaded in this frame.');
   const results = await window.axe.run(context ?? document, options);
+  // Avoid Playwright's per-field serialization for large node lists. Fall back
+  // to object transfer if the page has installed custom JSON serialization.
+  const stringify = window.JSON?.stringify;
+  const useJson = !('toJSON' in Array.prototype) && typeof stringify === 'function'
+    && /^function stringify\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(stringify));
+  const encodeNodes = (nodes: axe.NodeResult[]) => {
+    const projected = nodes.map((node): AxeNode => ({
+      target: node.target,
+      html: node.html,
+      failureSummary: node.failureSummary ?? null,
+    }));
+    return useJson ? stringify(projected) : projected;
+  };
   const findings = (rules: axe.Result[]) => rules.map(rule => ({
     id: rule.id,
     impact: rule.impact,
@@ -509,11 +522,7 @@ async function runAxeInPage({ context, options }: { context: axe.ElementContext 
     help: rule.help,
     helpUrl: rule.helpUrl,
     description: rule.description,
-    nodes: rule.nodes.map(node => ({
-      target: node.target,
-      html: node.html,
-      failureSummary: node.failureSummary ?? null,
-    })),
+    nodes: encodeNodes(rule.nodes),
   }));
   return {
     url: results.url,
@@ -541,7 +550,16 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
 
   const unscannedFrames = await injectAxeIntoFrames(page, include, exclude);
   const results = await page.evaluate(runAxeInPage, { context, options: axeOptions });
-  return { ...results, unscannedFrames };
+  const decodeFindings = (rules: typeof results.violations): AxeViolation[] => rules.map(rule => ({
+    ...rule,
+    nodes: typeof rule.nodes === 'string' ? JSON.parse(rule.nodes) as AxeNode[] : rule.nodes,
+  }));
+  return {
+    ...results,
+    violations: decodeFindings(results.violations),
+    incomplete: decodeFindings(results.incomplete),
+    unscannedFrames,
+  };
 }
 
 export function unscannedFrameLines(

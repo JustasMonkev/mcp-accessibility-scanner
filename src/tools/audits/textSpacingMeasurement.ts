@@ -289,6 +289,7 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
   };
 
   const selectorCache = new Map<Element, string>();
+  const siblingPositions = new Map<Element, number>();
   const segmentSelector = (element: Element): string => {
     const root = element.getRootNode() as Document | ShadowRoot;
     const parts: string[] = [];
@@ -299,8 +300,15 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
         break;
       }
       const parent = current.parentElement;
-      const siblings = parent ? Array.from(parent.children).filter(child => child.localName === tag) : [];
-      parts.unshift(siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(current) + 1})` : tag);
+      // Findings are collected synchronously after layout. Index each sibling list only once.
+      if (parent && !siblingPositions.has(current)) {
+        // A form field named "children" can shadow the iterable HTMLCollection.
+        const children = Array.from(parent.children);
+        for (const siblings of Map.groupBy(children, child => child.localName).values())
+          siblings.forEach((child, index) => siblingPositions.set(child, siblings.length > 1 ? index + 1 : 0));
+      }
+      const position = siblingPositions.get(current);
+      parts.unshift(position ? `${tag}:nth-of-type(${position})` : tag);
       if (!parent || current === document.body)
         break;
     }

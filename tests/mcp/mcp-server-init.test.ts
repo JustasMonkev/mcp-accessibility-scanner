@@ -17,23 +17,23 @@
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { createServer } from '../../src/mcp/server.js';
+import { createServer, type ServerBackend } from '../../src/mcp/server.js';
 import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
 
 import type { JSONRPCResultResponse } from '@modelcontextprotocol/server';
 
 function createBackend() {
   return {
-    initialize: vi.fn(async () => undefined),
+    initialize: vi.fn<NonNullable<ServerBackend['initialize']>>(async () => undefined),
     listTools: vi.fn(async () => []),
-    callTool: vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] })),
+    callTool: vi.fn<ServerBackend['callTool']>(async () => ({ content: [{ type: 'text', text: 'ok' }] })),
   };
 }
 
 // Drives the server over raw JSON-RPC, deliberately skipping the
 // initialize/initialized handshake — the way an MCP 2026-07-28 client behaves.
-async function startRawClient(backend: unknown) {
-  const server = createServer('Test', '1.0.0', backend as any, false);
+async function startRawClient(backend: ServerBackend) {
+  const server = createServer('Test', '1.0.0', backend, false);
   const transport = new InProcessTransport(server);
   const pending = new Map<number, (response: JSONRPCResultResponse) => void>();
   transport.onmessage = message => {
@@ -90,7 +90,7 @@ describe('mcp server lazy initialization', () => {
 
   it('still initializes from the handshake with the client identity', async () => {
     const backend = createBackend();
-    const server = createServer('Test', '1.0.0', backend as any, false);
+    const server = createServer('Test', '1.0.0', backend, false);
     const client = new Client({ name: 'test-client', version: '1.0.0' });
     await client.connect(new InProcessTransport(server));
     try {

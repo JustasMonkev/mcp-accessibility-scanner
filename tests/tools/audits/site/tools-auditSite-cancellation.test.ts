@@ -39,7 +39,7 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
       });
       return createAxeResult('https://example.com/', []);
     });
-    const audit = auditSiteTool.handle(context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal);
+    const audit = auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal);
     await readStarted.promise;
     controller.abort(new Error('cancel cookie read'));
     await expect(audit).rejects.toThrow('cancel cookie read');

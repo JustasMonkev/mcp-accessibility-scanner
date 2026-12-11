@@ -5,6 +5,7 @@
 
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
+import { z } from 'zod';
 import type { Context } from '../../../src/browser/context.js';
 import { Response } from '../../../src/response.js';
 import type { AxeNode, AxeViolation } from '../../../src/tools/audits/axe.js';
@@ -26,20 +27,20 @@ it('property: the retention boundary counts UTF-8 evidence bytes, and refuses th
     const bytes = Buffer.byteLength(unit);
     node.html = unit.repeat(Math.floor(payload / bytes)) + 'a'.repeat(payload % bytes);
     stageScanFindings(context, response, findings([node]), []);
-    const result = response.serialize().structuredContent!;
-    expect(result.rules).toEqual(index);
+    const result = response.serialize().structuredContent;
+    expect(result).toHaveProperty('rules', index);
     if (margin > 0) {
-      expect(result.scanId).toBeNull();
-      expect(result.reason).toContain('no nodes');
+      expect(result).toHaveProperty('scanId', null);
+      expect(result).toHaveProperty('reason', expect.stringContaining('no nodes'));
     } else {
-      expect(result.scanId).toEqual(expect.any(String));
+      expect(result).toHaveProperty('scanId', expect.any(String));
     }
   }), { numRuns: 8, examples: [['🙂', 0], ['🙂', 1], ['a', -1]] });
 });
 
 it('property: paginated evidence reconstructs both outcomes exactly and only successful publication replaces the session’s scan', async () => {
   const node = fc.record({
-    html: fc.string({ maxLength: 20 }), target: fc.constantFrom(['#field'], ['#frame', ['#owner', 'input']]),
+    html: fc.string({ maxLength: 20 }), target: fc.constantFrom<AxeNode['target']>(['#field'], ['#frame', ['#owner', 'input']]),
     failureSummary: fc.option(fc.string({ maxLength: 24 }), { nil: null }),
   });
   const example = { html: '<input>', target: ['#field'], failureSummary: null };
@@ -49,8 +50,7 @@ it('property: paginated evidence reconstructs both outcomes exactly and only suc
         const context = makeContext();
         const scan = new Response(context, 'scan_page', {});
         stageScanFindings(context, scan, findings(violations), findings(incomplete));
-        const { scanId } = scan.serialize().structuredContent!;
-        expect(typeof scanId).toBe('string');
+        const { scanId } = z.object({ scanId: z.string() }).parse(scan.serialize().structuredContent);
         const read = async (session: Context, outcome: 'violation' | 'incomplete', offset: number) => {
           const params = getScanFindings.schema.inputSchema.parse({ scanId, ruleId: 'label', outcome, limit, offset });
           const response = new Response(session, 'get_scan_findings', params);

@@ -19,15 +19,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import type { Config } from '../../config.js';
 import type { Context } from '../../src/browser/context.js';
+import type { ModalState } from '../../src/browser/tab.js';
+import type { Tool } from '../../src/tools/tool.js';
 import { outputFile, resolveConfig } from '../../src/config.js';
 import { Response } from '../../src/response.js';
 import screenshotTools from '../../src/tools/page/screenshot.js';
 import pdfTools from '../../src/tools/page/pdf.js';
 import { quote } from '../../src/utils/codegen.js';
 import { writeJsonReport } from '../../src/tools/audits/report.js';
+
+function outputContext(config: Context['config'], page: Page) {
+  const owner: Pick<Context, 'outputFile'> = { outputFile: (name, exclusive) => outputFile(config, name, exclusive) };
+  const tab = { page, context: owner, modalStates: (): ModalState[] => [] };
+  // SAFETY: these tools use only the page and outputFile; serialization drains the empty download error queue.
+  return { config, currentTabOrDie: () => tab, takeDownloadErrors: (): string[] => [] } as Context;
+}
 
 describe('output path rendering with real files', () => {
   let browser: Browser;
@@ -42,8 +51,7 @@ describe('output path rendering with real files', () => {
     const page = await browser.newPage();
     try {
       const config = await resolveConfig({ outputDir, filePaths: 'absolute' });
-      const tab = { page, context: { outputFile: (name: string, exclusive: boolean) => outputFile(config, name, exclusive) }, modalStates: () => [] };
-      const context = { config, currentTabOrDie: () => tab } as Context;
+      const context = outputContext(config, page);
       const tool = pdfTools[0];
       await page.setContent('<h1>PDF output</h1>');
 
@@ -77,15 +85,13 @@ describe('output path rendering with real files', () => {
         outputDir: configuredDir ? path.relative(process.cwd(), configuredDir) : undefined,
       });
       const page = await browser.newPage();
-      const tab = { page, context: { outputFile: (name: string, exclusive: boolean) => outputFile(config, name, exclusive) }, modalStates: () => [] };
-      // SAFETY: these tools access config and currentTabOrDie; response serialization drains the empty download error queue.
-      const context = { config, currentTabOrDie: () => tab, takeDownloadErrors: () => [] } as Context;
+      const context = outputContext(config, page);
       const reportPath = await outputFile(config, 'report #1.json');
       const display = (file: string) => filePaths === 'absolute' ? path.resolve(file)
         : filePaths === 'relative' ? path.relative(process.cwd(), path.resolve(file)) : file;
       try {
         await page.setContent('<h1>Path rendering</h1>');
-        for (const [tool, filename] of [[screenshotTools[0], 'shot.png'], [pdfTools[0], 'page.pdf']] as const) {
+        async function checkOutput<Input extends Tool['schema']['inputSchema']>(tool: Tool<Input>, filename: string) {
           const response = new Response(context, tool.schema.name, {});
           await tool.handle(context, tool.schema.inputSchema.parse({ filename }), response);
           const file = path.join(path.dirname(reportPath), filename);
@@ -96,6 +102,8 @@ describe('output path rendering with real files', () => {
           const text = response.serialize().content.find(item => item.type === 'text');
           expect(text).toMatchObject({ type: 'text', text: expect.stringContaining(display(file)) });
         }
+        await checkOutput(screenshotTools[0], 'shot.png');
+        await checkOutput(pdfTools[0], 'page.pdf');
         const response = new Response(context, 'report', {});
         const report = { unchanged: 'report payload' };
         const resource = await writeJsonReport(response, reportPath, report, { name: 'report', title: 'Report', description: 'Test report' });

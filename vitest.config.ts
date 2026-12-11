@@ -19,7 +19,11 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    exclude: [...configDefaults.exclude, '.codex/worktrees/**', '.claude/worktrees/**', 'scripts/**'],
+    // Keep scratch builds and independent repositories out of scanner test discovery.
+    exclude: [
+      ...configDefaults.exclude, '.codex/worktrees/**', '.claude/worktrees/**',
+      'scripts/**', 'tmp/**', 'fast-axe/**', 'sites/axe-timing-explainer/**',
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],

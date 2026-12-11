@@ -105,6 +105,36 @@ describe('collectElementFacts in a real page', () => {
     }
   });
 
+  it('keeps snapshot indices when a sibling goes stale and another moves into a different document', async () => {
+    const page = await browser!.newPage();
+    try {
+      await page.setContent(`
+        <button id="first">First</button>
+        <button id="stale">Remove</button>
+        <button id="moved" aria-labelledby="label">Move</button>
+        <div id="host"></div>
+        <div id="label">Original</div>
+        <iframe srcdoc="<div id='label'>Adopted</div>"></iframe>
+      `);
+      await page.evaluate(() => {
+        document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<button id="last">Last</button>';
+      });
+      const buttons = parseAriaSnapshot(await page.ariaSnapshot({ mode: 'ai' })).filter(node => node.role === 'button');
+      expect(buttons.map(node => node.name)).toEqual(['First', 'Remove', 'Original', 'Last']);
+      await page.evaluate(() => {
+        document.querySelector('#stale')!.remove();
+        document.querySelector('iframe')!.contentDocument!.body.append(document.querySelector('#moved')!);
+      });
+
+      const result = await measureScreenReaderElements(page, buttons, { maxElements: 4, checkNames: true });
+
+      expect(result.limitations).toMatchObject({ unresolvedElements: 1, unmeasuredNames: 0 });
+      expect(buttons.map((_, index) => result.factsByIndex.get(index)?.accessibleName)).toEqual(['First', undefined, 'Adopted', 'Last']);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('audits literal slash names from real AI snapshots without measured-name fallback', async () => {
     const page = await browser!.newPage();
     const names = ['/', '/docs/', '/123/', '/\\d+/', '/[ref=fake] [level=8]/', '/Warning: it\'s {here}/', '/Read more/', 'Ordinary 123', ''];

@@ -333,18 +333,25 @@ const find = defineTabTool({
   handle: async (tab, params, response) => {
     const { query, matches } = findMatcher(params);
     const lines = (await tab.page.ariaSnapshot({ mode: 'ai' })).split('\n');
-    const matchedLines = lines.flatMap((line, index) => matches(line) ? [index] : []);
-    if (!matchedLines.length) {
+    const shownMatches: number[] = [];
+    let matchCount = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (!matches(lines[i]))
+        continue;
+      if (params.maxResults === undefined || matchCount < params.maxResults)
+        shownMatches.push(i);
+      matchCount++;
+    }
+    if (!matchCount) {
       await writeFindResult(tab.context, params.filename, response, `No matches found for ${query}.`);
       return;
     }
 
-    const shownMatches = matchedLines.slice(0, params.maxResults ?? matchedLines.length);
     const snippets = renderFindSnippets(lines, shownMatches);
-    const matchWord = matchedLines.length === 1 ? 'match' : 'matches';
-    const header = shownMatches.length < matchedLines.length
-      ? `Found ${matchedLines.length} ${matchWord} for ${query} (showing first ${shownMatches.length}):`
-      : `Found ${matchedLines.length} ${matchWord} for ${query}:`;
+    const matchWord = matchCount === 1 ? 'match' : 'matches';
+    const header = shownMatches.length < matchCount
+      ? `Found ${matchCount} ${matchWord} for ${query} (showing first ${shownMatches.length}):`
+      : `Found ${matchCount} ${matchWord} for ${query}:`;
     await writeFindResult(tab.context, params.filename, response, `${header}\n\n${snippets.join('\n\n----\n\n')}`);
   },
 });
@@ -363,27 +370,26 @@ function findMatcher(params: { text?: string, regex?: string }): { query: string
 }
 
 function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
-  const indents = lines.map(line => line.length - line.trimStart().length);
-  const parents = parentIndices(lines, indents);
-  const pathToMatches = new Set<number>();
+  // Only the window starts and matches need ancestors, not trailing context.
+  const { indents, parents } = parentIndices(lines, shownMatches[shownMatches.length - 1]);
+  const pathToMatches = new Uint8Array(parents.length);
   for (const match of shownMatches) {
-    for (let current = match; current !== -1 && !pathToMatches.has(current); current = parents[current])
-      pathToMatches.add(current);
+    for (let current = match; current !== -1 && !pathToMatches[current]; current = parents[current])
+      pathToMatches[current] = 1;
   }
 
   return mergedContextWindows(shownMatches, lines.length).map(window => {
-    const indices = [
-      ...ancestorIndices(parents, window.start),
-      ...Array.from({ length: window.end - window.start + 1 }, (_, offset) => window.start + offset),
-    ];
+    const indices = pathIndices(parents, window.start);
     const out: string[] = [];
     indices.forEach((index, position) => {
       const previous = indices[position - 1];
       const skippedLines = position > 0 && index > previous + 1;
-      if (skippedLines && !pathToMatches.has(index) && !pathToMatches.has(previous))
+      if (skippedLines && !pathToMatches[index] && !pathToMatches[previous])
         out.push(' '.repeat(indents[index]) + '...');
       out.push(lines[index]);
     });
+    for (let i = window.start + 1; i <= window.end; i++)
+      out.push(lines[i]);
     return truncateDataUrls(out.join('\n'));
   });
 }
@@ -433,22 +439,24 @@ function isValidRegex(source: string): boolean {
   }
 }
 
-function parentIndices(lines: string[], indents: number[]): number[] {
-  const parents = new Array<number>(lines.length).fill(-1);
+function parentIndices(lines: string[], lastMatch: number) {
+  const parents = new Int32Array(lastMatch + 1);
+  const indents = new Uint32Array(lastMatch + 1);
   const stack: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; i <= lastMatch; i++) {
+    indents[i] = lines[i].length - lines[i].trimStart().length;
     while (stack.length && indents[stack[stack.length - 1]] >= indents[i])
       stack.pop();
     parents[i] = stack[stack.length - 1] ?? -1;
-    if (lines[i].trim())
+    if (indents[i] !== lines[i].length)
       stack.push(i);
   }
-  return parents;
+  return { indents, parents };
 }
 
-function ancestorIndices(parents: number[], index: number): number[] {
+function pathIndices(parents: Int32Array, index: number): number[] {
   const result: number[] = [];
-  for (let current = parents[index]; current !== -1; current = parents[current])
+  for (let current = index; current !== -1; current = parents[current])
     result.push(current);
   return result.reverse();
 }

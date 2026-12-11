@@ -21,10 +21,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveConfig } from '../../../src/config.js';
-import { SessionLog } from '../../../src/browser/sessionLog.js';
+import { type IFileStorage, SessionLog } from '../../../src/browser/sessionLog.js';
+import type { TabOwner } from '../../../src/browser/tab.js';
 
 const handle = (n: number) => `bs_${n.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const label = (value: string) => `bs_redacted_${createHash('sha256').update(value).digest('hex').slice(0, 8)}`;
+
+function createMockStorage() {
+  return {
+    readFile: vi.fn<IFileStorage['readFile']>().mockResolvedValue(''),
+    writeFile: vi.fn<IFileStorage['writeFile']>().mockResolvedValue(undefined),
+    appendFile: vi.fn<IFileStorage['appendFile']>().mockResolvedValue(undefined),
+  };
+}
 
 describe('session log folders', () => {
   afterEach(() => {
@@ -52,10 +61,7 @@ describe('session log folders', () => {
     // Default and explicit sessions share one log.
     vi.useFakeTimers();
     try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       const sessionContext = { options: { browserSessionId: handle(1) } } as any;
       const defaultContext = { options: {} } as any;
@@ -87,10 +93,7 @@ describe('session log folders', () => {
   it('applies an action update to its original tab', async () => {
     vi.useFakeTimers();
     try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       const context = { options: {} } as any;
       const firstTab = { context, url: () => 'https://first.example/' } as any;
@@ -140,6 +143,46 @@ describe('session log folders', () => {
       vi.useRealTimers();
       await fs.promises.rm(folder, { recursive: true, force: true });
     }
+  });
+
+  it.each([false, true])('coalesces late updates through the read and queues updates during the write (write fails: %s)', async failFirstWrite => {
+    const tab = { context: { options: {} }, url: () => 'about:blank' } as Parameters<SessionLog['logUserAction']>[1];
+    let content = '';
+    const writes: string[] = [];
+    const readFile = vi.fn(async () => {
+      if (!writes.length)
+        fill('during-read');
+      return content;
+    });
+    const log = new SessionLog('/unused', {
+      readFile,
+      appendFile: async (_file, text) => { content += text; },
+      writeFile: async (file, text) => {
+        if (!file.endsWith('session.md'))
+          return;
+        writes.push(text);
+        if (writes.length === 1) {
+          fill('during-write');
+          fill('final');
+          if (failFirstWrite)
+            throw new Error('temporary write failure');
+        }
+        content = text;
+      },
+    });
+    const fill = (text: string, update = true) => log.logUserAction({ name: 'fill', selector: 'input', signals: [], text }, tab, 'code-' + text, update);
+    fill('initial', false);
+    await log.flush();
+    fill('one');
+    fill('two');
+    await SessionLog.flushAll();
+
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toContain('code-during-read');
+    expect(content).toContain('"text": "final"');
+    expect(content).toContain('code-final');
+    expect(content.match(/### User action: fill/g)).toHaveLength(1);
   });
 
   it('keeps each session’s latest action update on its original tab on either side of a log flush', async () => {
@@ -236,17 +279,25 @@ describe('session log folders', () => {
         appendFile: vi.fn(async (_filePath: string, value: string) => { content += value; }),
       };
       const log = new SessionLog('/unused', storage);
+      const context: TabOwner = {
+        config: await resolveConfig({}),
+        options: {},
+        modalStateTools: [],
+        currentTab: () => undefined,
+        outputFile: async name => name,
+        trackPendingDownload: () => {},
+      };
       const scanId = handle(5).replace('bs_', 'scan_');
       log.logResponse({
-        context: { options: {} }, toolName: 'get_scan_findings', toolArgs: { scanId },
+        context, toolName: 'get_scan_findings', toolArgs: { scanId },
         result: () => JSON.stringify({ scanId }), isError: () => false, code: () => '', tabSnapshot: () => undefined,
       });
       log.logResponse({
-        context: { options: {} }, toolName: 'browser_session_open', toolArgs: {},
+        context, toolName: 'browser_session_open', toolArgs: {},
         result: () => `Opened browser session ${handle(3)}.`, isError: () => false, code: () => '', tabSnapshot: () => undefined,
       });
       log.logResponse({
-        context: { options: {} }, toolName: 'browser_tabs', toolArgs: { action: 'list', browserSessionId: handle(4) },
+        context, toolName: 'browser_tabs', toolArgs: { action: 'list', browserSessionId: handle(4) },
         result: () => 'ok', isError: () => false, code: () => '', tabSnapshot: () => undefined,
       });
       const tab = { context: { options: { browserSessionId: handle(3) } }, url: () => 'https://example.com/' } as any;
@@ -275,10 +326,7 @@ describe('session log folders', () => {
     // argument, so the metadata route cannot be merged into the logged args.
     vi.useFakeTimers();
     try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       const response = (toolArgs: Record<string, unknown>) => ({
         context: { options: {} },
@@ -314,10 +362,7 @@ describe('session log folders', () => {
   it('keeps a return navigation after intervening log entries', async () => {
     vi.useFakeTimers();
     try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       const context = { options: {} } as any;
       const tab = { context, url: () => 'https://a.example/' } as any;
@@ -416,11 +461,7 @@ describe('session log folders', () => {
       // Each entry restarted a one-second debounce, so 24 responses 250ms apart
       // produced no write at all for six seconds.
       vi.useFakeTimers();
-      const storage = {
-        readFile: vi.fn(async () => ''),
-        writeFile: vi.fn(async () => {}),
-        appendFile: vi.fn(async () => {}),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       let firstWriteAt: number | undefined;
       for (let i = 0; i < 24; i++) {
@@ -439,11 +480,7 @@ describe('session log folders', () => {
 
     it('writes a full batch without waiting for the debounce', async () => {
       vi.useFakeTimers();
-      const storage = {
-        readFile: vi.fn(async () => ''),
-        writeFile: vi.fn(async () => {}),
-        appendFile: vi.fn(async () => {}),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       for (let i = 0; i < 50; i++)
         log.logResponse(response(i));

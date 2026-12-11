@@ -61,7 +61,7 @@ it.each(['result', 'error'])('redacts final %s output and forwarded progress out
 it('redacts tool display fields without changing names or input schema contracts', async () => {
   const url = 'https://fixture.test/?code=synthetic-description-secret';
   const expectedInputSchema = { type: 'object', properties: { url: { type: 'string', default: url } } };
-  const tool = { name: 'fixture', title: url, description: url, annotations: { title: url }, inputSchema: { type: 'object', properties: { url: { type: 'string', default: url } } } };
+  const tool = { name: 'fixture', title: url, description: url, annotations: { title: url }, inputSchema: { type: 'object' as const, properties: { url: { type: 'string', default: url } } } };
   const backend: ServerBackend = {
     listTools: async () => [tool],
     callTool: async () => ({ content: [] }),

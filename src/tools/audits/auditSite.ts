@@ -487,6 +487,11 @@ class CrawlScope {
 }
 
 type RepresentativeSelection = { candidates: number, selected: number, complete: boolean };
+type ListedPage = Pick<CrawlItem, 'url' | 'discoveredFrom'>;
+
+function listedPage(page: string | ListedPage, discoveredFrom: string | null = null): ListedPage {
+  return typeof page === 'string' ? { url: page, discoveredFrom } : page;
+}
 
 class CrawlFrontier {
   readonly queue: CrawlItem[] = [];
@@ -496,26 +501,29 @@ class CrawlFrontier {
 
   constructor(private readonly _scope: CrawlScope, private readonly _maxPages: number) {}
 
-  enqueue(rawUrl: string, depth: number, discoveredFrom: string | null): void {
-    const url = this._admitUnseen(rawUrl);
-    if (!url)
-      return;
-    if (this._seen.size >= this._maxPages) {
-      this.skippedUrls++;
-      return;
+  enqueue(pages: string[] | ListedPage[], depth = 0, discoveredFrom: string | null = null): void {
+    for (let index = 0; index < pages.length; index++) {
+      // Dequeuing never frees a slot. Every remaining entry counts as one
+      // skip, whether it is a duplicate, out of scope or over the limit.
+      if (this._seen.size >= this._maxPages) {
+        this.skippedUrls += pages.length - index;
+        return;
+      }
+      const page = listedPage(pages[index], discoveredFrom);
+      const url = this._admitUnseen(page.url);
+      if (!url)
+        continue;
+      this.queue.push({ url, depth, discoveredFrom: page.discoveredFrom });
+      this._seen.add(url);
     }
-    this.queue.push({ url, depth, discoveredFrom });
-    this._seen.add(url);
   }
 
-  enqueueListed(pages: Pick<CrawlItem, 'url' | 'discoveredFrom'>[], pageSelection: AuditSiteParams['pageSelection']): void {
-    if (pageSelection !== 'representative') {
-      for (const { url, discoveredFrom } of pages)
-        this.enqueue(url, 0, discoveredFrom);
-      return;
-    }
+  enqueueListed(pages: string[] | ListedPage[], pageSelection: AuditSiteParams['pageSelection']): void {
+    if (pageSelection !== 'representative')
+      return this.enqueue(pages);
     const candidates = new Map<string, string | null>();
-    for (const { url, discoveredFrom } of pages) {
+    for (const page of pages) {
+      const { url, discoveredFrom } = listedPage(page);
       const admitted = this._admitUnseen(url);
       if (!admitted)
         continue;
@@ -526,8 +534,7 @@ class CrawlFrontier {
     }
     const { urls: selected, complete } = selectRepresentativeUrls([...candidates.keys()], this._maxPages);
     this.skippedUrls += candidates.size - selected.length;
-    for (const url of selected)
-      this.enqueue(url, 0, candidates.get(url) ?? null);
+    this.enqueue(selected.map(url => ({ url, discoveredFrom: candidates.get(url) ?? null })));
     this.representativeSelection = { candidates: candidates.size, selected: selected.length, complete };
   }
 
@@ -665,7 +672,7 @@ async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: 
   signal?.throwIfAborted();
   const startUrl = scope.startUrl;
   if (params.strategy === 'provided') {
-    frontier.enqueueListed((params.urls ?? []).map(url => ({ url, discoveredFrom: null })), params.pageSelection);
+    frontier.enqueueListed(params.urls ?? [], params.pageSelection);
     return;
   }
   if (params.strategy === 'sitemap') {
@@ -675,7 +682,7 @@ async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: 
     frontier.enqueueListed(await extractSitemapPages(sitemapUrl, validateUrl, signal), params.pageSelection);
     return;
   }
-  frontier.enqueue(startUrl.toString(), 0, null);
+  frontier.enqueue([startUrl.toString()]);
 }
 
 function linkSelectorFor(params: AuditSiteParams, depth: number): string {
@@ -937,8 +944,7 @@ class SiteCrawl {
     const workerCount = Math.min(setup.params.concurrency, setup.params.maxPages);
     this._workers = Array.from({ length: workerCount }, (_, index) => ({ tab: index === 0 ? firstTab : undefined, abandoned: false }));
     this._linkCommits = new OrderedLinkCommits(({ links, depth, discoveredFrom }) => {
-      for (const link of links)
-        setup.frontier.enqueue(link, depth, discoveredFrom);
+      setup.frontier.enqueue(links, depth, discoveredFrom);
     });
   }
 

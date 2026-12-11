@@ -28,7 +28,13 @@ console.log('Registry dependencies are pinned.');
 
 function collectPackageJsonFiles(directory) {
   const files = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+  const entries = readdirSync(directory, { withFileTypes: true });
+  // Nested checkouts have their own manifests and dependency policies.
+  if (directory !== '.' && entries.some(entry => entry.name === '.git'))
+    return files;
+  for (const entry of entries) {
+    if (directory === '.' && entry.name === 'tmp')
+      continue;
     if (entry.isDirectory() && !ignoredDirectories.has(entry.name))
       files.push(...collectPackageJsonFiles(join(directory, entry.name)));
     else if (entry.isFile() && entry.name === 'package.json')

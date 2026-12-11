@@ -44,6 +44,13 @@ function batch(run, iterations) {
 }
 
 const roots = process.argv.slice(2);
+// Older comparison builds predate the separate origin policy module.
+if (roots.every(root => existsSync(path.resolve(root, 'url/originPolicy.js')))) {
+  const blockedOrigins = Array.from({ length: 32 }, (_, i) => `tracker${i}.test`);
+  const policy = { blockedOrigins, allowedOrigins: ['*.site.test', 'cdn.test:443'] };
+  for (const host of ['tracker0.test', 'tracker31.test', 'a.site.test'])
+    fixtures.push(['url/originPolicy', 'isUrlAllowedByOriginPolicy', `32 blocked hosts, request to ${host}`, [policy, `https://${host}/asset`]]);
+}
 const results = [];
 for (const [module, name, fixture, args] of fixtures) {
   const runs = await Promise.all(roots.map(async root => {

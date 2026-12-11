@@ -18,7 +18,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
-import { expect, it } from 'vitest';
+import { assert, expect, it } from 'vitest';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { contextFactory } from '../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../src/config.js';
@@ -44,8 +44,10 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
     await client.connect(await wrapInProcess(backend));
     for (const conditions of [{ time: 5 }, { time: 5, text: 'Ready', textGone: 'Loading' }]) {
       const opened = await client.callTool({ name: 'browser_session_open', arguments: {} });
-      const browserSessionId = opened.structuredContent?.browserSessionId;
-      expect(typeof browserSessionId).toBe('string');
+      const content = opened.structuredContent;
+      assert(content && typeof content === 'object' && 'browserSessionId' in content);
+      const { browserSessionId } = content;
+      assert.isString(browserSessionId);
       const navigate = await client.callTool({ name: 'browser_navigate', arguments: {
         browserSessionId, url: 'data:text/html,<p>Loading</p>',
       } });
@@ -64,7 +66,7 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
     }
   } finally {
     await client.close();
-    backend.serverClosed();
+    backend.serverClosed?.();
     await Context.disposeAll();
     await fs.rm(directory, { recursive: true, force: true });
   }

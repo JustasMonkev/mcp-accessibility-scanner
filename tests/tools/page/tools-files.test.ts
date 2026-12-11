@@ -32,8 +32,9 @@ const uploadFile = uploadFileTools.find(entry => entry.schema.name === 'browser_
 async function createHarness(allowedUploadDirs?: string[], setFilesImpl: (files: unknown) => Promise<void> = async () => undefined) {
   const setFiles = vi.fn(setFilesImpl);
   const modalState = { type: 'fileChooser' as const, description: 'File chooser', fileChooser: { setFiles } };
-  const context = {
-    currentTabOrDie: vi.fn(),
+  const currentTabOrDie = vi.fn();
+  const context: Pick<Context, 'currentTabOrDie' | 'config'> = {
+    currentTabOrDie,
     config: await resolveConfig({ browser: { allowedUploadDirs }, timeouts: { settle: 0 } }),
   };
   const page = Object.assign(new EventEmitter(), {
@@ -51,12 +52,18 @@ async function createHarness(allowedUploadDirs?: string[], setFilesImpl: (files:
     waitForTimeout: page.waitForTimeout,
     context,
   };
-  context.currentTabOrDie.mockReturnValue(tab);
-  const response = {
-    setIncludeSnapshot: vi.fn(),
-    addCode: vi.fn(),
-  };
-  return { context, response, setFiles, tab, modalState };
+  currentTabOrDie.mockReturnValue(tab);
+  // SAFETY: the upload tool and Response only use the configured timeouts, upload policy and tab lookup.
+  const toolContext = context as Context;
+  function openChooser() {
+    const pageStub: Pick<Page, 'isClosed' | 'setDefaultTimeout' | 'setDefaultNavigationTimeout' | 'waitForTimeout'> = page;
+    const realTab = new Tab(toolContext, pageStub as Page, () => {});
+    currentTabOrDie.mockReturnValue(realTab);
+    page.emit('filechooser', modalState.fileChooser);
+    return realTab;
+  }
+  const response = new Response(toolContext, 'browser_file_upload', {});
+  return { context: toolContext, response, setFiles, tab, openChooser };
 }
 
 describe('browser_file_upload completion', () => {
@@ -65,13 +72,11 @@ describe('browser_file_upload completion', () => {
   it('keeps a chooser through any failed uploads and clears only the successful retry or cancellation', async () => {
     vi.useFakeTimers();
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.array(fc.string({ minLength: 1 }), { maxLength: 4 }), async (attempts, names) => {
-      const { context, tab: harness, modalState, setFiles } = await createHarness();
-      const tab = new Tab(context as Context, harness.page as Page, () => {});
-      context.currentTabOrDie.mockReturnValue(tab);
-      harness.page.emit('filechooser', modalState.fileChooser);
+      const { context, tab: harness, openChooser, setFiles } = await createHarness();
+      const tab = openChooser();
       const [chooser] = tab.modalStates();
       const paths = names.map(name => '/fixtures/' + name);
-      const upload = () => uploadFile.handle(context as Context, { paths }, new Response(context as Context, 'browser_file_upload', {}));
+      const upload = () => uploadFile.handle(context, { paths }, new Response(context, 'browser_file_upload', {}));
       try {
         for (let i = 0; i < attempts; i++) {
           setFiles.mockRejectedValueOnce(new Error('no file'));
@@ -93,15 +98,12 @@ describe('browser_file_upload completion', () => {
 
   it('waits for upload requests and settle delay, without restoring a completed chooser on settle failure', async () => {
     vi.useFakeTimers();
-    const { context, setFiles, tab } = await createHarness();
-    // SAFETY: the harness supplies the context and tab methods exercised by this tool.
-    const toolContext = context as Context;
-    const response = new Response(toolContext, 'browser_file_upload', {});
+    const { context, response, setFiles, tab } = await createHarness();
     context.config.timeouts.settle = 250;
     const request = {};
     setFiles.mockImplementationOnce(async () => { tab.page.emit('request', request); });
     tab.waitForTimeout.mockRejectedValueOnce(new Error('settle failed'));
-    const upload = uploadFile.handle(toolContext, { paths: ['/upload.txt'] }, response);
+    const upload = uploadFile.handle(context, { paths: ['/upload.txt'] }, response);
     const failure = expect(upload).rejects.toThrow('settle failed');
     await vi.advanceTimersByTimeAsync(0);
     expect(tab.waitForTimeout).not.toHaveBeenCalled();
@@ -115,22 +117,16 @@ describe('browser_file_upload completion', () => {
 
   it.each([false, true])('does not let a new chooser hide the upload outcome (failure: %s)', async fails => {
     vi.useFakeTimers();
-    const { context, setFiles, tab: harness, modalState } = await createHarness();
-    // SAFETY: this context supplies the config and tab lookup used by the upload.
-    const toolContext = context as Context;
-    // SAFETY: the emitter supplies the Page methods used by Tab and upload settling.
-    const page = harness.page as Page;
-    const tab = new Tab(toolContext, page, () => {});
-    context.currentTabOrDie.mockReturnValue(tab);
-    page.emit('filechooser', modalState.fileChooser);
+    const { context, response, setFiles, tab: harness, openChooser } = await createHarness();
+    const tab = openChooser();
     const original = tab.modalStates()[0];
     const nextChooser = { setFiles: vi.fn() };
     setFiles.mockImplementationOnce(async () => {
-      page.emit('filechooser', nextChooser);
+      harness.page.emit('filechooser', nextChooser);
       if (fails)
         throw new Error('upload rejected after next chooser');
     });
-    const upload = uploadFile.handle(toolContext, { paths: ['/file.txt'] }, new Response(toolContext, 'browser_file_upload', {}));
+    const upload = uploadFile.handle(context, { paths: ['/file.txt'] }, response);
     const outcome = fails ? expect(upload).rejects.toThrow('upload rejected') : expect(upload).resolves.toBeUndefined();
     await vi.runAllTimersAsync();
     await outcome;
@@ -146,7 +142,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
   it('allows any path when no allowlist is configured', async () => {
     const { context, response, setFiles } = await createHarness(undefined);
 
-    await uploadFile.handle(context as any, { paths: ['/etc/passwd'] }, response as any);
+    await uploadFile.handle(context, { paths: ['/etc/passwd'] }, response);
 
     expect(setFiles).toHaveBeenCalledWith(['/etc/passwd']);
   });
@@ -162,7 +158,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
         const { context, response, setFiles } = await createHarness([dir], async () => {
           await Promise.all(paths.map(file => fs.promises.writeFile(file, 'changed after validation')));
         });
-        await uploadFile.handle(context as any, { paths }, response as any);
+        await uploadFile.handle(context, { paths }, response);
         const sent = setFiles.mock.calls[0][0] as { name: string, mimeType: string, buffer: Buffer }[];
         expect(sent.map(file => [file.name, file.mimeType, file.buffer])).toEqual(entries.map(({ content, suffix }, i) =>
           [names[i], suffix === '.txt' ? 'text/plain' : 'application/octet-stream', Buffer.from(content)]));
@@ -177,7 +173,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles, tab } = await createHarness([dir]);
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: ['/etc/passwd', '/etc/hosts'] }, response as any))
+      await expect(uploadFile.handle(context, { paths: ['/etc/passwd', '/etc/hosts'] }, response))
           .rejects.toThrow(/outside the allowed upload directories/);
 
       expect(setFiles).not.toHaveBeenCalled();
@@ -197,7 +193,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const escaping = path.join(dir, '..', 'outside.txt');
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: [escaping] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [escaping] }, response))
           .rejects.toThrow(/outside the allowed upload directories/);
 
       expect(setFiles).not.toHaveBeenCalled();
@@ -219,11 +215,11 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([first, second]);
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: [firstFile, secondFile] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [firstFile, secondFile] }, response))
           .resolves.toBeUndefined();
       expect(setFiles).toHaveBeenCalledTimes(1);
 
-      await expect(uploadFile.handle(context as any, { paths: [firstFile, '/etc/passwd'] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [firstFile, '/etc/passwd'] }, response))
           .rejects.toThrow(/outside the allowed upload directories/);
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true });
@@ -241,7 +237,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([linkedRoot]);
 
     try {
-      await uploadFile.handle(context as any, { paths: [path.join(linkedRoot, 'inside.txt')] }, response as any);
+      await uploadFile.handle(context, { paths: [path.join(linkedRoot, 'inside.txt')] }, response);
 
       // SAFETY: the restricted upload contract passes FilePayload objects to setFiles.
       const uploaded = setFiles.mock.calls[0][0] as Array<{ name: string, buffer: Uint8Array }>;
@@ -263,7 +259,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([allowed]);
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: [link] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [link] }, response))
           .rejects.toThrow(/outside the allowed upload directories/);
       expect(setFiles).not.toHaveBeenCalled();
     } finally {
@@ -289,7 +285,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([allowed], setFilesImpl);
 
     try {
-      await uploadFile.handle(context as any, { paths: [target] }, response as any);
+      await uploadFile.handle(context, { paths: [target] }, response);
       expect(setFiles).toHaveBeenCalledTimes(1);
     } finally {
       await fs.promises.rm(root, { recursive: true, force: true });
@@ -335,7 +331,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([allowed]);
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: [target] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [target] }, response))
           .rejects.toThrow(/changed during validation|ELOOP/);
       expect(setFiles).not.toHaveBeenCalled();
     } finally {
@@ -426,7 +422,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([allowed]);
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: [directory] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [directory] }, response))
           .rejects.toThrow(/regular files/);
       expect(setFiles).not.toHaveBeenCalled();
     } finally {
@@ -442,7 +438,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
     const { context, response, setFiles } = await createHarness([root]);
 
     try {
-      await expect(uploadFile.handle(context as any, { paths: [target] }, response as any))
+      await expect(uploadFile.handle(context, { paths: [target] }, response))
           .rejects.toThrow(/50 MiB/);
       expect(setFiles).not.toHaveBeenCalled();
     } finally {
@@ -453,7 +449,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
   it('preserves empty uploads as the file chooser clear operation', async () => {
     const { context, response, setFiles } = await createHarness([]);
 
-    await uploadFile.handle(context as any, { paths: [] }, response as any);
+    await uploadFile.handle(context, { paths: [] }, response);
 
     expect(setFiles).toHaveBeenCalledWith([]);
   });

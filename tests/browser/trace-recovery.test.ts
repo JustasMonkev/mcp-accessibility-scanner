@@ -54,9 +54,8 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('trace recovery in a 
             : stopCount === 3 ? recoveredTrace : undefined;
         return stop(target ? { path: target } : undefined);
       };
-      const factory: BrowserContextFactory = {
-        createContext: async () => ({ browserContext, close: async () => {} }),
-      };
+      const handle = { browserContext, close: async () => {} };
+      const factory: BrowserContextFactory = { createContext: async () => handle };
       const config = await resolveConfig({ saveTrace: true });
       const newContext = () => new Context({
         tools: [],

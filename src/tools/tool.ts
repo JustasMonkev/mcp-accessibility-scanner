@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { Context } from '../browser/context.js';
 import type { ToolCapability } from '../../config.js';
 import type { ModalState, Tab } from '../browser/tab.js';
@@ -23,25 +23,43 @@ import type { ToolSchema } from '../mcp/tool.js';
 
 type ToolInputSchema = z.Schema<Record<string, unknown>>;
 
-export type Tool<Input extends ToolInputSchema = ToolInputSchema> = {
+export type Tool<Input extends ToolInputSchema = ToolInputSchema, Name extends string = string> = {
   capability: ToolCapability;
-  schema: ToolSchema<Input>;
+  schema: ToolSchema<Input, Name>;
   clearsModalState?: ModalState['type'];
   exclusive?: boolean;
   browserless?: boolean;
   handle: (context: Context, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
-export function defineTool<Input extends ToolInputSchema>(tool: Tool<Input>): Tool<Input> {
-  return tool;
+type PreparedCall = {
+  params: Record<string, unknown>;
+  run: (context: Context, response: Response, signal?: AbortSignal) => Promise<void>;
+};
+
+// Keep validation and invocation paired before tools with different inputs
+// enter the same registry. Dispatch can inspect params, but cannot swap them.
+export function defineTool<Input extends ToolInputSchema, Name extends string>(tool: Tool<Input, Name>) {
+  return {
+    ...tool,
+    prepare(rawArguments: unknown): PreparedCall {
+      const result = this.schema.inputSchema.safeParse(rawArguments ?? {});
+      if (!result.success)
+        throw new Error(`Invalid input for tool "${this.schema.name}":\n${z.prettifyError(result.error)}`, { cause: result.error });
+      return {
+        params: result.data,
+        run: (context, response, signal) => this.handle(context, result.data, response, signal),
+      };
+    },
+  };
 }
 
-export type TabTool<Input extends ToolInputSchema = ToolInputSchema> = Omit<Tool<Input>, 'handle'> & {
+export type TabTool<Input extends ToolInputSchema = ToolInputSchema, Name extends string = string> = Omit<Tool<Input, Name>, 'handle'> & {
   handle: (tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
-export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input>): Tool<Input> {
-  return {
+export function defineTabTool<Input extends ToolInputSchema, Name extends string>(tool: TabTool<Input, Name>) {
+  return defineTool({
     ...tool,
     handle: async (context, params, response, signal) => {
       const tab = context.currentTabOrDie();
@@ -51,7 +69,7 @@ export function defineTabTool<Input extends ToolInputSchema>(tool: TabTool<Input
       else
         await tool.handle(tab, params, response, signal);
     },
-  };
+  });
 }
 
 function modalStateMismatchError<Input extends ToolInputSchema>(tool: TabTool<Input>, tab: Tab): string | undefined {

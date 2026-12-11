@@ -26,7 +26,11 @@ function setup(actions: { setChecked?: (checked: boolean) => Promise<void>, sele
     normalize: async () => ({ toString: () => "getByLabel('Field')" }),
     ...actions,
   };
-  const tab = { modalStates: () => [], refLocator: vi.fn().mockResolvedValue(locator), waitForCompletion: async (action: () => Promise<void>) => action() } as Tab;
+  const tab: Pick<Tab, 'modalStates' | 'refLocator' | 'waitForCompletion'> = {
+    modalStates: () => [],
+    refLocator: vi.fn().mockResolvedValue(locator),
+    waitForCompletion: async action => { await action(); },
+  };
   // SAFETY: the form handler and Response.code use only this context's current tab.
   const context = { currentTabOrDie: () => tab } as Context;
   const response = new Response(context, 'browser_fill_form', {});

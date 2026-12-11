@@ -29,6 +29,25 @@ describe('audit_site crawl scope and strategies', () => {
     expect(context.selectTab).toHaveBeenCalledWith(0);
   });
 
+  it('counts the rest of a full batch and later batches even after the queue drains', async () => {
+    const root = 'https://example.com/';
+    const child = root + 'one';
+    const { context, response } = createHarness({
+      [root]: [root, '/logout', child, '/two', child, 'https://outside.example/'],
+      [child]: ['/three', '/four', root],
+    });
+    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+
+    await tool.handle(context, parseParams({ maxPages: 2, maxDepth: 2 }), response);
+
+    const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
+    expect(report.pages).toMatchObject([
+      { url: root, depth: 0, discoveredFrom: null },
+      { url: child, depth: 1, discoveredFrom: root },
+    ]);
+    expect(report.summary.totals).toMatchObject({ queuedUrls: 2, skippedUrls: 8 });
+  });
+
   it('normalizes and filters internal links and writes report file', async () => {
     const { context, response } = createHarness({
       'https://example.com/': [
@@ -75,6 +94,7 @@ describe('audit_site crawl scope and strategies', () => {
       const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
       expect(crawlTab.navigate.mock.calls.map(([url]: [string]) => url)).toEqual(expected);
       expect(report.pages.map((p: { url: string }) => p.url)).toEqual(expected);
+      expect(report.summary.totals.skippedUrls).toBe(urls.length - expected.length);
     }), { numRuns: 30 });
   });
 

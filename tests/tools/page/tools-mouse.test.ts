@@ -16,6 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { toolByName } from '../../helpers/tool.js';
 import mouseTools from '../../../src/tools/page/mouse.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
@@ -26,7 +27,7 @@ describe('Mouse Tools', () => {
   let mockClick: ReturnType<typeof vi.fn>;
   let response: Response;
 
-  const clickTool = mouseTools.find(t => t.schema.name === 'browser_mouse_click_xy')!;
+  const clickTool = toolByName(mouseTools, 'browser_mouse_click_xy');
 
   beforeEach(() => {
     mockClick = vi.fn().mockResolvedValue(undefined);

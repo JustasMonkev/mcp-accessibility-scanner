@@ -1296,7 +1296,10 @@ have not been explicitly disabled. Rebuild `re2` after changing Node.js versions
 as well.
 
 Run `npm run lint` before submitting a change. It runs type-aware Oxlint and
-TypeScript, and fails on Oxlint warnings as well as errors. The scanner adopts [selected rules from OpenClaw](https://github.com/openclaw/openclaw/blob/b894fe5e3729482eeab747b5758bd79acb2511d1/.oxlintrc.json).
+`npm run typecheck`, and fails on Oxlint warnings as well as errors. TypeScript
+checks the scanner, tests and tooling together using `tsconfig.all.json` without
+emitting files. The build still compiles only `src/` using `tsconfig.json`.
+The scanner adopts [selected rules from OpenClaw](https://github.com/openclaw/openclaw/blob/b894fe5e3729482eeab747b5758bd79acb2511d1/.oxlintrc.json).
 Source code must handle promises and cover union members in switches. Tool
 implementations, MCP helpers and shared utilities also reject explicit `any`.
 Vitest checks catch focused tests, duplicate hooks and duplicate test titles.
@@ -1327,7 +1330,7 @@ transports and editor providers. To write reports when tests fail, run
 `npx vitest run --coverage.enabled --coverage.reportOnFailure`.
 `npm test` runs the tests without enforcing coverage. The [regression property index](docs/historical-regression-properties.md) maps historical fixes to their test suites and explains how to replay a failing seed.
 
-The default report measures code in Vitest's test workers. `src/program.ts` and
+The default report measures code in Vitest's test workers. `src/program.ts`, `src/programRuntime.ts` and
 `src/vscode/main.ts` can show 0% because the built entry points run in child
 processes. `tests/program/program.test.ts` exercises the CLI and starts the VS Code child
 in its `--vscode` provider-switch test.
@@ -1461,19 +1464,23 @@ default changes are applied.
 
 ### MCP harnesses
 
-The npm wrappers build first, then the direct harness calls every exposed MCP
-tool with prepared fixtures:
+The direct harness wrappers build first, then call MCP tools with prepared
+fixtures. To include optional tools as well as browser installation, use
+the third command:
 
 ```bash
 npm run test:mcp
 npm run test:mcp:install
+PLAYWRIGHT_MCP_BROWSER=chromium npm run test:mcp -- --include-optional --include-install
 ```
 
 The Luna wrapper runs each prompt through Codex `gpt-6-luna` with xhigh
 reasoning. It uses a repo-scoped scanner MCP server, read-only Codex sandbox,
-structured PASS/FAIL evidence, and a per-prompt timeout:
+structured PASS/FAIL evidence, and a per-prompt timeout. Build first: the
+Luna wrapper runs the compiled CLI without rebuilding it.
 
 ```bash
+npm run build
 npm run test:mcp:luna
 npm run test:mcp:luna -- --concurrency 5
 npm run test:mcp:luna -- --only browser_snapshot
@@ -1485,7 +1492,7 @@ independent Codex processes with isolated browser sessions and output directorie
 The npm wrapper currently selects five. `--fail-fast` stops scheduling new prompts
 after a failure while already-running prompts finish.
 
-The prompt suite covers all 34 core/install tools, including session management,
+The prompt suite covers all 38 core/install tools, including session management,
 media emulation, network request details, drop actions, and screen-reader audits.
 The optional `browser_install` prompt is included by default and enables the
 server's `install` capability for that prompt only; use `--skip-optional` to omit it.
@@ -1516,7 +1523,8 @@ To check whether a utility change speeds up an MCP call, run the same scenario a
 `bench/mcp-bench.mjs` measures what a client actually waits for: it serves a fixed
 synthetic site, speaks MCP to the built server over stdio, and times real
 `tools/call` round trips for navigation, interaction, snapshots and every audit
-tool. Build first — it runs the compiled server from `lib/`.
+tool. The benchmark uses a fixed 1280×720 viewport so the matrix audit can
+restore the original size. Build first — it runs the compiled server from `lib/`.
 
 ```bash
 npm run build
@@ -1544,9 +1552,22 @@ Reports retain individual timing samples, warmup counts, browser inputs and
 runtime/machine metadata. The total is a sum of scenario medians, not a measured
 user workflow.
 
+See the [scanner refactor measurements](docs/performance/2026-12-11-scanner.md)
+for separate comparisons of real MCP calls, CLI startup and internal operations.
+
 The two `audit_site` scenarios verify that 5 and 11 pages were scanned. Their
 crawl caps are still 6 and 12; the depth limits of 2 and 5 stop the crawl first.
 `bench:compare` matches the old 6- and 12-page labels to the corrected labels.
+
+Two opt-in workloads check large inputs without changing the default benchmark
+total. The first verifies the full finding count before trimming. The second
+checks the exact five URLs visited, their order, and the skipped count. Its
+static fixtures use `waitAfterNavigationMs: 0` on both builds.
+
+```bash
+npm run bench -- --only 'scan_page (3000 missing alternatives)'
+npm run bench -- --only 'audit_site (50000 provided URLs, 5 pages)'
+```
 
 Run the 50-tab, zero-settle keyboard scenario separately from the full suite.
 It uses the heavy fixture and verifies 50 distinct focus stops and the skip link

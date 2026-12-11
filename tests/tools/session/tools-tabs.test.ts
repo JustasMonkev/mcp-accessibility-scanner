@@ -16,6 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { toolByName } from '../../helpers/tool.js';
 import tabsTools from '../../../src/tools/session/tabs.js';
 import { Response } from '../../../src/response.js';
 import { Context } from '../../../src/browser/context.js';
@@ -68,14 +69,17 @@ describe('Tabs Tools', () => {
   });
 
   describe('browser_tabs tool', () => {
-    const tabsTool = tabsTools.find(t => t.schema.name === 'browser_tabs')!;
+    const tabsTool = toolByName(tabsTools, 'browser_tabs');
 
     it('should list tabs', async () => {
       await tabsTool.handle(mockContext, { action: 'list' }, response);
 
       expect(mockContext.ensureTab).toHaveBeenCalled();
       const serialized = response.serialize();
-      expect(serialized.content[0].text).toContain([
+      const item = serialized.content[0];
+      if (item.type !== 'text')
+        throw new Error('Expected the tab list as text');
+      expect(item.text).toContain([
         '### Open tabs',
         '- 0: (current) [Example Page] (https://example.com)',
         '- 1: [Other Page] (https://other.com)',
@@ -122,7 +126,7 @@ describe('Tabs Tools', () => {
   });
 
   describe('browser_navigation_timeout tool', () => {
-    const navTimeoutTool = tabsTools.find(t => t.schema.name === 'browser_navigation_timeout')!;
+    const navTimeoutTool = toolByName(tabsTools, 'browser_navigation_timeout');
 
     it('should set navigation timeout for all tabs', async () => {
       await navTimeoutTool.handle(mockContext, { timeout: 60000 }, response);
@@ -134,7 +138,7 @@ describe('Tabs Tools', () => {
   });
 
   describe('browser_default_timeout tool', () => {
-    const defaultTimeoutTool = tabsTools.find(t => t.schema.name === 'browser_default_timeout')!;
+    const defaultTimeoutTool = toolByName(tabsTools, 'browser_default_timeout');
 
     it('should set default timeout for all tabs', async () => {
       await defaultTimeoutTool.handle(mockContext, { timeout: 30000 }, response);

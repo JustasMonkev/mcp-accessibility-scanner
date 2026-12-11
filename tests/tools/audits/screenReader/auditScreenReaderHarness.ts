@@ -91,9 +91,13 @@ export function createToolHarness(options: {
   const ownerFrames = { calls: 0, current: 0, max: 0 };
   const disposals = { count: 0 };
   const installs = { count: 0 };
+  const frameIndexOf = (ref: string) => {
+    const match = /^(?:f(\d+))?e\d+$/.exec(ref);
+    return match ? Number(match[1] ?? 0) : Number(ref.replace(/\D/g, '')) % frames.length;
+  };
   const frames: any[] = Array.from({ length: options.frameCount ?? 1 }, (_, frameIndex) => ({
     parentFrame: () => options.childFrames || frameIndex > 0 ? ({}) : null,
-    evaluate: vi.fn(async (collect: unknown, input: { elements: { ref: string }[]; measureNames: boolean; measureNameMask?: boolean[] }) => {
+    evaluate: vi.fn(async (collect: unknown, input: { ref: string }[] | { elements: { ref: string }[]; measureNames: boolean; measureNameMask?: boolean[] }) => {
       frameConcurrency.current++;
       try {
         frameConcurrency.max = Math.max(frameConcurrency.max, frameConcurrency.current);
@@ -103,6 +107,8 @@ export function createToolHarness(options: {
           const delay = options.frameReadDelayFor?.(frameIndex) ?? options.frameReadDelayMs;
           if (delay)
             await elapse(delay);
+          if (Array.isArray(input))
+            return input.map(handle => frameIndexOf(handle.ref) === frameIndex);
           const measured = input.measureNames && installs.count > 0 && (options.installAxe ?? 'accept') === 'accept';
           return input.elements.map((handle, position) => {
             const nameMeasured = measured && (!input.measureNameMask || input.measureNameMask[position]);
@@ -131,9 +137,7 @@ export function createToolHarness(options: {
     concurrency.max = Math.max(concurrency.max, concurrency.current);
     await elapse(stale ? options.staleDelayMs : 0);
     concurrency.current--;
-    const frameIndexMatch = /^(?:f(\d+))?e\d+$/.exec(ref);
-    const frameIndex = frameIndexMatch ? Number(frameIndexMatch[1] ?? 0) : Number(ref.replace(/\D/g, '')) % frames.length;
-    const owner = frames[frameIndex];
+    const owner = frames[frameIndexOf(ref)];
     return stale ? null : {
       ref,
       ownerFrame: async () => {

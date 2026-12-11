@@ -646,14 +646,45 @@ describe('audit_screen_reader tool measurement', () => {
 
     const result = await run(harness, 360, false);
     expect(result).toContain('Elements analyzed: 360');
+    // Two frame groups per chunk, not one owner lookup per handle.
+    expect(harness.ownerFrames.calls).toBe(4);
     expect(harness.frames.map(frame => frame.evaluate.mock.calls.flatMap(([, input]: [unknown, { elements: { ref: string }[] }]) =>
-      input.elements.map(handle => handle.ref),
+      Array.isArray(input) ? [] : input.elements.map(handle => handle.ref),
     ))).toEqual([
       entries.slice(0, 120).map(entry => entry.ref),
       entries.slice(120, 240).map(entry => entry.ref),
       entries.slice(240).map(entry => entry.ref),
     ]);
     expect(harness.disposals.count).toBe(360);
+  });
+
+  it('falls back to individual owners when a document check fails', async () => {
+    const snapshot = snapshotOf(['f1e1', 'e2', 'f1e3', 'f1e4'].map(ref => ({ role: 'button', ref })));
+    const harness = createToolHarness({ snapshot, frameCount: 2, factsFor: ref => ({ selector: ref }) });
+    harness.frames[1].evaluate.mockRejectedValueOnce(new Error('Cannot adopt handle'));
+
+    const result = await measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot),
+        { maxElements: 4, checkNames: false });
+
+    expect([1, 2, 3, 4].map(index => result.factsByIndex.get(index)?.selector)).toEqual(['f1e1', 'e2', 'f1e3', 'f1e4']);
+    expect(harness.ownerFrames.calls).toBe(4);
+    expect(harness.disposals.count).toBe(4);
+  });
+
+  it('keeps a timed-out document check bounded without delaying healthy frames or releasing handles early', async () => {
+    const snapshot = snapshotOf(['f1e1', 'e2', 'f1e3', 'f1e4'].map(ref => ({ role: 'button', ref })));
+    const harness = createToolHarness({ snapshot, frameCount: 2, frameReadDelayFor: index => index === 1 ? 1_500 : 0 });
+    const pending = measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot),
+        { maxElements: 4, checkNames: false });
+    await vi.advanceTimersByTimeAsync(1_100);
+    const result = await pending;
+    expect([...result.factsByIndex.keys()]).toEqual([2]);
+    expect(result.limitations.unresolvedElements).toBe(3);
+    expect(harness.frames[1].evaluate).toHaveBeenCalledTimes(1);
+    expect(harness.disposals.count).toBe(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(harness.disposals.count).toBe(4);
+    expect(result.factsByIndex.size).toBe(1);
   });
 
   it('skips axe installation on frames whose nodes already carry snapshot names or are not named controls', async () => {

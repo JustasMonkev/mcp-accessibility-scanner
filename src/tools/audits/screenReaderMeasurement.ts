@@ -477,32 +477,61 @@ export async function measureScreenReaderElements(
 
   const resolveRefHandles = (chunk: number[]) => Promise.all(chunk.map(index => resolveRefHandle(ariaNodes[index].ref)));
 
-  const ownerFramesOf = async (handles: (playwright.ElementHandle<SVGElement | HTMLElement> | null)[]) => {
+  const groupByFrame = async (chunk: number[], handles: (Measured['handle'] | null)[]) => {
+    const entries = handles.flatMap((handle, position) => handle ? [{ index: chunk[position], handle }] : []);
     const mainFrame = page.mainFrame();
     if (page.frames().length === 1)
-      return handles.map(handle => handle ? mainFrame : null);
-    return withConcurrency(handles, async handle => {
-      if (!handle)
-        return null;
+      return Map.groupBy(entries, () => mainFrame);
+
+    const owners = new Map<Measured, playwright.Frame>();
+    const resolveOwner = async (entry: Measured) => {
+      const { handle } = entry;
       const lookup = await runFrameWork(() => handle.ownerFrame(), null, mainFrame);
-      if (lookup.state === 'complete' && lookup.value)
+      if (lookup.state === 'complete' && lookup.value) {
+        owners.set(entry, lookup.value);
         return lookup.value;
+      }
       if (lookup.state === 'timedOut')
         void lookup.pending.then(() => disposeHandles([handle]));
       else
         disposeHandles([handle]);
       return null;
-    });
-  };
+    };
 
-  const groupByFrame = (chunk: number[], handles: (playwright.ElementHandle<SVGElement | HTMLElement> | null)[], owners: (playwright.Frame | null)[]) => {
+    // The ref prefix identifies the snapshot frame, not necessarily the current owner.
+    // Verify each batch against a real document; adopted nodes need their own lookup.
+    const groups = Map.groupBy(entries, entry => ariaNodes[entry.index].ref?.replace(/e\d+$/, ''));
+    const remaining = await withConcurrency([...groups.values()], async ([first, ...rest]) => {
+      const frame = await resolveOwner(first);
+      if (!frame || !rest.length || unavailableFrames.has(frame))
+        return rest;
+      const siblings = rest.map(entry => entry.handle);
+      const check = await runFrameWork(() => frame.evaluate(elements =>
+        elements.map(element => element.ownerDocument === document), siblings), null, frame);
+      if (check.state === 'timedOut') {
+        unavailableFrames.add(frame);
+        void check.pending.then(() => {
+          unavailableFrames.delete(frame);
+          disposeHandles(siblings);
+        });
+        return [];
+      }
+      if (check.state === 'complete') {
+        check.value?.forEach((sameDocument, position) => {
+          if (sameDocument)
+            owners.set(rest[position], frame);
+        });
+      }
+      return rest.filter(entry => !owners.has(entry));
+    });
+    await withConcurrency(remaining.flat(), resolveOwner);
     const byFrame = new Map<playwright.Frame, Measured[]>();
-    for (const [position, handle] of handles.entries()) {
-      const frame = owners[position];
-      if (!handle || !frame)
+    for (const entry of entries) {
+      const frame = owners.get(entry);
+      if (!frame)
         continue;
       const batch = byFrame.get(frame) ?? [];
-      batch.push({ index: chunk[position], handle });
+      batch.push(entry);
       byFrame.set(frame, batch);
     }
     return byFrame;
@@ -570,8 +599,8 @@ export async function measureScreenReaderElements(
     const chunk = refIndexes.slice(start, start + size);
     start += size;
     const handles = await resolveRefHandles(chunk);
-    const owners = await ownerFramesOf(handles);
-    await withConcurrency([...groupByFrame(chunk, handles, owners)], measureFrameBatch);
+    const batches = await groupByFrame(chunk, handles);
+    await withConcurrency([...batches], measureFrameBatch);
     await options.reportProgress?.({
       progress: analyzedElements,
       total: measureCeiling,

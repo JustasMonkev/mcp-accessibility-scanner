@@ -145,6 +145,9 @@ export const pages = new Map([
     + 'if (!location.search) logImages();</script>'],
   ['/', heavyPage()],
   ['/heavy.html', heavyPage()],
+  ['/missing-alt.html', '<!doctype html><html lang="en"><title>Missing alternatives</title><body>'
+    + Array.from({ length: 3000 }, (_, index) => `<img id="image-${index}">`).join('')
+    + '</body></html>'],
   ...[400, 2000].map(elements => [`/screen-reader-${elements}.html`, screenReaderPage(elements - 1, `sr-${elements}`)]),
   ['/screen-reader-nested.html', screenReaderPage(399, 'sr-nested', 30)],
   ['/screen-reader-frames.html', '<!doctype html><html lang="en"><title>Screen reader frames</title>'

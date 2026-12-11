@@ -429,6 +429,23 @@ describe('file path CLI option', () => {
 });
 
 describe('CLI command dispatch contract', () => {
+  it.each(['--help', '--version'])('prints %s without loading the scanner runtime', flag => {
+    const guard = `
+      import { registerHooks } from 'node:module';
+      registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (/^(playwright(-core)?|axe-core|@modelcontextprotocol)(\\/|$)/.test(specifier))
+            throw new Error('Unexpected runtime dependency: ' + specifier);
+          return nextResolve(specifier, context);
+        },
+      });
+    `;
+    const output = execFileSync(process.execPath, [
+      `--import=data:text/javascript,${encodeURIComponent(guard)}`, ...cliArgs, flag,
+    ], { encoding: 'utf8' });
+    expect(output).toMatch(flag === '--help' ? /^Usage:/ : /^Version /);
+  });
+
   describe('help text', () => {
     it('shows list-tools and interactive as available commands', () => {
       const help = runCLI('--help');

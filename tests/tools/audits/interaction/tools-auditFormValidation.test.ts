@@ -11,9 +11,10 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type Dialog, type Page } from 'playwright-core';
 import tools from '../../../../src/tools/audits/interaction/auditFormValidation.js';
+import { pageListenerCount } from './pageListenerCount.js';
 import { Response } from '../../../../src/response.js';
 import type { Context } from '../../../../src/browser/context.js';
 
@@ -455,15 +456,15 @@ describe('audit_form_validation public tool', () => {
       Object.defineProperty(feedback,'textContent',{get(){if(document.documentElement.dataset.submitted) document.documentElement.dataset.feedbackReadsAfterSubmit=String(Number(document.documentElement.dataset.feedbackReadsAfterSubmit)+1); return 'Correct email';}});
       document.querySelector('form').onsubmit=e=>{e.preventDefault(); document.documentElement.dataset.submitted='yes'; window.open('about:blank');};
     </script>`);
-    const listeners = { navigation: page.listenerCount('framenavigated'), popup: page.listenerCount('popup') };
+    const listeners = { navigation: pageListenerCount(page, 'framenavigated'), popup: pageListenerCount(page, 'popup') };
     const popupOpened = page.waitForEvent('popup');
     try {
       const { report } = await run();
       const popup = await popupOpened;
       expect.soft(report).toMatchObject({ outcome: 'incomplete', incomplete: ['popup'], observed: { fields: [], feedback: [] }, findings: [] });
       expect.soft(await page.evaluate(() => Number(document.documentElement.dataset.feedbackReadsAfterSubmit))).toBe(0);
-      expect.soft(page.listenerCount('framenavigated')).toBe(listeners.navigation);
-      expect.soft(page.listenerCount('popup')).toBe(listeners.popup);
+      expect.soft(pageListenerCount(page, 'framenavigated')).toBe(listeners.navigation);
+      expect.soft(pageListenerCount(page, 'popup')).toBe(listeners.popup);
       await popup.close();
     } finally {
       for (const popup of page.context().pages().filter(openPage => openPage !== page))
@@ -483,11 +484,11 @@ describe('audit_form_validation public tool', () => {
   it('stops when aborted before actions and leaves no listeners', async () => {
     await fixture('<input id=email><button id=submit>Submit</button><p id=error></p>');
     const controller = new AbortController(); controller.abort();
-    const before = page.listenerCount('framenavigated');
+    const before = pageListenerCount(page, 'framenavigated');
     const { report } = await run(scenario, controller.signal);
     expect(report).toMatchObject({ outcome: 'incomplete', incomplete: ['aborted'] });
     expect(await page.locator('#email').inputValue()).toBe('');
-    expect(page.listenerCount('framenavigated')).toBe(before);
+    expect(pageListenerCount(page, 'framenavigated')).toBe(before);
   });
 
   it('stops on navigation without reading feedback from the replacement page', async () => {
@@ -547,11 +548,11 @@ it('accepts operative same-root aria-errormessage for grammar invalidity', async
 
 it('bounds an action failure without a later submission or leaked navigation listener', async () => {
   await fixture('<input id=email style="display:none"><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>');
-  const listeners = page.listenerCount('framenavigated');
+  const listeners = pageListenerCount(page, 'framenavigated');
   const { report } = await run();
   expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false });
   expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
-  expect(page.listenerCount('framenavigated')).toBe(listeners);
+  expect(pageListenerCount(page, 'framenavigated')).toBe(listeners);
 });
 
 it('stops at a modal raised by filling without later fields or submission', async () => {
@@ -563,7 +564,7 @@ it('stops at a modal raised by filling without later fields or submission', asyn
   await dialog?.dismiss();
   expect(await page.locator('#second').inputValue()).toBe('');
   expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
-  expect(page.listenerCount('framenavigated')).toBe(0);
+  expect(pageListenerCount(page, 'framenavigated')).toBe(0);
 });
 
 it('aborts a pending DOM read without waiting for the page or leaving a scenario listener', async () => {
@@ -597,7 +598,7 @@ it('aborts a pending DOM read without waiting for the page or leaving a scenario
     await blocking.promise;
     expect(held).toHaveLength(1);
     expect(report).toMatchObject({ outcome: 'incomplete', incomplete: ['aborted'], submitAttempted: false });
-    expect(page.listenerCount('framenavigated')).toBe(0);
+    expect(pageListenerCount(page, 'framenavigated')).toBe(0);
     release();
     expect(await page.evaluate(() => document.documentElement.dataset.readOnlyReads)).toBe('1');
     expect(await page.locator('#email').inputValue()).toBe('');
@@ -622,6 +623,14 @@ it('bounds a stalled handle cleanup instead of waiting without limit', async () 
 }, 10000);
 
 describe('keyboard form scenarios', () => {
+  async function readFixtureData(key: 'events' | 'values'): Promise<unknown[]> {
+    const data = await page.evaluate(key => document.documentElement.dataset[key], key);
+    assert(typeof data === 'string');
+    const entries: unknown = JSON.parse(data);
+    assert(Array.isArray(entries));
+    return entries;
+  }
+
   it('uses the default keyboard route from current focus and submits exact replacement values without pointer events', async () => {
     await fixture(`<button id=start>Start</button><form novalidate><input id=email value=old aria-describedby=error><textarea id=message aria-describedby=error>old</textarea><input id=unrelated value=untouched><button id=submit>Submit</button><p id=error></p></form><script>
       document.documentElement.dataset.events='[]';
@@ -631,10 +640,11 @@ describe('keyboard form scenarios', () => {
     </script>`);
     const { report } = await run({ ...scenario, interactionMode: undefined, fields: [scenario.fields[0], { selector: '#message', value: 'Unicode 🌱\nnext' }] });
     expect(report.outcome).toBe('completed');
-    expect(await page.evaluate(() => JSON.parse(document.documentElement.dataset.values))).toEqual(['secret-invalid-value', 'Unicode 🌱\nnext', 'untouched']);
-    const events = await page.evaluate(() => JSON.parse(document.documentElement.dataset.events));
+    expect(await readFixtureData('values')).toEqual(['secret-invalid-value', 'Unicode 🌱\nnext', 'untouched']);
+    const events = await readFixtureData('events');
     expect(events[0]).toMatchObject({ type: 'keydown', id: 'start', key: 'Tab' });
-    expect(events.filter((event: { type: string }) => ['pointerdown', 'mousedown'].includes(event.type))).toEqual([]);
+    for (const type of ['pointerdown', 'mousedown'])
+      expect(events).not.toContainEqual(expect.objectContaining({ type }));
     for (const id of ['email', 'message'])
       expect(events).toEqual(expect.arrayContaining(['keydown', 'input', 'change', 'blur'].map(type => expect.objectContaining({ type, id }))));
     expect(events).toContainEqual(expect.objectContaining({ type: 'keydown', id: 'submit', key: 'Enter' }));
@@ -691,7 +701,7 @@ describe('keyboard form scenarios', () => {
     expect(value.length).toBeLessThan(scenario.fields[0].value.length);
     await page.waitForTimeout(50);
     expect(await page.locator('#email').inputValue()).toBe(value);
-    expect(page.listenerCount('framenavigated')).toBe(0);
+    expect(pageListenerCount(page, 'framenavigated')).toBe(0);
   });
 
   it('rechecks values after blur before submitting', async () => {
@@ -704,7 +714,7 @@ describe('keyboard form scenarios', () => {
     await fixture(`<form novalidate><input id=email aria-describedby=error><input id=second aria-describedby=error><button id=submit>Submit</button><p id=error></p></form><script>email.onblur=()=>{second.outerHTML='<input id=second aria-describedby=error>'};document.querySelector('form').onsubmit=e=>{e.preventDefault(); document.documentElement.dataset.values=JSON.stringify([email.value,second.value]);error.textContent='Correct fields'};</script>`);
     const { report } = await run({ ...scenario, interactionMode: undefined, fields: [...scenario.fields, { selector: '#second', value: 'later' }] });
     expect(report.outcome).toBe('completed');
-    expect(await page.evaluate(() => JSON.parse(document.documentElement.dataset.values))).toEqual([scenario.fields[0].value, 'later']);
+    expect(await readFixtureData('values')).toEqual([scenario.fields[0].value, 'later']);
   });
 
   it('replaces an existing value with empty text in an open shadow root', async () => {

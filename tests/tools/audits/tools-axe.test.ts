@@ -50,7 +50,7 @@ function makeFrame(
       if (!injectable)
         throw new Error('Execution context was destroyed');
       readyToken = /\}\)\("([^"]+)"\);?\s*$/.exec(source)?.[1];
-      return { dispose: async () => undefined };
+      return { dispose: async () => {} };
     },
     evaluate: async (_script: unknown, arg?: unknown) => {
       if (arg && typeof arg === 'object' && 'installer' in arg && 'token' in arg) {
@@ -998,6 +998,54 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
 
       await page.reload();
       expect(await scanTargets()).toEqual([['#widget', '#save']]);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('preserves every node, nested shadow target and escaped HTML before report trimming', async () => {
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
+    try {
+      const page = await browser.newPage();
+      const images = Array.from({ length: 128 }, (_, i) => `<img id="icon-${i}" data-label="Š &amp; &quot;🌍&quot;">`);
+      await page.setContent(`<div id="icons"><template shadowrootmode="open">${images.join('')}</template></div>`);
+
+      const result = await runAxeScan(page, { rules: ['image-alt'] });
+
+      expect(result.violations).toHaveLength(1);
+      expect(result.violations[0].nodes).toStrictEqual(images.map((html, i) => ({
+        target: [['#icons', `#icon-${i}`]],
+        html,
+        failureSummary: expect.any(String),
+      })));
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('does not let page JSON customizations transform or discard findings', async () => {
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
+    try {
+      const page = await browser.newPage();
+      await page.setContent('<img id="missing-alt">');
+      const scan = () => runAxeScan(page, { rules: ['image-alt'] });
+      const expected = await scan();
+      expect(expected.violations[0].nodes).toHaveLength(1);
+
+      await page.evaluate(() => {
+        Object.defineProperty(Array.prototype, 'toJSON', { value: () => '[]', configurable: true });
+      });
+      expect(await scan()).toStrictEqual(expected);
+
+      await page.evaluate(() => {
+        Reflect.deleteProperty(Array.prototype, 'toJSON');
+        JSON.stringify = () => '[]';
+      });
+      expect(await scan()).toStrictEqual(expected);
+
+      // Bound functions also print "[native code]" in Function#toString.
+      await page.evaluate(() => { JSON.stringify = JSON.stringify.bind(JSON); });
+      expect(await scan()).toStrictEqual(expected);
     } finally {
       await browser.close();
     }
