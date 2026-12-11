@@ -43,7 +43,7 @@ const nodeFileStorage: IFileStorage = {
 type LoggedToolCall = {
   readonly toolName: string;
   readonly toolArgs: Record<string, unknown>;
-  readonly context: TabOwner;
+  readonly context: Pick<TabOwner, 'options'>;
   result(): string;
   isError(): boolean | undefined;
   code(): string;
@@ -59,7 +59,7 @@ type LogEntry = {
     isError?: boolean;
   };
   userAction?: actions.Action;
-  source: TabOwner;
+  source: LoggedToolCall['context'];
   tab?: Tab;
   browserSessionId?: string;
   code: string;
@@ -172,10 +172,7 @@ export class SessionLog {
       }
       const update = { action, code };
       flushed.pending = update;
-      this._sessionFileQueue = this._track(this._sessionFileQueue
-          .catch(logUnhandledError)
-          .then(() => this._rewriteAction(flushed, update))
-          .catch(logUnhandledError));
+      this._queueSessionWrite(() => this._rewriteAction(flushed, update));
       return;
     }
     if (action.name === 'navigate') {
@@ -254,6 +251,10 @@ export class SessionLog {
     this._flushEntriesTimeout = setTimeout(() => this._flushEntries(), Math.min(flushDebounceMs, untilMaxAge));
   }
 
+  private _queueSessionWrite(write: () => Promise<void>) {
+    this._sessionFileQueue = this._track(this._sessionFileQueue.then(write).catch(logUnhandledError));
+  }
+
   private _track(write: Promise<void>): Promise<void> {
     this._inFlightWrites.add(write);
     SessionLog._busyLogs.add(this);
@@ -321,10 +322,7 @@ export class SessionLog {
         lines.push('', '');
       }
 
-      this._sessionFileQueue = this._track(this._sessionFileQueue
-          .catch(logUnhandledError)
-          .then(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))))
-          .catch(logUnhandledError));
+      this._queueSessionWrite(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))));
     } catch (error) {
       logUnhandledError(error);
     }

@@ -16,11 +16,10 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { resolveConfig } from '../../../src/config.js';
+import type { FullConfig } from '../../../src/config.js';
 import { Context } from '../../../src/browser/context.js';
 import { SessionLog } from '../../../src/browser/sessionLog.js';
 import type { BrowserContextFactory } from '../../../src/browser/browserContextFactory.js';
-import { EventEmitter } from 'events';
 import { createMockBrowserContext, createMockPage } from '../contextHarness.js';
 
 function createMockSessionLog() {
@@ -32,7 +31,7 @@ function createMockSessionLog() {
 describe('Context', () => {
   let mockBrowserContextFactory: BrowserContextFactory;
   let mockBrowserContext: any;
-  let defaultConfig: Awaited<ReturnType<typeof resolveConfig>>;
+  let defaultConfig: FullConfig;
 
   beforeEach(async () => {
     ({ defaultConfig, mockBrowserContext, mockBrowserContextFactory } = await createMockBrowserContext());
@@ -43,13 +42,21 @@ describe('Context', () => {
   });
 
   describe('shared context recorder', () => {
+    function makeContext(sessionLog?: SessionLog) {
+      return new Context({
+        tools: [],
+        config: defaultConfig,
+        browserContextFactory: mockBrowserContextFactory,
+        sessionLog: sessionLog ? async () => sessionLog : undefined,
+        clientInfo: {},
+      });
+    }
+
     beforeEach(() => {
+      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.newPage = vi.fn().mockImplementation(async () => {
-        const page = new EventEmitter() as any;
-        page.setDefaultNavigationTimeout = vi.fn();
-        page.setDefaultTimeout = vi.fn();
+        const page = createMockPage();
         page.bringToFront = vi.fn().mockResolvedValue(undefined);
-        page.url = () => 'about:blank';
         mockBrowserContext.emit('page', page);
         return page;
       });
@@ -59,24 +66,13 @@ describe('Context', () => {
       // Playwright's _startRecording supports one sink per context; a second
       // session used to replace the first session's callbacks, and a closing
       // session left the sink pointing at its disposed Context.
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const log1 = createMockSessionLog();
       const log2 = createMockSessionLog();
-      const makeContext = (sessionLog: SessionLog) => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => Promise.resolve(sessionLog),
-        clientInfo: {},
-      });
       const context1 = makeContext(log1);
       await context1.newTab();
 
       // A page owned by session 1 arrives before session 2 joins.
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
-      page.url = () => 'about:blank';
+      const page = createMockPage();
       mockBrowserContext.emit('page', page);
 
       const context2 = makeContext(log2);
@@ -97,25 +93,14 @@ describe('Context', () => {
       // Both sessions wrap the same shared page; the departing one used to
       // delete the global page→tab entry it had overwritten, leaving the
       // survivor's recorder events without a tab to log against.
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const log1 = createMockSessionLog();
       const log2 = createMockSessionLog();
-      const makeContext = (sessionLog: SessionLog) => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => Promise.resolve(sessionLog),
-        clientInfo: {},
-      });
       const context1 = makeContext(log1);
       await context1.newTab();
       const context2 = makeContext(log2);
       await context2.newTab();
 
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
-      page.url = () => 'about:blank';
+      const page = createMockPage();
       mockBrowserContext.emit('page', page);
 
       await context2.closeBrowserContext();
@@ -131,25 +116,14 @@ describe('Context', () => {
       // The recorder cannot attribute a DOM event to the session that caused
       // it, so a tool call in one session must not be recorded as another
       // session's user action.
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const log1 = createMockSessionLog();
       const log2 = createMockSessionLog();
-      const makeContext = (sessionLog: SessionLog) => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => Promise.resolve(sessionLog),
-        clientInfo: {},
-      });
       const context1 = makeContext(log1);
       await context1.newTab();
       const context2 = makeContext(log2);
       await context2.newTab();
 
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
-      page.url = () => 'about:blank';
+      const page = createMockPage();
       mockBrowserContext.emit('page', page);
 
       const sink = mockBrowserContext._startRecording.mock.calls[0][1];
@@ -167,14 +141,6 @@ describe('Context', () => {
     });
 
     it('records its own tool actions but not a sibling session\'s actions', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      const makeContext = () => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
       const context1 = makeContext();
       const context2 = makeContext();
       await context1.startRecordingOnCurrentTab();
@@ -198,14 +164,6 @@ describe('Context', () => {
     it('keeps a sibling tool action excluded through the recorder buffer', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const makeContext = () => new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
         const recordingContext = makeContext();
         const siblingContext = makeContext();
         await recordingContext.startRecordingOnCurrentTab();
@@ -227,14 +185,6 @@ describe('Context', () => {
     });
 
     it('does not suppress user actions while a sibling controls recording', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      const makeContext = () => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
       const recordingContext = makeContext();
       const siblingContext = makeContext();
       await recordingContext.startRecordingOnCurrentTab();
@@ -249,20 +199,10 @@ describe('Context', () => {
     });
 
     it('keeps generated assertions executable for recordings and session logs', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const sessionLog = createMockSessionLog();
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => Promise.resolve(sessionLog),
-        clientInfo: {},
-      });
+      const context = makeContext(sessionLog);
       await context.startRecordingOnCurrentTab();
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
-      page.url = () => 'about:blank';
+      const page = createMockPage();
       mockBrowserContext.emit('page', page);
       const sink = mockBrowserContext._startRecording.mock.calls[0][1];
       sink.actionAdded(page, { name: 'assertVisible', selector: 'text=Done', signals: [] }, '// await expect(page.getByText(\'Done\')).toBeVisible();');
@@ -280,20 +220,10 @@ describe('Context', () => {
     });
 
     it('updates session-log actions with signal-generated code', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const sessionLog = createMockSessionLog();
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => Promise.resolve(sessionLog),
-        clientInfo: {},
-      });
+      const context = makeContext(sessionLog);
       await context.newTab();
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
-      page.url = () => 'about:blank';
+      const page = createMockPage();
       mockBrowserContext.emit('page', page);
       const sink = mockBrowserContext._startRecording.mock.calls[0][1];
       const action = { name: 'click', selector: 'text=Open', button: 'left', signals: [] };
@@ -313,8 +243,8 @@ describe('Context', () => {
       const op = fc.record({ page: fc.integer({ min: 0, max: 2 }), kind: fc.constantFrom('manual', 'sibling', 'update', 'signal', 'emptySignal') });
       try {
         await fc.assert(fc.asyncProperty(fc.array(op, { minLength: 1, maxLength: 35 }), async operations => {
-          const recording = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-          const sibling = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          const recording = makeContext();
+          const sibling = makeContext();
           mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
           try {
             const starting = recording.startRecordingOnCurrentTab();
@@ -372,33 +302,14 @@ describe('Context', () => {
     it('ignores signals whose initial action was suppressed', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
         const sessionLog = createMockSessionLog();
-        const config = await resolveConfig({});
-        const recordingContext = new Context({
-          tools: [],
-          config,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: () => Promise.resolve(sessionLog),
-          clientInfo: {},
-        });
-        const siblingContext = new Context({
-          tools: [],
-          config,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const recordingContext = makeContext(sessionLog);
+        const siblingContext = makeContext();
         const starting = recordingContext.startRecordingOnCurrentTab();
         await vi.advanceTimersByTimeAsync(500);
         await starting;
         await siblingContext.newTab();
-        const createPage = (url: string) => Object.assign(new EventEmitter(), {
-          setDefaultNavigationTimeout: vi.fn(),
-          setDefaultTimeout: vi.fn(),
-          url: () => url,
-        });
-        const page = createPage('about:blank');
+        const page = createMockPage();
         mockBrowserContext.emit('page', page);
         const sink = mockBrowserContext._startRecording.mock.calls[0][1];
         const manualAction = { name: 'fill', selector: '#query', text: 'manual' };
@@ -410,7 +321,8 @@ describe('Context', () => {
         await vi.advanceTimersByTimeAsync(501);
         sink.signalAdded(page, { name: 'popup', popupAlias: '1' }, 'late suppressed popup');
         sink.signalAdded(page, { name: 'navigation', url: 'https://tool.example/' }, 'late suppressed navigation');
-        const standalonePage = createPage('https://standalone.example/');
+        const standalonePage = createMockPage();
+        standalonePage.url = () => 'https://standalone.example/';
         mockBrowserContext.emit('page', standalonePage);
         sink.signalAdded(standalonePage, { name: 'navigation', url: 'https://standalone.example/' }, '');
 
@@ -434,22 +346,12 @@ describe('Context', () => {
     it('replaces coalesced fills in recordings and session logs', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
         const sessionLog = createMockSessionLog();
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: () => Promise.resolve(sessionLog),
-          clientInfo: {},
-        });
+        const context = makeContext(sessionLog);
         const starting = context.startRecordingOnCurrentTab();
         await vi.advanceTimersByTimeAsync(500);
         await starting;
-        const page = new EventEmitter() as any;
-        page.setDefaultNavigationTimeout = vi.fn();
-        page.setDefaultTimeout = vi.fn();
-        page.url = () => 'about:blank';
+        const page = createMockPage();
         mockBrowserContext.emit('page', page);
         const sink = mockBrowserContext._startRecording.mock.calls[0][1];
         const initial = { name: 'fill', selector: '#query', text: 'a', signals: [] };
@@ -477,14 +379,7 @@ describe('Context', () => {
     });
 
     it('starts a fresh recording after stop', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = makeContext();
       await context.startRecordingOnCurrentTab();
       const sink = mockBrowserContext._startRecording.mock.calls[0][1];
       const page = {} as any;
@@ -499,15 +394,8 @@ describe('Context', () => {
     });
 
     it('returns captured actions when recorder standby fails', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext._stopRecording = vi.fn().mockRejectedValue(new Error('browser disconnected'));
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = makeContext();
       await context.startRecordingOnCurrentTab();
       const sink = mockBrowserContext._startRecording.mock.calls[0][1];
       sink.actionAdded({} as any, { name: 'press', signals: [] }, "await page.press('Enter');");
@@ -516,25 +404,12 @@ describe('Context', () => {
     });
 
     it('re-arms an idle hub when a session logger joins', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      const recordingContext = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const recordingContext = makeContext();
       await recordingContext.startRecordingOnCurrentTab();
       await recordingContext.stopRecording();
       expect(mockBrowserContext._stopRecording).toHaveBeenCalledTimes(1);
 
-      const loggingContext = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => Promise.resolve(createMockSessionLog()),
-        clientInfo: {},
-      });
+      const loggingContext = makeContext(createMockSessionLog());
       await loggingContext.newTab();
       expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(2);
     });
@@ -543,15 +418,8 @@ describe('Context', () => {
       vi.useFakeTimers();
       try {
         let finishStandby: () => void;
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
         mockBrowserContext._stopRecording = vi.fn().mockImplementation(() => new Promise<void>(resolve => { finishStandby = resolve; }));
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
         await context.startRecordingOnCurrentTab();
         const firstStop = context.stopRecording();
         await vi.advanceTimersByTimeAsync(500);
@@ -586,7 +454,7 @@ describe('Context', () => {
           });
           mockBrowserContext.pages.mockReturnValue(pages);
           mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-          const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          const context = makeContext();
           try {
             const starting = context.startRecordingOnCurrentTab();
             await vi.advanceTimersByTimeAsync(501);
@@ -619,14 +487,7 @@ describe('Context', () => {
     it('keeps page declarations when recording starts before or after a tab opens', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
         await context.startRecordingOnCurrentTab();
         const sink = mockBrowserContext._startRecording.mock.calls[0][1];
         const firstPage = {} as any;
@@ -681,14 +542,7 @@ describe('Context', () => {
     it('does not include an action buffered before a repeated start', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
         await context.startRecordingOnCurrentTab();
         let stopping = context.stopRecording();
         await vi.advanceTimersByTimeAsync(500);
@@ -713,22 +567,12 @@ describe('Context', () => {
     it('keeps a last-tab close action until recording is stopped', async () => {
       vi.useFakeTimers();
       try {
-        const page = new EventEmitter() as any;
-        page.setDefaultNavigationTimeout = vi.fn();
-        page.setDefaultTimeout = vi.fn();
+        const page = createMockPage();
         page.bringToFront = vi.fn().mockResolvedValue(undefined);
-        page.url = () => 'about:blank';
         mockBrowserContext.pages.mockReturnValue([page]);
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
         const close = vi.fn().mockResolvedValue(undefined);
         (mockBrowserContextFactory.createContext as any).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
         await context.startRecordingOnCurrentTab();
         const sink = mockBrowserContext._startRecording.mock.calls[0][1];
 
@@ -749,16 +593,9 @@ describe('Context', () => {
     it('waits for an in-flight recording stop before closing the browser', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
         const close = vi.fn().mockResolvedValue(undefined);
         (mockBrowserContextFactory.createContext as any).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
         await context.startRecordingOnCurrentTab();
         const sink = mockBrowserContext._startRecording.mock.calls[0][1];
 
@@ -778,23 +615,14 @@ describe('Context', () => {
     });
 
     it('closes a last-tab context when recorder startup fails', async () => {
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
+      const page = createMockPage();
       page.bringToFront = vi.fn().mockResolvedValue(undefined);
-      page.url = () => 'about:blank';
       mockBrowserContext.pages.mockReturnValue([page]);
       let rejectEnable: (error: Error) => void;
       mockBrowserContext._startRecording = vi.fn().mockImplementation(() => new Promise((_, reject) => { rejectEnable = reject; }));
       const close = vi.fn().mockResolvedValue(undefined);
       (mockBrowserContextFactory.createContext as any).mockResolvedValue({ browserContext: mockBrowserContext, close });
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = makeContext();
 
       const starting = context.startRecordingOnCurrentTab();
       await vi.waitFor(() => expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(1));
@@ -808,14 +636,7 @@ describe('Context', () => {
     it('reserves a focused start and lets an overlapping stop wait for it', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
         let releaseTab: () => void;
         const tabReady = new Promise<void>(resolve => releaseTab = resolve);
         const bringToFront = vi.fn().mockResolvedValue(undefined);
@@ -840,14 +661,7 @@ describe('Context', () => {
     });
 
     it('releases a focused start reservation when tab focus fails', async () => {
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = makeContext();
       vi.spyOn(context, 'ensureTab')
           .mockResolvedValueOnce({ page: { bringToFront: vi.fn().mockRejectedValue(new Error('page closed')) } } as any)
           .mockResolvedValueOnce({ page: { bringToFront: vi.fn().mockResolvedValue(undefined) } } as any);
@@ -865,7 +679,7 @@ describe('Context', () => {
       try {
         await fc.assert(fc.asyncProperty(fc.array(event, { minLength: 1, maxLength: 12 }), fc.integer({ min: 0, max: 499 }), async (events, elapsed) => {
           mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-          const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+          const context = makeContext();
           try {
             const start = context.startRecordingOnCurrentTab();
             await vi.advanceTimersByTimeAsync(501);
@@ -892,12 +706,9 @@ describe('Context', () => {
 
     it('delivers each generation of a restarting recorder its own actions while previous stops flush', async () => {
       vi.useFakeTimers();
-      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       try {
         await fc.assert(fc.asyncProperty(fc.array(fc.stringMatching(/^[a-z]{1,12}$/), { minLength: 2, maxLength: 5 }), async labels => {
-          const context = new Context({
-            tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {},
-          });
+          const context = makeContext();
           try {
             const started = context.startRecordingOnCurrentTab();
             await vi.advanceTimersByTimeAsync(500);
@@ -925,14 +736,7 @@ describe('Context', () => {
     it('does not let an in-flight stop remove a replacement recording', async () => {
       vi.useFakeTimers();
       try {
-        mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-        const context = new Context({
-          tools: [],
-          config: { timeouts: {} } as any,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = makeContext();
 
         await context.startRecordingOnCurrentTab();
         const firstStop = context.stopRecording();
@@ -954,7 +758,7 @@ describe('Context', () => {
     it('requires a browser session for recording in a stateless default context', async () => {
       const context = new Context({
         tools: [],
-        config: { timeouts: {} } as any,
+        config: defaultConfig,
         browserContextFactory: mockBrowserContextFactory,
         sessionLog: undefined,
         clientInfo: {},
@@ -969,13 +773,7 @@ describe('Context', () => {
     it('rejects a context missing the stop hook before starting a recording', async () => {
       mockBrowserContext._startRecording = vi.fn();
       delete mockBrowserContext._stopRecording;
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: async () => createMockSessionLog(),
-        clientInfo: {},
-      });
+      const context = makeContext(createMockSessionLog());
 
       await expect(context.newTab()).rejects.toThrow('does not support input recording');
       expect(mockBrowserContext._startRecording).not.toHaveBeenCalled();
@@ -988,15 +786,8 @@ describe('Context', () => {
       // unrecorded.
       let rejectEnable: (error: Error) => void;
       mockBrowserContext._startRecording = vi.fn().mockImplementation(() => new Promise((_, reject) => { rejectEnable = reject; }));
-      const makeContext = () => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: async () => createMockSessionLog(),
-        clientInfo: {},
-      });
-      const pending1 = makeContext().newTab();
-      const pending2 = makeContext().newTab();
+      const pending1 = makeContext(createMockSessionLog()).newTab();
+      const pending2 = makeContext(createMockSessionLog()).newTab();
 
       await vi.waitFor(() => expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(1));
       rejectEnable!(new Error('recorder unavailable'));
@@ -1011,16 +802,9 @@ describe('Context', () => {
       mockBrowserContext._startRecording = vi.fn()
           .mockRejectedValueOnce(new Error('recorder unavailable'))
           .mockResolvedValueOnce(undefined);
-      const makeContext = () => new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: async () => createMockSessionLog(),
-        clientInfo: {},
-      });
-      await expect(makeContext().newTab()).rejects.toThrow('recorder unavailable');
+      await expect(makeContext(createMockSessionLog()).newTab()).rejects.toThrow('recorder unavailable');
 
-      await makeContext().newTab();
+      await makeContext(createMockSessionLog()).newTab();
 
       expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(2);
     });

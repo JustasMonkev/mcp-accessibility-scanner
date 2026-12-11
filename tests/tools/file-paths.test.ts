@@ -23,7 +23,6 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import type { Config } from '../../config.js';
 import type { Context } from '../../src/browser/context.js';
 import type { ModalState } from '../../src/browser/tab.js';
-import type { Tool } from '../../src/tools/tool.js';
 import { outputFile, resolveConfig } from '../../src/config.js';
 import { Response } from '../../src/response.js';
 import screenshotTools from '../../src/tools/page/screenshot.js';
@@ -58,7 +57,7 @@ describe('output path rendering with real files', () => {
       const results: string[] = [];
       for (let call = 0; call < 2; call++) {
         const response = new Response(context, tool.schema.name, {});
-        await tool.handle(context, tool.schema.inputSchema.parse({}), response);
+        await tool.prepare({}).run(context, response);
         results.push(response.result());
       }
 
@@ -91,9 +90,9 @@ describe('output path rendering with real files', () => {
         : filePaths === 'relative' ? path.relative(process.cwd(), path.resolve(file)) : file;
       try {
         await page.setContent('<h1>Path rendering</h1>');
-        async function checkOutput<Input extends Tool['schema']['inputSchema']>(tool: Tool<Input>, filename: string) {
+        for (const [tool, filename] of [[screenshotTools[0], 'shot.png'], [pdfTools[0], 'page.pdf']] as const) {
           const response = new Response(context, tool.schema.name, {});
-          await tool.handle(context, tool.schema.inputSchema.parse({ filename }), response);
+          await tool.prepare({ filename }).run(context, response);
           const file = path.join(path.dirname(reportPath), filename);
           expect(response.result()).toBe(tool.schema.name === 'browser_take_screenshot'
             ? `Took the viewport screenshot and saved it as ${display(file)}` : `Saved page as ${display(file)}`);
@@ -102,8 +101,6 @@ describe('output path rendering with real files', () => {
           const text = response.serialize().content.find(item => item.type === 'text');
           expect(text).toMatchObject({ type: 'text', text: expect.stringContaining(display(file)) });
         }
-        await checkOutput(screenshotTools[0], 'shot.png');
-        await checkOutput(pdfTools[0], 'page.pdf');
         const response = new Response(context, 'report', {});
         const report = { unchanged: 'report payload' };
         const resource = await writeJsonReport(response, reportPath, report, { name: 'report', title: 'Report', description: 'Test report' });

@@ -18,7 +18,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
-import { assert, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { contextFactory } from '../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../src/config.js';
@@ -26,6 +26,7 @@ import { Context } from '../../src/browser/context.js';
 import { ProxyBackend } from '../../src/mcp/proxyBackend.js';
 import { wrapInProcess } from '../../src/mcp/server.js';
 import { VSCodeProxyBackend } from '../../src/vscode/host.js';
+import { openBrowserSession } from '../helpers/tool.js';
 
 it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text waits through %s MCP routing', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-wait-cancel-'));
@@ -43,11 +44,7 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
   try {
     await client.connect(await wrapInProcess(backend));
     for (const conditions of [{ time: 5 }, { time: 5, text: 'Ready', textGone: 'Loading' }]) {
-      const opened = await client.callTool({ name: 'browser_session_open', arguments: {} });
-      const content = opened.structuredContent;
-      assert(content && typeof content === 'object' && 'browserSessionId' in content);
-      const { browserSessionId } = content;
-      assert.isString(browserSessionId);
+      const browserSessionId = await openBrowserSession(client);
       const navigate = await client.callTool({ name: 'browser_navigate', arguments: {
         browserSessionId, url: 'data:text/html,<p>Loading</p>',
       } });

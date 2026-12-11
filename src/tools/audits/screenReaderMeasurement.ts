@@ -433,7 +433,12 @@ export async function measureScreenReaderElements(
   options: ScreenReaderMeasurementOptions,
 ): Promise<ScreenReaderMeasurement> {
   const refIndexes = ariaNodes.flatMap((node, index) => node.ref ? [index] : []);
-  type Measured = { index: number; handle: playwright.ElementHandle<SVGElement | HTMLElement> };
+  type Measured = {
+    index: number;
+    handle: playwright.ElementHandle<SVGElement | HTMLElement>;
+    frame?: playwright.Frame;
+    pendingCheck?: Promise<unknown>;
+  };
   const factsByIndex = new Map<number, ElementFacts>();
   const axeByFrame = new Map<playwright.Frame, boolean>();
   const unavailableFrames = new Set<playwright.Frame>();
@@ -451,50 +456,45 @@ export async function measureScreenReaderElements(
     return result;
   };
 
-  const disposeHandles = (handles: readonly playwright.ElementHandle[]) => {
-    void Promise.all(handles.map(handle => handle.dispose().catch(() => undefined)));
+  const dispose = ({ handle, pendingCheck }: Measured) => {
+    const release = () => handle.dispose().catch(() => undefined);
+    if (pendingCheck)
+      void pendingCheck.then(release);
+    else
+      void release();
   };
 
-  const resolveRefHandle = async (ref: string | null) => {
-    if (!ref)
-      return null;
+  const resolveRefHandle = async (index: number): Promise<Measured | null> => {
     const lookup = await runBoundedWork(pools.refs, () => {
       analyzedElements++;
-      return page.$(`aria-ref=${ref}`);
+      return page.$(`aria-ref=${ariaNodes[index].ref}`);
     }, null, refResolutionTimeoutMs);
     if (lookup.state === 'complete')
-      return lookup.value;
-    if (lookup.state === 'timedOut') {
-      void lookup.pending.then(handle => {
-        if (handle)
-          disposeHandles([handle]);
-      });
-    } else {
+      return lookup.value && { index, handle: lookup.value };
+    if (lookup.state === 'timedOut')
+      void lookup.pending.then(handle => handle && dispose({ index, handle }));
+    else
       refWorkSaturated = true;
-    }
     return null;
   };
 
-  const resolveRefHandles = (chunk: number[]) => Promise.all(chunk.map(index => resolveRefHandle(ariaNodes[index].ref)));
-
-  const groupByFrame = async (chunk: number[], handles: (Measured['handle'] | null)[]) => {
-    const entries = handles.flatMap((handle, position) => handle ? [{ index: chunk[position], handle }] : []);
+  const groupByFrame = async (chunk: number[]) => {
+    const entries = (await Promise.all(chunk.map(resolveRefHandle))).filter(entry => entry !== null);
     const mainFrame = page.mainFrame();
     if (page.frames().length === 1)
       return Map.groupBy(entries, () => mainFrame);
 
-    const owners = new Map<Measured, playwright.Frame>();
     const resolveOwner = async (entry: Measured) => {
       const { handle } = entry;
       const lookup = await runFrameWork(() => handle.ownerFrame(), null, mainFrame);
       if (lookup.state === 'complete' && lookup.value) {
-        owners.set(entry, lookup.value);
+        entry.frame = lookup.value;
         return lookup.value;
       }
       if (lookup.state === 'timedOut')
-        void lookup.pending.then(() => disposeHandles([handle]));
+        void lookup.pending.then(() => dispose(entry));
       else
-        disposeHandles([handle]);
+        dispose(entry);
       return null;
     };
 
@@ -510,31 +510,24 @@ export async function measureScreenReaderElements(
         elements.map(element => element.ownerDocument === document), siblings), null, frame);
       if (check.state === 'timedOut') {
         unavailableFrames.add(frame);
-        void check.pending.then(() => {
-          unavailableFrames.delete(frame);
-          disposeHandles(siblings);
-        });
-        return [];
+        void check.pending.then(() => unavailableFrames.delete(frame));
+        // Adopted siblings can still be measured elsewhere. Keep their handles
+        // alive until both the original check and the fallback have finished.
+        for (const entry of rest)
+          entry.pendingCheck = check.pending;
+        return rest;
       }
       if (check.state === 'complete') {
         check.value?.forEach((sameDocument, position) => {
           if (sameDocument)
-            owners.set(rest[position], frame);
+            rest[position].frame = frame;
         });
       }
-      return rest.filter(entry => !owners.has(entry));
+      return rest.filter(entry => !entry.frame);
     });
     await withConcurrency(remaining.flat(), resolveOwner);
-    const byFrame = new Map<playwright.Frame, Measured[]>();
-    for (const entry of entries) {
-      const frame = owners.get(entry);
-      if (!frame)
-        continue;
-      const batch = byFrame.get(frame) ?? [];
-      batch.push(entry);
-      byFrame.set(frame, batch);
-    }
-    return byFrame;
+    const resolved = entries.filter((entry): entry is Measured & { frame: playwright.Frame } => !!entry.frame);
+    return Map.groupBy(resolved, entry => entry.frame);
   };
 
   const ensureAxeForNames = async (frame: playwright.Frame): Promise<boolean | undefined> => {
@@ -556,9 +549,8 @@ export async function measureScreenReaderElements(
   };
 
   const measureFrameBatch = async ([frame, batch]: [playwright.Frame, Measured[]]) => {
-    const batchHandles = batch.map(entry => entry.handle);
     if (frameWorkSaturated || unavailableFrames.has(frame)) {
-      disposeHandles(batchHandles);
+      batch.forEach(dispose);
       return;
     }
     const nameMask = options.checkNames
@@ -567,9 +559,10 @@ export async function measureScreenReaderElements(
     const batchNeedsNames = !!nameMask?.some(Boolean);
     const measureNames = batchNeedsNames ? await ensureAxeForNames(frame) : false;
     if (measureNames === undefined) {
-      disposeHandles(batchHandles);
+      batch.forEach(dispose);
       return;
     }
+    const batchHandles = batch.map(entry => entry.handle);
     const input = measureNames && nameMask
       ? { elements: batchHandles, measureNames, measureNameMask: nameMask }
       : { elements: batchHandles, measureNames };
@@ -579,11 +572,11 @@ export async function measureScreenReaderElements(
       void collected.pending.then(facts => {
         if (facts)
           unavailableFrames.delete(frame);
-        disposeHandles(batchHandles);
+        batch.forEach(dispose);
       });
       return;
     }
-    disposeHandles(batchHandles);
+    batch.forEach(dispose);
     const facts = collected.state === 'complete' ? collected.value : null;
     if (!facts)
       return;
@@ -598,8 +591,7 @@ export async function measureScreenReaderElements(
     const size = Math.min(measureChunkSize, options.maxElements - reachable, measureCeiling - start);
     const chunk = refIndexes.slice(start, start + size);
     start += size;
-    const handles = await resolveRefHandles(chunk);
-    const batches = await groupByFrame(chunk, handles);
+    const batches = await groupByFrame(chunk);
     await withConcurrency([...batches], measureFrameBatch);
     await options.reportProgress?.({
       progress: analyzedElements,

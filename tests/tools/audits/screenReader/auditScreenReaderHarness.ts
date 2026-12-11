@@ -75,6 +75,7 @@ export function createToolHarness(options: {
   frameReadDelayMs?: number;
   frameReadDelayFor?: (frameIndex: number) => number;
   ownerFrameDelayMs?: number;
+  ownerFramesByRef?: Record<string, number>;
 }) {
   vi.useFakeTimers();
   onTestFinished(() => {
@@ -93,7 +94,7 @@ export function createToolHarness(options: {
   const installs = { count: 0 };
   const frameIndexOf = (ref: string) => {
     const match = /^(?:f(\d+))?e\d+$/.exec(ref);
-    return match ? Number(match[1] ?? 0) : Number(ref.replace(/\D/g, '')) % frames.length;
+    return options.ownerFramesByRef?.[ref] ?? (match ? Number(match[1] ?? 0) : Number(ref.replace(/\D/g, '')) % frames.length);
   };
   const frames: any[] = Array.from({ length: options.frameCount ?? 1 }, (_, frameIndex) => ({
     parentFrame: () => options.childFrames || frameIndex > 0 ? ({}) : null,

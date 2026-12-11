@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { createConnection } from '../../../src/index.js';
 import { InProcessTransport } from '../../../src/mcp/inProcessTransport.js';
 import type { AxeNode } from '../../../src/tools/audits/axe.js';
+import { openBrowserSession } from '../../helpers/tool.js';
 
 it('pages through all 73 observed nodes after navigation, but never through a foreign or replaced scan ID', async () => {
   const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'retained-findings-'));
@@ -68,8 +69,7 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     expect(scanText).toContain('?token=REDACTED');
     const args = { scanId, ruleId: 'button-name', outcome: 'violation' };
 
-    const opened = await call('browser_session_open');
-    const { browserSessionId } = z.object({ browserSessionId: z.string() }).parse(opened.structuredContent);
+    const browserSessionId = await openBrowserSession(client);
     const foreign = await call('get_scan_findings', { ...args, browserSessionId });
     expect(foreign.isError).toBe(true);
     const unknown = await call('get_scan_findings', { ...args, scanId: 'unknown' });
