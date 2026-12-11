@@ -944,7 +944,7 @@ describe('extension protocol v2', () => {
   });
 
   it.each(['extension connection', 'CDP attachment'])('stops the relay and retries when %s fails', async phase => {
-    onTestFinished(() => vi.restoreAllMocks());
+    onTestFinished(() => { vi.restoreAllMocks(); });
     const ensure = vi.spyOn(CDPRelayServer.prototype, 'ensureExtensionConnectionForMCPContext').mockResolvedValue(undefined);
     if (phase === 'extension connection')
       ensure.mockRejectedValue(new Error('attach failed'));

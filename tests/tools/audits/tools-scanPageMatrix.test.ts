@@ -1,10 +1,11 @@
 import fc from 'fast-check';
 import fs from 'fs';
+import type { Page } from 'playwright-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import scanPageMatrixTools from '../../../src/tools/audits/scanPageMatrix.js';
 import { Context } from '../../../src/browser/context.js';
 import { Response } from '../../../src/response.js';
-import { renderModalStates } from '../../../src/browser/tab.js';
+import { renderModalStates, type Tab } from '../../../src/browser/tab.js';
 import * as axe from '../../../src/tools/audits/axe.js';
 
 // The page's media emulation as an unconfigured browser reports it. Variants
@@ -61,7 +62,7 @@ function createMatrixHarness(outputFile: string, requestContext?: any) {
     url: vi.fn(() => 'https://example.com/page'),
     viewportSize: vi.fn((): { width: number, height: number } | null => ({ width: 1024, height: 768 })),
     setViewportSize: vi.fn(async () => undefined),
-    emulateMedia: vi.fn(async () => undefined),
+    emulateMedia: vi.fn<Page['emulateMedia']>().mockResolvedValue(undefined),
     evaluate: vi.fn().mockResolvedValueOnce(pageState('')).mockResolvedValue(undefined),
     reload: vi.fn(async () => undefined),
   };
@@ -76,7 +77,7 @@ function createMatrixHarness(outputFile: string, requestContext?: any) {
   };
   const mockTab = {
     page: mockPage,
-    waitForTimeout: vi.fn(async () => undefined),
+    waitForTimeout: vi.fn<Tab['waitForTimeout']>().mockResolvedValue(undefined),
     modalStates: vi.fn(() => []),
     on: vi.fn(),
     off: vi.fn(),
@@ -99,7 +100,7 @@ describe('scan_page_matrix tool', () => {
     const scan = fc.record({
       violations: fc.subarray(rules), incomplete: fc.subarray(rules), partial: fc.boolean(), path: fc.constantFrom('/a', '/b'),
     });
-    const baseline = { violations: ['label'], incomplete: [], partial: false, path: '/a' };
+    const baseline = { violations: ['label'], incomplete: [], partial: false, path: '/a' as const };
     const variant = { ...baseline, violations: [] };
     const run = vi.spyOn(axe, 'runAxeScan');
     await fc.assert(fc.asyncProperty(scan, scan, fc.constantFrom(true, false, undefined), async (before, after, includeIncomplete) => {

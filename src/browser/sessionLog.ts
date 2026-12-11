@@ -43,7 +43,7 @@ const nodeFileStorage: IFileStorage = {
 type LoggedToolCall = {
   readonly toolName: string;
   readonly toolArgs: Record<string, unknown>;
-  readonly context: TabOwner;
+  readonly context: Pick<TabOwner, 'options'>;
   result(): string;
   isError(): boolean | undefined;
   code(): string;
@@ -59,11 +59,18 @@ type LogEntry = {
     isError?: boolean;
   };
   userAction?: actions.Action;
-  source: TabOwner;
+  source: LoggedToolCall['context'];
   tab?: Tab;
   browserSessionId?: string;
   code: string;
   tabSnapshot?: Pick<TabSnapshot, 'url' | 'ariaSnapshot'>;
+};
+
+type ActionUpdate = { action: actions.Action; code: string };
+type FlushedAction = ActionUpdate & {
+  browserSessionId?: string;
+  marker: string;
+  pending?: ActionUpdate;
 };
 
 const sessionHandlePattern = /\b(bs|scan)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -111,7 +118,7 @@ export class SessionLog {
   private _batchStartedAt: number | undefined;
   private _inFlightWrites = new Set<Promise<void>>();
   private _storage: IFileStorage;
-  private _lastFlushedAction = new WeakMap<Tab, { action: actions.Action; browserSessionId?: string; code: string; marker: string }>();
+  private _lastFlushedAction = new WeakMap<Tab, FlushedAction>();
 
   private _redactSecrets: ((text: string) => string) | undefined;
 
@@ -158,24 +165,14 @@ export class SessionLog {
       const flushed = this._lastFlushedAction.get(tab);
       if (flushed?.action.name !== action.name)
         return;
-      const previousAction = flushed.action;
-      const previousCode = flushed.code;
-      flushed.action = action;
-      flushed.code = code;
-      this._sessionFileQueue = this._track(this._sessionFileQueue
-          .catch(logUnhandledError)
-          .then(async () => {
-            const content = await this._storage.readFile(this._file);
-            const oldBlock = this._redact(renderUserAction(previousAction, flushed.browserSessionId, previousCode).join('\n'));
-            const newBlock = this._redact(renderUserAction(flushed.action, flushed.browserSessionId, flushed.code).join('\n'));
-            const markerIndex = content.indexOf(flushed.marker);
-            if (markerIndex === -1)
-              return;
-            const blockIndex = content.lastIndexOf(oldBlock, markerIndex);
-            if (blockIndex !== -1)
-              await this._storage.writeFile(this._file, content.slice(0, blockIndex) + newBlock + content.slice(blockIndex + oldBlock.length));
-          })
-          .catch(logUnhandledError));
+      if (flushed.pending) {
+        flushed.pending.action = action;
+        flushed.pending.code = code;
+        return;
+      }
+      const update = { action, code };
+      flushed.pending = update;
+      this._queueSessionWrite(() => this._rewriteAction(flushed, update));
       return;
     }
     if (action.name === 'navigate') {
@@ -195,6 +192,28 @@ export class SessionLog {
       },
     };
     this._appendEntry(entry);
+  }
+
+  private async _rewriteAction(flushed: FlushedAction, update: ActionUpdate) {
+    let content: string;
+    try {
+      content = await this._storage.readFile(this._file);
+    } finally {
+      // Merge updates through the read. Once the write starts, later updates
+      // need their own turn on the file queue, even if this write fails.
+      flushed.pending = undefined;
+    }
+    const markerIndex = content.indexOf(flushed.marker);
+    if (markerIndex === -1)
+      return;
+    const oldBlock = this._redact(renderUserAction(flushed.action, flushed.browserSessionId, flushed.code).join('\n'));
+    const blockIndex = content.lastIndexOf(oldBlock, markerIndex);
+    if (blockIndex === -1)
+      return;
+    const newBlock = this._redact(renderUserAction(update.action, flushed.browserSessionId, update.code).join('\n'));
+    await this._storage.writeFile(this._file, content.slice(0, blockIndex) + newBlock + content.slice(blockIndex + oldBlock.length));
+    flushed.action = update.action;
+    flushed.code = update.code;
   }
 
   /**
@@ -230,6 +249,10 @@ export class SessionLog {
       return;
     }
     this._flushEntriesTimeout = setTimeout(() => this._flushEntries(), Math.min(flushDebounceMs, untilMaxAge));
+  }
+
+  private _queueSessionWrite(write: () => Promise<void>) {
+    this._sessionFileQueue = this._track(this._sessionFileQueue.then(write).catch(logUnhandledError));
   }
 
   private _track(write: Promise<void>): Promise<void> {
@@ -299,10 +322,7 @@ export class SessionLog {
         lines.push('', '');
       }
 
-      this._sessionFileQueue = this._track(this._sessionFileQueue
-          .catch(logUnhandledError)
-          .then(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))))
-          .catch(logUnhandledError));
+      this._queueSessionWrite(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))));
     } catch (error) {
       logUnhandledError(error);
     }

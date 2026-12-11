@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright-core';
 import { devices } from 'playwright-core';
-import { toolNameList } from './mcp/toolPolicy.js';
+import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from './optionLists.js';
 import { validateAuthToken } from './utils/authToken.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from './utils/fileUtils.js';
 
@@ -642,24 +642,6 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       idle: overrides.timeouts?.idle !== undefined ? overrides.timeouts.idle : base.timeouts.idle,
     },
   } as FullConfig;
-}
-
-export function semicolonSeparatedList(value: string | undefined): string[] | undefined {
-  if (!value)
-    return undefined;
-  return value.split(';').map(v => v.trim());
-}
-
-export function uploadDirectoryList(value: string | undefined): string[] | undefined {
-  if (value === undefined)
-    return undefined;
-  return value === '' ? [] : value.split(';').map(dir => dir.trim());
-}
-
-export function commaSeparatedList(value: string | undefined): string[] | undefined {
-  if (!value)
-    return undefined;
-  return value.split(',').map(v => v.trim());
 }
 
 function newlineSeparatedList(value: string | undefined): string[] | undefined {

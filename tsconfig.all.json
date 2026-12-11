@@ -1,4 +1,12 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["**/*.ts", "**/*.js"],
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "allowJs": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": [
+    "*.ts", "*.js", "src", "tests", "tools", "bench", "scripts", "utils"
+  ]
 }

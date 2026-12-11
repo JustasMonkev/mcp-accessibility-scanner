@@ -69,7 +69,7 @@ describe('ensureNetworkPolicyRoutes', () => {
 
   it('touches nothing when no policy is configured', async () => {
     const { context, browser, routeWebSocket } = createMockContext();
-    await ensureNetworkPolicyRoutes({ network: undefined }, context);
+    await ensureNetworkPolicyRoutes({ browser: restrictedConfig.browser, network: undefined }, context);
     expect(browser.newBrowserCDPSession).not.toHaveBeenCalled();
     expect(routeWebSocket).not.toHaveBeenCalled();
   });

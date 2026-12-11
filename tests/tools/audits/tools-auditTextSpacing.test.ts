@@ -545,6 +545,26 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     expect(result.blocked).toEqual([{ selector: '#inline', text: 'Inline important', properties: ['letter-spacing', 'word-spacing'], inlineImportant: ['letter-spacing', 'word-spacing'] }]);
   });
 
+  it('numbers selectors by sibling type, including hidden siblings and ancestors with duplicate IDs', async () => {
+    const result = await measure(`
+      <main id="list">
+        <section id="item"><span style="letter-spacing: 0 !important">First</span></section>
+        <aside style="letter-spacing: 0 !important">Note</aside>
+        <section hidden></section>
+        <section id="item"><span style="letter-spacing: 0 !important">Last</span></section>
+      </main>`);
+    expect(result.blocked.map(entry => entry.selector)).toEqual([
+      '#list > section:nth-of-type(1) > span',
+      '#list > aside',
+      '#list > section:nth-of-type(3) > span',
+    ]);
+  });
+
+  it('keeps reporting labels when a form field shadows the children collection', async () => {
+    const result = await measure(`<form id="form"><input name="children"><label style="letter-spacing: 0 !important">Children</label></form>`);
+    expect(result.blocked.map(entry => entry.selector)).toEqual(['#form > label']);
+  });
+
   it('applies the overrides on a page whose CSP forbids inline styles', async () => {
     page = await browser.newPage();
     await page.route('http://csp.local/', route => route.fulfill({

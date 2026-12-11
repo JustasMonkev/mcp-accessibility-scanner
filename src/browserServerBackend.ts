@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import { z } from 'zod';
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { FullConfig } from './config.js';
 import { BrowserSessionRegistry } from './browser/browserSessions.js';
@@ -22,7 +21,7 @@ import { Context } from './browser/context.js';
 import { logUnhandledError } from './utils/log.js';
 import { Response } from './response.js';
 import { SessionLog } from './browser/sessionLog.js';
-import { allTools, filteredTools } from './tools.js';
+import { allTools, filteredTools, type RegisteredTool } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
 import { assertToolNotBlocked } from './mcp/toolPolicy.js';
 import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
@@ -30,7 +29,6 @@ import type { WebMCPToolDefinition } from './webmcp.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 
 import type { Tab } from './browser/tab.js';
-import type { Tool } from './tools/tool.js';
 import type { BrowserContextFactory } from './browser/browserContextFactory.js';
 import type * as mcpServer from './mcp/server.js';
 import { rejectOnAbort } from './utils/timeout.js';
@@ -41,29 +39,22 @@ const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTo
 
 type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
 
-const browserSessionIdProperty = {
-  type: 'string',
-  description: 'Browser session to run this tool in, as returned by browser_session_open. Omit to use the default session.',
-};
-
-function toBrowserMcpTool(tool: Tool): mcpServer.Tool {
+function toBrowserMcpTool(tool: RegisteredTool): mcpServer.Tool {
   const mcpTool = toMcpTool(tool.schema);
-  if (!sessionManagementTools.has(tool.schema.name))
-    mcpTool.inputSchema.properties = { ...mcpTool.inputSchema.properties, browserSessionId: browserSessionIdProperty };
+  if (!sessionManagementTools.has(mcpTool.name)) {
+    mcpTool.inputSchema.properties ??= {};
+    mcpTool.inputSchema.properties.browserSessionId = {
+      type: 'string',
+      description: 'Browser session to run this tool in, as returned by browser_session_open. Omit to use the default session.',
+    };
+  }
   return mcpTool;
-}
-
-function parseToolArguments(tool: Tool, rawArguments: ToolArguments): Record<string, unknown> {
-  const result = tool.schema.inputSchema.safeParse(rawArguments ?? {});
-  if (!result.success)
-    throw new Error(`Invalid input for tool "${tool.schema.name}":\n${z.prettifyError(result.error)}`, { cause: result.error });
-  return result.data;
 }
 
 export class BrowserServerBackend implements ServerBackend {
   readonly dynamicToolList = true;
-  private _tools: Tool[];
-  private _toolsByName: Map<string, Tool>;
+  private _tools: RegisteredTool[];
+  private _toolsByName: Map<string, RegisteredTool>;
   private _mcpTools: mcpServer.Tool[] | undefined;
   private _context: Context | undefined;
   private _sessionRegistry: BrowserSessionRegistry | undefined;
@@ -231,7 +222,7 @@ export class BrowserServerBackend implements ServerBackend {
     if (!tool)
       return this._callWebMCP(name, rawArguments, requestContext);
     const { routedSessionId, toolArguments } = this._routeToolArguments(name, rawArguments);
-    const parsedArguments = parseToolArguments(tool, toolArguments);
+    const { params: parsedArguments, run } = tool.prepare(toolArguments);
     const context = this._contextFor(routedSessionId);
     if (this._ephemeralDefaultContext && routedSessionId === undefined && name === 'scan_page' && parsedArguments.retainFindings)
       throw new Error('Stateless requests need an explicit browserSessionId to retain findings between calls.');
@@ -249,7 +240,7 @@ export class BrowserServerBackend implements ServerBackend {
           if (idleNotice)
             response.addNotice(idleNotice);
         }
-        await tool.handle(context, parsedArguments, response, requestContext?.signal);
+        await run(context, response, requestContext?.signal);
         if (!tool.browserless)
           await response.finish();
       });

@@ -16,6 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { toolByName } from '../../helpers/tool.js';
 import networkTools from '../../../src/tools/page/network.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
@@ -62,7 +63,7 @@ describe('Network Tools', () => {
   });
 
   describe('browser_network_requests tool', () => {
-    const networkTool = networkTools.find(t => t.schema.name === 'browser_network_requests')!;
+    const networkTool = toolByName(networkTools, 'browser_network_requests');
 
     it('should have correct schema', () => {
       expect(networkTool.schema.title).toBe('List network requests');
@@ -77,7 +78,8 @@ describe('Network Tools', () => {
     it('continues from the last emitted ID without formatting the lookahead request', async () => {
       const listed = { url: () => 'data:text/plain,private', method: () => 'GET', existingResponse: () => null };
       const embedded = { url: () => 'https://example.com/render?src=data:text/plain;base64,SGVsbG8=&id=123', method: () => 'GET', existingResponse: () => null };
-      mockTab.requests = vi.fn().mockReturnValue(new Map([[9, listed], [12, embedded], [17, {}]]));
+      const lookahead = { ...listed, url: () => { throw new Error('Read past the limit'); } };
+      mockTab.requests = vi.fn().mockReturnValue(new Map([[9, listed], [12, embedded], [17, lookahead]]));
       await networkTool.handle(mockContext, { all: true, afterId: 4, limit: 2 }, response);
 
       expect(response.result()).toContain('[9] [GET] data:text/plain,...');
@@ -138,7 +140,7 @@ describe('Network Tools', () => {
   });
 
   describe('browser_network_request tool', () => {
-    const detailTool = networkTools.find(t => t.schema.name === 'browser_network_request')!;
+    const detailTool = toolByName(networkTools, 'browser_network_request');
 
     function detailedRequests(overrides: {
       request?: Record<string, unknown>,

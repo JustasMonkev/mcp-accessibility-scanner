@@ -53,7 +53,7 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
     });
     return {
       sandbox,
-      url: () => 'https://example.test/widget',
+      url: (): string => 'https://example.test/widget',
       isDetached: () => false,
       evaluate: async (fn: Function, arg: unknown) => {
         ++active;
@@ -822,7 +822,7 @@ describe('WebMCP execution boundaries', () => {
         assert.equal(result.errors.length, 0);
         assert.ok(result.results.join('').includes(value));
       }
-    }), { numRuns: 12, examples: [['é', 0], ['€', 1]] });
+    }), { numRuns: 12, examples: [['x', 0], ['x', 1], ['é', 0], ['€', 0], ['€', 1], ['😀', 0]] });
   });
 
   it('does not pretend a modal-blocked invocation succeeded', async () => {
@@ -848,7 +848,7 @@ describe('WebMCP list-change observation', () => {
   it('detects registrations between MCP calls without duplicate notifications', async () => {
     let tools: WebMCPToolDefinition[] = [];
     let notices = 0;
-    const observer = new WebMCPObserver(async () => tools, [], async () => { notices++; }, assert.fail, 5);
+    const observer = new WebMCPObserver(async () => tools, [], async () => { notices++; }, error => { throw error; }, 5);
     try {
       const h = harness([registration()]);
       tools = await listWebMCPTools(h.tab);
@@ -866,7 +866,7 @@ describe('WebMCP list-change observation', () => {
     let reads = 0;
     let notices = 0;
     let finish!: (value: WebMCPToolDefinition[]) => void;
-    const observer = new WebMCPObserver(async () => { reads++; return new Promise(resolve => finish = resolve); }, [], async () => { notices++; }, assert.fail, 10000);
+    const observer = new WebMCPObserver(async () => { reads++; return new Promise(resolve => finish = resolve); }, [], async () => { notices++; }, error => { throw error; }, 10000);
     const first = observer.refresh();
     const second = observer.refresh();
     assert.equal(reads, 1);

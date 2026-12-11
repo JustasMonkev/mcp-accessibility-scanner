@@ -20,6 +20,7 @@ import { resolveConfig } from '../../src/config.js';
 import { Context } from '../../src/browser/context.js';
 import { Response } from '../../src/response.js';
 import { allTools } from '../../src/tools.js';
+import { toolByName } from '../helpers/tool.js';
 import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
 import { createMockBrowserContext, createMockPage } from './contextHarness.js';
 
@@ -202,7 +203,7 @@ describe('Context', () => {
       await fc.assert(fc.asyncProperty(pageIndex, fc.integer({ min: 0, max: 90000 }), fc.boolean(), async ([count, index], timeout, nav) => {
         const name = nav ? 'browser_navigation_timeout' : 'browser_default_timeout';
         const setter = nav ? 'setDefaultNavigationTimeout' : 'setDefaultTimeout';
-        const tool = allTools.find(candidate => candidate.schema.name === name)!;
+        const tool = toolByName(allTools, name);
         const pages = Array.from({ length: count }, createMockPage);
         mockBrowserContext.pages.mockReturnValue(pages);
         const create = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });

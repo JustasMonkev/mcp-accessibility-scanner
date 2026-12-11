@@ -15,6 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { toolByName } from '../../helpers/tool.js';
 import navigateTools from '../../../src/tools/session/navigate.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
@@ -52,7 +53,7 @@ describe('Navigate Tools', () => {
   });
 
   describe('browser_navigate tool', () => {
-    const navigateTool = navigateTools.find(t => t.schema.name === 'browser_navigate')!;
+    const navigateTool = toolByName(navigateTools, 'browser_navigate');
 
     it('should have correct schema', () => {
       expect(navigateTool.schema.title).toBe('Navigate to a URL');
@@ -83,7 +84,7 @@ describe('Navigate Tools', () => {
   });
 
   describe('browser_navigate_back tool', () => {
-    const backTool = navigateTools.find(t => t.schema.name === 'browser_navigate_back')!;
+    const backTool = toolByName(navigateTools, 'browser_navigate_back');
 
     it('should have correct schema', () => {
       expect(backTool.schema.title).toBe('Go back');

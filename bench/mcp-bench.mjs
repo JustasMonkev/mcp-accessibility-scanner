@@ -65,6 +65,7 @@ const transport = new StdioClientTransport({
     '--headless',
     '--no-sandbox',
     '--isolated',
+    '--viewport-size', '1280,720',
     '--browser', options.browser ?? 'chromium',
     '--output-dir', outputDir,
     // Sandboxes and CI images often ship a browser outside Playwright's own
@@ -165,6 +166,18 @@ const scenarios = [
     run: () => call('scan_page', {}),
   },
   {
+    name: 'scan_page (3000 missing alternatives)',
+    optIn: true,
+    setup: () => call('browser_navigate', { url: `${origin}/missing-alt.html` }),
+    run: () => call('scan_page', { withRules: ['image-alt'] }),
+    verify: result => {
+      const text = textOf(result);
+      assert.match(text, /Violation rule: image-alt /);
+      assert.match(text, /showing 10 of 3000 nodes/);
+      assert.ok(text.includes('"#image-9"'));
+    },
+  },
+  {
     name: 'audit_keyboard (12 tabs)',
     setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
     run: () => call('audit_keyboard', { maxTabs: 12 }),
@@ -202,6 +215,22 @@ const scenarios = [
     run: () => call('audit_site', { startUrl: `${origin}/page-0.html`, maxPages, maxDepth }),
     verify: result => assert.equal(result.structuredContent.totals.scannedPages, scannedPages, name),
   })),
+  {
+    name: 'audit_site (50000 provided URLs, 5 pages)',
+    optIn: true,
+    setup: async () => {
+      await call('browser_navigate', { url: `${origin}/page-0.html` });
+      return Array.from({ length: 50000 }, (_, i) => `${origin}/page-${i % 12}.html?id=${i}&utm_source=catalog`);
+    },
+    run: urls => call('audit_site', { strategy: 'provided', urls, maxPages: 5, waitAfterNavigationMs: 0 }),
+    verify: result => {
+      const { totals, report } = result.structuredContent;
+      assert.deepEqual(totals, { queuedUrls: 5, scannedPages: 5, skippedUrls: 49995, erroredPages: 0 });
+      const saved = JSON.parse(fs.readFileSync(new URL(report.uri), 'utf8'));
+      assert.deepEqual(saved.pages.map(page => page.auditedUrl),
+          Array.from({ length: 5 }, (_, i) => `${origin}/page-${i}.html?id=${i}`));
+    },
+  },
   ...screenReaderCases.map(fixture => ({
     name: fixture.name,
     setup: () => call('browser_navigate', { url: `${origin}${fixture.path}` }),

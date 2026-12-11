@@ -15,10 +15,10 @@
  */
 
 import { z } from 'zod';
-import type * as mcpServer from './server.js';
+import type { Tool as McpTool } from './server.js';
 
-export type ToolSchema<Input extends z.Schema> = {
-  name: string;
+export type ToolSchema<Input extends z.Schema, Name extends string = string> = {
+  name: Name;
   title: string;
   description: string;
   inputSchema: Input;
@@ -26,8 +26,21 @@ export type ToolSchema<Input extends z.Schema> = {
   idempotent?: boolean;
 };
 
-export function toMcpTool(tool: ToolSchema<z.Schema>): mcpServer.Tool {
-  const annotations: NonNullable<mcpServer.Tool['annotations']> = {
+// Stateless requests create a new backend each time. Reuse only the JSON of
+// immutable built-in Zod schemas, not the mutable objects a backend augments.
+const inputSchemaJson = new WeakMap<z.Schema, string>();
+
+function toMcpInputSchema(schema: z.Schema): McpTool['inputSchema'] {
+  let json = inputSchemaJson.get(schema);
+  if (json === undefined) {
+    json = JSON.stringify(z.toJSONSchema(schema));
+    inputSchemaJson.set(schema, json);
+  }
+  return JSON.parse(json) as McpTool['inputSchema'];
+}
+
+export function toMcpTool(tool: ToolSchema<z.Schema>): McpTool {
+  const annotations: NonNullable<McpTool['annotations']> = {
     title: tool.title,
     readOnlyHint: tool.type === 'readOnly',
     destructiveHint: tool.type === 'destructive',
@@ -41,7 +54,7 @@ export function toMcpTool(tool: ToolSchema<z.Schema>): mcpServer.Tool {
     name: tool.name,
     title: tool.title,
     description: tool.description,
-    inputSchema: z.toJSONSchema(tool.inputSchema) as mcpServer.Tool['inputSchema'],
+    inputSchema: toMcpInputSchema(tool.inputSchema),
     annotations,
   };
 }

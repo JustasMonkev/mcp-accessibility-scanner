@@ -26,6 +26,7 @@ import { Context } from '../../src/browser/context.js';
 import { ProxyBackend } from '../../src/mcp/proxyBackend.js';
 import { wrapInProcess } from '../../src/mcp/server.js';
 import { VSCodeProxyBackend } from '../../src/vscode/host.js';
+import { openBrowserSession } from '../helpers/tool.js';
 
 it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text waits through %s MCP routing', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-wait-cancel-'));
@@ -43,9 +44,7 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
   try {
     await client.connect(await wrapInProcess(backend));
     for (const conditions of [{ time: 5 }, { time: 5, text: 'Ready', textGone: 'Loading' }]) {
-      const opened = await client.callTool({ name: 'browser_session_open', arguments: {} });
-      const browserSessionId = opened.structuredContent?.browserSessionId;
-      expect(typeof browserSessionId).toBe('string');
+      const browserSessionId = await openBrowserSession(client);
       const navigate = await client.callTool({ name: 'browser_navigate', arguments: {
         browserSessionId, url: 'data:text/html,<p>Loading</p>',
       } });
@@ -64,7 +63,7 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
     }
   } finally {
     await client.close();
-    backend.serverClosed();
+    backend.serverClosed?.();
     await Context.disposeAll();
     await fs.rm(directory, { recursive: true, force: true });
   }

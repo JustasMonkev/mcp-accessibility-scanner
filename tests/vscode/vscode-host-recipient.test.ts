@@ -114,7 +114,7 @@ describe('host-session discovery recipient survives provider generation changes'
       releaseReconnect();
       await pendingListing;
       await switched;
-      backend.serverClosed();
+      backend.serverClosed?.();
       stdio.transport = undefined;
     }
   }
@@ -179,7 +179,7 @@ describe('host-session discovery recipient survives provider generation changes'
       assert.equal(notifications, 3, 'the host-session client remains the discovery recipient');
     } finally {
       await switched;
-      backend.serverClosed();
+      backend.serverClosed?.();
       stdio.transport = undefined;
     }
   });

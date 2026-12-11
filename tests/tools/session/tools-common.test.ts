@@ -16,6 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { toolByName } from '../../helpers/tool.js';
 import commonTools from '../../../src/tools/session/common.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
@@ -52,7 +53,7 @@ describe('Common Tools', () => {
   });
 
   describe('browser_close tool', () => {
-    const closeTool = commonTools.find(t => t.schema.name === 'browser_close')!;
+    const closeTool = toolByName(commonTools, 'browser_close');
 
     it('should close browser context', async () => {
       await closeTool.handle(mockContext, {}, response);
@@ -86,7 +87,7 @@ describe('Common Tools', () => {
   });
 
   describe('browser_resize tool', () => {
-    const resizeTool = commonTools.find(t => t.schema.name === 'browser_resize')!;
+    const resizeTool = toolByName(commonTools, 'browser_resize');
 
     it('should resize viewport', async () => {
       await resizeTool.handle(mockContext, { width: 1920, height: 1080 }, response);
@@ -105,7 +106,7 @@ describe('Common Tools', () => {
   });
 
   describe('browser_emulate_media tool', () => {
-    const emulateMediaTool = commonTools.find(t => t.schema.name === 'browser_emulate_media')!;
+    const emulateMediaTool = toolByName(commonTools, 'browser_emulate_media');
 
     it('emulates only the supplied media features', async () => {
       expect(emulateMediaTool.schema.idempotent).toBe(true);

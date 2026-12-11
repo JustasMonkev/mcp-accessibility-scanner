@@ -2,8 +2,8 @@ import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
-import { describe, expect, it, vi } from 'vitest';
+import { chromium, type Browser, type Page } from 'playwright-core';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { assertRuleOptionsValid, axeRuleSchemaShape, axeTagValues, defaultAxeTags, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '../../../src/tools/audits/axe.js';
@@ -50,7 +50,7 @@ function makeFrame(
       if (!injectable)
         throw new Error('Execution context was destroyed');
       readyToken = /\}\)\("([^"]+)"\);?\s*$/.exec(source)?.[1];
-      return { dispose: async () => undefined };
+      return { dispose: async () => {} };
     },
     evaluate: async (_script: unknown, arg?: unknown) => {
       if (arg && typeof arg === 'object' && 'installer' in arg && 'token' in arg) {
@@ -918,185 +918,196 @@ describe('axe helpers', () => {
 });
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage in a real browser', () => {
+  let browser: Browser;
+  let page: Page;
+  beforeAll(async () => {
+    browser = await chromium.launch({ headless: true, chromiumSandbox: false });
+  });
+  afterAll(() => browser?.close());
+  beforeEach(async () => {
+    page = await browser.newPage();
+    return () => page.close();
+  });
+
   it('property: coverage of an unreachable slotted frame follows rendered details, hidden overrides, and modal state', async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
-      await fc.assert(fc.asyncProperty(fc.boolean(), fc.constantFrom('first', 'second', 'body'), fc.boolean(),
-          fc.constantFrom('no-modal', 'visible-modal', 'transparent-modal'), async (open, location, display, modal) => {
-            await page.setContent('<div id="host"></div>');
-            const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
-            await page.evaluate(({ open, location, display, modal }) => {
-              const host = document.querySelector('#host')!;
-              const details = document.createElement('details');
-              details.open = open;
-              details.append(document.createElement('slot'));
-              host.attachShadow({ mode: 'open' }).append(details);
-              const first = document.createElement('summary');
-              const second = document.createElement('summary');
-              const body = document.createElement('div');
-              host.append(first, second, body);
-              const inner = document.createElement('span');
-              ({ first, second, body })[location].append(inner);
-              const frame = document.createElement('iframe');
-              frame.hidden = true;
-              if (display)
-                frame.style.display = 'block';
-              frame.srcdoc = '<button>Label</button>';
-              inner.attachShadow({ mode: 'closed' }).append(frame);
-              if (modal !== 'no-modal') {
-                const dialog = document.createElement('dialog');
-                dialog.style.cssText = 'width:80px;height:40px';
-                if (modal === 'transparent-modal')
-                  dialog.style.opacity = '0';
-                document.body.append(dialog);
-                dialog.showModal();
-              }
-            }, { open, location, display, modal });
-            await loaded;
-            const result = await runAxeScan(page, { rules: ['button-name'] });
-            expect(result.unscannedFrames).toEqual((open || location === 'first') && display && modal !== 'visible-modal' ? ['about:srcdoc'] : []);
-          }), { numRuns: 8, examples: [[false, 'first', true, 'transparent-modal'], [false, 'second', true, 'no-modal'], [true, 'body', true, 'visible-modal']] });
-    } finally {
-      await browser.close();
-    }
+    await fc.assert(fc.asyncProperty(fc.boolean(), fc.constantFrom('first', 'second', 'body'), fc.boolean(),
+        fc.constantFrom('no-modal', 'visible-modal', 'transparent-modal'), async (open, location, display, modal) => {
+          await page.setContent('<div id="host"></div>');
+          const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
+          await page.evaluate(({ open, location, display, modal }) => {
+            const host = document.querySelector('#host')!;
+            const details = document.createElement('details');
+            details.open = open;
+            details.append(document.createElement('slot'));
+            host.attachShadow({ mode: 'open' }).append(details);
+            const first = document.createElement('summary');
+            const second = document.createElement('summary');
+            const body = document.createElement('div');
+            host.append(first, second, body);
+            const inner = document.createElement('span');
+            ({ first, second, body })[location].append(inner);
+            const frame = document.createElement('iframe');
+            frame.hidden = true;
+            if (display)
+              frame.style.display = 'block';
+            frame.srcdoc = '<button>Label</button>';
+            inner.attachShadow({ mode: 'closed' }).append(frame);
+            if (modal !== 'no-modal') {
+              const dialog = document.createElement('dialog');
+              dialog.style.cssText = 'width:80px;height:40px';
+              if (modal === 'transparent-modal')
+                dialog.style.opacity = '0';
+              document.body.append(dialog);
+              dialog.showModal();
+            }
+          }, { open, location, display, modal });
+          await loaded;
+          const result = await runAxeScan(page, { rules: ['button-name'] });
+          expect(result.unscannedFrames).toEqual((open || location === 'first') && display && modal !== 'visible-modal' ? ['about:srcdoc'] : []);
+        }), { numRuns: 8, examples: [[false, 'first', true, 'transparent-modal'], [false, 'second', true, 'no-modal'], [true, 'body', true, 'visible-modal']] });
   });
 
   it('uses fresh Axe instances and reports the current DOM after repeat scans and same-URL navigation', async () => {
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-    try {
-      const page = await browser.newPage();
-      await page.route('https://scan.test/**', route => route.fulfill({
-        contentType: 'text/html',
-        body: new URL(route.request().url()).pathname === '/'
-          ? '<iframe id="widget" name="widget" src="/widget"></iframe>'
-          : '<button id="save"></button>',
-      }));
-      await page.goto('https://scan.test/');
+    await page.route('https://scan.test/**', route => route.fulfill({
+      contentType: 'text/html',
+      body: new URL(route.request().url()).pathname === '/'
+        ? '<iframe id="widget" name="widget" src="/widget"></iframe>'
+        : '<button id="save"></button>',
+    }));
+    await page.goto('https://scan.test/');
 
-      const widget = page.frame({ name: 'widget' })!;
-      const scanTargets = async () => {
-        const result = await runAxeScan(page, { rules: ['button-name'] });
-        expect(result.unscannedFrames).toEqual([]);
-        return result.violations.flatMap(rule => rule.nodes.map(node => node.target));
-      };
+    const widget = page.frame({ name: 'widget' })!;
+    const scanTargets = async () => {
+      const result = await runAxeScan(page, { rules: ['button-name'] });
+      expect(result.unscannedFrames).toEqual([]);
+      return result.violations.flatMap(rule => rule.nodes.map(node => node.target));
+    };
 
-      expect(await scanTargets()).toEqual([['#widget', '#save']]);
+    expect(await scanTargets()).toEqual([['#widget', '#save']]);
 
-      const topAxe = await page.evaluateHandle(() => window.axe);
-      const childAxe = await widget.evaluateHandle(() => window.axe);
-      await widget.locator('#save').evaluate(button => button.setAttribute('aria-label', 'Save'));
+    const topAxe = await page.evaluateHandle(() => window.axe);
+    const childAxe = await widget.evaluateHandle(() => window.axe);
+    await widget.locator('#save').evaluate(button => button.setAttribute('aria-label', 'Save'));
 
-      expect(await scanTargets()).toEqual([]);
-      expect(await page.evaluate(previous => window.axe !== previous, topAxe)).toBe(true);
-      expect(await widget.evaluate(previous => window.axe !== previous, childAxe)).toBe(true);
-      await Promise.all([topAxe.dispose(), childAxe.dispose()]);
+    expect(await scanTargets()).toEqual([]);
+    expect(await page.evaluate(previous => window.axe !== previous, topAxe)).toBe(true);
+    expect(await widget.evaluate(previous => window.axe !== previous, childAxe)).toBe(true);
+    await Promise.all([topAxe.dispose(), childAxe.dispose()]);
 
-      // Same-URL navigation keeps the Frame object but invalidates its document and installer handle.
-      await widget.goto(widget.url());
-      expect(await scanTargets()).toEqual([['#widget', '#save']]);
+    // Same-URL navigation keeps the Frame object but invalidates its document and installer handle.
+    await widget.goto(widget.url());
+    expect(await scanTargets()).toEqual([['#widget', '#save']]);
 
-      await page.reload();
-      expect(await scanTargets()).toEqual([['#widget', '#save']]);
-    } finally {
-      await browser.close();
-    }
+    await page.reload();
+    expect(await scanTargets()).toEqual([['#widget', '#save']]);
+  });
+
+  it('preserves every node, nested shadow target and escaped HTML before report trimming', async () => {
+    const images = Array.from({ length: 128 }, (_, i) => `<img id="icon-${i}" data-label="Š &amp; &quot;🌍&quot;">`);
+    await page.setContent(`<div id="icons"><template shadowrootmode="open">${images.join('')}</template></div>`);
+
+    const result = await runAxeScan(page, { rules: ['image-alt'] });
+
+    expect(result.violations).toHaveLength(1);
+    expect(result.violations[0].nodes).toStrictEqual(images.map((html, i) => ({
+      target: [['#icons', `#icon-${i}`]],
+      html,
+      failureSummary: expect.any(String),
+    })));
+  });
+
+  it('does not let page JSON customizations transform or discard findings', async () => {
+    await page.setContent('<img id="missing-alt">');
+    const scan = () => runAxeScan(page, { rules: ['image-alt'] });
+    const expected = await scan();
+    expect(expected.violations[0].nodes).toHaveLength(1);
+
+    await page.evaluate(() => {
+      Object.defineProperty(Array.prototype, 'toJSON', { value: () => '[]', configurable: true });
+    });
+    expect(await scan()).toStrictEqual(expected);
+
+    await page.evaluate(() => {
+      Reflect.deleteProperty(Array.prototype, 'toJSON');
+      JSON.stringify = () => '[]';
+    });
+    expect(await scan()).toStrictEqual(expected);
+
+    // Bound functions also print "[native code]" in Function#toString.
+    await page.evaluate(() => { JSON.stringify = JSON.stringify.bind(JSON); });
+    expect(await scan()).toStrictEqual(expected);
   });
 
   it('preserves incomplete findings and their nodes from the browser scan', async () => {
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<html lang="en"><title>Contrast fixture</title><p id="gradient" style="background:linear-gradient(white,black);color:gray">Gradient background text</p></html>');
+    await page.setContent('<html lang="en"><title>Contrast fixture</title><p id="gradient" style="background:linear-gradient(white,black);color:gray">Gradient background text</p></html>');
 
-      const result = await runAxeScan(page, { rules: ['color-contrast'] });
+    const result = await runAxeScan(page, { rules: ['color-contrast'] });
 
-      expect(result.violations).toEqual([]);
-      expect(result.incomplete).toEqual([expect.objectContaining({
-        id: 'color-contrast',
-        nodes: [expect.objectContaining({
-          target: ['#gradient'],
-          failureSummary: expect.stringContaining('background gradient'),
-        })],
-      })]);
-      expect(result.incomplete[0].nodes[0]).not.toHaveProperty('any');
-    } finally {
-      await browser.close();
-    }
+    expect(result.violations).toEqual([]);
+    expect(result.incomplete).toEqual([expect.objectContaining({
+      id: 'color-contrast',
+      nodes: [expect.objectContaining({
+        target: ['#gradient'],
+        failureSummary: expect.stringContaining('background gradient'),
+      })],
+    })]);
+    expect(result.incomplete[0].nodes[0]).not.toHaveProperty('any');
   });
 
   it('does not warn about a failed frame outside a modal found only in a shadow root', async () => {
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<div id="modal-host"></div><iframe id="outside" sandbox srcdoc="<button>inside</button>"></iframe>');
-      await page.evaluate(() => {
-        const host = document.querySelector('#modal-host')!;
-        const root = host.attachShadow({ mode: 'open' });
-        const dialog = document.createElement('dialog');
-        dialog.textContent = 'Modal';
-        dialog.style.cssText = 'width: 100px; height: 100px';
-        root.append(dialog);
-        dialog.showModal();
-      });
-      // A frame outside the shadow-root modal is inert while the modal is open.
-      // Axe injection fails for this empty frame, so it must be omitted from
-      // the unscanned list once modal discovery walks the composed tree.
-      expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
-    } finally {
-      await browser.close();
-    }
+    await page.setContent('<div id="modal-host"></div><iframe id="outside" sandbox srcdoc="<button>inside</button>"></iframe>');
+    await page.evaluate(() => {
+      const host = document.querySelector('#modal-host')!;
+      const root = host.attachShadow({ mode: 'open' });
+      const dialog = document.createElement('dialog');
+      dialog.textContent = 'Modal';
+      dialog.style.cssText = 'width: 100px; height: 100px';
+      root.append(dialog);
+      dialog.showModal();
+    });
+    // A frame outside the shadow-root modal is inert while the modal is open.
+    // Axe injection fails for this empty frame, so it must be omitted from
+    // the unscanned list once modal discovery walks the composed tree.
+    expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
   });
 
   it('reports a hidden iframe made visible by author CSS outside a CSS-hidden modal', async () => {
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<div id="host"></div>');
-      const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
-      await page.evaluate(() => {
-        const dialog = document.createElement('dialog');
-        document.body.append(dialog);
-        dialog.showModal();
-        dialog.style.opacity = '0';
-        const root = document.querySelector('#host')!.attachShadow({ mode: 'closed' });
-        const style = document.createElement('style');
-        style.textContent = 'iframe[hidden]{display:block}';
-        const frame = document.createElement('iframe');
-        frame.hidden = true;
-        frame.srcdoc = '<button>inside</button>';
-        root.append(style, frame);
-      });
-      await loaded;
+    await page.setContent('<div id="host"></div>');
+    const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
+    await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      document.body.append(dialog);
+      dialog.showModal();
+      dialog.style.opacity = '0';
+      const root = document.querySelector('#host')!.attachShadow({ mode: 'closed' });
+      const style = document.createElement('style');
+      style.textContent = 'iframe[hidden]{display:block}';
+      const frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.srcdoc = '<button>inside</button>';
+      root.append(style, frame);
+    });
+    await loaded;
 
-      expect((await runAxeScan(page)).unscannedFrames).toEqual(['about:srcdoc']);
-    } finally {
-      await browser.close();
-    }
+    expect((await runAxeScan(page)).unscannedFrames).toEqual(['about:srcdoc']);
   });
 
   it('reports a frame inside the first slotted summary of closed details', async () => {
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-    try {
-      const page = await browser.newPage();
-      await page.setContent('<div id="host"></div>');
-      const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
-      await page.evaluate(() => {
-        const host = document.querySelector('#host')!;
-        host.attachShadow({ mode: 'closed' }).innerHTML = '<details><slot></slot></details>';
-        const summary = document.createElement('summary');
-        const innerHost = document.createElement('span');
-        const frame = document.createElement('iframe');
-        frame.srcdoc = '<button>inside</button>';
-        innerHost.attachShadow({ mode: 'closed' }).append(frame);
-        summary.append(innerHost);
-        host.append(summary);
-      });
-      await loaded;
+    await page.setContent('<div id="host"></div>');
+    const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
+    await page.evaluate(() => {
+      const host = document.querySelector('#host')!;
+      host.attachShadow({ mode: 'closed' }).innerHTML = '<details><slot></slot></details>';
+      const summary = document.createElement('summary');
+      const innerHost = document.createElement('span');
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<button>inside</button>';
+      innerHost.attachShadow({ mode: 'closed' }).append(frame);
+      summary.append(innerHost);
+      host.append(summary);
+    });
+    await loaded;
 
-      expect((await runAxeScan(page)).unscannedFrames).toEqual(['about:srcdoc']);
-    } finally {
-      await browser.close();
-    }
+    expect((await runAxeScan(page)).unscannedFrames).toEqual(['about:srcdoc']);
   });
 });

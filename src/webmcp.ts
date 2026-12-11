@@ -340,6 +340,9 @@ async function callInPage(params: { name: string, inputJson: string, timeOrigin:
     return unit <= '\u07ff' ? 2 : 3;
   };
   const utf8Prefix = (text: string, maxBytes: number): number => {
+    // Each UTF-16 code unit costs at most three UTF-8 bytes (a pair costs four).
+    if (text.length * 3 <= maxBytes)
+      return text.length;
     let bytes = 0;
     let index = 0;
     while (index < text.length) {
@@ -414,7 +417,7 @@ async function callInPage(params: { name: string, inputJson: string, timeOrigin:
     const json = typeof result === 'string' ? result : JSON.stringify(result ?? null);
     if (typeof json !== 'string')
       return 'EWebMCP returned a result that cannot be serialized as JSON.';
-    if (utf8Prefix(json, params.resultBytes) < json.length)
+    if (json.length > params.resultBytes || utf8Prefix(json, params.resultBytes) < json.length)
       return 'EWebMCP result exceeds the 256 KiB limit. The action may have completed; its result was not returned.';
     return `R${json}`;
   } catch (error) {

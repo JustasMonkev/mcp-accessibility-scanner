@@ -60,15 +60,15 @@ const browserTabs = defineTool({
   },
 });
 
-type TimeoutTool = {
-  name: string;
+type TimeoutTool<Name extends string> = {
+  name: Name;
   title: string;
   purpose: string;
   description: string;
   set: (tab: Tab, ms: number) => void;
 };
 
-function timeoutTool({ name, title, purpose, description, set }: TimeoutTool) {
+function timeoutTool<Name extends string>({ name, title, purpose, description, set }: TimeoutTool<Name>) {
   return defineTool({
     capability: 'core-tabs',
     schema: {

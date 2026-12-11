@@ -19,10 +19,12 @@ import path from 'node:path';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
 import { Tab, renderModalStates } from '../../src/browser/tab.js';
-import type { Context } from '../../src/browser/context.js';
+import { Context } from '../../src/browser/context.js';
+import { resolveConfig } from '../../src/config.js';
 import { EventEmitter } from 'events';
 import navigateTools from '../../src/tools/session/navigate.js';
 import { Response } from '../../src/response.js';
+import { toolByName } from '../helpers/tool.js';
 
 describe('Tab', () => {
   let mockContext: Context;
@@ -262,7 +264,7 @@ describe('Tab', () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
       mockContext.currentTabOrDie = () => tab;
       const response = new Response(mockContext, 'browser_navigate_back', {});
-      const backTool = navigateTools.find(tool => tool.schema.name === 'browser_navigate_back')!;
+      const backTool = toolByName(navigateTools, 'browser_navigate_back');
       const dialog = { type: () => 'beforeunload', message: () => '' };
       const goBack = tab.goBackReturningOnDialog.bind(tab);
       vi.spyOn(tab, 'goBackReturningOnDialog').mockImplementation(async options => {
@@ -991,7 +993,7 @@ describe('Tab', () => {
     });
     await fc.assert(fc.asyncProperty(descriptor, fc.nat(999), fc.constantFrom('none', 'ref', 'name'), fc.boolean(), async (d, id, change, navigate) => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
-      const line = (ref: number, name = d.name) => {
+      const line = (ref: number, name: string = d.name) => {
         const entry = d.role + name + (d.hidden ? ' [aria-hidden]' : '') + ' [ref=e' + ref + ']';
         return d.quoted ? "- '" + entry + "'" : '- ' + entry;
       };
@@ -1157,12 +1159,15 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
         <p>Hidden content</p>
       </div>
     `);
-    const context = {
-      config: { timeouts: { navigationTimeout: 30000, defaultTimeout: 6000 } },
-      tools: [],
-    } as Context;
     expect(await page.locator('body').ariaSnapshot()).not.toContain('Hidden content');
     const snapshotSpy = vi.spyOn(page, 'ariaSnapshot');
+    const context = new Context({
+      config: await resolveConfig({ timeouts: { navigationTimeout: 30000, defaultTimeout: 6000 } }),
+      tools: [],
+      browserContextFactory: { createContext: async () => ({ browserContext: page.context(), close: () => page.close() }) },
+      clientInfo: {},
+      sessionLog: undefined,
+    });
     const tab = new Tab(context, page, () => {});
 
     try {
@@ -1176,6 +1181,8 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
       await tab.refLocators([{ element: 'Hidden subtree', ref: hiddenBoundary![1] }]);
       expect(snapshotSpy).toHaveBeenCalledTimes(capturesBeforeValidation);
     } finally {
+      tab.dispose();
+      await context.dispose();
       await page.close();
     }
   });

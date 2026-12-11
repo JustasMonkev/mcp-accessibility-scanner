@@ -20,6 +20,22 @@ import type { JSONSchema7 } from 'json-schema';
 import { toMcpTool } from '../../src/mcp/tool.js';
 
 describe('mcp/tool', () => {
+  it('uses the current schema and metadata even when a tool name is reused', () => {
+    const tool = {
+      name: 'lookup',
+      title: 'Find',
+      description: 'Find by name',
+      inputSchema: z.object({ name: z.string() }),
+      type: 'readOnly' as const,
+    };
+    toMcpTool(tool);
+    const renamed = toMcpTool({ ...tool, title: 'Search', type: 'destructive' });
+    expect(renamed.annotations).toMatchObject({ title: 'Search', destructiveHint: true });
+
+    const revised = toMcpTool({ ...tool, inputSchema: z.object({ id: z.number() }) });
+    expect(revised.inputSchema.properties).toEqual({ id: { type: 'number' } });
+  });
+
   it('toMcpTool converts readOnly tools with annotations', () => {
     const tool = toMcpTool({
       name: 'test_read',

@@ -44,11 +44,10 @@ import auditTextSpacing from './tools/audits/auditTextSpacing.js';
 import auditKeyboardOperation from './tools/audits/interaction/auditKeyboardOperation.js';
 import auditFormValidation from './tools/audits/interaction/auditFormValidation.js';
 
-import type { Tool } from './tools/tool.js';
 import type { FullConfig } from './config.js';
 
 /** @public */
-export const allTools: Tool<any>[] = [
+export const allTools = [
   ...common,
   ...console,
   ...dialogs,
@@ -78,8 +77,12 @@ export const allTools: Tool<any>[] = [
   ...auditFormValidation,
 ];
 
+export type RegisteredTool = (typeof allTools)[number];
+
+type ToolName = RegisteredTool['schema']['name'];
+const knownNames = new Set<string>([...allTools.map(tool => tool.schema.name), 'browser_connect']);
+
 export function validateToolPolicy(config: ToolPolicy): void {
-  const knownNames = new Set([...allTools.map(tool => tool.schema.name), 'browser_connect']);
   for (const option of ['allowedTools', 'blockedTools'] as const) {
     const names = config[option];
     if (names === undefined)
@@ -105,7 +108,7 @@ export function filteredTools(config: FullConfig) {
     || (tool.capability === 'install' && config.capabilities?.includes('core-install'))));
 }
 
-const auditGuidance: [tool: string, purpose: string][] = [
+const auditGuidance: [tool: ToolName, purpose: string][] = [
   ['scan_page', 'to scan the current page for WCAG violations'],
   ['audit_site', 'to crawl and scan multiple pages of a site'],
   ['scan_page_matrix', 'to compare the current page across viewport, color-scheme, reduced-motion and zoom variants'],
@@ -116,7 +119,7 @@ const auditGuidance: [tool: string, purpose: string][] = [
   ['audit_form_validation', 'to check caller-defined form errors and DOM/live-region feedback after validation'],
 ];
 
-const interactionTools: [label: string, tool: string][] = [
+const interactionTools: [label: string, tool: ToolName][] = [
   ['click', 'browser_click'],
   ['type', 'browser_type'],
   ['snapshot', 'browser_snapshot'],

@@ -21,23 +21,25 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Response } from '../src/response.js';
 import { Context } from '../src/browser/context.js';
 import type { Tab, TabSnapshot } from '../src/browser/tab.js';
-import type { ImageContent, ResourceLink, TextContent } from '@modelcontextprotocol/server';
+import type { Download } from 'playwright-core';
+import type { ContentBlock, ImageContent, ResourceLink, TextContent } from '@modelcontextprotocol/server';
 
-function expectTextContent(content: TextContent | ImageContent): TextContent {
+function expectTextContent(content: ContentBlock): TextContent {
   if (content.type !== 'text')
     throw new Error('Expected text content');
   return content;
 }
 
-function expectImageContent(content: TextContent | ImageContent): ImageContent {
+function expectImageContent(content: ContentBlock): ImageContent {
   if (content.type !== 'image')
     throw new Error('Expected image content');
   return content;
 }
 
-function expectResourceLink(content: unknown): ResourceLink {
-  expect((content as ResourceLink).type).toBe('resource_link');
-  return content as ResourceLink;
+function expectResourceLink(content: ContentBlock): ResourceLink {
+  if (content.type !== 'resource_link')
+    throw new Error('Expected resource link');
+  return content;
 }
 
 describe('Response', () => {
@@ -65,6 +67,7 @@ describe('Response', () => {
       currentTab: () => mockTab,
       currentTabOrDie: () => mockTab,
       _tabs: [mockTab],
+      modalStateTools: [],
       tabListing: Context.prototype.tabListing,
       updateTabTitles: Context.prototype.updateTabTitles,
       takeDownloadErrors: vi.fn().mockReturnValue([]),
@@ -215,13 +218,14 @@ describe('Response', () => {
     mockContext.config.filePaths = filePaths;
     const storedPaths = ['downloads/file #1.txt', path.resolve('downloads/file #2.txt')];
     const downloads = storedPaths.map(outputFile => ({
-      outputFile, finished: true, download: { suggestedFilename: () => 'file.txt' },
+      outputFile, finished: true,
+      // SAFETY: rendering only reads suggestedFilename from the download objects.
+      download: { suggestedFilename: () => 'file.txt' } as Download,
     }));
     vi.mocked(mockTab.captureSnapshot).mockResolvedValue({
       url: 'https://example.com', title: 'Example', ariaSnapshot: '',
       modalStates: [], consoleMessages: [], downloads,
-      // SAFETY: rendering only reads suggestedFilename from the download objects.
-    } as TabSnapshot);
+    });
     const response = new Response(mockContext, 'test', {});
     response.setIncludeSnapshot();
     await response.finish();
@@ -428,18 +432,30 @@ describe('Response', () => {
       expect(resourceLink.uri).toBe('file:///tmp/report.json');
       expect(resourceLink.name).toBe('audit-site-report');
       expect(resourceLink.mimeType).toBe('application/json');
-      const imageContent = expectImageContent(serialized.content[2] as ImageContent);
+      const imageContent = expectImageContent(serialized.content[2]);
       expect(imageContent.mimeType).toBe('image/png');
     });
 
     it('should include snapshot when captured', async () => {
       const response = new Response(mockContext, 'test_tool', {});
+      response.addResult('Ready');
       response.setIncludeSnapshot();
       await response.finish();
       const serialized = response.serialize();
       const textContent = expectTextContent(serialized.content[0]);
-      expect(textContent.text).toContain('Page state');
-      expect(textContent.text).toContain('Example Page');
+      expect(textContent.text).toBe([
+        '### Result',
+        'Ready',
+        '',
+        '### Page state',
+        '- Page URL: https://example.com',
+        '- Page Title: Example Page',
+        '- Page Snapshot:',
+        '```yaml',
+        'button "Submit"',
+        '```',
+        '',
+      ].join('\n'));
     });
 
     it('should compress rendered snapshot output when requested', async () => {
@@ -490,7 +506,7 @@ describe('Response', () => {
       const payload = Buffer.from('<p>hello</p>').toString('base64');
       const dataUrl = `data:text/html;base64,${payload}`;
       const embeddedUrl = `https://example.com/upload?src=${dataUrl}&id=123`;
-      mockTab.page = { url: () => embeddedUrl } as any;
+      mockTab.page.url = () => embeddedUrl;
       mockTab.captureSnapshot = vi.fn().mockResolvedValue({
         url: embeddedUrl,
         title: dataUrl,
@@ -517,10 +533,10 @@ describe('Response', () => {
     it('should truncate data URL payloads in modal snapshot output', async () => {
       const payload = Buffer.from('<p>hello</p>').toString('base64');
       const dataUrl = `data:text/html;base64,${payload}`;
-      mockContext.modalStateTools = [{
+      mockContext.modalStateTools.push({
         schema: { name: 'browser_handle_dialog' },
         clearsModalState: 'dialog',
-      }] as any;
+      });
       mockTab.captureSnapshot = vi.fn().mockResolvedValue({
         url: 'https://example.com',
         title: 'Example Page',

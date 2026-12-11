@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
-import playwrightCorePackage from 'playwright-core/package.json';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';

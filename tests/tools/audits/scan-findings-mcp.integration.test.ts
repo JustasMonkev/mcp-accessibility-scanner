@@ -19,9 +19,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
+import { z } from 'zod';
 import { createConnection } from '../../../src/index.js';
 import { InProcessTransport } from '../../../src/mcp/inProcessTransport.js';
 import type { AxeNode } from '../../../src/tools/audits/axe.js';
+import { openBrowserSession } from '../../helpers/tool.js';
 
 it('pages through all 73 observed nodes after navigation, but never through a foreign or replaced scan ID', async () => {
   const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'retained-findings-'));
@@ -57,7 +59,7 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     const scanArgs = { withRules: ['button-name'], maxNodesPerViolation: 2 };
     const scan = await call('scan_page', { ...scanArgs, retainFindings: true, annotateScreenshot: true });
     expect(scan.isError, JSON.stringify(scan.content)).not.toBe(true);
-    const scanId = scan.structuredContent?.scanId;
+    const { scanId } = z.object({ scanId: z.string() }).parse(scan.structuredContent);
     expect(scan.structuredContent).toEqual({ scanId: expect.any(String), rules: [{ outcome: 'violation', ruleId: 'button-name', count: 73 }] });
     const scanText = scan.content.filter(item => item.type === 'text').map(item => item.text).join('');
     expect(scanText).toContain('showing 2 of 73 nodes');
@@ -67,9 +69,7 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     expect(scanText).toContain('?token=REDACTED');
     const args = { scanId, ruleId: 'button-name', outcome: 'violation' };
 
-    const opened = await call('browser_session_open');
-    const browserSessionId = opened.structuredContent?.browserSessionId;
-    expect(browserSessionId).toEqual(expect.any(String));
+    const browserSessionId = await openBrowserSession(client);
     const foreign = await call('get_scan_findings', { ...args, browserSessionId });
     expect(foreign.isError).toBe(true);
     const unknown = await call('get_scan_findings', { ...args, scanId: 'unknown' });
@@ -83,6 +83,9 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     expect(ordinary.structuredContent).toBeUndefined();
 
     const allNodes: AxeNode[] = [];
+    const findingsPage = z.object({
+      nodes: z.array(z.looseObject({ target: z.array(z.string()), html: z.string(), failureSummary: z.string() })),
+    });
     for (const offset of [0, 25, 50]) {
       const page = await call('get_scan_findings', { ...args, offset, limit: 25 });
       expect(page.isError).not.toBe(true);
@@ -91,7 +94,7 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
       const text = page.content.filter(item => item.type === 'text').map(item => item.text).join('');
       expect(text).not.toContain('test-secret');
       expect(text).toContain('?token=REDACTED');
-      allNodes.push(...page.structuredContent!.nodes as AxeNode[]);
+      allNodes.push(...findingsPage.parse(page.structuredContent).nodes);
     }
     const failureSummary = allNodes[0].failureSummary;
     expect(failureSummary).toMatch(/^Fix any of the following:/);

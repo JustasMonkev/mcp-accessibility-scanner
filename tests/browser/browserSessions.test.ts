@@ -26,6 +26,7 @@ import { resolveConfig } from '../../src/config.js';
 import { Context } from '../../src/browser/context.js';
 import { SessionLog } from '../../src/browser/sessionLog.js';
 import { allTools } from '../../src/tools.js';
+import { toolByName } from '../helpers/tool.js';
 
 import type { CallToolResult } from '@modelcontextprotocol/server';
 
@@ -251,7 +252,7 @@ describe('browser sessions', () => {
     const { factory } = makeFactory();
     const backend = await makeBackend(factory);
     const id = await openSession(backend);
-    const tool = allTools.find(candidate => candidate.schema.name === 'audit_keyboard_operation')!;
+    const tool = toolByName(allTools, 'audit_keyboard_operation');
     const handle = vi.spyOn(tool, 'handle').mockImplementation(async (_context, _params, response) => {
       response.addResult('reached');
     });

@@ -21,10 +21,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveConfig } from '../../../src/config.js';
-import { SessionLog } from '../../../src/browser/sessionLog.js';
+import { type IFileStorage, SessionLog } from '../../../src/browser/sessionLog.js';
 
 const handle = (n: number) => `bs_${n.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const label = (value: string) => `bs_redacted_${createHash('sha256').update(value).digest('hex').slice(0, 8)}`;
+
+function createMockStorage() {
+  return {
+    readFile: vi.fn<IFileStorage['readFile']>().mockResolvedValue(''),
+    writeFile: vi.fn<IFileStorage['writeFile']>().mockResolvedValue(undefined),
+    appendFile: vi.fn<IFileStorage['appendFile']>().mockResolvedValue(undefined),
+  };
+}
 
 describe('session log folders', () => {
   afterEach(() => {
@@ -50,64 +58,48 @@ describe('session log folders', () => {
 
   it('scopes user-action merging per context and tags session actions with their handle', async () => {
     // Default and explicit sessions share one log.
-    vi.useFakeTimers();
-    try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
-      const log = new SessionLog('/unused', storage);
-      const sessionContext = { options: { browserSessionId: handle(1) } } as any;
-      const defaultContext = { options: {} } as any;
-      const sessionTab = { context: sessionContext, url: () => 'https://session.example/' } as any;
-      const defaultTab = { context: defaultContext, url: () => 'https://default.example/' } as any;
+    const storage = createMockStorage();
+    const log = new SessionLog('/unused', storage);
+    const sessionContext = { options: { browserSessionId: handle(1) } };
+    const defaultContext = { options: {} };
+    const sessionTab = { context: sessionContext, url: () => 'https://session.example/' } as any;
+    const defaultTab = { context: defaultContext, url: () => 'https://default.example/' } as any;
 
-      log.logUserAction({ name: 'fill', text: 'session-1' } as any, sessionTab, `await page.fill('#a', 'session-1');`, false);
-      log.logUserAction({ name: 'fill', text: 'default-1' } as any, defaultTab, `await page.fill('#b', 'default-1');`, false);
-      log.logUserAction({ name: 'fill', text: 'session-2' } as any, sessionTab, `await page.fill('#a', 'session-2');`, true);
+    log.logUserAction({ name: 'fill', text: 'session-1' } as any, sessionTab, `await page.fill('#a', 'session-1');`, false);
+    log.logUserAction({ name: 'fill', text: 'default-1' } as any, defaultTab, `await page.fill('#b', 'default-1');`, false);
+    log.logUserAction({ name: 'fill', text: 'session-2' } as any, sessionTab, `await page.fill('#a', 'session-2');`, true);
 
-      await vi.advanceTimersByTimeAsync(1000);
+    await log.flush();
 
-      const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
-      const blocks = appended.split('### User action: fill');
-      // Two entries, not three: the update merged into the session's own entry.
-      expect(blocks).toHaveLength(3);
-      const [, sessionBlock, defaultBlock] = blocks;
-      expect(sessionBlock).toContain('"text": "session-2"');
-      expect(sessionBlock).toContain(`"browserSessionId": "${label(handle(1))}"`);
-      expect(appended).not.toContain(handle(1));
-      expect(appended).not.toContain('session-1');
-      expect(defaultBlock).toContain('"text": "default-1"');
-      expect(defaultBlock).not.toContain('browserSessionId');
-    } finally {
-      vi.useRealTimers();
-    }
+    const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
+    const blocks = appended.split('### User action: fill');
+    // Two entries, not three: the update merged into the session's own entry.
+    expect(blocks).toHaveLength(3);
+    const [, sessionBlock, defaultBlock] = blocks;
+    expect(sessionBlock).toContain('"text": "session-2"');
+    expect(sessionBlock).toContain(`"browserSessionId": "${label(handle(1))}"`);
+    expect(appended).not.toContain(handle(1));
+    expect(appended).not.toContain('session-1');
+    expect(defaultBlock).toContain('"text": "default-1"');
+    expect(defaultBlock).not.toContain('browserSessionId');
   });
 
   it('applies an action update to its original tab', async () => {
-    vi.useFakeTimers();
-    try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
-      const log = new SessionLog('/unused', storage);
-      const context = { options: {} } as any;
-      const firstTab = { context, url: () => 'https://first.example/' } as any;
-      const secondTab = { context, url: () => 'https://second.example/' } as any;
+    const storage = createMockStorage();
+    const log = new SessionLog('/unused', storage);
+    const context = { options: {} };
+    const firstTab = { context, url: () => 'https://first.example/' } as any;
+    const secondTab = { context, url: () => 'https://second.example/' } as any;
 
-      log.logUserAction({ name: 'click' } as any, firstTab, 'first action', false);
-      log.logUserAction({ name: 'click' } as any, secondTab, 'second action', false);
-      log.logUserAction({ name: 'click' } as any, firstTab, 'first action with popup', true);
-      await vi.advanceTimersByTimeAsync(1000);
+    log.logUserAction({ name: 'click' } as any, firstTab, 'first action', false);
+    log.logUserAction({ name: 'click' } as any, secondTab, 'second action', false);
+    log.logUserAction({ name: 'click' } as any, firstTab, 'first action with popup', true);
+    await log.flush();
 
-      const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
-      expect(appended).toContain('first action with popup');
-      expect(appended).not.toMatch(/```js\nfirst action\n/);
-      expect(appended).toContain('second action');
-    } finally {
-      vi.useRealTimers();
-    }
+    const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
+    expect(appended).toContain('first action with popup');
+    expect(appended).not.toMatch(/```js\nfirst action\n/);
+    expect(appended).toContain('second action');
   });
 
   it('persists a snapshot and a late action update with default file storage', async () => {
@@ -140,6 +132,46 @@ describe('session log folders', () => {
       vi.useRealTimers();
       await fs.promises.rm(folder, { recursive: true, force: true });
     }
+  });
+
+  it.each([false, true])('coalesces late updates through the read and queues updates during the write (write fails: %s)', async failFirstWrite => {
+    const tab = { context: { options: {} }, url: () => 'about:blank' } as Parameters<SessionLog['logUserAction']>[1];
+    let content = '';
+    const writes: string[] = [];
+    const readFile = vi.fn(async () => {
+      if (!writes.length)
+        fill('during-read');
+      return content;
+    });
+    const log = new SessionLog('/unused', {
+      readFile,
+      appendFile: async (_file, text) => { content += text; },
+      writeFile: async (file, text) => {
+        if (!file.endsWith('session.md'))
+          return;
+        writes.push(text);
+        if (writes.length === 1) {
+          fill('during-write');
+          fill('final');
+          if (failFirstWrite)
+            throw new Error('temporary write failure');
+        }
+        content = text;
+      },
+    });
+    const fill = (text: string, update = true) => log.logUserAction({ name: 'fill', selector: 'input', signals: [], text }, tab, 'code-' + text, update);
+    fill('initial', false);
+    await log.flush();
+    fill('one');
+    fill('two');
+    await SessionLog.flushAll();
+
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toContain('code-during-read');
+    expect(content).toContain('"text": "final"');
+    expect(content).toContain('code-final');
+    expect(content.match(/### User action: fill/g)).toHaveLength(1);
   });
 
   it('keeps each session’s latest action update on its original tab on either side of a log flush', async () => {
@@ -178,171 +210,145 @@ describe('session log folders', () => {
   });
 
   it.each([false, true])('renders snapshots and coalesced recorder rewrites without changing the recorded action (enabled: %s)', async enabled => {
-    vi.useFakeTimers();
-    try {
-      const tab = { context: { options: {} }, url: () => 'https://fixture.test/' } as Parameters<SessionLog['logUserAction']>[1];
-      const files = new Map<string, string>();
-      const storage = {
-        readFile: async (file: string) => files.get(file) ?? '',
-        writeFile: async (file: string, content: string) => { files.set(file, content); },
-        appendFile: async (file: string, content: string) => { files.set(file, (files.get(file) ?? '') + content); },
-      };
-      const log = new SessionLog('/unused', storage, enabled ? ['code'] : []);
-      const initial = { name: 'fill', selector: 'input', signals: [], text: 'https://fixture.test/?code=synthetic-recorded-secret&state=old', ariaSnapshot: '- link "Next":\n  - /url: /next?code=synthetic-snapshot-secret\n- text: bs_00000001-0000-4000-8000-000000000000' } as const;
-      const initialAction = { ...initial, signals: [] };
-      log.logUserAction(initialAction, tab, `await page.fill('input', '${initialAction.text}');`, false);
-      await vi.advanceTimersByTimeAsync(1000);
-      const initialMarkdown = files.get('/unused/session.md');
-      expect(initialMarkdown).toContain(enabled ? 'https://fixture.test/?code=REDACTED&state=old' : initialAction.text);
-      if (enabled)
-        expect(initialMarkdown).not.toContain('synthetic-recorded-secret');
-      const updated = { ...initial, signals: [], text: 'https://fixture.test/?code=synthetic-updated-secret&state=new' };
-      log.logUserAction(updated, tab, `await page.fill('input', '${updated.text}');`, true);
-      await vi.advanceTimersByTimeAsync(0);
-      const rendered = [...files.values()].join('\n');
-      const expectedText = enabled ? 'https://fixture.test/?code=REDACTED&state=new' : updated.text;
-      expect(files.get('/unused/session.md')).toContain(`"text": "${expectedText}"`);
-      expect(files.get('/unused/session.md')).toContain(`await page.fill('input', '${expectedText}');`);
-      if (enabled) {
-        expect(rendered).not.toContain('synthetic-recorded-secret');
-        expect(rendered).not.toContain('synthetic-snapshot-secret');
-        expect(rendered).not.toContain('synthetic-updated-secret');
-        expect(rendered).toContain('REDACTED');
-      } else {
-        expect(rendered).toContain('synthetic-snapshot-secret');
-        expect(rendered).toContain('synthetic-updated-secret');
-      }
-      expect(files.get('/unused/001.snapshot.yml')).toBe(enabled ? initial.ariaSnapshot.replace('code=synthetic-snapshot-secret', 'code=REDACTED') : initial.ariaSnapshot);
-      expect(rendered).not.toContain('state=old');
-      expect(initialAction.text).toBe('https://fixture.test/?code=synthetic-recorded-secret&state=old');
-      expect(initialAction.ariaSnapshot).toBe(initial.ariaSnapshot);
-      expect(updated.text).toBe('https://fixture.test/?code=synthetic-updated-secret&state=new');
-      expect(updated.ariaSnapshot).toBe(initial.ariaSnapshot);
-    } finally {
-      vi.useRealTimers();
+    const tab = { context: { options: {} }, url: () => 'https://fixture.test/' } as Parameters<SessionLog['logUserAction']>[1];
+    const files = new Map<string, string>();
+    const storage = {
+      readFile: async (file: string) => files.get(file) ?? '',
+      writeFile: async (file: string, content: string) => { files.set(file, content); },
+      appendFile: async (file: string, content: string) => { files.set(file, (files.get(file) ?? '') + content); },
+    };
+    const log = new SessionLog('/unused', storage, enabled ? ['code'] : []);
+    const initial = { name: 'fill', selector: 'input', signals: [], text: 'https://fixture.test/?code=synthetic-recorded-secret&state=old', ariaSnapshot: '- link "Next":\n  - /url: /next?code=synthetic-snapshot-secret\n- text: bs_00000001-0000-4000-8000-000000000000' } as const;
+    const initialAction = { ...initial, signals: [] };
+    log.logUserAction(initialAction, tab, `await page.fill('input', '${initialAction.text}');`, false);
+    await log.flush();
+    const initialMarkdown = files.get('/unused/session.md');
+    expect(initialMarkdown).toContain(enabled ? 'https://fixture.test/?code=REDACTED&state=old' : initialAction.text);
+    if (enabled)
+      expect(initialMarkdown).not.toContain('synthetic-recorded-secret');
+    const updated = { ...initial, signals: [], text: 'https://fixture.test/?code=synthetic-updated-secret&state=new' };
+    log.logUserAction(updated, tab, `await page.fill('input', '${updated.text}');`, true);
+    await log.flush();
+    const rendered = [...files.values()].join('\n');
+    const expectedText = enabled ? 'https://fixture.test/?code=REDACTED&state=new' : updated.text;
+    expect(files.get('/unused/session.md')).toContain(`"text": "${expectedText}"`);
+    expect(files.get('/unused/session.md')).toContain(`await page.fill('input', '${expectedText}');`);
+    if (enabled) {
+      expect(rendered).not.toContain('synthetic-recorded-secret');
+      expect(rendered).not.toContain('synthetic-snapshot-secret');
+      expect(rendered).not.toContain('synthetic-updated-secret');
+      expect(rendered).toContain('REDACTED');
+    } else {
+      expect(rendered).toContain('synthetic-snapshot-secret');
+      expect(rendered).toContain('synthetic-updated-secret');
     }
+    expect(files.get('/unused/001.snapshot.yml')).toBe(enabled ? initial.ariaSnapshot.replace('code=synthetic-snapshot-secret', 'code=REDACTED') : initial.ariaSnapshot);
+    expect(rendered).not.toContain('state=old');
+    expect(initialAction.text).toBe('https://fixture.test/?code=synthetic-recorded-secret&state=old');
+    expect(initialAction.ariaSnapshot).toBe(initial.ariaSnapshot);
+    expect(updated.text).toBe('https://fixture.test/?code=synthetic-updated-secret&state=new');
+    expect(updated.ariaSnapshot).toBe(initial.ariaSnapshot);
   });
 
   it('never writes a live session handle, keeping sessions distinguishable by label', async () => {
-    vi.useFakeTimers();
-    try {
-      let content = '';
-      const storage = {
-        readFile: vi.fn(async () => content),
-        writeFile: vi.fn(async (filePath: string, value: string) => {
-          if (filePath.endsWith('session.md'))
-            content = value;
-        }),
-        appendFile: vi.fn(async (_filePath: string, value: string) => { content += value; }),
-      };
-      const log = new SessionLog('/unused', storage);
-      const scanId = handle(5).replace('bs_', 'scan_');
-      log.logResponse({
-        context: { options: {} }, toolName: 'get_scan_findings', toolArgs: { scanId },
-        result: () => JSON.stringify({ scanId }), isError: () => false, code: () => '', tabSnapshot: () => undefined,
-      });
-      log.logResponse({
-        context: { options: {} }, toolName: 'browser_session_open', toolArgs: {},
-        result: () => `Opened browser session ${handle(3)}.`, isError: () => false, code: () => '', tabSnapshot: () => undefined,
-      });
-      log.logResponse({
-        context: { options: {} }, toolName: 'browser_tabs', toolArgs: { action: 'list', browserSessionId: handle(4) },
-        result: () => 'ok', isError: () => false, code: () => '', tabSnapshot: () => undefined,
-      });
-      const tab = { context: { options: { browserSessionId: handle(3) } }, url: () => 'https://example.com/' } as any;
-      log.logUserAction({ name: 'fill', text: 'H' } as any, tab, "await page.fill('#name', 'H');", false);
-      await vi.advanceTimersByTimeAsync(1000);
-      log.logUserAction({ name: 'fill', text: 'Hi' } as any, tab, "await page.fill('#name', 'Hi');", true);
-      await (log as any)._sessionFileQueue;
+    let content = '';
+    const storage = {
+      readFile: vi.fn(async () => content),
+      writeFile: vi.fn(async (filePath: string, value: string) => {
+        if (filePath.endsWith('session.md'))
+          content = value;
+      }),
+      appendFile: vi.fn(async (_filePath: string, value: string) => { content += value; }),
+    };
+    const log = new SessionLog('/unused', storage);
+    const context = { options: {} };
+    const scanId = handle(5).replace('bs_', 'scan_');
+    log.logResponse({
+      context, toolName: 'get_scan_findings', toolArgs: { scanId },
+      result: () => JSON.stringify({ scanId }), isError: () => false, code: () => '', tabSnapshot: () => undefined,
+    });
+    log.logResponse({
+      context, toolName: 'browser_session_open', toolArgs: {},
+      result: () => `Opened browser session ${handle(3)}.`, isError: () => false, code: () => '', tabSnapshot: () => undefined,
+    });
+    log.logResponse({
+      context, toolName: 'browser_tabs', toolArgs: { action: 'list', browserSessionId: handle(4) },
+      result: () => 'ok', isError: () => false, code: () => '', tabSnapshot: () => undefined,
+    });
+    const tab = { context: { options: { browserSessionId: handle(3) } }, url: () => 'https://example.com/' } as any;
+    log.logUserAction({ name: 'fill', text: 'H' } as any, tab, "await page.fill('#name', 'H');", false);
+    await log.flush();
+    log.logUserAction({ name: 'fill', text: 'Hi' } as any, tab, "await page.fill('#name', 'Hi');", true);
+    await log.flush();
 
-      expect(content).not.toContain(scanId);
-      expect(content).toContain('scan_redacted_');
-      expect(content).not.toContain(handle(3));
-      expect(content).not.toContain(handle(4));
-      expect(content).toContain(`Opened browser session ${label(handle(3))}.`);
-      expect(content).toContain(`"browserSessionId": "${label(handle(4))}"`);
-      expect(content).toContain(`"browserSessionId": "${label(handle(3))}"`);
-      expect(content).toContain('"text": "Hi"');
-      expect(content).not.toContain('"text": "H"');
-      expect(label(handle(3))).not.toBe(label(handle(4)));
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(content).not.toContain(scanId);
+    expect(content).toContain('scan_redacted_');
+    expect(content).not.toContain(handle(3));
+    expect(content).not.toContain(handle(4));
+    expect(content).toContain(`Opened browser session ${label(handle(3))}.`);
+    expect(content).toContain(`"browserSessionId": "${label(handle(4))}"`);
+    expect(content).toContain(`"browserSessionId": "${label(handle(3))}"`);
+    expect(content).toContain('"text": "Hi"');
+    expect(content).not.toContain('"text": "H"');
+    expect(label(handle(3))).not.toBe(label(handle(4)));
   });
 
   it('records routing metadata apart from tool-owned arguments', async () => {
     // A page-registered WebMCP tool may define its own browserSessionId
     // argument, so the metadata route cannot be merged into the logged args.
-    vi.useFakeTimers();
-    try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
-      const log = new SessionLog('/unused', storage);
-      const response = (toolArgs: Record<string, unknown>) => ({
-        context: { options: {} },
-        toolName: 'webmcp_echo',
-        toolArgs,
-        result: () => 'ok',
-        isError: () => false,
-        code: () => '',
-        tabSnapshot: () => undefined,
-      }) as any;
-      log.logResponse(response({ browserSessionId: 42 }), { browserSessionId: handle(2) });
-      log.logResponse(response({ value: 'default' }));
-      await vi.advanceTimersByTimeAsync(1000);
-      await (log as any)._sessionFileQueue;
+    const storage = createMockStorage();
+    const log = new SessionLog('/unused', storage);
+    const response = (toolArgs: Record<string, unknown>) => ({
+      context: { options: {} },
+      toolName: 'webmcp_echo',
+      toolArgs,
+      result: () => 'ok',
+      isError: () => false,
+      code: () => '',
+      tabSnapshot: () => undefined,
+    });
+    log.logResponse(response({ browserSessionId: 42 }), { browserSessionId: handle(2) });
+    log.logResponse(response({ value: 'default' }));
+    await log.flush();
 
-      const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
-      expect(appended).toContain([
-        '### Tool call: webmcp_echo',
-        '- Metadata',
-        '```json',
-        JSON.stringify({ browserSessionId: label(handle(2)) }, null, 2),
-        '```',
-        '- Args',
-        '```json',
-        JSON.stringify({ browserSessionId: 42 }, null, 2),
-      ].join('\n'));
-      expect(appended.match(/- Metadata/g)).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
+    expect(appended).toContain([
+      '### Tool call: webmcp_echo',
+      '- Metadata',
+      '```json',
+      JSON.stringify({ browserSessionId: label(handle(2)) }, null, 2),
+      '```',
+      '- Args',
+      '```json',
+      JSON.stringify({ browserSessionId: 42 }, null, 2),
+    ].join('\n'));
+    expect(appended.match(/- Metadata/g)).toHaveLength(1);
   });
 
   it('keeps a return navigation after intervening log entries', async () => {
-    vi.useFakeTimers();
-    try {
-      const storage = {
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
-      const log = new SessionLog('/unused', storage);
-      const context = { options: {} } as any;
-      const tab = { context, url: () => 'https://a.example/' } as any;
-      const navigate = { name: 'navigate', url: 'https://a.example/' } as any;
+    const storage = createMockStorage();
+    const log = new SessionLog('/unused', storage);
+    const context = { options: {} };
+    const tab = { context, url: () => 'https://a.example/' } as any;
+    const navigate = { name: 'navigate', url: 'https://a.example/' } as any;
 
-      log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
-      log.logResponse({
-        context,
-        toolName: 'browser_navigate',
-        toolArgs: { url: 'https://b.example/' },
-        result: () => '',
-        isError: () => false,
-        code: () => "await page.goto('https://b.example/');",
-        tabSnapshot: () => ({ url: 'https://b.example/', ariaSnapshot: '' }),
-      });
-      log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
-      log.logUserAction({ name: 'click' } as any, tab, "await page.getByText('Ready').click();", false);
-      log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
-      await vi.advanceTimersByTimeAsync(1000);
+    log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
+    log.logResponse({
+      context,
+      toolName: 'browser_navigate',
+      toolArgs: { url: 'https://b.example/' },
+      result: () => '',
+      isError: () => false,
+      code: () => "await page.goto('https://b.example/');",
+      tabSnapshot: () => ({ url: 'https://b.example/', ariaSnapshot: '' }),
+    });
+    log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
+    log.logUserAction({ name: 'click' } as any, tab, "await page.getByText('Ready').click();", false);
+    log.logUserAction(navigate, tab, "await page.goto('https://a.example/');", false);
+    await log.flush();
 
-      const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
-      expect(appended.match(/### User action: navigate/g)).toHaveLength(3);
-    } finally {
-      vi.useRealTimers();
-    }
+    const appended = storage.appendFile.mock.calls.map(call => call[1]).join('');
+    expect(appended.match(/### User action: navigate/g)).toHaveLength(3);
   });
 
   describe('write batching', () => {
@@ -350,7 +356,7 @@ describe('session log folders', () => {
       context: { options: {} }, toolName: 'browser_snapshot', toolArgs: { n },
       result: () => `result ${n}`, isError: () => false, code: () => '',
       tabSnapshot: () => ({ url: 'https://example.com/', title: '', ariaSnapshot, modalStates: [], consoleMessages: [], downloads: [] }),
-    } as any);
+    });
 
     afterEach(() => {
       vi.useRealTimers();
@@ -416,11 +422,7 @@ describe('session log folders', () => {
       // Each entry restarted a one-second debounce, so 24 responses 250ms apart
       // produced no write at all for six seconds.
       vi.useFakeTimers();
-      const storage = {
-        readFile: vi.fn(async () => ''),
-        writeFile: vi.fn(async () => {}),
-        appendFile: vi.fn(async () => {}),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       let firstWriteAt: number | undefined;
       for (let i = 0; i < 24; i++) {
@@ -439,11 +441,7 @@ describe('session log folders', () => {
 
     it('writes a full batch without waiting for the debounce', async () => {
       vi.useFakeTimers();
-      const storage = {
-        readFile: vi.fn(async () => ''),
-        writeFile: vi.fn(async () => {}),
-        appendFile: vi.fn(async () => {}),
-      };
+      const storage = createMockStorage();
       const log = new SessionLog('/unused', storage);
       for (let i = 0; i < 50; i++)
         log.logResponse(response(i));

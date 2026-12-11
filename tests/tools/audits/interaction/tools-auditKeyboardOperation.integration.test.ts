@@ -23,10 +23,11 @@ import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { chromium } from 'playwright-core';
 import auditKeyboardOperationTools from '../../../../src/tools/audits/interaction/auditKeyboardOperation.js';
+import { pageListenerCount } from './pageListenerCount.js';
 import { Response } from '../../../../src/response.js';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import type { Context } from '../../../../src/browser/context.js';
-import type { ModalState } from '../../../../src/tools/tool.js';
+import type { ModalState } from '../../../../src/browser/tab.js';
 
 const tool = auditKeyboardOperationTools[0];
 let browser: Browser;
@@ -50,7 +51,7 @@ beforeEach(async () => {
   };
   page.on('dialog', dialog => setModalState({ type: 'dialog', dialog, description: 'Dialog' }));
   page.on('filechooser', fileChooser => setModalState({ type: 'fileChooser', fileChooser, description: 'File chooser' }));
-  context = { currentTabOrDie: () => tab, takeDownloadErrors: () => [], config: { filePaths: 'absolute' } } as Context;
+  context = { currentTabOrDie: () => tab, takeDownloadErrors: (): string[] => [], config: { filePaths: 'absolute' } } as Context;
 });
 afterEach(async () => {
   await browserContext?.close();
@@ -522,7 +523,7 @@ it('reads focus inside open shadow roots and ARIA mixed/pressed/selected states'
 
 it('honors cancellation before any key and releases page event listeners', async () => {
   await page.setContent('<button>Start</button>');
-  const listeners = page.listenerCount('framenavigated');
+  const listeners = pageListenerCount(page, 'framenavigated');
   const controller = new AbortController();
   controller.abort();
   const { report, response } = await audit({ reportFile: 'report.json', steps: [
@@ -532,5 +533,5 @@ it('honors cancellation before any key and releases page event listeners', async
   expect(response.isError()).toBe(true);
   expect(report.steps[0].status).toBe('not-run');
   expect(await page.locator('button').evaluate(element => element === document.activeElement)).toBe(false);
-  expect(page.listenerCount('framenavigated')).toBe(listeners);
+  expect(pageListenerCount(page, 'framenavigated')).toBe(listeners);
 });

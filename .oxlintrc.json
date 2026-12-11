@@ -9,6 +9,8 @@
   "ignorePatterns": [
     "lib/",
     "coverage/",
+    "/fast-axe/",
+    "/sites/axe-timing-explainer/",
     "tools/oxlint/anti-slop/"
   ],
   "plugins": [

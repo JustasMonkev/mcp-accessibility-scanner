@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import waitTools from '../../../src/tools/page/wait.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
+import type { Locator } from 'playwright-core';
 
 describe('browser_wait_for', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -26,9 +27,10 @@ describe('browser_wait_for', () => {
 
   function setup() {
     const waitFor = vi.fn().mockResolvedValue(undefined);
-    const getByText = vi.fn(() => ({ first: () => ({ waitFor }) }));
+    const locator: Pick<Locator, 'waitFor'> = { waitFor };
+    const getByText = (_text: string | RegExp) => ({ first: () => locator });
     // SAFETY: the handler and Response only read this page stub and snapshot config.
-    const context = { config: { snapshot: {} }, currentTabOrDie: () => ({ page: { getByText } }) } as Context;
+    const context = { config: {}, currentTabOrDie: () => ({ page: { getByText } }) } as Context;
     return { context, waitFor, response: new Response(context, 'browser_wait_for', {}) };
   }
 

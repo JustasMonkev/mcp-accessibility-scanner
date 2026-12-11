@@ -65,16 +65,7 @@ function parseEntry(origin: string): Entry | undefined {
   return { host, port: port ? String(Number(port[1])) : undefined };
 }
 
-function parse(url: string): URL | undefined {
-  try {
-    return new URL(url);
-  } catch {
-    return;
-  }
-}
-
-function matches(url: string, origins: string[], side: Side): boolean {
-  const parsed = parse(url);
+function matches(url: string, parsed: URL | null, origins: readonly string[], side: Side): boolean {
   if (!parsed?.hostname)
     return origins.some(origin => matchesUrlGlob(url, origin));
   const hosts = requestHosts(parsed.hostname, side);
@@ -82,6 +73,10 @@ function matches(url: string, origins: string[], side: Side): boolean {
   // arrives with an empty `port`; compare against the effective port instead.
   const effectivePort = parsed.port || defaultPorts[parsed.protocol];
   return origins.some(origin => {
+    // A plain host with no port or terminal dot needs neither glob compilation
+    // nor entry normalization. Keep Playwright's glob semantics for all other forms.
+    if (/^[a-zA-Z0-9._-]+$/.test(origin) && !origin.endsWith('.'))
+      return (side === 'block' || !parsed.port) && hosts.includes(origin);
     const entry = parseEntry(origin);
     if (!entry)
       return matchesUrlGlob(url, origin);
@@ -100,7 +95,10 @@ function matches(url: string, origins: string[], side: Side): boolean {
  * every port, so a nondefault port or a trailing-dot host cannot slip past it.
  */
 export function isUrlAllowedByOriginPolicy(policy: OriginPolicy | undefined, url: string): boolean {
-  if (policy?.blockedOrigins?.length && matches(url, policy.blockedOrigins, 'block'))
+  if (!policy?.blockedOrigins?.length && !policy?.allowedOrigins?.length)
+    return true;
+  const parsed = URL.parse(url);
+  if (policy.blockedOrigins?.length && matches(url, parsed, policy.blockedOrigins, 'block'))
     return false;
-  return !policy?.allowedOrigins?.length || matches(url, policy.allowedOrigins, 'allow');
+  return !policy.allowedOrigins?.length || matches(url, parsed, policy.allowedOrigins, 'allow');
 }

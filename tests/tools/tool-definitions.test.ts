@@ -15,12 +15,41 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { defineTabTool } from '../../src/tools/tool.js';
+import { defineTabTool, defineTool } from '../../src/tools/tool.js';
 import { z } from 'zod';
 import type { Response } from '../../src/response.js';
 import type { Context } from '../../src/browser/context.js';
 
 describe('Tool Definitions', () => {
+  it('prepares distinct calls with their validated inputs before running either handler', async () => {
+    const handle = vi.fn(async () => {});
+    const tool = defineTool({
+      capability: 'core',
+      schema: {
+        name: 'prepared_tool',
+        title: 'Prepared tool',
+        description: 'Testing input binding',
+        inputSchema: z.object({ label: z.string().trim().default('untitled') }),
+        type: 'readOnly',
+      },
+      handle,
+    });
+    const first = tool.prepare({ label: ' first ', extra: true });
+    const second = tool.prepare(undefined);
+    expect(first.params).toEqual({ label: 'first' });
+    expect(second.params).toEqual({ label: 'untitled' });
+    expect(() => tool.prepare({ label: 1 })).toThrow('Invalid input for tool "prepared_tool"');
+    expect(handle).not.toHaveBeenCalled();
+
+    const context = {} as Context;
+    const response = {} as Response;
+    const signal = new AbortController().signal;
+    await second.run(context, response);
+    await first.run(context, response, signal);
+    expect(handle).toHaveBeenNthCalledWith(1, context, second.params, response, undefined);
+    expect(handle).toHaveBeenNthCalledWith(2, context, first.params, response, signal);
+  });
+
   describe('defineTabTool', () => {
     it('should call tab handler with current tab', async () => {
       const mockTab = {
@@ -28,7 +57,7 @@ describe('Tool Definitions', () => {
         modalStatesMarkdown: vi.fn().mockReturnValue([]),
       };
 
-      const mockContext = {
+      const mockContext: Pick<Context, 'currentTabOrDie'> = {
         currentTabOrDie: vi.fn().mockReturnValue(mockTab),
       };
 

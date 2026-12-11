@@ -51,7 +51,7 @@ async function routingHarness(kind: string, switched = false) {
     ? new ProxyBackend([{ name: 'default', description: 'Default', connect: () => connect('host') }])
     : new VSCodeProxyBackend(await resolveConfig({}), () => connect('host'), slot);
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'test', version: '1' });
-  return { backend, calls, close: async () => { backend.serverClosed(); await slot?.dispose(); } };
+  return { backend, calls, close: async () => { backend.serverClosed?.(); await slot?.dispose(); } };
 }
 
 describe('WebMCP proxy routing', () => {
@@ -161,7 +161,7 @@ describe('WebMCP proxy notification races', () => {
       assert.equal(newTools[0].name, 'tool_1');
     } finally {
       await switched;
-      backend.serverClosed();
+      backend.serverClosed?.();
     }
   });
 
@@ -213,7 +213,7 @@ describe('WebMCP proxy notification races', () => {
         assert.deepEqual(events, ['list changed'], 'completed discovery no longer buffers idle changes');
       } finally {
         spy?.mockRestore();
-        backend.serverClosed();
+        backend.serverClosed?.();
       }
     });
 
@@ -264,7 +264,7 @@ describe('WebMCP proxy notification races', () => {
           assert.equal(notifications, 1, 'the dirty flag survives the intervening listing');
         } finally {
           finish.forEach(gate => gate.resolve());
-          backend.serverClosed();
+          backend.serverClosed?.();
         }
       });
     }
@@ -302,7 +302,7 @@ describe('WebMCP proxy notification races', () => {
         await innerContexts[1].notifyToolListChanged();
         assert.equal(notifications, 1, 'failed listing preserves the previous recipient');
       } finally {
-        backend.serverClosed();
+        backend.serverClosed?.();
       }
     });
   }
@@ -549,7 +549,7 @@ describe('WebMCP proxy call cancellation', () => {
       } finally {
         controller.abort();
         finished.resolve();
-        backend.serverClosed();
+        backend.serverClosed?.();
       }
     });
   }

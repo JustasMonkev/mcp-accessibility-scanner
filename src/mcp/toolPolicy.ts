@@ -27,9 +27,3 @@ export function assertToolNotBlocked(config: ToolPolicy, name: string): void {
   if (isToolBlocked(config, name))
     throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool "${name}" not found`);
 }
-
-export function toolNameList(value: string | undefined): string[] | undefined {
-  if (value === undefined)
-    return undefined;
-  return value.trim() ? value.split(',').map(name => name.trim()) : [];
-}

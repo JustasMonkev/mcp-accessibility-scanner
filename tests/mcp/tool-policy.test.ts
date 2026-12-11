@@ -99,7 +99,7 @@ describe('server instructions follow the tool policy', () => {
         const text = serverInstructions(config);
         expect(text.split(/[^a-z_]+/)).not.toContain(name);
         // Whatever is still recommended must be listed and callable.
-        const exposed = new Set(filteredTools(config).map(tool => tool.schema.name));
+        const exposed = new Set<string>(filteredTools(config).map(tool => tool.schema.name));
         for (const recommended of advertised(text))
           expect(exposed.has(recommended)).toBe(true);
       });
@@ -224,7 +224,7 @@ it('lists exactly the default tools plus allowed names minus blocked names, and 
   await fc.assert(fc.asyncProperty(fc.subarray(catalog), fc.subarray(catalog), async (allowedTools, blockedTools) => {
     const config = await resolveConfig({ allowedTools, blockedTools });
     const backend = new BrowserServerBackend(config, unusedFactory);
-    const expected = new Set([...defaults, ...allowedTools].filter(name => !blockedTools.includes(name)));
+    const expected = new Set<string>([...defaults, ...allowedTools].filter(name => !blockedTools.includes(name)));
     expect(new Set(names(await backend.listTools()))).toEqual(expected);
     for (const [, name] of serverInstructions(config).matchAll(/`([a-z_]+)`/g))
       expect(expected.has(name)).toBe(true);

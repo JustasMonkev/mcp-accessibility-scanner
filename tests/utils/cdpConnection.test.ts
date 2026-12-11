@@ -22,7 +22,7 @@ import { chromium, type Browser, type ConnectOverCDPOptions } from 'playwright-c
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { connectOverCDP, filterAutoAttach } from '../../src/utils/cdpConnection.js';
 
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -527,8 +527,8 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     browsers.push(browser);
 
     // Forward-compatibility: never forward maxPageAttachTime to Playwright 1.65.1's connectOverCDP.
-    const passedOptions = connect.mock.calls[0]?.[1];
-    expect(passedOptions).not.toHaveProperty('maxPageAttachTime');
+    expect(connect.mock.calls[0]).toEqual([expect.any(String), expect.any(Object)]);
+    expect(connect.mock.calls[0]).not.toHaveProperty([1, 'maxPageAttachTime']);
 
     const context = browser.contexts()[0];
     expect(context.pages().map(page => page.url())).toEqual(['https://example.test/healthy']);
@@ -553,15 +553,15 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     const fixture = await busyPageCdpFixture([
       { targetId: 'busy', url: 'https://example.test/busy', busy: true },
     ]);
-    const busyPageAttaching = once(fixture.sockets, 'connection').then(([socket]: [WebSocket]) => new Promise<void>(resolve => {
-      socket.on('message', () => {
-        if (fixture.commands.some(command => command.method === 'Runtime.runIfWaitingForDebugger' && command.sessionId?.startsWith('busy-')))
-          resolve();
+    const busyPageAttaching = new Promise<void>(resolve => {
+      fixture.sockets.once('connection', socket => {
+        socket.on('message', () => {
+          if (fixture.commands.some(command => command.method === 'Runtime.runIfWaitingForDebugger' && command.sessionId?.startsWith('busy-')))
+            resolve();
+        });
       });
-    }));
-    const upstreamSend = vi.spyOn(coreBundle.server.WebSocketTransport.prototype, 'send');
-    onTestFinished(() => upstreamSend.mockRestore());
-    const detachRequests = () => upstreamSend.mock.calls.filter(([message]) => message.method === 'Target.detachFromTarget').length;
+    });
+    const connect = vi.spyOn(coreBundle.server.WebSocketTransport, 'connect');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     let connected = false;
     const connecting = connectOverCDP(fixture.ws, { timeout: 0, noDefaults: true }).then(browser => {
@@ -570,8 +570,13 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       return browser;
     });
     await busyPageAttaching;
+    const upstream = connect.mock.settledResults[0];
+    assert(upstream.type === 'fulfilled');
+    const upstreamSend = vi.spyOn(upstream.value, 'send');
+    const detachRequests = () => upstreamSend.mock.calls.filter(([message]) => 'method' in message && message.method === 'Target.detachFromTarget').length;
 
     await vi.advanceTimersByTimeAsync(9_999);
+    expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
     expect(detachRequests()).toBe(0);
     expect(connected).toBe(false);
 

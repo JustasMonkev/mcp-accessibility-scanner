@@ -64,6 +64,7 @@ describe('Recorder tools', () => {
       const response = new Response(context, stopTool.schema.name, {});
       await stopTool.handle(context, {}, response);
       const storage = {
+        readFile: vi.fn(),
         writeFile: vi.fn().mockResolvedValue(undefined),
         appendFile: vi.fn().mockResolvedValue(undefined),
       };

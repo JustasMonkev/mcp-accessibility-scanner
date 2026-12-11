@@ -5,5 +5,7 @@
 ./mcp/
 ./utils/**
 
-[program.ts]
-***
+[programRuntime.ts]
+./extension/extensionContextFactory.js
+./extension/protocol.js
+./vscode/host.js

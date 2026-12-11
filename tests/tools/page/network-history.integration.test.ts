@@ -21,6 +21,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
 import { wrapInProcess } from '../../../src/mcp/server.js';
+import { openBrowserSession } from '../../helpers/tool.js';
 
 it('retains bounded request history with stable IDs across real MCP navigation, tabs, and sessions', async () => {
   const heldResponse = Promise.withResolvers<http.ServerResponse>();
@@ -179,10 +180,7 @@ it('retains bounded request history with stable IDs across real MCP navigation, 
       await call('browser_tabs', { action: 'close' });
       expect(await call('browser_network_request', { index: thirdId })).toContain(`${origin}/third`);
 
-      const opened = await client.callTool({ name: 'browser_session_open', arguments: {} });
-      const browserSessionId = opened.structuredContent?.browserSessionId;
-      if (typeof browserSessionId !== 'string')
-        throw new Error('Expected an explicit browser session handle');
+      const browserSessionId = await openBrowserSession(client);
       await call('browser_navigate', { url: `${origin}/separate-session`, browserSessionId });
       const separate = await call('browser_network_requests', { all: true, browserSessionId });
       expect(separate).toContain('/separate-session');

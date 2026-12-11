@@ -196,6 +196,16 @@ describe('mcp http transport hardening', () => {
     return response;
   }
 
+  function readRawResponse(client: Socket) {
+    return new Promise<string>((resolve, reject) => {
+      let response = '';
+      client.setEncoding('utf8');
+      client.on('data', chunk => { response += chunk; });
+      client.once('error', reject);
+      client.once('close', () => resolve(response));
+    });
+  }
+
   function expectCompleteRaw413(response: string) {
     const separator = response.indexOf('\r\n\r\n');
     expect(separator).toBeGreaterThan(0);
@@ -1184,12 +1194,7 @@ describe('mcp http transport hardening', () => {
       });
       const client = net.connect(port, '127.0.0.1');
       try {
-        const responseChunks: Buffer[] = [];
-        const response = new Promise<string>((resolve, reject) => {
-          client.on('data', chunk => responseChunks.push(chunk));
-          client.once('error', reject);
-          client.once('close', () => resolve(Buffer.concat(responseChunks).toString('utf8')));
-        });
+        const response = readRawResponse(client);
         client.pause();
         await new Promise<void>((resolve, reject) => {
           const onError = (error: Error) => reject(error);
@@ -1229,12 +1234,7 @@ describe('mcp http transport hardening', () => {
           client.once('error', reject);
           client.once('connect', resolve);
         });
-        const responseChunks: Buffer[] = [];
-        const response = new Promise<string>((resolve, reject) => {
-          client.on('data', chunk => responseChunks.push(chunk));
-          client.once('error', reject);
-          client.once('close', () => resolve(Buffer.concat(responseChunks).toString('utf8')));
-        });
+        const response = readRawResponse(client);
         const writeChunk = async (chunk: Buffer) => {
           if (!client.write(`${chunk.length.toString(16)}\r\n`))
             await new Promise<void>(resolve => client.once('drain', resolve));
@@ -1264,12 +1264,7 @@ describe('mcp http transport hardening', () => {
           client.once('error', reject);
           client.once('connect', resolve);
         });
-        const responseChunks: Buffer[] = [];
-        const response = new Promise<string>((resolve, reject) => {
-          client.on('data', chunk => responseChunks.push(chunk));
-          client.once('error', reject);
-          client.once('close', () => resolve(Buffer.concat(responseChunks).toString('utf8')));
-        });
+        const response = readRawResponse(client);
         client.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`);
         const body = Buffer.alloc(10 * 1024 * 1024 + 1, 'a');
         client.write(`${body.length.toString(16)}\r\n`);

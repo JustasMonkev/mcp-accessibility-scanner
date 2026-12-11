@@ -121,7 +121,7 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
             addLabels(root instanceof ShadowRoot ? root : document.body, 'own-');
             if (root instanceof ShadowRoot)
               addLabels(document.body, 'other-');
-            button.title = 'Fallback';
+            button.setAttribute('title', 'Fallback');
             button.setAttribute('aria-labelledby', separator + tokens.join(separator) + separator);
           }, { tokens, separator }));
           const known = tokens.filter(token => token !== 'missing');

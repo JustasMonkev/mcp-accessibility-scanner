@@ -24,6 +24,7 @@ import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
 import { resolveCLIConfig } from '../../../../src/config.js';
 import { wrapInProcess } from '../../../../src/mcp/server.js';
+import { openBrowserSession } from '../../../helpers/tool.js';
 
 const fixtureEvents = new Map<string, () => void>();
 const cancelledAuditAdmissionPollIntervalMs = 25;
@@ -146,9 +147,7 @@ it('routes a strict-schema audit into a named browser session and still rejects 
   const catalog = await client.listTools();
   const advertised = catalog.tools.find(tool => tool.name === 'audit_keyboard_operation');
   expect(advertised?.inputSchema.properties).toHaveProperty('browserSessionId');
-  const opened = await client.callTool({ name: 'browser_session_open', arguments: {} });
-  const browserSessionId = opened.structuredContent?.browserSessionId;
-  expect(typeof browserSessionId).toBe('string');
+  const browserSessionId = await openBrowserSession(client);
   try {
     await client.callTool({ name: 'browser_navigate', arguments: { url, browserSessionId } });
     const steps = [
@@ -176,9 +175,7 @@ it('routes a strict-schema audit into a named browser session and still rejects 
 
 it('admits interactive audits exclusively per browser context and releases admission after cancellation', async () => {
   await client.callTool({ name: 'browser_navigate', arguments: { url } });
-  const opened = await client.callTool({ name: 'browser_session_open', arguments: {} });
-  const browserSessionId = opened.structuredContent?.browserSessionId;
-  expect(typeof browserSessionId).toBe('string');
+  const browserSessionId = await openBrowserSession(client);
   await client.callTool({ name: 'browser_navigate', arguments: { url, browserSessionId } });
 
   const keyboardStarted = waitForFixtureEvent('keyboard');

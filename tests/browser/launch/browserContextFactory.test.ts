@@ -1607,7 +1607,7 @@ describe('browserContextFactory', () => {
       await vi.waitFor(() => expect(browserA.close).toHaveBeenCalledTimes(1));
       finishBrowserClose!();
       await closingFirst;
-      const staleDisconnect = browserA.on.mock.calls.find(call => call[0] === 'disconnected')[1];
+      const staleDisconnect = browserA.on.mock.calls.find(([event]: [string, () => void]) => event === 'disconnected')[1];
       staleDisconnect();
       const third = await factory.createContext({}, signal);
       expect(third.browserContext).toBe(contextC);

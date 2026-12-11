@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
+import { z } from 'zod';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { contextFactory } from '../../src/browser/browserContextFactory.js';
@@ -71,7 +72,8 @@ async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'on
     await new Promise<void>(resolve => contexts[1].once('close', () => resolve()));
     const opened = await backend.callTool('browser_session_open', {});
     expect(opened.isError).not.toBe(true);
-    const sessionClosed = await backend.callTool('browser_session_close', { browserSessionId: opened.structuredContent?.browserSessionId });
+    const { browserSessionId } = z.object({ browserSessionId: z.string() }).parse(opened.structuredContent);
+    const sessionClosed = await backend.callTool('browser_session_close', { browserSessionId });
     expect(sessionClosed.isError).not.toBe(true);
     const browserClosed = await backend.callTool('browser_close', {});
     expect(browserClosed.isError).not.toBe(true);

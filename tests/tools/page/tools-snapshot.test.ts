@@ -15,11 +15,13 @@
  */
 
 import fc from 'fast-check';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toolByName } from '../../helpers/tool.js';
 import { chromium } from 'playwright-core';
 import type { Browser } from 'playwright-core';
 import type { JSONSchema7 } from 'json-schema';
@@ -33,9 +35,12 @@ import { outputFile, resolveConfig } from '../../../src/config.js';
 import type { CallToolRequestContext } from '../../../src/mcp/server.js';
 import type { Context } from '../../../src/browser/context.js';
 
+const scanPageTool = toolByName(snapshotTools, 'scan_page');
+const dropTool = toolByName(snapshotTools, 'browser_drop');
+
 describe('Snapshot Tools', () => {
-  const snapshotTool = snapshotTools.find(tool => tool.schema.name === 'browser_snapshot')!;
-  const findTool = snapshotTools.find(tool => tool.schema.name === 'browser_find')!;
+  const snapshotTool = toolByName(snapshotTools, 'browser_snapshot');
+  const findTool = toolByName(snapshotTools, 'browser_find');
 
   it.each([
     { label: 'default options', params: {}, expected: [undefined, undefined] },
@@ -205,7 +210,8 @@ describe('Snapshot Tools', () => {
         context: { outputFile: (name: string, exclusive: boolean) => outputFile(config, name, exclusive) },
       };
       // SAFETY: browser_find uses this tab's snapshot and outputFile; Response uses config and the empty download-error queue.
-      context = { config, currentTabOrDie: () => tab, takeDownloadErrors: () => [] } as Context;
+      const stub: Partial<Context> = { config, currentTabOrDie: vi.fn().mockReturnValue(tab), takeDownloadErrors: () => [] };
+      context = stub as Context;
       response = new Response(context, 'browser_find', {});
     });
 
@@ -451,8 +457,6 @@ describe('Snapshot Tools', () => {
   });
 
   describe('scan_page', () => {
-    const scanPageTool = snapshotTools.find(tool => tool.schema.name === 'scan_page')!;
-
     function scanResult(violations: any[], incomplete: any[] = []) {
       return { url: 'https://example.com/', violations, incomplete, passes: [], inapplicable: [], unscannedFrames: [] } as any;
     }
@@ -566,7 +570,10 @@ describe('Snapshot Tools', () => {
       const success = new Response(context, 'scan_page', args);
       await scanPageTool.handle(context, args, success);
       await success.finish();
-      const scanId = success.serialize().structuredContent!.scanId as string;
+      const retained = success.serialize().structuredContent;
+      assert(retained && typeof retained === 'object' && 'scanId' in retained);
+      const { scanId } = retained;
+      assert(typeof scanId === 'string');
       if (failure === 'finish error')
         errors.push('Could not save download');
       await pending.finish();
@@ -651,8 +658,6 @@ describe('Snapshot Tools', () => {
 });
 
 describe('scan_page annotated screenshots', () => {
-  const scanPageTool = snapshotTools.find(tool => tool.schema.name === 'scan_page')!;
-
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -685,7 +690,8 @@ describe('scan_page annotated screenshots', () => {
   it.each(['relative', 'absolute'] as const)('renders annotated screenshot paths with policy %s', async filePaths => {
     const harness = scanHarness({ markedNodes: 2 });
     // SAFETY: scan_page only needs currentTabOrDie; path rendering only needs config.filePaths.
-    const context = { ...harness.context, config: { filePaths } } as Context;
+    const stub: Partial<Context> = { ...harness.context, config: await resolveConfig({ filePaths }) };
+    const context = stub as Context;
     const response = new Response(context, 'scan_page', {});
     await scanPageTool.handle(context, scanParams(), response);
     const expected = filePaths === 'relative' ? path.relative(process.cwd(), '/out/annotated.png') : '/out/annotated.png';
@@ -723,11 +729,11 @@ describe('scan_page annotated screenshots', () => {
     const second = scanHarness({ markedNodes: 2 });
     await scanPageTool.handle(second.context as any, scanParams(), second.response as any);
 
-    const layerId = first.evaluate.mock.calls[0][1].layerId;
+    const layerId = first.draw().layerId;
     expect(layerId).toMatch(/^mcp-a11y-annotation-layer-[0-9a-f-]{36}$/);
     // Cleanup must target exactly the layer that was drawn, nothing else.
     expect(first.evaluate.mock.calls[1][1]).toBe(layerId);
-    expect(second.evaluate.mock.calls[0][1].layerId).not.toBe(layerId);
+    expect(second.draw().layerId).not.toBe(layerId);
   });
 
   it('groups all applicable rule labels for the first fifty distinct reachable targets, including shadow descendants', async () => {
@@ -749,7 +755,7 @@ describe('scan_page annotated screenshots', () => {
       const marked = marks.reduce((n, item) => n + item.labels.length, 0);
       const harness = scanHarness({ violations, markedNodes: marked });
       await scanPageTool.handle(harness.context as any, scanParams(), harness.response as any);
-      expect(harness.evaluate.mock.calls[0][1].marks).toEqual(marks);
+      expect(harness.draw().marks).toEqual(marks);
       expect(harness.results()).toContain('Marked ' + marked + ' of ' + total + ' violating nodes.');
       if (marked < total)
         expect(harness.results()).toContain(`Not marked: ${total - marked} over the 50-element annotation limit, 0 hidden, zero-size or off-canvas, 0 inside an iframe.`);
@@ -773,7 +779,6 @@ describe('scan_page annotated screenshots', () => {
 });
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page live states in a real browser', () => {
-  const scanPageTool = snapshotTools.find(tool => tool.schema.name === 'scan_page')!;
 
   it('scans the current dialog and validation states without navigating or losing form input', async () => {
     const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
@@ -843,7 +848,6 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page live state
 });
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page annotated screenshots in a real browser', () => {
-  const scanPageTool = snapshotTools.find(tool => tool.schema.name === 'scan_page')!;
   let browser: Browser;
   let outputDir: string;
 
@@ -902,7 +906,7 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page annotated 
     const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn() };
     const tab = { page, context: { outputFile: async (name: string) => path.join(outputDir, name) }, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
     const bodyBefore = await page.evaluate(() => document.body.innerHTML);
-    await scanPageTool.handle({ currentTabOrDie: () => tab } as any, scanParams() as any, response as any);
+    await scanPageTool.handle({ currentTabOrDie: () => tab } as any, scanParams(), response as any);
     const bodyAfter = await page.evaluate(() => document.body.innerHTML);
     const targetRect = await page.evaluate(() => {
       const box = document.querySelector('#one')?.getBoundingClientRect();
@@ -1044,7 +1048,7 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('scan_page annotated 
 });
 
 function scanParams() {
-  return { violationsTag: ['wcag2a' as const], annotateScreenshot: true };
+  return scanPageTool.schema.inputSchema.parse({ violationsTag: ['wcag2a'], annotateScreenshot: true });
 }
 
 function scanHarness(options: { violations?: any[], markedNodes?: number, screenshotError?: Error } = {}) {
@@ -1067,8 +1071,9 @@ function scanHarness(options: { violations?: any[], markedNodes?: number, screen
     unscannedFrames: [],
   });
 
-  const evaluate = vi.fn(async () => {
-    const isDraw = !order.includes('draw');
+  type Draw = { layerId: string; marks: { path: string[]; labels: string[] }[] };
+  const evaluate = vi.fn(async (_script: unknown, input: Draw | string) => {
+    const isDraw = typeof input !== 'string';
     order.push(isDraw ? 'draw' : 'cleanup');
     return isDraw ? options.markedNodes ?? 0 : undefined;
   });
@@ -1093,6 +1098,11 @@ function scanHarness(options: { violations?: any[], markedNodes?: number, screen
     context: { currentTabOrDie: vi.fn().mockReturnValue(tab) },
     response,
     evaluate,
+    draw: () => {
+      const input = evaluate.mock.calls[0][1];
+      assert(typeof input !== 'string');
+      return input;
+    },
     screenshot,
     order,
     results: () => response.addResult.mock.calls.map(call => call[0]).join('\n'),
@@ -1123,14 +1133,13 @@ function dropResponse() {
 }
 
 describe('browser_drop', () => {
-  const dropTool = snapshotTools.find(tool => tool.schema.name === 'browser_drop')!;
-
   async function dropHarness(allowedUploadDirs?: string[]) {
     const drop = vi.fn().mockResolvedValue(undefined);
     const locator = { drop, normalize: async () => ({ toString: () => `getByTestId('zone')` }) };
     const tab = {
       context: { config: await resolveConfig({ browser: { allowedUploadDirs } }) },
       modalStates: vi.fn().mockReturnValue([]),
+      modalStatesMarkdown: vi.fn().mockReturnValue([]),
       refLocator: vi.fn().mockResolvedValue(locator),
       waitForCompletion: vi.fn(async (callback: () => Promise<void>) => await callback()),
     };
@@ -1211,7 +1220,7 @@ describe('browser_drop', () => {
   it('should refuse to drop while a modal state is pending', async () => {
     const harness = await dropHarness();
     harness.tab.modalStates = vi.fn().mockReturnValue([{ type: 'dialog', description: 'alert' }]);
-    harness.tab.modalStatesMarkdown = vi.fn().mockReturnValue(['- alert']);
+    harness.tab.modalStatesMarkdown.mockReturnValue(['- alert']);
 
     await dropTool.handle(harness.context as any, { element: 'Dropzone', ref: 'e1', data: { 'text/plain': 'hi' } }, harness.response as any);
 
@@ -1229,7 +1238,6 @@ describe('browser_drop', () => {
 });
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('browser_drop in a real browser', () => {
-  const dropTool = snapshotTools.find(tool => tool.schema.name === 'browser_drop')!;
   let browser: Browser;
   let scratchDir: string;
 
@@ -1271,7 +1279,7 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('browser_drop in a re
     };
     const response = dropResponse();
     try {
-      await dropTool.handle({ currentTabOrDie: () => tab } as any, { element: 'Dropzone', ref: 'e1', ...params } as any, response as any);
+      await dropTool.handle({ currentTabOrDie: () => tab } as any, { element: 'Dropzone', ref: 'e1', ...params }, response as any);
       return { dropped: await page.evaluate(() => (window as any).dropped), code: response.addCode.mock.calls.map(call => call[0]).join('\n') };
     } finally {
       await context.close();

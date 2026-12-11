@@ -199,21 +199,23 @@ function parseSnapshotLines(yaml: string): SnapshotLine[] {
 
 function assignSubtreeShapes(lines: SnapshotLine[]): void {
   const ids = new Map<string, number>();
-  const children = new Map<number, number[]>();
+  const children = new Array<number[] | undefined>(lines.length);
   for (let index = lines.length - 1; index >= 0; index--) {
     const line = lines[index];
     if (line.indent === line.text.length)
       continue;
-    const key = `${line.role ?? ''}:${children.get(index)?.join(',') ?? ''}`;
-    line.shape = ids.get(key) ?? ids.size + 1;
-    ids.set(key, line.shape);
-    if (line.parentIndex !== -1) {
-      const siblings = children.get(line.parentIndex);
-      if (siblings)
-        siblings.push(line.shape);
-      else
-        children.set(line.parentIndex, [line.shape]);
+    // Roles cannot contain ':', so leaves can reuse their role as the key.
+    const role = line.role ?? '';
+    const childShapes = children[index];
+    const key = childShapes ? `${role}:${childShapes.join(',')}` : role;
+    let shape = ids.get(key);
+    if (shape === undefined) {
+      shape = ids.size + 1;
+      ids.set(key, shape);
     }
+    line.shape = shape;
+    if (line.parentIndex !== -1)
+      (children[line.parentIndex] ??= []).push(shape);
   }
 }
 
