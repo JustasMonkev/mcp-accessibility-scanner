@@ -4,7 +4,7 @@
  */
 
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ElementHandle, Page } from 'playwright';
+import type { ElementHandle, Page } from 'playwright-core';
 import { z } from 'zod';
 import { defineTabTool } from '../../tool.js';
 import { reserveReportPath, writeJsonReport } from '../report.js';

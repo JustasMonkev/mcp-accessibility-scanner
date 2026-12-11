@@ -18,7 +18,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { firefox, type Page } from 'playwright';
+import { firefox, type Page } from 'playwright-core';
 
 // Process-killing probe: opt in only on a disposable Linux runner. Every target
 // must still descend from the exact Firefox process launched by this test.

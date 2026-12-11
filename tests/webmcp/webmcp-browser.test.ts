@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { describe, it } from 'vitest';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
 import { contextFactory } from '../../src/browser/browserContextFactory.js';
 import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';

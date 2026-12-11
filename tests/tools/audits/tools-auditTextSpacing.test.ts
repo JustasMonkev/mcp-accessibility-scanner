@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import auditTextSpacingTools, { buildTextSpacingFindings } from '../../../src/tools/audits/auditTextSpacing.js';
 import { Response } from '../../../src/response.js';
 import { Tab } from '../../../src/browser/tab.js';

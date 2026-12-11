@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 
 import { resolveConfig } from '../../src/config.js';

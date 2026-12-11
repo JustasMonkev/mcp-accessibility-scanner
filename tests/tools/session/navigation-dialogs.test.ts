@@ -18,7 +18,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Route } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Route } from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
 import { Tab } from '../../../src/browser/tab.js';

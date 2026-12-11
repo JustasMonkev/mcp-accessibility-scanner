@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 
 export async function generateLocator(locator: playwright.Locator): Promise<string> {
   try {

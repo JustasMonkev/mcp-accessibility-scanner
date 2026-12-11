@@ -22,7 +22,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it, vi } from 'vitest';
-import playwrightPackage from 'playwright/package.json';
 import playwrightCorePackage from 'playwright-core/package.json';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
@@ -56,7 +55,7 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a p
     const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 5000 });
     const text = JSON.stringify(result.content);
     process.stdout.write(JSON.stringify({ scenario: 'read-only-browser-cache', platform: process.platform, machine: os.machine(), node: process.version,
-      playwright: playwrightPackage.version, playwrightCore: playwrightCorePackage.version, isError: result.isError }) + '\n');
+      playwrightCore: playwrightCorePackage.version, isError: result.isError }) + '\n');
     expect(result.isError).toBe(true);
     expect(text).toMatch(/EACCES|EROFS/);
     expect(text).toContain('Failed to install browser');

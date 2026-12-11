@@ -22,7 +22,7 @@ import { errorMessage } from './utils/errors.js';
 import { fromJsonSchema, specTypeSchemas } from '@modelcontextprotocol/server';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import type { StandardSchemaWithJSON, Tool } from '@modelcontextprotocol/server';
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 import type { Response } from './response.js';
 import type { Tab } from './browser/tab.js';
 

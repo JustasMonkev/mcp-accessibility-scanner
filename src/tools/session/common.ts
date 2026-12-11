@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { defineTabTool, defineTool } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 
 type EmulateMediaOptions = NonNullable<Parameters<playwright.Page['emulateMedia']>[0]>;
 

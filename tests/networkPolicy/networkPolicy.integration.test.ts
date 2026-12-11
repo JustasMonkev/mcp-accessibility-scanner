@@ -22,7 +22,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '../../src/index.js';
 import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
 import { once } from 'node:events';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config.js';

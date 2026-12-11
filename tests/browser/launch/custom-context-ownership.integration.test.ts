@@ -15,7 +15,7 @@
  */
 
 import { Client } from '@modelcontextprotocol/client';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
 import { createConnection } from '../../../src/index.js';
 import { InProcessTransport } from '../../../src/mcp/inProcessTransport.js';

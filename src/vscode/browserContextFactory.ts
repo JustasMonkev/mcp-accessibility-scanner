@@ -28,7 +28,7 @@ export class VSCodeBrowserContextFactory implements BrowserContextFactory {
   readonly appliesStorageState = true;
   readonly sessionsUnsupportedReason = 'the VS Code extension supplies the browser\'s existing context, which every session would share (same tabs, cookies and storage).';
 
-  constructor(private _config: FullConfig, private _playwright: typeof import('playwright'), private _connectionString: string) {}
+  constructor(private _config: FullConfig, private _playwright: typeof import('playwright-core'), private _connectionString: string) {}
 
   async createContext(clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<ContextHandle> {
     assertStorageStateDoesNotResetUserProfile(this._config, vscodeProfileConflictRemedy);

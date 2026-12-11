@@ -86,7 +86,7 @@ const install = defineTool({
       if (architecture !== 'X64' && architecture !== 'X86')
         throw new Error(`Cannot verify native Windows architecture; refusing the Chrome installer. ${workaround}`);
     }
-    const cliUrl = import.meta.resolve('playwright/package.json');
+    const cliUrl = import.meta.resolve('playwright-core/package.json');
     const cliPath = path.join(fileURLToPath(cliUrl), '..', 'cli.js');
     const child = fork(cliPath, ['install', channel], {
       stdio: 'pipe',

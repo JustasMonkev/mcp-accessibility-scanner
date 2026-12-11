@@ -18,7 +18,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { chromium, type BrowserContext } from 'playwright';
+import { chromium, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { BrowserSessionRegistry } from '../../../src/browser/browserSessions.js';
 import { contextFactory, type BrowserContextFactory } from '../../../src/browser/browserContextFactory.js';

@@ -21,7 +21,7 @@ import * as javascript from '../../utils/codegen.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 import { generateLocator } from '../utils.js';
 
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 
 const screenshotSchema = z.object({
   type: z.enum(['png', 'jpeg', 'webp']).default('png').describe('Image format for the screenshot. Default is png.'),

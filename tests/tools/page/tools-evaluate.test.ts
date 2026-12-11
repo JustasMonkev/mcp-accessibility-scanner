@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import evaluateTools, { toFunctionSource } from '../../../src/tools/page/evaluate.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';

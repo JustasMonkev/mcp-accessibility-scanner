@@ -19,7 +19,7 @@ import { defineTabTool } from '../tool.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
 import { errorMessage } from '../../utils/errors.js';
 
-import type { Request, Response } from 'playwright';
+import type { Request, Response } from 'playwright-core';
 import type { Tab } from '../../browser/tab.js';
 
 const requests = defineTabTool({

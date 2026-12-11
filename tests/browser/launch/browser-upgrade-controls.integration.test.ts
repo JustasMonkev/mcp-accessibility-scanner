@@ -20,7 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
-import * as playwright from 'playwright';
+import * as playwright from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
 import { settlesWithin } from '../../helpers/settlesWithin.js';
@@ -34,16 +34,14 @@ if (channel && browserName !== 'chromium')
   throw new Error('MCP_TEST_BROWSER_CHANNEL requires chromium');
 const require = createRequire(import.meta.url);
 const versions = {
-  playwright: require('playwright/package.json').version,
   playwrightCore: require('playwright-core/package.json').version,
 };
-// Only the measured paired pin may retain these upstream deviations. An upgrade
+// Only the measured pin may retain these upstream deviations. An upgrade
 // must pass the intended behavior instead of inheriting a known failure.
-const paired = versions.playwright === versions.playwrightCore ? versions.playwright : undefined;
 // Still present on 1.65.0: Linux WebKit lost aborts reproduced there, and
 // 1.65.0 keeps macOS 14 on the frozen r2251 bundle while still sending the
 // PushAPIEnabled setting that bundle rejects.
-const knownOn = (...measured: string[]) => paired !== undefined && measured.includes(paired);
+const knownOn = (...measured: string[]) => measured.includes(versions.playwrightCore);
 const mac14WebKit = browserName === 'webkit' && process.platform === 'darwin' && os.release().startsWith('23.');
 const knownPageSetupFailure = knownOn('1.65.0') && mac14WebKit;
 let browser: playwright.Browser | undefined;

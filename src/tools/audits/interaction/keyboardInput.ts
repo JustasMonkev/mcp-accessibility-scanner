@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import type { ElementHandle, Page } from 'playwright';
+import type { ElementHandle, Page } from 'playwright-core';
 import type { Bounded } from './scenarioGuard.js';
 
 export async function assertFocusedEditable(target: ElementHandle<Element>, bounded: Bounded): Promise<void> {

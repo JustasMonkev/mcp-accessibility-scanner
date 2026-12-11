@@ -21,7 +21,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
 import { runAxeScan } from '../../../src/tools/audits/axe.js';

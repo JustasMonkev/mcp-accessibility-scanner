@@ -28,7 +28,7 @@ import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
 import { wrapInProcess } from '../../src/mcp/server.js';
 import { VSCodeBrowserContextFactory } from '../../src/vscode/browserContextFactory.js';
 import { listWebMCPTools } from '../../src/webmcp.js';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext } from 'playwright-core';
 import type { Tab } from '../../src/browser/tab.js';
 import type { Response } from '../../src/response.js';
 
@@ -99,7 +99,7 @@ describe('WebMCP follow-up review regressions', () => {
     const browser = { contexts: () => [browserContext], close: async () => {} };
     const config = await resolveConfig({});
     // SAFETY: these fixtures implement only the connected browser surfaces reached by initial listing.
-    const playwright = { chromium: { connect: async () => browser } } as unknown as typeof import('playwright');
+    const playwright = { chromium: { connect: async () => browser } } as unknown as typeof import('playwright-core');
     const factory = new VSCodeBrowserContextFactory(config, playwright, 'ws://127.0.0.1:1234/');
     const client = new Client({ name: 'vscode-context-test', version: '1' });
     try {

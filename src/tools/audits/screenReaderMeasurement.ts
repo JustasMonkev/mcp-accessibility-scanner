@@ -5,7 +5,7 @@
 
 import { frameConcurrency, frameReadTimeoutMs, injectAxeForNames, withConcurrency, withFrameTimeout } from './axe.js';
 
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 
 /** @public */
 export type Rect = { x: number; y: number; width: number; height: number };

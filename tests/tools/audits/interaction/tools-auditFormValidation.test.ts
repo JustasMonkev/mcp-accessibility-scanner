@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type Dialog, type Page } from 'playwright';
+import { chromium, type Browser, type Dialog, type Page } from 'playwright-core';
 import tools from '../../../../src/tools/audits/interaction/auditFormValidation.js';
 import { Response } from '../../../../src/response.js';
 import type { Context } from '../../../../src/browser/context.js';

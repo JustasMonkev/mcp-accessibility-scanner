@@ -28,7 +28,8 @@ async function main(config: FullConfig, connectionString: string, lib: string) {
     printToStderr(`browser_connect: ${error}`);
     process.exit(1);
   }
-  const playwright = await import(lib).then(mod => mod.default ?? mod);
+  // Both supported library names use the same bundled runtime.
+  const playwright = await import('playwright-core');
   const factory = new VSCodeBrowserContextFactory(config, playwright, connectionString);
   await mcpServer.connect(
       {

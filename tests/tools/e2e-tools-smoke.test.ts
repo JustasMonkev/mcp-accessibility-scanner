@@ -19,7 +19,7 @@ import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { resolveConfig } from '../../src/config.js';
 

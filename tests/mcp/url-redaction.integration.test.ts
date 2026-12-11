@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
-import { chromium } from 'playwright';
+import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '../../src/index.js';
 import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';

@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { defineTool } from '../tool.js';
 import { rejectOnAbort } from '../../utils/timeout.js';
 
-import type { Page } from 'playwright';
+import type { Page } from 'playwright-core';
 import type { Response } from '../../response.js';
 
 const maxWaitSeconds = 30;

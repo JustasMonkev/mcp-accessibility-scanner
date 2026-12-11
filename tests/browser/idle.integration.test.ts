@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
-import { chromium, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { contextFactory } from '../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../src/config.js';

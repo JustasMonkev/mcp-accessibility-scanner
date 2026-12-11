@@ -59,7 +59,6 @@
 		"axe-core": "4.14.0",
 		"commander": "15.0.0",
 		"debug": "4.4.3",
-		"playwright": "1.65.1",
 		"playwright-core": "1.65.1",
 		"re2": "1.27.0",
 		"ws": "8.23.0",

@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser } from 'playwright-core';
 import { parseAriaSnapshot } from '../../../../src/tools/audits/auditScreenReader.js';
 import { injectAxeForNames } from '../../../../src/tools/audits/axe.js';
 import { measureScreenReaderElements, readElementFacts } from '../../../../src/tools/audits/screenReaderMeasurement.js';

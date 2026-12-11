@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import { Client } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { Dialog, FileChooser } from 'playwright';
+import type { Dialog, FileChooser } from 'playwright-core';
 import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
 import { renderModalStates } from '../../src/browser/tab.js';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';

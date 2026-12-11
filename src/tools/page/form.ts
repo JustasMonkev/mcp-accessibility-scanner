@@ -20,7 +20,7 @@ import { defineTabTool } from '../tool.js';
 import { generateLocator } from '../utils.js';
 import * as javascript from '../../utils/codegen.js';
 
-import type { Locator } from 'playwright';
+import type { Locator } from 'playwright-core';
 import type { Response } from '../../response.js';
 
 const fillForm = defineTabTool({

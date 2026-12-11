@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
-import { chromium, type Browser, type ConnectOverCDPOptions } from 'playwright';
+import { chromium, type Browser, type ConnectOverCDPOptions } from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';

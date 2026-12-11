@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { JSHandle, Page } from 'playwright';
+import type { JSHandle, Page } from 'playwright-core';
 import { defineTabTool } from '../tool.js';
 import { fileResource, reserveReportPath, writeJsonReport } from './report.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from '../../utils/fileUtils.js';

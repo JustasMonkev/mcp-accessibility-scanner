@@ -20,7 +20,7 @@ import fs from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { webkit } from 'playwright';
+import { webkit } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 
 // Opt-in upstream #42803 probe. Requires the pinned WebKit bundle and OpenSSL.

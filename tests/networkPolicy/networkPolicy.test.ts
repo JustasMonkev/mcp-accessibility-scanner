@@ -21,7 +21,7 @@ import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../../s
 import { resolveConfig } from '../../src/config.js';
 import { createConnection } from '../../src/index.js';
 import type { FullConfig } from '../../src/config.js';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext } from 'playwright-core';
 
 function createMockContext() {
   const session = Object.assign(new EventEmitter(), {

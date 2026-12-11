@@ -23,7 +23,6 @@ import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it, vi } from 'vitest';
-import playwrightPackage from 'playwright/package.json' with { type: 'json' };
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
@@ -67,8 +66,7 @@ it.skipIf(!enabled).each(['chrome', 'chrome-beta'])(
         const text = JSON.stringify(result.content);
         process.stdout.write(JSON.stringify({ scenario: 'real-windows-native-architecture', channel,
           expectedNativeMachine, platform: process.platform, release: os.release(), machine: os.machine(),
-          node: process.version, nodeArchitecture: process.arch, playwright: playwrightPackage.version,
-          playwrightCore: playwrightCorePackage.version, installerForks: fork.mock.calls.length,
+          node: process.version, nodeArchitecture: process.arch, playwrightCore: playwrightCorePackage.version, installerForks: fork.mock.calls.length,
           installerExecution: 'stubbed; no browser installation attempted', decoyWorkingDirectory: true, isError: result.isError }) + '\n');
         if (expectedNativeMachine === 'ARM64') {
           expect(result.isError, text).toBe(true);

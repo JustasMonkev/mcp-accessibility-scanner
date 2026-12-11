@@ -30,7 +30,7 @@ import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 import type { AxeViolation } from '../audits/axe.js';
 import type { Response } from '../../response.js';
 import type { Tab } from '../../browser/tab.js';
-import type * as playwright from 'playwright';
+import type * as playwright from 'playwright-core';
 
 const maxAnnotatedElements = 50;
 

@@ -20,7 +20,7 @@ import { defineTabTool } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 import { generateLocator } from '../utils.js';
 
-import type { Page } from 'playwright';
+import type { Page } from 'playwright-core';
 
 type AriaRole = Parameters<Page['getByRole']>[0];
 

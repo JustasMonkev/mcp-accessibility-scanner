@@ -141,7 +141,7 @@ jobs:
           NPM_CONFIG_STRICT_ALLOW_SCRIPTS: 'true'
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium chrome
+        run: npx playwright-core install --with-deps chromium chrome
 
       - name: Run lint
         run: npm run lint

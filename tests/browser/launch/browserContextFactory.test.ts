@@ -31,7 +31,7 @@ const { connectOverCDP, spawnMock, startTraceViewerServerMock } = vi.hoisted(() 
 
 vi.mock('../../../src/utils/cdpConnection.js', () => ({ connectOverCDP }));
 
-vi.mock('playwright', () => ({
+vi.mock('playwright-core', () => ({
   chromium: {
     connect: vi.fn(),
     connectOverCDP,
@@ -70,7 +70,7 @@ vi.mock('playwright-core/lib/coreBundle', async () => {
   };
 });
 
-import * as playwright from 'playwright';
+import * as playwright from 'playwright-core';
 import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { ExtensionContextFactory } from '../../../src/extension/extensionContextFactory.js';
 import { VSCodeBrowserContextFactory } from '../../../src/vscode/browserContextFactory.js';

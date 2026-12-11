@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import * as playwright from 'playwright';
+import * as playwright from 'playwright-core';
 import { CDPRelayServer } from '../../src/extension/cdpRelay.js';
 import { ExtensionContextFactory } from '../../src/extension/extensionContextFactory.js';
 import { ExtensionProtocolV2 } from '../../src/extension/cdpRelayV2.js';

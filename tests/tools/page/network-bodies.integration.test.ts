@@ -16,7 +16,7 @@
 
 import http from 'node:http';
 import { expect, it } from 'vitest';
-import { chromium, firefox, webkit } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
