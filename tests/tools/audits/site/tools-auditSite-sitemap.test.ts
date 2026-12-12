@@ -1,12 +1,11 @@
 import { createServer } from 'node:http';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import * as axe from '../../../../src/tools/audits/axe.js';
 import * as representativeUrls from '../../../../src/utils/crawl/representativeUrls.js';
-import { createAxeResult, createHarness, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 describe('audit_site sitemaps and representative pages', () => {
-  let writeFileSpy: ReturnType<typeof vi.spyOn>;
+  let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();
@@ -19,7 +18,7 @@ describe('audit_site sitemaps and representative pages', () => {
     const { response } = createHarness({}, {
       sitemapXmlByUrl: { [sitemapUrl]: `<urlset>${listed.map(url => `<url><loc>${url}</loc></url>`).join('')}</urlset>` },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'sitemap', sitemapUrl, maxPages: 3, pageSelection: 'representative', waitAfterNavigationMs: 0 }), response);
 
@@ -44,7 +43,7 @@ describe('audit_site sitemaps and representative pages', () => {
       'https://example.com/items/30?filter%3Dtag=red',
     ];
     const { response } = createHarness({});
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
     await tool.handle(response.context, tool.schema.inputSchema.parse({
       strategy: 'provided', pageSelection: 'representative', urls, maxPages: 2, concurrency: 1,
     }), response);
@@ -57,7 +56,7 @@ describe('audit_site sitemaps and representative pages', () => {
     const listed = Array.from({ length: 6 }, (_, index) => `https://example.com/section-${index}/page`);
     const { response } = createHarness({});
     const select = vi.spyOn(representativeUrls, 'selectRepresentativeUrls').mockImplementation((urls, k) => ({ urls: urls.slice(0, k), complete: false }));
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'provided', urls: listed, maxPages: 2, pageSelection: 'representative', waitAfterNavigationMs: 0 }), response);
 
@@ -73,7 +72,7 @@ describe('audit_site sitemaps and representative pages', () => {
   it('keeps listed order and reports no selection in discovery mode', async () => {
     const urls = ['https://example.com/blog/a', 'https://example.com/blog/b', 'https://example.com/blog/c', 'https://example.com/about'];
     const { response } = createHarness({});
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'provided', urls, maxPages: 2, waitAfterNavigationMs: 0 }), response);
 
@@ -112,7 +111,7 @@ describe('audit_site sitemaps and representative pages', () => {
         [next]: urlset(urls[2] + '#again', urls[3]),
       },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
     await tool.handle(response.context, tool.schema.inputSchema.parse({
       strategy: 'sitemap', pageSelection: 'representative', maxPages: 3, waitAfterNavigationMs: 0,
     }), response);
@@ -139,7 +138,7 @@ describe('audit_site sitemaps and representative pages', () => {
       },
       sitemapRedirectMap: { [base + 'maps/alias']: 'blog.xml' },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'sitemap', pageSelection, maxPages, waitAfterNavigationMs: 0 }), response);
 
@@ -170,7 +169,7 @@ describe('audit_site sitemaps and representative pages', () => {
     const products = Array.from({ length: 12 }, (_, i) => base + 'products/' + (i + 1));
     const help = [products[0] + '?utm_source=child', base + 'help/returns'];
     const root = base + 'sitemap.xml';
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
     for (const rootXml of [urlset(...products, ...help), sitemapIndex('products.xml', 'help.xml')]) {
       const { response, crawlTab } = createHarness({}, {
         sitemapXmlByUrl: { [root]: rootXml, [base + 'products.xml']: urlset(...products), [base + 'help.xml']: urlset(...help) },
@@ -194,7 +193,7 @@ describe('audit_site sitemaps and representative pages', () => {
           <!-- <loc>/comment</loc> --><loc><![CDATA[https://example.com/real.xml]]></loc></url></urlset>`,
       },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
     await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'sitemap', waitAfterNavigationMs: 0 }), response);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([root, child]);
     expect(crawlTab.navigate.mock.calls.map(([url]: [string]) => url)).toEqual(['https://example.com/real.xml']);
@@ -311,7 +310,7 @@ describe('audit_site sitemaps and representative pages', () => {
         <url><loc>https://example.com/quotes?x=&lt;&gt;&quot;&apos;</loc></url>
         <url><loc><![CDATA[https://example.com/cdata/&amp;]]></loc></url><url><loc>https://example.com/numeric/&#50;</loc></url></urlset>` },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
     await tool.handle(response.context, tool.schema.inputSchema.parse({
       strategy: 'sitemap', maxPages: 10, maxDepth: 0, excludePathPatterns: [], ignoreQueryParams: [], waitAfterNavigationMs: 0,
     }), response);
@@ -368,9 +367,9 @@ describe('audit_site sitemaps and representative pages', () => {
     const { context, response, crawlTab } = createHarness({ [pageUrl]: [] }, {
       ...endpoint,
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'provided',
       urls: [pageUrl],
       maxPages: 1,
@@ -387,7 +386,7 @@ describe('audit_site sitemaps and representative pages', () => {
       },
     });
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl: 'https://169.254.169.254/latest/sitemap.xml',
       maxPages: 10,
@@ -401,7 +400,7 @@ describe('audit_site sitemaps and representative pages', () => {
   it('rejects a sitemap URL with a non-http scheme', async () => {
     const { context, response } = createHarness({});
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl: 'file:///etc/sitemap.xml',
       maxPages: 10,
@@ -417,11 +416,9 @@ describe('audit_site sitemaps and representative pages', () => {
         'https://blog.example.com/sitemap.xml': '<urlset><url><loc>https://example.com/one</loc></url></urlset>',
       },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl: 'https://blog.example.com/sitemap.xml',
       maxPages: 10,
@@ -439,7 +436,7 @@ describe('audit_site sitemaps and representative pages', () => {
       network: { blockedOrigins: ['blocked.example'] },
     });
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
@@ -461,7 +458,7 @@ describe('audit_site sitemaps and representative pages', () => {
       network: { blockedOrigins: ['169.254.169.254'] },
     });
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
@@ -481,7 +478,7 @@ describe('audit_site sitemaps and representative pages', () => {
       network: { allowedOrigins: ['allowed.example'] },
     });
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
@@ -502,7 +499,7 @@ describe('audit_site sitemaps and representative pages', () => {
       sitemapXmlByUrl: { [redirectTarget]: '<urlset />' },
     });
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
@@ -521,7 +518,7 @@ describe('audit_site sitemaps and representative pages', () => {
       sitemapRedirectMap[`https://example.com/sitemap-${index}.xml`] = `https://example.com/sitemap-${index + 1}.xml`;
     const { context, response, fetchMock } = createHarness({}, { sitemapRedirectMap });
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
@@ -539,7 +536,7 @@ describe('audit_site sitemaps and representative pages', () => {
       sitemapXmlByUrl: { [sitemapUrl]: 'x'.repeat(10 * 1024 * 1024 + 1) },
     });
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'sitemap',
       sitemapUrl,
       maxPages: 10,
@@ -579,7 +576,7 @@ describe('audit_site sitemaps and representative pages', () => {
         cookiesForUrl: () => [{ name: 'sid' }],
       });
 
-      await tool.handle(context as any, parseParams({
+      await tool.handle(context, parseParams({
         startUrl: `${baseUrl}/`,
         strategy: 'sitemap',
         sitemapUrl,

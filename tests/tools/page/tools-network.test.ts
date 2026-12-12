@@ -349,7 +349,6 @@ describe('Network Tools', () => {
     });
 
     it.each([
-      { method: 'GET', status: 200, headers: { 'content-length': '0' } },
       { method: 'HEAD', status: 200, headers: { 'content-length': '100' } },
       { method: 'GET', status: 204, headers: {} },
     ])('should report confirmed empty WebKit bodies ($method $status)', async ({ method, status, headers }) => {

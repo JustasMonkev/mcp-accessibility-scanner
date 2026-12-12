@@ -7,6 +7,7 @@ import { Context } from '../../../src/browser/context.js';
 import { Response } from '../../../src/response.js';
 import { renderModalStates, type Tab } from '../../../src/browser/tab.js';
 import * as axe from '../../../src/tools/audits/axe.js';
+import { createAxeResult as axeResult, createViolation } from './axeFixtures.js';
 
 // The page's media emulation as an unconfigured browser reports it. Variants
 // fall back to this rather than to null, so emulation the session was created
@@ -28,33 +29,9 @@ function pageState(zoom = '', media: Record<string, unknown> = {}) {
   return { zoom, media: { ...defaultMedia, ...media } };
 }
 
-function createViolation(id: string) {
-  return {
-    id,
-    impact: 'moderate' as const,
-    tags: ['wcag2aa'],
-    help: `${id} help`,
-    helpUrl: `https://example.com/rules/${id}`,
-    description: `${id} description`,
-    nodes: [
-      {
-        target: ['#target'],
-        html: `<div>${id}</div>`,
-        failureSummary: `${id} failure`,
-      },
-    ],
-  };
-}
-
 function createAxeResult(url: string, violationIds: string[], incompleteIds: string[] = []) {
-  return {
-    url,
-    violations: violationIds.map(id => createViolation(id)),
-    incomplete: incompleteIds.map(id => createViolation(id)),
-    passes: [],
-    inapplicable: [],
-    unscannedFrames: [],
-  } as any;
+  const rule = (id: string) => ({ ...createViolation(id, `<div>${id}</div>`), impact: 'moderate' as const });
+  return axeResult(url, violationIds.map(rule), incompleteIds.map(rule));
 }
 
 function createMatrixHarness(outputFile: string, requestContext?: any) {

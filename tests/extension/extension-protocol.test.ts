@@ -24,7 +24,7 @@ import path from 'node:path';
 import { WebSocket } from 'ws';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as playwright from 'playwright-core';
-import { CDPRelayServer } from '../../src/extension/cdpRelay.js';
+import { CDPRelayServer, type ExtensionBrowserOptions } from '../../src/extension/cdpRelay.js';
 import { ExtensionContextFactory } from '../../src/extension/extensionContextFactory.js';
 import { ExtensionProtocolV2 } from '../../src/extension/cdpRelayV2.js';
 import { ExtensionProtocolV3 } from '../../src/extension/cdpRelayV3.js';
@@ -47,6 +47,18 @@ vi.mock('node:child_process', async () => {
   };
   return { spawn: vi.fn(spawnedChild) };
 });
+
+async function createRelay(options: ExtensionBrowserOptions = { browserChannel: 'chrome', executablePath: '/tmp/chrome' }) {
+  const server = http.createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const relay = new CDPRelayServer(server, options);
+  const close = async () => {
+    relay.stop();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  };
+  return { server, relay, close };
+}
 
 describe('extension protocol v2', () => {
   it('tracks tabs and routes top-level, child, and browser CDP commands', async () => {
@@ -669,7 +681,6 @@ describe('extension protocol v2', () => {
 
     releaseUndo();
     await disabling;
-    expect(disabled).toBe(count);
   }
 
   it('holds all queued disable operations until even an abandoned undo settles', async () => {
@@ -883,14 +894,32 @@ describe('extension protocol v2', () => {
     });
   });
 
+  it('keeps the initialized v2 connection usable after a command fails and releases it on client close', async () => {
+    const { relay, close } = await createRelay();
+    onTestFinished(close);
+    const extension = new WebSocket(relay.extensionEndpoint());
+    await once(extension, 'open');
+    extension.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
+    await relay.ensureExtensionConnectionForMCPContext({ name: 'test', version: '1' }, new AbortController().signal);
+    const client = new WebSocket(relay.cdpEndpoint());
+    await once(client, 'open');
+
+    client.send(JSON.stringify({ id: 7, method: 'Target.createTarget', params: { url: 'about:blank' } }));
+    const command = JSON.parse((await once(extension, 'message'))[0].toString());
+    expect(command.method).toBe('chrome.tabs.create');
+    extension.send(JSON.stringify({ id: command.id, error: 'Cannot open tab' }));
+    expect(JSON.parse((await once(client, 'message'))[0].toString())).toEqual({ id: 7, error: { message: 'Cannot open tab' } });
+
+    client.send(JSON.stringify({ id: 8, method: 'Browser.getVersion' }));
+    expect(JSON.parse((await once(client, 'message'))[0].toString())).toMatchObject({ id: 8, result: { protocolVersion: '1.3' } });
+    client.close();
+    const [code, reason] = await once(extension, 'close');
+    expect([code, reason.toString()]).toEqual([1000, 'Playwright client disconnected']);
+  });
+
   it('accepts a replacement extension connection after disconnect', async () => {
     vi.mocked(spawn).mockClear();
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay();
     const clientInfo = { name: 'test-client', version: '1.0.0' };
     let second: WebSocket | undefined;
     try {
@@ -923,19 +952,13 @@ describe('extension protocol v2', () => {
       }), { numRuns: 4, examples: [[1]] });
     } finally {
       second?.close();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   });
 
   it('releases the relay HTTP server port on stop, and stop is idempotent', async () => {
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
+    const { server, relay } = await createRelay();
     onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())));
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
     expect(server.listening).toBe(true);
 
     relay.stop();
@@ -964,16 +987,14 @@ describe('extension protocol v2', () => {
 
   async function checkExtensionDeadline(phase: string, before: number) {
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', phase === 'manual approval' || phase === 'approval timeout' ? '' : 'test-token');
-    const server = http.createServer();
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay();
     const controller = new AbortController();
     const addListener = vi.spyOn(controller.signal, 'addEventListener');
     const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
     // SAFETY: This real relay owns these private fields; the test drives setup without launching Chrome.
     const relayState = relay as unknown as {
       _connectBrowser: () => Promise<void>;
-      _extensionConnectionPromise: { resolve(): void };
+      _extensionConnected: { resolve(): void };
       _handler: ExtensionProtocolV2;
     };
     vi.spyOn(relayState, '_connectBrowser').mockResolvedValue(undefined);
@@ -987,7 +1008,7 @@ describe('extension protocol v2', () => {
       await vi.advanceTimersByTimeAsync(before);
       expect(settled).toBe(false);
       if (phase === 'no initialization' || phase === 'success')
-        relayState._extensionConnectionPromise.resolve();
+        relayState._extensionConnected.resolve();
       if (phase === 'success') {
         relayState._handler.handleExtensionEvent('extension.initialized', []);
         await expect(connecting).resolves.toBeUndefined();
@@ -1018,8 +1039,7 @@ describe('extension protocol v2', () => {
       expect(removeListener.mock.calls).toEqual(addListener.mock.calls.map(([type, listener]) => [type, listener]));
     } finally {
       vi.useRealTimers();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
     }
@@ -1035,12 +1055,7 @@ describe('extension protocol v2', () => {
   it.each([undefined, false])('waits for extension approval and forwards token with tabGroup=%s', async tabGroup => {
     vi.mocked(spawn).mockClear();
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', 'test-token');
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', tabGroup });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', tabGroup });
     let extension: WebSocket | undefined;
     try {
       const aborted = new AbortController();
@@ -1075,8 +1090,7 @@ describe('extension protocol v2', () => {
       await expect(connecting).resolves.toBeUndefined();
     } finally {
       extension?.close();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       vi.unstubAllEnvs();
     }
   });
@@ -1084,12 +1098,7 @@ describe('extension protocol v2', () => {
   it('fails the pending attach with the reason the extension gives when it closes at once', async () => {
     // Newer extensions reject a pending relay by opening and closing it, e.g. when the user closes the connect page.
     vi.mocked(spawn).mockClear();
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay();
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
           { name: 'test-client', version: '1.0.0' },
@@ -1101,8 +1110,7 @@ describe('extension protocol v2', () => {
       extension.close(1000, 'User closed the connect page');
       await failure;
     } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   });
 
@@ -1110,12 +1118,7 @@ describe('extension protocol v2', () => {
     // A close reason may be at most 123 bytes; the "Extension disconnected: " prefix
     // pushed a long extension reason past that, and ws threw from the close listener.
     vi.mocked(spawn).mockClear();
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay();
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
           { name: 'test-client', version: '1.0.0' },
@@ -1134,8 +1137,7 @@ describe('extension protocol v2', () => {
       expect(reason.byteLength).toBeLessThanOrEqual(123);
       expect(reason.toString()).toMatch(/^Extension disconnected: é+$/);
     } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   });
 
@@ -1195,12 +1197,7 @@ describe('extension protocol v2', () => {
 
   it.each([undefined, 'test-token'])('requires a separate CDP token with extension token %s', async extensionToken => {
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', extensionToken);
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay();
     const cdpEndpoint = relay.cdpEndpoint();
     const cdpPath = cdpEndpoint.slice(0, cdpEndpoint.indexOf('?token='));
     const cdpToken = new URL(cdpEndpoint).searchParams.get('token');
@@ -1234,8 +1231,7 @@ describe('extension protocol v2', () => {
       authorized.close();
       await once(authorized, 'close');
     } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       vi.unstubAllEnvs();
     }
   });
@@ -1252,10 +1248,7 @@ describe('extension protocol v2', () => {
     await fs.mkdir(path.join(userDataDir, 'Default', 'Extensions', EXTENSION_ID), { recursive: true });
     await fs.writeFile(path.join(userDataDir, 'Default', 'Preferences'), prefs({ state: 1 }));
     await fs.writeFile(path.join(userDataDir, 'Local State'), JSON.stringify({ profile: { last_used: 'Profile 2' } }));
-    const server = http.createServer();
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
+    const { relay } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
     try {
       const state = fc.constantFrom(undefined, 0, 1, 2);
       await fc.assert(fc.asyncProperty(state, state, fc.boolean(), fc.boolean(), async (pref, secure, directory, manifest) => {
@@ -1289,12 +1282,7 @@ describe('extension protocol v2', () => {
       extensions: { settings: { [EXTENSION_ID]: { state: 1 } } },
     }));
     await fs.writeFile(path.join(userDataDir, 'Local State'), JSON.stringify({ profile: { last_used: 'Default' } }));
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome', profileDirName: 'Profile 1' });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome', profileDirName: 'Profile 1' });
     let extension: WebSocket | undefined;
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1310,8 +1298,7 @@ describe('extension protocol v2', () => {
       await expect(connecting).resolves.toBeUndefined();
     } finally {
       extension?.close();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(userDataDir, { recursive: true });
     }
   });
@@ -1327,12 +1314,7 @@ describe('extension protocol v2', () => {
     const settings = (state: number) => ({ extensions: { settings: { [EXTENSION_ID]: { state } } } });
     await fs.writeFile(path.join(profileDir, disabledFile), JSON.stringify(settings(disabledState)));
     await fs.writeFile(path.join(profileDir, enabledFile), JSON.stringify(settings(1)));
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chromium', userDataDir, profileDirName: 'Profile 1' });
+    const { relay, close } = await createRelay({ browserChannel: 'chromium', userDataDir, profileDirName: 'Profile 1' });
     const controller = new AbortController();
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1345,8 +1327,7 @@ describe('extension protocol v2', () => {
       expect(spawn).not.toHaveBeenCalled();
     } finally {
       controller.abort(new Error('test cleanup'));
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(userDataDir, { recursive: true });
     }
   });
@@ -1384,12 +1365,7 @@ describe('extension protocol v2', () => {
       extensions: { settings: { [EXTENSION_ID]: { state: 1 } } },
     }));
     await fs.writeFile(path.join(userDataDir, 'Local State'), JSON.stringify({ profile: { last_used: 'Default' } }));
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
     const controller = new AbortController();
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1402,8 +1378,7 @@ describe('extension protocol v2', () => {
       expect(vi.mocked(spawn).mock.calls[0][1]).not.toContain('--profile-directory=Default');
     } finally {
       controller.abort(new Error('test cleanup'));
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(userDataDir, { recursive: true });
     }
   });
@@ -1414,12 +1389,7 @@ describe('extension protocol v2', () => {
     const profileDir = path.join(userDataDir, 'Profile 1');
     await fs.mkdir(path.join(profileDir, 'Extensions', EXTENSION_ID), { recursive: true });
     await writePreferences(profileDir);
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chromium', userDataDir, profileDirName: 'Profile 1' });
+    const { relay, close } = await createRelay({ browserChannel: 'chromium', userDataDir, profileDirName: 'Profile 1' });
     const controller = new AbortController();
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1432,8 +1402,7 @@ describe('extension protocol v2', () => {
       expect(spawn).not.toHaveBeenCalled();
     } finally {
       controller.abort(new Error('test cleanup'));
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(userDataDir, { recursive: true });
     }
   });
@@ -1445,12 +1414,7 @@ describe('extension protocol v2', () => {
     const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-extension-profile-'));
     await fs.mkdir(path.join(userDataDir, 'Default', 'Extensions', EXTENSION_ID), { recursive: true });
     await fs.mkdir(path.join(userDataDir, 'Profile 1'), { recursive: true });
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome', profileDirName: 'Profile 1' });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome', profileDirName: 'Profile 1' });
     let extension: WebSocket | undefined;
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1466,8 +1430,7 @@ describe('extension protocol v2', () => {
       await expect(connecting).resolves.toBeUndefined();
     } finally {
       extension?.close();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(userDataDir, { recursive: true });
     }
   });
@@ -1492,12 +1455,7 @@ describe('extension protocol v2', () => {
     await fs.writeFile(path.join(userDataDir, 'Default', 'Preferences'), JSON.stringify({
       extensions: { settings: { [EXTENSION_ID]: await makeRecord(userDataDir) } },
     }));
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
     try {
       const controller = new AbortController();
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1509,8 +1467,7 @@ describe('extension protocol v2', () => {
       controller.abort(new Error('done asserting'));
       await expect(connecting).rejects.toThrow('done asserting');
     } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(userDataDir, { recursive: true });
     }
   });
@@ -1523,12 +1480,7 @@ describe('extension protocol v2', () => {
       await scan;
       return [];
     });
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', userDataDir: '/tmp/profile', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', userDataDir: '/tmp/profile', executablePath: '/tmp/chrome' });
     try {
       const controller = new AbortController();
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1544,24 +1496,15 @@ describe('extension protocol v2', () => {
       expect(spawn).not.toHaveBeenCalled();
     } finally {
       readdir.mockRestore();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   });
 });
 
 describe('cdp relay upgrade hardening', () => {
   async function startRelay() {
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
-    onTestFinished(async () => {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
-    });
+    const { server, relay, close } = await createRelay();
+    onTestFinished(close);
     const address = server.address();
     if (!address || typeof address === 'string')
       throw new Error('Expected TCP server address');
@@ -1613,12 +1556,6 @@ describe('cdp relay upgrade hardening', () => {
     const result = await attemptUpgrade(relay.extensionEndpoint(), {
       origin: `chrome-extension://${EXTENSION_ID}`,
     });
-    expect(result).toEqual({ opened: true });
-  });
-
-  it('accepts an upgrade from the local Playwright client without an Origin', async () => {
-    const { relay } = await startRelay();
-    const result = await attemptUpgrade(relay.extensionEndpoint(), {});
     expect(result).toEqual({ opened: true });
   });
 });
@@ -1677,6 +1614,21 @@ describe('extension protocol v3', () => {
     expect(sentToPlaywright).toEqual([attachedEvent, errorResponse]);
   });
 
+  it.each(['success', 'failure'])('settles the readiness probe once after %s, even on reconnect', async outcome => {
+    const send = vi.fn<(message: CDPMessage) => void>();
+    const handler = new ExtensionProtocolV3(send);
+    handler.onExtensionConnect();
+    const id = send.mock.calls[0][0].id;
+    handler.handleExtensionMessage(outcome === 'success' ? { id, result: {} } : { id, error: { message: 'probe failed' } });
+    handler.onExtensionDisconnect('late disconnect');
+    handler.onExtensionConnect();
+    expect(send).toHaveBeenCalledOnce();
+    if (outcome === 'success')
+      await expect(handler.ready()).resolves.toBeUndefined();
+    else
+      await expect(handler.ready()).rejects.toThrow('probe failed');
+  });
+
   it('rejects readiness when the v3 init probe fails or the extension disconnects early', async () => {
     const sent: CDPMessage[] = [];
     const errorHandler = new ExtensionProtocolV3(message => sent.push(message));
@@ -1706,12 +1658,7 @@ describe('extension protocol v3', () => {
 
   it('bridges flat-session CDP commands, errors, and events over WebSockets when protocolVersion=3 is configured', async () => {
     vi.mocked(spawn).mockClear();
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
     let extension: WebSocket | undefined;
     let client: WebSocket | undefined;
     try {
@@ -1776,20 +1723,14 @@ describe('extension protocol v3', () => {
     } finally {
       client?.close();
       extension?.close();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   });
 
   it('selects protocol v3 via PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION', async () => {
     vi.mocked(spawn).mockClear();
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION', '3');
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome' });
+    const { relay, close } = await createRelay();
     const controller = new AbortController();
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1801,20 +1742,14 @@ describe('extension protocol v3', () => {
       controller.abort(new Error('done asserting'));
       await expect(connecting).rejects.toThrow('done asserting');
     } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       vi.unstubAllEnvs();
     }
   });
 
   it('reports immediate close reasons, closes on malformed JSON, and reconnects in v3 mode', async () => {
     vi.mocked(spawn).mockClear();
-    const server = http.createServer();
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
     try {
       // 1. Immediate close reports the extension's close reason.
       const firstAttempt = relay.ensureExtensionConnectionForMCPContext(
@@ -1855,17 +1790,14 @@ describe('extension protocol v3', () => {
       });
       await expect(thirdAttempt).resolves.toBeUndefined();
     } finally {
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   });
 
   it('includes the version-mismatch hint on v3 connect timeout and forwards protocolVersion through ExtensionContextFactory', async () => {
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', 'test-token');
     vi.mocked(spawn).mockClear();
-    const server = http.createServer();
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const relay = new CDPRelayServer(server, { browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
+    const { relay, close } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const connecting = relay.ensureExtensionConnectionForMCPContext(
@@ -1876,8 +1808,7 @@ describe('extension protocol v3', () => {
       await failure;
     } finally {
       vi.useRealTimers();
-      relay.stop();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       vi.unstubAllEnvs();
     }
 

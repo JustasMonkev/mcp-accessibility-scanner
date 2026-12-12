@@ -20,6 +20,7 @@ import path from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import { canLaunchBundledChromium } from '../helpers/chromium.js';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { resolveConfig } from '../../src/config.js';
 
@@ -122,25 +123,6 @@ function extractReportPath(text: string): string {
 
 function extractResourceLinks(result: { content: Array<{ type: string, uri?: string, name?: string }> }) {
   return result.content.filter(item => item.type === 'resource_link');
-}
-
-const hasBundledChromium = fs.existsSync(chromium.executablePath());
-async function canLaunchBundledChromium(): Promise<boolean> {
-  if (!hasBundledChromium)
-    return false;
-
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch({
-      headless: true,
-      chromiumSandbox: false,
-    });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await browser?.close().catch(() => undefined);
-  }
 }
 
 const canRunE2E = await canLaunchBundledChromium();

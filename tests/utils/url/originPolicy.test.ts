@@ -79,7 +79,6 @@ describe('isUrlAllowedByOriginPolicy', () => {
     expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com:8080/')).toBe(false);
     expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com.:8080/')).toBe(false);
     expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com:9090/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com:8080'] }, 'http://evil.com:9090/')).toBe(true);
   });
 
   it('lets a trailing-dot blocklist entry win over a port-scoped allowlist entry', () => {

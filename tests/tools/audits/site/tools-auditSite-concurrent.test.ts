@@ -3,7 +3,8 @@ import fc from 'fast-check';
 import { Context } from '../../../../src/browser/context.js';
 import { Response } from '../../../../src/response.js';
 import * as axe from '../../../../src/tools/audits/axe.js';
-import { auditSiteTool, createAxeResult, createViolation, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { createAxeResult, createViolation } from '../axeFixtures.js';
+import { auditSiteTool, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 // Every crawl tab gets a page of its own, with its own current URL, and
 // navigations take as long as `delayFor` says, so pages finish out of order.
@@ -97,7 +98,7 @@ function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
 }
 
 describe('audit_site concurrent crawl', () => {
-  let writeFileSpy: ReturnType<typeof vi.spyOn>;
+  let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();

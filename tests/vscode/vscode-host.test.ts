@@ -15,7 +15,8 @@
  */
 
 import fc from 'fast-check';
-import { EventEmitter } from 'node:events';
+import { makeInnerBackend, mockProvider, refusingTransport } from '../helpers/proxy.js';
+import { mockContextHandle } from '../browser/contextHarness.js';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
@@ -27,39 +28,13 @@ import { wrapInProcess } from '../../src/mcp/server.js';
 import { VSCodeProxyBackend } from '../../src/vscode/host.js';
 
 function makeFakeContextFactory(sessionsUnsupportedReason?: string) {
-  const createContext = vi.fn(async (..._args: any[]) => {
-    const browserContext: any = new EventEmitter();
-    browserContext.newPage = vi.fn(async () => {
-      // Like Playwright, announce the page through 'page' so its tab registers.
-      const page = Object.assign(new EventEmitter(), { setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'about:blank' });
-      browserContext.emit('page', page);
-      return page;
-    });
-    browserContext.pages = vi.fn().mockReturnValue([]);
-    browserContext.route = vi.fn().mockResolvedValue(undefined);
-    return { browserContext, close: vi.fn().mockResolvedValue(undefined) };
-  });
-  return { createContext, sessionsUnsupportedReason } as any;
-}
-
-function makeInnerBackend(toolName: string) {
-  const backend = {
-    toolName,
-    closed: 0,
-    calls: [] as string[],
-    listTools: async () => [{ name: toolName, description: toolName, inputSchema: { type: 'object' as const, properties: {} } }],
-    callTool: async (name: string) => {
-      backend.calls.push(name);
-      return { content: [{ type: 'text' as const, text: toolName }] };
-    },
-    serverClosed: () => {
-      backend.closed++;
-    },
-  };
-  return backend;
+  const createContext = vi.fn(async () => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) }));
+  return { createContext, sessionsUnsupportedReason };
 }
 
 describe('VSCodeProxyBackend', () => {
+  const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
+
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -76,7 +51,7 @@ describe('VSCodeProxyBackend', () => {
     await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
     vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => wrapInProcess(child));
 
-    const switched = await backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
+    const switched = await backend.callTool('browser_connect', connectArgs);
 
     expect(switched.isError).not.toBe(true);
     expect(defaultInner.closed).toBe(1);
@@ -90,8 +65,6 @@ describe('VSCodeProxyBackend', () => {
   // closes the provider it replaced: a failed handshake must not strand the
   // connection without the provider that was working.
   describe('switching the per-connection provider', () => {
-    const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
-
     async function makeBackend() {
       const defaultInner = makeInnerBackend('tool_default');
       const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => wrapInProcess(defaultInner));
@@ -99,14 +72,6 @@ describe('VSCodeProxyBackend', () => {
       await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
       return { backend, defaultInner, context };
     }
-
-    const refusingTransport = () => ({
-      start: async () => {
-        throw new Error('handshake refused');
-      },
-      send: async () => {},
-      close: async () => {},
-    });
 
     it('keeps the working provider when the replacement handshake fails', async () => {
       const { backend, defaultInner, context } = await makeBackend();
@@ -208,7 +173,7 @@ describe('VSCodeProxyBackend', () => {
       await connect();
     });
 
-    await backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
+    await backend.callTool('browser_connect', connectArgs);
 
     expect(createSwitchTransport).toHaveBeenCalledTimes(1);
     const transport = await createSwitchTransport.mock.results[0].value;
@@ -257,7 +222,7 @@ describe('VSCodeProxyBackend', () => {
       close,
     };
 
-    const result = await backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
+    const result = await backend.callTool('browser_connect', connectArgs);
 
     expect(result.isError).toBe(true);
     expect(String((result.content as any[])[0].text)).toContain('contradict each other');
@@ -405,7 +370,7 @@ describe('VSCodeProxyBackend', () => {
     );
     const childCallTool = vi.spyOn(childBackend, 'callTool');
     vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => wrapInProcess(childBackend));
-    const switched = await backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
+    const switched = await backend.callTool('browser_connect', connectArgs);
     expect(switched.isError).not.toBe(true);
 
     await backend.callTool('browser_tabs', { action: 'list' });
@@ -437,34 +402,32 @@ describe('VSCodeProxyBackend', () => {
     async function makeSharedSetup() {
       const config = await resolveConfig({});
       const slot = new SharedClientSlot();
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      const defaultTransportFactory = async () => {
-        const inner = makeInnerBackend('tool_default');
-        defaults.push(inner);
-        return await wrapInProcess(inner);
-      };
+      const defaults = mockProvider('tool_default');
+      const children = mockProvider('tool_child');
       const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-      return { config, slot, defaults, backendContext, clientVersion, makeRequestBackend };
+      const openRequest = async () => {
+        const backend = new VSCodeProxyBackend(config, defaults.connect, slot);
+        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(children.connect);
+        await backend.initialize(backendContext, { name: 'vitest', version: '1.0.0' });
+        return backend;
+      };
+      return { slot, defaults, children, openRequest };
     }
 
     it('keeps a browser_connect switch in force for later per-request backends', async () => {
-      const { defaults, backendContext, clientVersion, makeRequestBackend } = await makeSharedSetup();
+      const { defaults, children, openRequest } = await makeSharedSetup();
       const child = makeInnerBackend('tool_child');
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
-      vi.spyOn(request1 as any, '_createSwitchTransport').mockImplementation(() => wrapInProcess(child));
-      const switched = await request1.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
+      const request1 = await openRequest();
+      children.connect.mockImplementationOnce(() => wrapInProcess(child));
+      const switched = await request1.callTool('browser_connect', connectArgs);
       expect(switched.isError).not.toBe(true);
       // Response cleanup of the switching request must not tear down the
       // process-scoped child client.
       request1.serverClosed?.();
       expect(child.closed).toBe(0);
 
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       const result = await request2.callTool('tool_child', {});
       expect((result.content?.[0] as any).text).toBe('tool_child');
       expect(child.calls).toContain('tool_child');
@@ -473,27 +436,25 @@ describe('VSCodeProxyBackend', () => {
 
       // Disconnecting closes the shared child exactly once and returns later
       // requests to the per-request default provider.
-      const request3 = makeRequestBackend();
-      await request3.initialize(backendContext, clientVersion);
+      const request3 = await openRequest();
       const disconnected = await request3.callTool('browser_connect', {});
       expect(disconnected.isError).not.toBe(true);
       expect(child.closed).toBe(1);
       request3.serverClosed?.();
       expect(child.closed).toBe(1);
 
-      const request4 = makeRequestBackend();
-      await request4.initialize(backendContext, clientVersion);
+      const request4 = await openRequest();
       await request4.callTool('tool_default', {});
-      expect(defaults.at(-1)!.calls).toContain('tool_default');
+      expect(defaults.instances.at(-1)!.calls).toContain('tool_default');
+      request4.serverClosed?.();
     });
 
     it('does not probe a shared provider while publishing its switch', async () => {
-      const { slot, backendContext, clientVersion, makeRequestBackend } = await makeSharedSetup();
+      const { slot, children, openRequest } = await makeSharedSetup();
       const child = makeInnerBackend('tool_child');
       child.listTools = vi.fn(async () => { throw new Error('browser endpoint is not live yet'); });
-      const request = makeRequestBackend();
-      await request.initialize(backendContext, clientVersion);
-      vi.spyOn(request as any, '_createSwitchTransport').mockImplementation(() => wrapInProcess(child));
+      const request = await openRequest();
+      children.connect.mockImplementationOnce(() => wrapInProcess(child));
 
       const switched = await request.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:9/never-connected', lib: 'playwright' });
 
@@ -510,59 +471,29 @@ describe('VSCodeProxyBackend', () => {
       // request closed during the default transport's creation, and
       // clearAfter() took that as success and cleared the shared child
       // although no default had connected.
-      const config = await resolveConfig({});
-      const slot = new SharedClientSlot();
-      const children: ReturnType<typeof makeInnerBackend>[] = [];
-      const defaults: { inner: ReturnType<typeof makeInnerBackend>, started: boolean }[] = [];
-      const handshake: { defaultGate?: Promise<void>, defaultEntered: number } = { defaultEntered: 0 };
-      const defaultTransportFactory = async () => {
-        handshake.defaultEntered++;
-        if (handshake.defaultGate)
-          await handshake.defaultGate;
-        const entry = { inner: makeInnerBackend('tool_default'), started: false };
-        defaults.push(entry);
-        const transport = await wrapInProcess(entry.inner);
-        const start = transport.start.bind(transport);
-        transport.start = async () => {
-          entry.started = true;
-          await start();
-        };
-        return transport;
-      };
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => {
-        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
-          const inner = makeInnerBackend('tool_child');
-          children.push(inner);
-          return await wrapInProcess(inner);
-        });
-        return backend;
-      };
-      const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
-
-      const request0 = makeRequestBackend();
-      await request0.initialize(backendContext, clientVersion);
+      const { slot, openRequest, defaults, children: { instances: children } } = await makeSharedSetup();
+      const request0 = await openRequest();
       await request0.callTool('browser_connect', connectArgs);
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
-      const defaultsBefore = handshake.defaultEntered;
-      let releaseDefault!: () => void;
-      handshake.defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const request1 = await openRequest();
+      const gate = Promise.withResolvers<void>();
+      const transport = await wrapInProcess(makeInnerBackend('tool_default'));
+      const start = vi.spyOn(transport, 'start');
+      const defaultsBefore = defaults.connect.mock.calls.length;
+      defaults.connect.mockImplementationOnce(async () => {
+        await gate.promise;
+        return transport;
+      });
       const disconnecting = request1.callTool('browser_connect', {});
-      await vi.waitFor(() => expect(handshake.defaultEntered).toBe(defaultsBefore + 1));
+      await vi.waitFor(() => expect(defaults.connect).toHaveBeenCalledTimes(defaultsBefore + 1));
       request1.serverClosed?.();
-      handshake.defaultGate = undefined;
-      releaseDefault();
+      gate.resolve();
       await expect(disconnecting).rejects.toThrow('closed before the switch could run');
       await new Promise(resolve => setTimeout(resolve, 0));
 
       // The shared child is still selected for new requests. Retiring it while
       // request0 is still open proves request1 did not double-release a lease.
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
       expect(children[0].calls).toEqual(['tool_child']);
       expect((await request2.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
@@ -579,64 +510,32 @@ describe('VSCodeProxyBackend', () => {
       // disposed slot; every one that started was closed.
       await slot.dispose();
       expect(children.map(inner => inner.closed)).toEqual([1, 1]);
-      await vi.waitFor(() => expect(defaults.flatMap(entry => entry.started ? [entry.inner.closed] : [])).toEqual(defaults.flatMap(entry => entry.started ? [1] : [])));
-      expect(defaults.at(-1)!.started).toBe(false);
+      await vi.waitFor(() => expect(defaults.instances.every(inner => inner.closed === 1)).toBe(true));
+      expect(start).not.toHaveBeenCalled();
     });
 
     it('preserves leases across in-flight switches, cancels queued switches on close, and orders slow disconnects behind later child switches', async () => {
-      const config = await resolveConfig({});
-      const slot = new SharedClientSlot();
-      const children: ReturnType<typeof makeInnerBackend>[] = [];
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let childGate: Promise<void> | undefined;
-      let childEntered = 0;
-      let defaultGate: Promise<void> | undefined;
-      let defaultEntered = 0;
-      const defaultTransportFactory = async () => {
-        defaultEntered++;
-        if (defaultGate)
-          await defaultGate;
-        const inner = makeInnerBackend('tool_default');
-        defaults.push(inner);
-        return await wrapInProcess(inner);
-      };
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => {
-        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
-          childEntered++;
-          if (childGate)
-            await childGate;
-          const inner = makeInnerBackend('tool_child');
-          children.push(inner);
-          return await wrapInProcess(inner);
-        });
-        return backend;
-      };
-      const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
+      const { slot, openRequest, defaults: defaultProvider, children: childProvider } = await makeSharedSetup();
+      const { instances: children, connect: connectChild } = childProvider;
+      const { instances: defaults, connect: connectDefault } = defaultProvider;
 
       // Keep an observer leased to children[0] while req1 switches to children[1]
       // and queues a second switch before closing.
-      const observer = makeRequestBackend();
-      await observer.initialize(backendContext, clientVersion);
+      const observer = await openRequest();
       expect((await observer.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
-      expect(childEntered).toBe(1);
+      expect(connectChild).toHaveBeenCalledTimes(1);
 
-      const req1 = makeRequestBackend();
-      await req1.initialize(backendContext, clientVersion);
-      let releaseChild!: () => void;
-      childGate = new Promise<void>(resolve => { releaseChild = resolve; });
+      const req1 = await openRequest();
+      const releaseChild = childProvider.holdNext();
       const switching = req1.callTool('browser_connect', connectArgs);
-      await vi.waitFor(() => expect(childEntered).toBe(2));
+      await vi.waitFor(() => expect(connectChild).toHaveBeenCalledTimes(2));
       const queuedOnClosed = req1.callTool('browser_connect', connectArgs);
       await new Promise<void>(resolve => setImmediate(resolve));
       req1.serverClosed?.();
-      childGate = undefined;
       releaseChild();
       expect((await switching).isError).not.toBe(true);
       await expect(queuedOnClosed).rejects.toThrow('closed before the switch could run');
-      expect(childEntered).toBe(2);
+      expect(connectChild).toHaveBeenCalledTimes(2);
       expect(children).toHaveLength(2);
 
       // observer's lease keeps retired children[0] alive until observer closes.
@@ -647,23 +546,19 @@ describe('VSCodeProxyBackend', () => {
       await vi.waitFor(() => expect(children[0].closed).toBe(1));
       expect(children[1].closed).toBe(0);
 
-      const req2 = makeRequestBackend();
-      await req2.initialize(backendContext, clientVersion);
+      const req2 = await openRequest();
       await req2.callTool('tool_child', {});
       expect(children[1].calls).toEqual(['tool_child']);
 
       // Cross-request: a slow disconnect preparing default never overwrites a later child switch.
-      let releaseDefault!: () => void;
-      defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
-      const defaultsBefore = defaultEntered;
+      const releaseDefault = defaultProvider.holdNext();
+      const defaultsBefore = connectDefault.mock.calls.length;
       const disconnecting = req2.callTool('browser_connect', {});
-      await vi.waitFor(() => expect(defaultEntered).toBe(defaultsBefore + 1));
-      const req3 = makeRequestBackend();
-      await req3.initialize(backendContext, clientVersion);
+      await vi.waitFor(() => expect(connectDefault).toHaveBeenCalledTimes(defaultsBefore + 1));
+      const req3 = await openRequest();
       const laterChild = req3.callTool('browser_connect', connectArgs);
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(childEntered).toBe(2);
-      defaultGate = undefined;
+      expect(connectChild).toHaveBeenCalledTimes(2);
       releaseDefault();
       const [disconnectResult, laterChildResult] = await Promise.all([disconnecting, laterChild]);
       expect(disconnectResult.isError).not.toBe(true);
@@ -672,8 +567,7 @@ describe('VSCodeProxyBackend', () => {
       expect((await req2.callTool('tool_default', {})).isError).not.toBe(true);
       expect(defaults.at(-1)!.calls).toContain('tool_default');
 
-      const req4 = makeRequestBackend();
-      await req4.initialize(backendContext, clientVersion);
+      const req4 = await openRequest();
       await req4.callTool('tool_child', {});
       expect(children[2].calls).toEqual(['tool_child']);
       req2.serverClosed?.();
@@ -684,15 +578,13 @@ describe('VSCodeProxyBackend', () => {
 
       // Same-request: disconnect followed by reconnect while default handshake is pending
       // leaves the initiating backend routed to the new child, not a closed default.
-      const reqSame = makeRequestBackend();
-      await reqSame.initialize(backendContext, clientVersion);
-      const defaultsBeforeSame = defaultEntered;
-      defaultGate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const reqSame = await openRequest();
+      const defaultsBeforeSame = connectDefault.mock.calls.length;
+      const releaseSame = defaultProvider.holdNext();
       const sameDisconnect = reqSame.callTool('browser_connect', {});
-      await vi.waitFor(() => expect(defaultEntered).toBe(defaultsBeforeSame + 1));
+      await vi.waitFor(() => expect(connectDefault).toHaveBeenCalledTimes(defaultsBeforeSame + 1));
       const sameReconnect = reqSame.callTool('browser_connect', connectArgs);
-      defaultGate = undefined;
-      releaseDefault();
+      releaseSame();
       const [sameDisconnectResult, sameReconnectResult] = await Promise.all([sameDisconnect, sameReconnect]);
       expect(sameDisconnectResult.isError).not.toBe(true);
       expect(sameReconnectResult.isError).not.toBe(true);
@@ -709,42 +601,20 @@ describe('VSCodeProxyBackend', () => {
     });
 
     it.each(['factory', 'handshake'] as const)('rejects disconnect on an open request and keeps the shared child when default %s fails', async failureStage => {
-      const config = await resolveConfig({});
-      const slot = new SharedClientSlot();
-      const child = makeInnerBackend('tool_child');
-      let failDefault = false;
-      const defaultTransportFactory = async (): Promise<any> => {
-        if (failDefault && failureStage === 'factory')
-          throw new Error('default factory failed');
-        if (failDefault && failureStage === 'handshake') {
-          return {
-            start: async () => { throw new Error('default handshake failed'); },
-            send: async () => {},
-            close: async () => {},
-          };
-        }
-        return await wrapInProcess(makeInnerBackend('tool_default'));
-      };
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => {
-        const backend = new VSCodeProxyBackend(config, defaultTransportFactory, slot);
-        vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(() => wrapInProcess(child));
-        return backend;
-      };
+      const { slot, defaults, children, openRequest } = await makeSharedSetup();
+      const req1 = await openRequest();
+      await req1.callTool('browser_connect', connectArgs);
 
-      const req1 = makeRequestBackend();
-      await req1.initialize(backendContext, clientVersion);
-      await req1.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
-
-      failDefault = true;
+      if (failureStage === 'factory')
+        defaults.connect.mockRejectedValueOnce(new Error('default factory failed'));
+      else
+        defaults.connect.mockResolvedValueOnce(refusingTransport('default handshake failed'));
       await expect(req1.callTool('browser_connect', {})).rejects.toThrow(`default ${failureStage} failed`);
       await req1.callTool('tool_child', {});
 
-      const req2 = makeRequestBackend();
-      await req2.initialize(backendContext, clientVersion);
+      const req2 = await openRequest();
       await req2.callTool('tool_child', {});
-      expect(child.calls).toEqual(['tool_child', 'tool_child']);
+      expect(children.instances[0].calls).toEqual(['tool_child', 'tool_child']);
       req1.serverClosed?.();
       req2.serverClosed?.();
       await slot.dispose();

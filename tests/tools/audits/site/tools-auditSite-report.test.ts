@@ -2,14 +2,18 @@ import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import * as axe from '../../../../src/tools/audits/axe.js';
-import { createViolation, createAxeResult, createHarness, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { createViolation, createAxeResult } from '../axeFixtures.js';
+import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 describe('audit_site scan results and report', () => {
-  let writeFileSpy: ReturnType<typeof vi.spyOn>;
+  let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();
   });
+
+  const reportParams = (overrides: Record<string, unknown> = {}) =>
+    parseParams({ maxPages: 1, maxDepth: 0, excludePathPatterns: [], ignoreQueryParams: [], ...overrides });
 
   it('warns about pages whose frames the scan could not reach', async () => {
     // A page scanned with a frame missing reports fewer violations, so a reader
@@ -23,19 +27,11 @@ describe('audit_site scan results and report', () => {
       unscannedFrames: page.url() === 'https://example.com/embedded' ? ['https://widget.example/embed'] : [],
     }));
 
-    await tool.handle(context as any, {
-      strategy: 'links',
+    await tool.handle(context, reportParams({
       maxPages: 5,
       maxDepth: 1,
       sameOriginOnly: false,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      includeIncomplete: false,
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    }), response);
 
     expect(response.result()).toContain('WARNING: Axe could not be installed in frames on 1 page(s)');
     expect(response.result()).toContain('- https://example.com/embedded: https://widget.example/embed');
@@ -66,21 +62,9 @@ describe('audit_site scan results and report', () => {
 
   it('says nothing about frames when every page was scanned in full', async () => {
     const { context, response } = createHarness({ 'https://example.com/': [] });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
+    mockCleanScan();
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 1,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      includeIncomplete: false,
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    } as any, response);
+    await tool.handle(context, reportParams(), response);
 
     expect(response.result()).not.toContain('could not be installed');
     expect(response.structuredContent()!.pagesWithUnscannedFrames).toEqual([]);
@@ -88,26 +72,14 @@ describe('audit_site scan results and report', () => {
 
   it('passes tags, rule filters and scope selectors through to the axe scan', async () => {
     const { context, response } = createHarness({ 'https://example.com/': [] });
-    const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan')
-        .mockImplementation(async (page: any) => createAxeResult(page.url(), []));
+    const runAxeScanSpy = mockCleanScan();
 
-    await tool.handle(context as any, {
-      strategy: 'links',
-      maxPages: 1,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      includeIncomplete: false,
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
+    await tool.handle(context, reportParams({
       includeSelectors: ['#main'],
       excludeSelectors: ['#chat-widget'],
       withRules: ['image-alt'],
       disableRules: ['color-contrast'],
-    } as any, response);
+    }), response);
 
     expect(runAxeScanSpy.mock.calls[0][1]).toEqual({
       tags: ['wcag2aa'],
@@ -133,20 +105,8 @@ describe('audit_site scan results and report', () => {
 
     const included = createHarness({ 'https://example.com/': [] });
     vi.spyOn(axe, 'runAxeScan').mockImplementation(runScan);
-    const baseParams = {
-      strategy: 'links',
-      maxPages: 1,
-      maxDepth: 0,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-    };
 
-    await tool.handle(included.context as any, { ...baseParams, includeIncomplete: true } as any, included.response);
+    await tool.handle(included.context, reportParams({ includeIncomplete: true }), included.response);
     const withIncomplete = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(withIncomplete.pages[0].incomplete.map((item: any) => item.id)).toEqual(['color-contrast']);
     expect(withIncomplete.summary.incomplete.map((item: any) => item.id)).toEqual(['color-contrast']);
@@ -155,7 +115,7 @@ describe('audit_site scan results and report', () => {
 
     writeFileSpy.mockClear();
     const excluded = createHarness({ 'https://example.com/': [] });
-    await tool.handle(excluded.context as any, { ...baseParams, includeIncomplete: false } as any, excluded.response);
+    await tool.handle(excluded.context, reportParams({ includeIncomplete: false }), excluded.response);
     const withoutIncomplete = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(withoutIncomplete.pages[0].incomplete).toEqual([]);
     expect(withoutIncomplete.summary.incomplete).toEqual([]);
@@ -175,20 +135,11 @@ describe('audit_site scan results and report', () => {
       return createAxeResult(page.url(), []);
     });
 
-    await tool.handle(context as any, {
-      strategy: 'links',
+    await tool.handle(context, reportParams({
       maxPages: 5,
       maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      includeIncomplete: false,
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
       includeSelectors: ['#main'],
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const byUrl = new Map<string, any>(report.pages.map((page: any) => [page.url, page]));
@@ -207,20 +158,10 @@ describe('audit_site scan results and report', () => {
     const scan = vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) =>
       createAxeResult(page.url(), [createViolation('image-alt', `<img src="${page.url()}">`)]));
 
-    await tool.handle(context as any, {
-      strategy: 'links',
+    await tool.handle(context, reportParams({
       maxPages: 5,
       maxDepth: 2,
-      sameOriginOnly: true,
-      includeSubdomains: false,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      violationsTag: ['wcag2aa'],
-      includeIncomplete: false,
-      maxNodesPerViolation: 10,
-      waitAfterNavigationMs: 0,
-      concurrency: 1,
-    } as any, response);
+    }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.pages.map((page: any) => [page.url, page.status])).toEqual([
@@ -270,7 +211,7 @@ describe('audit_site scan results and report', () => {
       return createAxeResult(page.url(), [createViolation('color-contrast', '\n<button>Label</button>\n')]);
     });
 
-    await tool.handle(context as any, parseParams({ maxPages: 5 }), response);
+    await tool.handle(context, parseParams({ maxPages: 5 }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const summaryViolation = report.summary.violations.find((entry: any) => entry.id === 'color-contrast');
@@ -463,11 +404,9 @@ describe('audit_site scan results and report', () => {
         requestId: 1,
       },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 2, maxDepth: 1 }), response);
+    await tool.handle(context, parseParams({ maxPages: 2, maxDepth: 1 }), response);
 
     expect(sendNotification).toHaveBeenCalledTimes(3);
     expect(sendNotification).toHaveBeenNthCalledWith(1, expect.objectContaining({

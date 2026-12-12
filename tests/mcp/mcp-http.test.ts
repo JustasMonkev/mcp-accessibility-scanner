@@ -15,7 +15,7 @@
  */
 
 import fc from 'fast-check';
-import { EventEmitter } from 'events';
+import { EventEmitter, getEventListeners, once } from 'node:events';
 import crypto from 'crypto';
 import dns from 'dns';
 import http from 'http';
@@ -110,13 +110,27 @@ describe('mcp http transport hardening', () => {
     await expect(startHttpServer({ port: 0 }, preAborted.signal)).rejects.toThrow('Aborted');
 
     const controller = new AbortController();
-    const removeListener = vi.spyOn(controller.signal, 'removeEventListener');
     const server = await startHttpServer({ port: 0 }, controller.signal);
     servers.add(server);
-    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
 
     controller.abort();
     expect(server.listening).toBe(true);
+  });
+
+  it('cancels a pending bind and removes its abort listener', async () => {
+    const controller = new AbortController();
+    const starting = startHttpServer({ host: '127.0.0.1', port: 0 }, controller.signal);
+    controller.abort();
+    await expect(starting).rejects.toThrow('Aborted');
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('preserves a bind error and removes its abort listener', async () => {
+    const { port } = await startServer();
+    const { signal } = new AbortController();
+    await expect(startHttpServer({ host: '127.0.0.1', port }, signal)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
   });
 
   it('reports wildcard bind addresses without rewriting them to localhost', () => {
@@ -196,6 +210,15 @@ describe('mcp http transport hardening', () => {
     return response;
   }
 
+  function postJson(port: number, message: unknown, options?: Parameters<typeof sendRequest>[1]) {
+    return sendRequest(port, {
+      method: 'POST',
+      accept: 'application/json, text/event-stream',
+      body: JSON.stringify(message),
+      ...options,
+    });
+  }
+
   function readRawResponse(client: Socket) {
     return new Promise<string>((resolve, reject) => {
       let response = '';
@@ -237,29 +260,21 @@ describe('mcp http transport hardening', () => {
         res.end('Unhandled request rejection');
       });
     });
-    const options = {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-    };
-    const failed = await sendRequest(port, options);
+    const message = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+    const failed = await postJson(port, message);
     expect(failed.statusCode).toBe(500);
     expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: 1 });
     expect(escapedErrors).toEqual([]);
 
     failConstruction = false;
-    const recovered = await sendRequest(port, options);
+    const recovered = await postJson(port, message);
     expect(recovered.statusCode).toBe(200);
     expect(recovered.body).toContain('probe');
   });
 
   it.each([0, ''])('correlates stateless setup errors with request ID %j', async id => {
     const { port } = await startServer(failingFactory);
-    const failed = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }),
-    });
+    const failed = await postJson(port, { jsonrpc: '2.0', id, method: 'tools/list' });
 
     expect(failed.statusCode).toBe(500);
     expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id });
@@ -274,9 +289,7 @@ describe('mcp http transport hardening', () => {
         fc.constant({ jsonrpc: '2.0', method: 'notifications/initialized' }),
     );
     await fc.assert(fc.asyncProperty(fc.array(message, { minLength: 1, maxLength: 8 }), async batch => {
-      const response = await sendRequest(port, {
-        method: 'POST', accept: 'application/json, text/event-stream', body: JSON.stringify(batch),
-      });
+      const response = await postJson(port, batch);
       const expected = batch.flatMap(item => 'id' in item && 'method' in item ? [{
         id: item.id, jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' },
       }] : []);
@@ -295,11 +308,7 @@ describe('mcp http transport hardening', () => {
   it.each([false, true])('does not send JSON-RPC setup errors for notifications (batch: %j)', async batch => {
     const { port } = await startServer(failingFactory);
     const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
-    const failed = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify(batch ? [notification, notification] : notification),
-    });
+    const failed = await postJson(port, batch ? [notification, notification] : notification);
 
     expect(failed.statusCode).toBe(500);
     expect(failed.body).toBe('');
@@ -307,11 +316,7 @@ describe('mcp http transport hardening', () => {
 
   it('does not answer posted JSON-RPC responses when setup fails', async () => {
     const { port } = await startServer(failingFactory);
-    const failed = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }),
-    });
+    const failed = await postJson(port, { jsonrpc: '2.0', id: 1, result: {} });
 
     expect(failed.statusCode).toBe(500);
     expect(failed.body).toBe('');
@@ -324,11 +329,7 @@ describe('mcp http transport hardening', () => {
     { body: { jsonrpc: '2.0', id: null, method: 'tools/list' }, message: 'Bad Request: the request body is not a valid JSON-RPC message' },
   ])('preserves invalid-body rejection before backend setup for $body', async ({ body, message }) => {
     const { port } = await startServer(failingFactory);
-    const failed = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify(body),
-    });
+    const failed = await postJson(port, body);
 
     expect(failed.statusCode).toBe(400);
     expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32600, message }, id: null });
@@ -337,11 +338,7 @@ describe('mcp http transport hardening', () => {
   it.each([false, true])('preserves notification acceptance without setup failure (batch: %j)', async batch => {
     const { port } = await startServer(probeFactory);
     const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
-    const response = await sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify(batch ? [notification, notification] : notification),
-    });
+    const response = await postJson(port, batch ? [notification, notification] : notification);
 
     expect(response.statusCode).toBe(202);
     expect(response.body).toBe('');
@@ -351,8 +348,7 @@ describe('mcp http transport hardening', () => {
     const { port } = await startServer(failingFactory);
     const agent = new http.Agent({ keepAlive: true });
     let request: http.ClientRequest | undefined;
-    let resolveClosed: (() => void) | undefined;
-    const socketClosed = new Promise<void>(resolve => resolveClosed = resolve);
+    const { promise: socketClosed, resolve: resolveClosed } = Promise.withResolvers<void>();
     try {
       const failed = await new Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string, complete: boolean }>((resolve, reject) => {
         request = http.request({
@@ -368,7 +364,7 @@ describe('mcp http transport hardening', () => {
           res.once('end', () => resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8'), complete: res.complete }));
           res.once('error', reject);
         });
-        request.once('socket', socket => socket.once('close', () => resolveClosed?.()));
+        request.once('socket', socket => socket.once('close', () => resolveClosed()));
         request.once('error', reject);
         request.setTimeout(2000, () => request?.destroy(new Error('Stalled setup-error response')));
         request.write('partial');
@@ -446,50 +442,14 @@ describe('mcp http transport hardening', () => {
     expect(response.body).toBe('Forbidden Host header');
   });
 
-  it('rejects disallowed origin headers before routing', async () => {
+  it.each([
+    { mismatch: 'external origin', host: 'localhost', origin: () => 'https://evil.example' },
+    { mismatch: 'loopback alias', host: 'localhost', origin: (port: number) => `http://127.0.0.1:${port}` },
+    { mismatch: 'port', host: '127.0.0.1', origin: (port: number) => `http://127.0.0.1:${port + 1}` },
+    { mismatch: 'scheme', host: '127.0.0.1', origin: (port: number) => `https://127.0.0.1:${port}` },
+  ])('rejects an origin mismatch before routing: $mismatch', async ({ host, origin }) => {
     const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      hostHeader: `localhost:${port}`,
-      origin: 'https://evil.example',
-    });
-
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toBe('Forbidden Origin header');
-  });
-
-  it('rejects loopback origin aliases when the authority does not exactly match the host header', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      hostHeader: `localhost:${port}`,
-      origin: `http://127.0.0.1:${port}`,
-    });
-
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toBe('Forbidden Origin header');
-  });
-
-  it('rejects allowed origins when the authority does not exactly match the host header', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      hostHeader: `127.0.0.1:${port}`,
-      origin: `http://127.0.0.1:${port + 1}`,
-    });
-
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toBe('Forbidden Origin header');
-  });
-
-  it('rejects allowed origins when the scheme does not match the host transport', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      hostHeader: `127.0.0.1:${port}`,
-      origin: `https://127.0.0.1:${port}`,
-    });
-
+    const response = await sendRequest(port, { hostHeader: `${host}:${port}`, origin: origin(port) });
     expect(response.statusCode).toBe(403);
     expect(response.body).toBe('Forbidden Origin header');
   });
@@ -498,25 +458,10 @@ describe('mcp http transport hardening', () => {
   // it is answered 405 like the SDK's own stateless mode answers non-POST.
   const methodNotAllowedBody = { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null };
 
-  it('allows browser requests when origin authority exactly matches the host header', async () => {
+  it.each(['matching', 'absent'])('allows requests with a %s origin header', async origin => {
     const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      hostHeader: `127.0.0.1:${port}`,
-      origin: `http://127.0.0.1:${port}`,
-    });
-
-    expect(response.statusCode).toBe(405);
-    expect(JSON.parse(response.body)).toEqual(methodNotAllowedBody);
-  });
-
-  it('allows non-browser requests without an origin header', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      hostHeader: `127.0.0.1:${port}`,
-    });
-
+    const hostHeader = `127.0.0.1:${port}`;
+    const response = await sendRequest(port, { hostHeader, origin: origin === 'matching' ? `http://${hostHeader}` : undefined });
     expect(response.statusCode).toBe(405);
     expect(JSON.parse(response.body)).toEqual(methodNotAllowedBody);
   });
@@ -596,14 +541,19 @@ describe('mcp http transport hardening', () => {
 
     it('still requires a Host header', async () => {
       const { port } = await startNamedServer();
-      const statusCode = await new Promise<number | undefined>((resolve, reject) => {
-        const request = http.get({ host: '127.0.0.1', port, path: '/mcp', setHost: false }, response => {
-          response.resume();
-          resolve(response.statusCode);
-        });
-        request.on('error', reject);
-      });
-      expect(statusCode).toBe(400);
+      const client = net.connect(port, '127.0.0.1');
+      try {
+        await once(client, 'connect');
+        const response = readRawResponse(client);
+        // Node rejects missing Host on HTTP/1.1 before the scanner sees the request.
+        client.write('GET /mcp HTTP/1.0\r\n\r\n');
+        expect((await response).split('\r\n\r\n')).toEqual([
+          expect.stringMatching(/^HTTP\/1\.[01] 400 /),
+          'Invalid Host header',
+        ]);
+      } finally {
+        client.destroy();
+      }
     });
 
     it('keeps bearer authentication on a named loopback listener', async () => {
@@ -629,31 +579,15 @@ describe('mcp http transport hardening', () => {
   });
 
   describe('bearer token authentication', () => {
-    async function postToolsList(port: number, authorization?: string) {
-      return await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        accept: 'application/json, text/event-stream',
-        authorization,
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-      });
+    function postToolsList(port: number, authorization?: string) {
+      return postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authorization });
     }
 
-    it('rejects requests without an Authorization header when authToken is configured', async () => {
+    it.each([undefined, 'Bearer wrong-token'])('requires the configured token, got %j', async authorization => {
       const { port } = await startServer(probeFactory, 'secret-token');
-
-      const response = await postToolsList(port);
-
+      const response = await postToolsList(port, authorization);
       expect(response.statusCode).toBe(401);
       expect(response.headers['www-authenticate']).toBe('Bearer');
-    });
-
-    it('rejects requests with a wrong token', async () => {
-      const { port } = await startServer(probeFactory, 'secret-token');
-
-      const response = await postToolsList(port, 'Bearer wrong-token');
-
-      expect(response.statusCode).toBe(401);
     });
 
     it('serves requests carrying the configured token', async () => {
@@ -741,18 +675,12 @@ describe('mcp http transport hardening', () => {
   // requests carrying the header must route to it, and unknown ids must 404.
   describe('v1 Mcp-Session-Id compatibility', () => {
     async function initializeSession(port: number, id: string | number = 1) {
-      const response = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id,
-          method: 'initialize',
-          params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw-client', version: '1.0.0' } },
-        }),
+      return postJson(port, {
+        jsonrpc: '2.0',
+        id,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw-client', version: '1.0.0' } },
       });
-      return response;
     }
 
     it.each([0, ''])('contains stateful backend construction failures for initialize ID %j', async id => {
@@ -1027,15 +955,6 @@ describe('mcp http transport hardening', () => {
   // would reject that with "Server not initialized", so sessionless
   // non-initialize POSTs must be dispatched statelessly instead. Refs #166.
   describe('handshake-free requests', () => {
-    async function postJson(port: number, message: unknown) {
-      return await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify(message),
-      });
-    }
-
     // The stateless transport answers in SSE framing by default; a direct
     // JSON body is also accepted for robustness.
     function jsonRpcMessages(response: { headers: http.IncomingHttpHeaders, body: string }): any[] {
@@ -1184,6 +1103,10 @@ describe('mcp http transport hardening', () => {
       }
     });
 
+    function chunkedPostHeaders(port: number) {
+      return `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`;
+    }
+
     it('delivers 413 before closing a large chunked upload', async () => {
       const { server, port } = await startServer(probeFactory);
       const requestCompleted = new Promise<boolean>(resolve => {
@@ -1196,15 +1119,8 @@ describe('mcp http transport hardening', () => {
       try {
         const response = readRawResponse(client);
         client.pause();
-        await new Promise<void>((resolve, reject) => {
-          const onError = (error: Error) => reject(error);
-          client.once('error', onError);
-          client.once('connect', () => {
-            client.off('error', onError);
-            resolve();
-          });
-        });
-        client.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`);
+        await once(client, 'connect');
+        client.write(chunkedPostHeaders(port));
         const filler = Buffer.alloc(64 * 1024, 'a');
         const chunkHeader = `${filler.length.toString(16)}\r\n`;
         for (let sent = 0; sent < 21 * 1024 * 1024; sent += filler.length) {
@@ -1230,20 +1146,15 @@ describe('mcp http transport hardening', () => {
       });
       const client = net.connect(port, '127.0.0.1');
       try {
-        await new Promise<void>((resolve, reject) => {
-          client.once('error', reject);
-          client.once('connect', resolve);
-        });
+        await once(client, 'connect');
         const response = readRawResponse(client);
         const writeChunk = async (chunk: Buffer) => {
-          if (!client.write(`${chunk.length.toString(16)}\r\n`))
-            await new Promise<void>(resolve => client.once('drain', resolve));
-          if (!client.write(chunk))
-            await new Promise<void>(resolve => client.once('drain', resolve));
-          if (!client.write('\r\n'))
-            await new Promise<void>(resolve => client.once('drain', resolve));
+          for (const part of [`${chunk.length.toString(16)}\r\n`, chunk, '\r\n']) {
+            if (!client.write(part))
+              await once(client, 'drain');
+          }
         };
-        client.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`);
+        client.write(chunkedPostHeaders(port));
         await writeChunk(Buffer.alloc(10 * 1024 * 1024, 'a'));
         await writeChunk(Buffer.from('a'));
         await writeChunk(Buffer.alloc(10 * 1024 * 1024, 'a'));
@@ -1260,12 +1171,9 @@ describe('mcp http transport hardening', () => {
       const { port } = await startServer(probeFactory);
       const client = net.connect(port, '127.0.0.1');
       try {
-        await new Promise<void>((resolve, reject) => {
-          client.once('error', reject);
-          client.once('connect', resolve);
-        });
+        await once(client, 'connect');
         const response = readRawResponse(client);
-        client.write(`POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`);
+        client.write(chunkedPostHeaders(port));
         const body = Buffer.alloc(10 * 1024 * 1024 + 1, 'a');
         client.write(`${body.length.toString(16)}\r\n`);
         client.write(body);
@@ -1482,54 +1390,26 @@ describe('mcp http transport hardening', () => {
       await vi.waitFor(() => expect(serverClosed.mock.calls.length).toBeGreaterThanOrEqual(2));
     });
 
-    it('stamps resultType and the advertised cache hint on tools/list', async () => {
-      const { port } = await startServer({
-        ...probeFactory,
-        toolListCacheHint: { ttlMs: 3600000, cacheScope: 'private' },
-      });
-
+    const cacheHint = { ttlMs: 3600000, cacheScope: 'private' } as const;
+    it.each([
+      { scenario: 'static list with a hint', factory: { ...probeFactory, toolListCacheHint: cacheHint }, ttlMs: cacheHint.ttlMs },
+      { scenario: 'no hint', factory: probeFactory, ttlMs: 0 },
+      {
+        scenario: 'dynamic list overrides the hint',
+        factory: { ...probeFactory, toolListCacheHint: cacheHint, create: () => ({ ...probeFactory.create(), dynamicToolList: true }) },
+        ttlMs: 0,
+      },
+    ])('sets the tools/list cache lifetime for $scenario', async ({ factory, ttlMs }) => {
+      const { port } = await startServer(factory);
       const { statusCode, json } = await modernPost(port,
           { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: envelope } },
           { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'raw-modern' });
 
       expect(statusCode).toBe(200);
       expect(json.result.resultType).toBe('complete');
-      expect(json.result.ttlMs).toBe(3600000);
+      expect(json.result.ttlMs).toBe(ttlMs);
       expect(json.result.cacheScope).toBe('private');
       expect(json.result.tools).toEqual([expect.objectContaining({ name: 'probe' })]);
-    });
-
-    it('defaults to an uncacheable tools/list when no hint is configured', async () => {
-      // Backends with a runtime-mutable tool list (proxy context switch,
-      // VS Code host) advertise no hint, which must surface as ttlMs: 0.
-      const { port } = await startServer(probeFactory);
-
-      const { statusCode, json } = await modernPost(port,
-          { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: envelope } },
-          { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'raw-modern' });
-
-      expect(statusCode).toBe(200);
-      expect(json.result.ttlMs).toBe(0);
-      expect(json.result.cacheScope).toBe('private');
-    });
-
-    it('suppresses toolListCacheHint when the backend declares dynamicToolList', async () => {
-      const { port } = await startServer({
-        ...probeFactory,
-        toolListCacheHint: { ttlMs: 3600000, cacheScope: 'private' },
-        create: () => ({
-          ...probeFactory.create(),
-          dynamicToolList: true,
-        }),
-      });
-
-      const { statusCode, json } = await modernPost(port,
-          { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: envelope } },
-          { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'raw-modern' });
-
-      expect(statusCode).toBe(200);
-      expect(json.result.ttlMs).toBe(0);
-      expect(json.result.cacheScope).toBe('private');
     });
 
     it('rejects modern POSTs with missing or mismatched standard headers', async () => {

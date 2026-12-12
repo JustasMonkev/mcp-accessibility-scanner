@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 
-import { assertRuleOptionsValid, axeRuleSchemaShape, axeTagValues, defaultAxeTags, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '../../../src/tools/audits/axe.js';
+import { assertRuleOptionsValid, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '../../../src/tools/audits/axe.js';
+
+const defaultAxeTags = axeScanSchema.parse({}).violationsTag;
 
 // The scan drives the page itself: axe-core is injected into every frame, then
 // run in the main one. The fake page records what the run was asked to do, and
@@ -168,8 +169,8 @@ describe('axe helpers', () => {
   });
 
   it('keeps best-practice and experimental opt-in without removing them from the tag list', () => {
-    expect(axeTagValues).toContain('best-practice');
-    expect(axeTagValues).toContain('experimental');
+    const violationsTag = ['best-practice', 'experimental'];
+    expect(axeScanSchema.parse({ violationsTag }).violationsTag).toEqual(violationsTag);
     expect(defaultAxeTags).not.toContain('best-practice');
     expect(defaultAxeTags).not.toContain('experimental');
   });
@@ -251,12 +252,11 @@ describe('axe helpers', () => {
   });
 
   it('rejects an empty withRules list at the schema layer too', () => {
-    const schema = z.object(axeRuleSchemaShape);
-    expect(schema.safeParse({ withRules: [] }).success).toBe(false);
-    expect(schema.safeParse({}).success).toBe(true);
-    expect(schema.safeParse({ withRules: ['image-alt'] }).success).toBe(true);
+    expect(axeScanSchema.safeParse({ withRules: [] }).success).toBe(false);
+    expect(axeScanSchema.safeParse({}).success).toBe(true);
+    expect(axeScanSchema.safeParse({ withRules: ['image-alt'] }).success).toBe(true);
     // An empty disableRules means "disable nothing", which is harmless.
-    expect(schema.safeParse({ disableRules: [] }).success).toBe(true);
+    expect(axeScanSchema.safeParse({ disableRules: [] }).success).toBe(true);
   });
 
   it('composes disableRules with tags', async () => {
@@ -366,16 +366,6 @@ describe('axe helpers', () => {
     expect(lastScan?.context).toEqual({ include: [], exclude: ['#cookie-banner'] });
   });
 
-  it('reports a child frame Axe could not be installed in, rather than scanning around it', async () => {
-    resetScan();
-    // A frame that navigates mid-injection contributes no violations, and a
-    // report that stays silent about it reads as a clean scan of the whole page.
-    const broken = makeFrame({}, 'https://example.com/widget', false);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [broken]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/widget']);
-  });
-
   it('reports a failed frame whatever its URL scheme', async () => {
     resetScan();
     // A srcdoc or scripted about:blank frame reports "about:blank" while holding
@@ -395,16 +385,8 @@ describe('axe helpers', () => {
     expect(result.unscannedFrames).toEqual(['about:blank']);
   });
 
-  it('reports no unscanned frames when every injection succeeds', async () => {
-    resetScan();
-    const healthy = makeFrame({}, 'https://example.com/widget', true);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [healthy]));
-
-    expect(result.unscannedFrames).toEqual([]);
-  });
-
   describe.each(['reachability', 'scope'] as const)('%s frame-element reads', probe => {
-    it('disposes handles after successful reads', async () => {
+    it('reports only failed Axe injections and disposes handles after successful reads', async () => {
       resetScan();
       const frame = makeFrame({}, 'https://example.com/widget', probe === 'reachability');
       const frameElement = frame.frameElement;

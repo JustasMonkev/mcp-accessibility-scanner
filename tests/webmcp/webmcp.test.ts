@@ -183,6 +183,7 @@ describe('WebMCP discovery and identity', () => {
   it('bounds complete MCP names and excludes collisions with static names', async () => {
     const h = harness([registration('x'.repeat(200)), registration('??')]);
     const tools = await listWebMCPTools(h.tab);
+    assert.equal(tools.length, 2);
     assert.ok(tools.every(t => t.schema.name.length <= 64 && /^[a-zA-Z0-9_-]+$/.test(t.schema.name)));
     const reserved = new Set(tools.map(t => t.schema.name));
     assert.deepEqual(await listWebMCPTools(h.tab, h.context, reserved), []);

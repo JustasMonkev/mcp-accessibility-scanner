@@ -16,21 +16,18 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { resolveConfig } from '../../src/config.js';
 import { Context } from '../../src/browser/context.js';
 import { Response } from '../../src/response.js';
 import { allTools } from '../../src/tools.js';
 import { toolByName } from '../helpers/tool.js';
-import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
 import { createMockBrowserContext, createMockPage } from './contextHarness.js';
 
 describe('Context', () => {
-  let mockBrowserContextFactory: BrowserContextFactory;
   let mockBrowserContext: any;
-  let defaultConfig: Awaited<ReturnType<typeof resolveConfig>>;
+  let openContext: Awaited<ReturnType<typeof createMockBrowserContext>>['openContext'];
 
   beforeEach(async () => {
-    ({ defaultConfig, mockBrowserContext, mockBrowserContextFactory } = await createMockBrowserContext());
+    ({ openContext, mockBrowserContext } = await createMockBrowserContext());
   });
 
   afterEach(async () => {
@@ -42,13 +39,7 @@ describe('Context', () => {
       // A single running-tool slot let the first finisher clear the marker
       // while a second call still ran — the TTL reaper could then dispose the
       // session's browser mid-operation.
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
 
       expect(context.isRunningTool()).toBe(false);
       const endFirst = context.beginToolCall('browser_click');
@@ -63,13 +54,7 @@ describe('Context', () => {
     });
 
     it('rejects every call while an exclusive call runs', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
 
       const endExclusive = context.beginToolCall('exclusive_tool', true);
       expect(() => context.beginToolCall('browser_click')).toThrow('Tool "browser_click" is busy because "exclusive_tool" requires exclusive access to this browser context.');
@@ -81,14 +66,7 @@ describe('Context', () => {
     it('admits only the dialog tool while an exclusive call runs', () => {
       const dialogTool = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any;
       const fileTool = { schema: { name: 'browser_file_upload' }, clearsModalState: 'fileChooser' } as any;
-      const context = new Context({
-        tools: [],
-        modalStateTools: [dialogTool, fileTool],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext({ modalStateTools: [dialogTool, fileTool] });
 
       // A dialog opened during the exclusive call pauses the page; refusing
       // the tool that answers it would leave the call waiting forever.
@@ -103,14 +81,7 @@ describe('Context', () => {
 
     it('keeps exclusive access after the call returns until held work settles', async () => {
       const dialogTool = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any;
-      const context = new Context({
-        tools: [],
-        modalStateTools: [dialogTool],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext({ modalStateTools: [dialogTool] });
 
       // A restore left waiting on a dialog must not race later page changes.
       let finishRestore!: () => void;
@@ -132,13 +103,7 @@ describe('Context', () => {
     });
 
     it('releases a held exclusive access when the held work fails', async () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
       const failed = Promise.reject(new Error('restore failed'));
       context.holdExclusiveUntil('scan_page_matrix', failed);
       expect(() => context.beginToolCall('browser_click')).toThrow('busy');
@@ -152,9 +117,8 @@ describe('Context', () => {
       const page = createMockPage();
       page.bringToFront = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.pages.mockReturnValue([page]);
-      const createContext = () => new Context({ tools: [], modalStateTools: [dialogTool], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-      const owner = createContext();
-      const other = createContext();
+      const owner = openContext({ modalStateTools: [dialogTool] });
+      const other = openContext({ modalStateTools: [dialogTool] });
       await owner.ensureTab();
       await other.ensureTab();
       const inCall = <T>(context: Context, name: string, work: () => Promise<T>) => {
@@ -185,14 +149,13 @@ describe('Context', () => {
     it('rejects a cold context\'s first call that attaches to a claimed page', async () => {
       const page = createMockPage();
       mockBrowserContext.pages.mockReturnValue([page]);
-      const createContext = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-      const owner = createContext();
+      const owner = openContext();
       await owner.ensureTab();
       const claim = owner.claimPage('scan_page_matrix', page);
 
       // The newcomer has no current tab when admitted; the page it attaches
       // to is only known once ensureTab resolves it.
-      const newcomer = createContext();
+      const newcomer = openContext();
       const end = newcomer.beginToolCall('browser_navigate');
       await expect(newcomer.runToolCall(end, () => newcomer.ensureTab()).finally(end)).rejects.toThrow('busy because "scan_page_matrix"');
       claim.release();
@@ -206,9 +169,8 @@ describe('Context', () => {
         const tool = toolByName(allTools, name);
         const pages = Array.from({ length: count }, createMockPage);
         mockBrowserContext.pages.mockReturnValue(pages);
-        const create = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-        const owner = create();
-        const other = create();
+        const owner = openContext();
+        const other = openContext();
         try {
           await owner.ensureTab();
           await other.ensureTab();
@@ -240,9 +202,8 @@ describe('Context', () => {
       const page = createMockPage();
       const otherPage = createMockPage();
       mockBrowserContext.pages.mockReturnValue([page, otherPage]);
-      const createContext = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-      const owner = createContext();
-      const other = createContext();
+      const owner = openContext();
+      const other = openContext();
       await owner.ensureTab();
       await other.ensureTab();
 
@@ -266,7 +227,7 @@ describe('Context', () => {
     });
 
     it('does not count a cancelable held restore as a running call when asked to ignore it', () => {
-      const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+      const context = openContext();
       context.holdExclusiveUntil('scan_page_matrix', new Promise(() => {}));
       expect(context.isRunningTool()).toBe(true);
       expect(context.isRunningTool({ ignoreCancelableHolds: true })).toBe(false);
@@ -278,9 +239,8 @@ describe('Context', () => {
     it('admits teardown past held work, and closing the browser context drops the hold and page claim', async () => {
       const page = createMockPage();
       mockBrowserContext.pages.mockReturnValue([page]);
-      const createContext = () => new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
-      const owner = createContext();
-      const other = createContext();
+      const owner = openContext();
+      const other = openContext();
       await owner.ensureTab();
       await other.ensureTab();
 
@@ -307,13 +267,7 @@ describe('Context', () => {
     });
 
     it('rejects an exclusive call while any call runs', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
 
       const endClick = context.beginToolCall('browser_click');
       expect(() => context.beginToolCall('exclusive_tool', true)).toThrow('Tool "exclusive_tool" is busy because it requires exclusive access to this browser context and other tool calls are running.');
@@ -323,13 +277,7 @@ describe('Context', () => {
     });
 
     it('holds a session without suppressing input recording', () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
 
       fc.assert(fc.property(fc.uniqueArray(fc.integer({ min: 0, max: 10 }), { minLength: 1, maxLength: 8 }), priorities => {
         const holds = priorities.map(() => context.beginSessionHold());

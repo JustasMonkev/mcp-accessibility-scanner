@@ -1,37 +1,11 @@
 import fs from 'fs';
+import { EventEmitter } from 'node:events';
+import * as axe from '../../../../src/tools/audits/axe.js';
 import { vi } from 'vitest';
 import auditSiteTools from '../../../../src/tools/audits/auditSite.js';
 import { Context } from '../../../../src/browser/context.js';
 import { Response } from '../../../../src/response.js';
-
-export function createViolation(id: string, html: string, target: string[] = ['#target']) {
-  return {
-    id,
-    impact: 'serious' as const,
-    tags: ['wcag2aa'],
-    help: `${id} help`,
-    helpUrl: `https://example.com/rules/${id}`,
-    description: `${id} description`,
-    nodes: [
-      {
-        target,
-        html,
-        failureSummary: `${id} failure`,
-      },
-    ],
-  };
-}
-
-export function createAxeResult(url: string, violations: any[], incomplete: any[] = []) {
-  return {
-    url,
-    violations,
-    incomplete,
-    passes: [],
-    inapplicable: [],
-    unscannedFrames: [],
-  } as any;
-}
+import { createAxeResult } from '../axeFixtures.js';
 
 export function createHarness(
   linkMap: Record<string, string[]>,
@@ -122,6 +96,7 @@ export function createHarness(
     }),
   };
 
+  const modalEvents = new EventEmitter();
   const crawlTab: any = {
     page: crawlPage,
     url: () => crawlPage.url(),
@@ -140,10 +115,9 @@ export function createHarness(
         throw new Error(`Timeout 60000ms exceeded navigating to ${url}`);
     }),
     waitForTimeout: vi.fn(async () => undefined),
-    // No dialog ever opens on these tabs; the crawl only watches for one.
     modalStates: vi.fn(() => []),
-    on: vi.fn(),
-    off: vi.fn(),
+    on: vi.fn(modalEvents.on.bind(modalEvents)),
+    off: vi.fn(modalEvents.off.bind(modalEvents)),
   };
 
   const defaultFetch = async (input: string | URL) => {
@@ -200,10 +174,30 @@ export function createHarness(
 
   const response = new Response(context as any, 'audit_site', {}, options?.requestContext);
 
+  // Prepare the replacement before the test interrupts navigation on the first tab.
+  function queueReplacement() {
+    const navigate = crawlTab.navigate.getMockImplementation();
+    const replacement = { ...crawlTab, navigate: vi.fn(navigate), modalStates: vi.fn(() => []), on: vi.fn(), off: vi.fn() };
+    for (const tab of [crawlTab, replacement]) {
+      context.newTab.mockImplementationOnce(async () => {
+        tabs.push(tab);
+        return tab;
+      });
+    }
+    return { navigate, replacement, tabs };
+  }
+
+  function blockWithDialog(description: string): Promise<never> {
+    modalEvents.emit('modalState', { type: 'dialog', description });
+    return new Promise(() => {});
+  }
+
   return {
     context,
     response,
     crawlTab,
+    queueReplacement,
+    blockWithDialog,
     fetchMock,
     cookiesMock,
     emitPageEvent,
@@ -229,6 +223,10 @@ export const parseParams = (overrides: Record<string, unknown> = {}) =>
     waitAfterNavigationMs: 0,
     ...overrides,
   });
+
+export function mockCleanScan() {
+  return vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+}
 
 export function resetAuditSiteMocks() {
   vi.restoreAllMocks();

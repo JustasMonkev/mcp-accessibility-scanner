@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { sleep } from '../utils/timeout.js';
 import { logUnhandledError } from '../utils/log.js';
 import * as javascript from '../utils/codegen.js';
 
@@ -90,14 +91,12 @@ class RecorderHub {
   readonly recordings = new Map<RecorderHost, RecordingTarget>();
   starting = 0;
   readonly ready: Promise<void>;
-  private readonly _browserContext: playwright.BrowserContext;
   private readonly _lastActionSequence = new WeakMap<playwright.Page, number>();
   private _actionSequence = 0;
   private _armed = false;
   private _transition = Promise.resolve();
 
-  constructor(browserContext: playwright.BrowserContext) {
-    this._browserContext = browserContext;
+  constructor(private readonly _browserContext: playwright.BrowserContext) {
     this.ready = this.ensureArmed();
   }
 
@@ -211,14 +210,9 @@ const recorderHubs = new WeakMap<playwright.BrowserContext, RecorderHub>();
 const recorderContexts = new WeakMap<playwright.BrowserContext, Set<RecorderHost>>();
 
 export class InputRecorder {
-  private _context: RecorderHost;
-  private _browserContext: playwright.BrowserContext;
   private _lastActions = new WeakMap<playwright.Page, { action: actions.Action, sequence: number }>();
 
-  private constructor(context: RecorderHost, browserContext: playwright.BrowserContext) {
-    this._context = context;
-    this._browserContext = browserContext;
-  }
+  private constructor(private readonly _context: RecorderHost, private readonly _browserContext: playwright.BrowserContext) {}
 
   static async create(context: RecorderHost, browserContext: playwright.BrowserContext) {
     const recorder = new InputRecorder(context, browserContext);
@@ -253,7 +247,7 @@ export class InputRecorder {
     try {
       await hub.ready;
       if (existingHub) {
-        await new Promise(resolve => setTimeout(resolve, recorderBufferMs));
+        await sleep(recorderBufferMs);
         await hub.ensureArmed();
       }
       for (const [index, page] of browserContext.pages().entries())
@@ -270,7 +264,7 @@ export class InputRecorder {
 
   static async stopRecording(context: RecorderHost, browserContext: playwright.BrowserContext, target: RecordingTarget): Promise<void> {
     const recordings = recorderHubs.get(browserContext)?.recordings;
-    await new Promise(resolve => setTimeout(resolve, recorderBufferMs));
+    await sleep(recorderBufferMs);
     if (recordings?.get(context) === target) {
       recordings.delete(context);
       const hub = recorderHubs.get(browserContext);

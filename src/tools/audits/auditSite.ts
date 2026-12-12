@@ -20,14 +20,14 @@ import { extractSitemapPages } from '../../utils/crawl/sitemap.js';
 import { selectRepresentativeUrls } from '../../utils/crawl/representativeUrls.js';
 import {
   assertRuleOptionsValid,
-  axeRuleSchemaShape,
+  axeReportOptions,
   axeScanOptions,
-  axeScanSchemaShape,
-  axeScopeSchemaShape,
+  axeScanSchema,
   prepareAxeResults,
   runAxeScan,
   summarizeAxeViolations,
   unscannedFrameLines,
+  type AxeNode,
   type AxeViolation,
 } from './axe.js';
 
@@ -62,12 +62,7 @@ type SummaryViolation = RuleMetadata & {
   uniqueOccurrences: number;
   similarPatterns: number;
   similarPatternsCapped: boolean;
-  sampleNodes: {
-    pageUrl: string;
-    target: AxeViolation['nodes'][number]['target'];
-    html: string;
-    failureSummary: string | null;
-  }[];
+  sampleNodes: (AxeNode & { pageUrl: string })[];
 };
 
 type SummaryReport = {
@@ -136,9 +131,7 @@ const auditSiteSchema = z.object({
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
   waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Extra wait after navigation before scanning.'),
   concurrency: z.number().int().min(1).max(8).default(4).describe('Pages audited at the same time, each in its own temporary tab. Discovered links are queued in visit order, so the same pages are chosen as with 1. Use 1 when pages depend on sessionStorage set by earlier crawled pages, or to pin a lost session cookie on exactly one page.'),
-  ...axeScanSchemaShape,
-  ...axeScopeSchemaShape,
-  ...axeRuleSchemaShape,
+  ...axeScanSchema.shape,
 }).superRefine((value, context) => {
   if (value.strategy === 'provided' && !value.urls?.length) {
     context.addIssue({
@@ -383,29 +376,24 @@ function watchNavigationCommit(page: Page, requestedUrl: string) {
 }
 
 function watchForDialog(tab: Tab, requestedUrl: string) {
-  let listener: ((state: { type: string, description: string }) => void) | undefined;
   let fired = false;
   let raisedByOutgoingDocument = false;
   const hasOutgoingDocument = tab.url() !== 'about:blank';
   let navigationMayHaveStarted = false;
   const navigation = watchNavigationCommit(tab.page, requestedUrl);
-  const failed = new Promise<never>((_, reject) => {
-    const present = openDialog(tab);
-    if (present) {
-      fired = true;
-      raisedByOutgoingDocument = true;
-      reject(dialogFailure(present.description));
+  const { promise: failed, reject } = Promise.withResolvers<never>();
+  const listener = (state: { type: string, description: string }) => {
+    if (state.type !== 'dialog')
       return;
-    }
-    listener = state => {
-      if (state.type !== 'dialog')
-        return;
-      fired = true;
-      raisedByOutgoingDocument = !navigationMayHaveStarted || (hasOutgoingDocument && !navigation.committed());
-      reject(dialogFailure(state.description));
-    };
+    fired = true;
+    raisedByOutgoingDocument = !navigationMayHaveStarted || (hasOutgoingDocument && !navigation.committed());
+    reject(dialogFailure(state.description));
+  };
+  const present = openDialog(tab);
+  if (present)
+    listener(present);
+  else
     tab.on(TabEvents.modalState, listener);
-  });
   failed.catch(() => {});
   const initScript = navigation.detectCommit();
   return {
@@ -421,7 +409,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
         await rejectOnAbort(() => Promise.race([disposal, failed]), signal).catch(() => {});
       }
       navigation.stop();
-      if (listener)
+      if (!present)
         tab.off(TabEvents.modalState, listener);
     },
   };
@@ -431,16 +419,12 @@ type AuditSiteParams = z.output<typeof auditSiteSchema>;
 type DiscoveredLinks = { links: string[], depth: number, discoveredFrom: string };
 
 class CrawlScope {
-  readonly startUrl: URL;
   private readonly _ignoredParams: Set<string>;
   private readonly _excludePatterns: RE2[];
-  private readonly _params: AuditSiteParams;
 
-  constructor(startUrl: URL, params: AuditSiteParams) {
-    this.startUrl = startUrl;
-    this._params = params;
-    this._ignoredParams = new Set(params.ignoreQueryParams.map(param => param.toLowerCase()));
-    this._excludePatterns = params.excludePathPatterns.map((pattern, index) => {
+  constructor(readonly startUrl: URL, private readonly _params: AuditSiteParams) {
+    this._ignoredParams = new Set(_params.ignoreQueryParams.map(param => param.toLowerCase()));
+    this._excludePatterns = _params.excludePathPatterns.map((pattern, index) => {
       if (pattern.length > maxExcludeRegexPatternLength)
         throw new Error(`excludePathPatterns[${index}] is too long (${pattern.length}). Maximum supported length is ${maxExcludeRegexPatternLength}.`);
       try {
@@ -589,18 +573,14 @@ type SessionLoss = { url: string, cookies: string[], concurrentUrls?: string[] }
 class SessionLossDetector {
   readonly losses: SessionLoss[] = [];
   private readonly _scope: Set<string>;
-  private readonly _signal?: AbortSignal;
   private readonly _untrackedInitialIdentities: Set<string>;
-  private readonly _baseline: Map<string, CrawlCookie>;
   private readonly _activeSinceCheck = new Map<number, string>();
   private readonly _inFlight = new Set<number>();
   private _checks: Promise<void> = Promise.resolve();
 
-  private constructor(scopeUrls: string[], initialIdentities: Set<string>, baseline: Map<string, CrawlCookie>, signal?: AbortSignal) {
-    this._signal = signal;
+  private constructor(scopeUrls: string[], initialIdentities: Set<string>, private readonly _baseline: Map<string, CrawlCookie>, private readonly _signal?: AbortSignal) {
     this._scope = new Set(scopeUrls);
-    this._untrackedInitialIdentities = new Set([...initialIdentities].filter(identity => !baseline.has(identity)));
-    this._baseline = baseline;
+    this._untrackedInitialIdentities = new Set([...initialIdentities].filter(identity => !_baseline.has(identity)));
   }
 
   static async create(page: Page, scopeUrls: string[], signal?: AbortSignal): Promise<SessionLossDetector> {
@@ -795,13 +775,7 @@ function buildSiteReport({ startUrl, params, scanStartedAt, pages, summary, repr
         includeSubdomains: params.includeSubdomains,
         excludePathPatterns: params.excludePathPatterns,
         ignoreQueryParams: params.ignoreQueryParams,
-        violationsTag: params.violationsTag,
-        includeIncomplete: params.includeIncomplete,
-        includeSelectors: params.includeSelectors ?? null,
-        excludeSelectors: params.excludeSelectors ?? null,
-        withRules: params.withRules ?? null,
-        disableRules: params.disableRules ?? null,
-        maxNodesPerViolation: params.maxNodesPerViolation,
+        ...axeReportOptions(params),
         waitAfterNavigationMs: params.waitAfterNavigationMs,
         concurrency: params.concurrency,
       },
@@ -918,8 +892,6 @@ type CrawlWorker = { tab: Tab | undefined, abandoned: boolean };
 class SiteCrawl {
   readonly pages: PageReport[] = [];
   readonly crawlTabRestarts: { url: string }[] = [];
-  private readonly _setup: CrawlSetup;
-  private readonly _session: SessionLossDetector;
   private readonly _workers: CrawlWorker[];
   private readonly _retiredTabs: Tab[] = [];
   private readonly _pageFindings = new Map<PageReport, PageFindings>();
@@ -938,13 +910,11 @@ class SiteCrawl {
     }
   }
 
-  private constructor(setup: CrawlSetup, firstTab: Tab, session: SessionLossDetector) {
-    this._setup = setup;
-    this._session = session;
-    const workerCount = Math.min(setup.params.concurrency, setup.params.maxPages);
+  private constructor(private readonly _setup: CrawlSetup, firstTab: Tab, private readonly _session: SessionLossDetector) {
+    const workerCount = Math.min(_setup.params.concurrency, _setup.params.maxPages);
     this._workers = Array.from({ length: workerCount }, (_, index) => ({ tab: index === 0 ? firstTab : undefined, abandoned: false }));
     this._linkCommits = new OrderedLinkCommits(({ links, depth, discoveredFrom }) => {
-      setup.frontier.enqueue(links, depth, discoveredFrom);
+      _setup.frontier.enqueue(links, depth, discoveredFrom);
     });
   }
 
@@ -1098,7 +1068,7 @@ const auditSite = defineTabTool({
 
   handle: async (tab, params, response, signal) => {
     signal?.throwIfAborted();
-    assertRuleOptionsValid({ rules: params.withRules, disableRules: params.disableRules });
+    assertRuleOptionsValid(axeScanOptions(params));
 
     const context = response.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'audit-site');

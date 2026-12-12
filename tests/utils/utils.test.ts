@@ -14,32 +14,13 @@
  * limitations under the License.
  */
 
-import fs from 'fs';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium } from 'playwright-core';
+import { canLaunchBundledChromium } from '../helpers/chromium.js';
 import { describe, it, expect } from 'vitest';
 import { createGuid, createHash, createShortGuid } from '../../src/utils/guid.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes } from '../../src/utils/fileUtils.js';
 import { compressAriaSnapshot } from '../../src/utils/ariaCompression.js';
 import { truncateDataUrls } from '../../src/utils/dataUrl.js';
-
-const hasBundledChromium = fs.existsSync(chromium.executablePath());
-async function canLaunchBundledChromium(): Promise<boolean> {
-  if (!hasBundledChromium)
-    return false;
-
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch({
-      headless: true,
-      chromiumSandbox: false,
-    });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await browser?.close().catch(() => undefined);
-  }
-}
 
 const canRunAriaSnapshotIntegration = await canLaunchBundledChromium();
 
@@ -191,7 +172,7 @@ describe('Utils', () => {
       const result = compressAriaSnapshot(repeatedListSnapshot(150));
 
       expect(result.removed).toBe(140);
-      expect(result.output).toContain('Item 1');
+      expect(result.output.split('\n')[0]).toBe('- listitem: Item 1');
       expect(result.output).toContain('Item 10');
       expect(result.output).not.toContain('Item 11');
       expect(result.output).not.toContain('Item 150');

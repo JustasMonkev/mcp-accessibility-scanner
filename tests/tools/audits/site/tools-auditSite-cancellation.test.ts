@@ -2,10 +2,11 @@ import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import * as axe from '../../../../src/tools/audits/axe.js';
-import { createAxeResult, createHarness, auditSiteTool, tool, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { createAxeResult } from '../axeFixtures.js';
+import { createHarness, mockCleanScan, auditSiteTool, tool, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 describe('audit_site cancellation and crawl-tab cleanup', () => {
-  let writeFileSpy: ReturnType<typeof vi.spyOn>;
+  let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();
@@ -74,7 +75,7 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
         controller.abort(new Error('cancel crawl'));
         return new Promise<never>(() => {});
       };
-      const scan = vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      const scan = mockCleanScan();
       scan.mockClear();
       const stages = { init: crawlTab.page.addInitScript, cookie: cookiesMock, navigate: crawlTab.navigate,
         settle: crawlTab.waitForTimeout, read: crawlTab.page.evaluate, axe: scan };
@@ -102,29 +103,20 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 2 }), fc.integer({ min: 1, max: 4 }), async (closeFailures, afterCount) => {
       writeFileSpy.mockClear();
       const following = Array.from({ length: afterCount }, (_, i) => 'https://example.com/after-' + i);
-      const { context, response, crawlTab } = createHarness({
+      const { context, response, crawlTab, queueReplacement } = createHarness({
         'https://example.com/': ['https://example.com/dialog', ...following],
         'https://example.com/dialog': [],
         ...Object.fromEntries(following.map(url => [url, []])),
       });
-      vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
+      mockCleanScan();
       // /dialog leaves a dialog open on the first crawl tab, which then cannot be closed.
       let frozen = false;
       crawlTab.modalStates.mockImplementation(() => frozen ? [{ type: 'dialog', description: '["alert" dialog with message "Hi"]' }] : []);
-      const navigateImpl = crawlTab.navigate.getMockImplementation()!;
+      const { navigate, replacement, tabs } = queueReplacement();
       crawlTab.navigate.mockImplementation(async (url: string) => {
-        await navigateImpl(url);
+        await navigate(url);
         if (url.endsWith('/dialog'))
           frozen = true;
-      });
-      const replacement: any = { ...crawlTab, modalStates: vi.fn(() => []), navigate: vi.fn(navigateImpl) };
-      const tabs = context.tabs();
-      context.newTab.mockImplementationOnce(async () => {
-        tabs.push(crawlTab);
-        return crawlTab;
-      }).mockImplementationOnce(async () => {
-        tabs.push(replacement);
-        return replacement;
       });
       let attempts = 0;
       context.closeTab.mockImplementation(async (index: number) => {
@@ -134,7 +126,7 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
         return '';
       });
 
-      await tool.handle(context as any, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 2 + afterCount, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
+      await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 2 + afterCount, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
       expect(replacement.navigate.mock.calls.map(([url]: [string]) => url)).toEqual(following);
       const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
@@ -150,36 +142,23 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
   });
 
   it('retires a crawl tab whose dialog was answered elsewhere before the next page', async () => {
-    const { context, response, crawlTab } = createHarness({
+    const { context, response, crawlTab, queueReplacement, blockWithDialog } = createHarness({
       'https://example.com/': ['https://example.com/dialog', 'https://example.com/after'],
       'https://example.com/dialog': [],
       'https://example.com/after': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
+    mockCleanScan();
     // /dialog commits, then raises its own dialog mid-load that someone else dismisses
     // at once, so no dialog is open by the next page; the abandoned load never settles.
-    const listeners: ((state: { type: string, description: string }) => void)[] = [];
-    crawlTab.on.mockImplementation((_event: string, listener: any) => listeners.push(listener));
-    const navigateImpl = crawlTab.navigate.getMockImplementation()!;
+    const { navigate, replacement, tabs } = queueReplacement();
     crawlTab.navigate.mockImplementation(async (url: string) => {
-      await navigateImpl(url);
+      await navigate(url);
       if (!url.endsWith('/dialog'))
         return;
-      for (const listener of listeners)
-        listener({ type: 'dialog', description: '["confirm" dialog with message "Leave?"]' });
-      return new Promise(() => {});
-    });
-    const replacement: any = { ...crawlTab, modalStates: vi.fn(() => []), navigate: vi.fn(navigateImpl), on: vi.fn(), off: vi.fn() };
-    const tabs = context.tabs();
-    context.newTab.mockImplementationOnce(async () => {
-      tabs.push(crawlTab);
-      return crawlTab;
-    }).mockImplementationOnce(async () => {
-      tabs.push(replacement);
-      return replacement;
+      return blockWithDialog('["confirm" dialog with message "Leave?"]');
     });
 
-    await tool.handle(context as any, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 3, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
+    await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 3, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
     expect(crawlTab.navigate).not.toHaveBeenCalledWith('https://example.com/after');
     expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after');
@@ -194,37 +173,23 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
   });
 
   it.each(['setup', 'cleanup'])('retires the tab if a late dialog blocks init-script %s', async phase => {
-    const { context, response, crawlTab } = createHarness({
+    const { context, response, crawlTab, queueReplacement, blockWithDialog } = createHarness({
       'https://example.com/': ['https://example.com/after'],
       'https://example.com/after': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
-    const listeners: ((state: { type: string, description: string }) => void)[] = [];
-    crawlTab.on.mockImplementation((_event: string, listener: (state: { type: string, description: string }) => void) => listeners.push(listener));
-    const blockWithDialog = async () => {
-      for (const listener of listeners)
-        listener({ type: 'dialog', description: '["alert" dialog with message "Late dialog"]' });
-      return new Promise<never>(() => {});
-    };
+    mockCleanScan();
+    const { replacement, tabs } = queueReplacement();
+    const block = () => blockWithDialog('["alert" dialog with message "Late dialog"]');
     const install = crawlTab.page.addInitScript.getMockImplementation()!;
     crawlTab.page.addInitScript.mockImplementationOnce(async (scriptBody: unknown, bindings: { onNewDocument: (url: string) => Promise<void> }) => {
       if (phase === 'setup')
-        return blockWithDialog();
+        return block();
       const script = await install(scriptBody, bindings);
-      script.dispose.mockImplementation(blockWithDialog);
+      script.dispose.mockImplementation(block);
       return script;
     });
-    const replacement = { ...crawlTab, navigate: vi.fn(crawlTab.navigate.getMockImplementation()), on: vi.fn(), off: vi.fn() };
-    const tabs = context.tabs();
-    context.newTab.mockImplementationOnce(async () => {
-      tabs.push(crawlTab);
-      return crawlTab;
-    }).mockImplementationOnce(async () => {
-      tabs.push(replacement);
-      return replacement;
-    });
 
-    await tool.handle(context as any, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 2, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
+    await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 2, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
     expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after');
     const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));

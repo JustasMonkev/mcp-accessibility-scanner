@@ -33,9 +33,8 @@ describe('Tabs Tools', () => {
       page: {
         url: () => 'https://example.com',
         setDefaultNavigationTimeout: vi.fn(),
-        setDefaultTimeout: vi.fn(),
       },
-      setDefaultTimeout: vi.fn((timeout: number) => mockTab1.page.setDefaultTimeout(timeout)),
+      setDefaultTimeout: vi.fn(),
       lastTitle: () => 'Example Page',
       isCurrentTab: () => true,
     } as any;
@@ -44,9 +43,8 @@ describe('Tabs Tools', () => {
       page: {
         url: () => 'https://other.com',
         setDefaultNavigationTimeout: vi.fn(),
-        setDefaultTimeout: vi.fn(),
       },
-      setDefaultTimeout: vi.fn((timeout: number) => mockTab2.page.setDefaultTimeout(timeout)),
+      setDefaultTimeout: vi.fn(),
       lastTitle: () => 'Other Page',
       isCurrentTab: () => false,
     } as any;
@@ -145,8 +143,6 @@ describe('Tabs Tools', () => {
 
       expect(mockTab1.setDefaultTimeout).toHaveBeenCalledWith(30000);
       expect(mockTab2.setDefaultTimeout).toHaveBeenCalledWith(30000);
-      expect(mockTab1.page.setDefaultTimeout).toHaveBeenCalledWith(30000);
-      expect(mockTab2.page.setDefaultTimeout).toHaveBeenCalledWith(30000);
       expect(response.result()).toContain('30000ms');
     });
   });

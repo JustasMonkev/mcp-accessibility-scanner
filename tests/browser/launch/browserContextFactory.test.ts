@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const { connectOverCDP, spawnMock, startTraceViewerServerMock } = vi.hoisted(() => ({
   connectOverCDP: vi.fn(),
@@ -82,6 +82,23 @@ import { settlesWithin } from '../../helpers/settlesWithin.js';
 const workspaceHash = (cwd: string) => crypto.createHash('sha256').update(cwd).digest('hex').slice(0, 7);
 const stableProfileName = () => `mcp-chrome-${workspaceHash(process.cwd())}`;
 
+const clientInfo = { name: 'vitest', version: '1.0.0' };
+
+beforeEach(() => vi.clearAllMocks());
+
+function temporaryDirectory(prefix: string) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  onTestFinished(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+function temporaryProfiles() {
+  const directory = temporaryDirectory('mcp-a11y-profiles-');
+  vi.stubEnv('PWMCP_PROFILES_DIR_FOR_TEST', directory);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  return directory;
+}
+
 function createMockBrowserContext() {
   return {
     addCookies: vi.fn().mockResolvedValue(undefined),
@@ -128,7 +145,7 @@ function createMockPage(url: string) {
 const recordedState = { cookies: [{ name: 'app_session', value: 'recorded', domain: 'app.example', path: '/' }], origins: [] };
 
 function writeStateFile() {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-state-')), 'auth.json');
+  const file = path.join(temporaryDirectory('mcp-a11y-state-'), 'auth.json');
   fs.writeFileSync(file, JSON.stringify(recordedState));
   return file;
 }
@@ -146,23 +163,16 @@ function createMockChildProcess() {
 }
 
 describe('browserContextFactory', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+  async function attachFactory(browser: playwright.Browser, options: { isolated?: boolean, contextOptions?: playwright.BrowserContextOptions } = {}) {
+    connectOverCDP.mockResolvedValue(browser);
+    return contextFactory(await resolveConfig({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', ...options } }));
+  }
 
   it('disconnects from attach-only CDP sessions without closing the external context', async () => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        cdpEndpoint: 'http://127.0.0.1:9222',
-      },
-    });
-
-    const factory = contextFactory(config);
-    const result = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser);
+    const result = await factory.createContext(clientInfo, new AbortController().signal);
 
     await result.close();
 
@@ -241,7 +251,7 @@ describe('browserContextFactory', () => {
     });
 
     const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(connectOverCDP).toHaveBeenCalledWith('http://127.0.0.1:9222', {
       headers: {
@@ -274,7 +284,7 @@ describe('browserContextFactory', () => {
     });
 
     const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(connectOverCDP).toHaveBeenLastCalledWith('http://127.0.0.1:9222', {
       headers: {
@@ -312,7 +322,7 @@ describe('browserContextFactory', () => {
     });
 
     const factory = contextFactory(config);
-    const result = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const result = await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(spawnMock).toHaveBeenCalledWith('open', ['-a', 'Slack', '--args', '--remote-debugging-port=9222'], expect.objectContaining({
       cwd: '/tmp/slack',
@@ -337,7 +347,6 @@ describe('browserContextFactory', () => {
   });
 
   describe('launched application failures', () => {
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
     const missingExecutable = () => Object.assign(new Error('spawn missing-app ENOENT'), { code: 'ENOENT', errno: -2, syscall: 'spawn missing-app' });
 
     it.each([
@@ -476,16 +485,14 @@ describe('browserContextFactory', () => {
     const attachHint = 'Playwright did not finish attaching before the timeout';
 
     it.each([
-      ['a shorter --cdp-timeout', 100, 10000, (timeout: number) => expect(timeout).toBe(100)],
-      ['the default --cdp-timeout', undefined, 60000, (timeout: number) => expect(timeout).toBe(30000)],
-    ])('bounds each launch attach attempt by %s and the startup budget', async (_label, cdpTimeout, startupTimeoutMs, check) => {
+      ['a shorter --cdp-timeout', 100, 10000, 100],
+      ['the default --cdp-timeout', undefined, 60000, 30000],
+    ])('bounds each launch attach attempt by %s and the startup budget', async (_label, cdpTimeout, startupTimeoutMs, expectedTimeout) => {
       spawnMock.mockReturnValue(createMockChildProcess());
       connectOverCDP.mockResolvedValue(createMockBrowser(createMockBrowserContext()));
       const factory = contextFactory(await resolveConfig({ browser: { cdpTimeout, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs } } }));
-      await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-      const timeout = connectOverCDP.mock.calls[0][1].timeout;
-      expect(timeout).toBeGreaterThan(0);
-      check(timeout);
+      await factory.createContext(clientInfo, new AbortController().signal);
+      expect(connectOverCDP.mock.calls[0][1].timeout).toBe(expectedTimeout);
     });
 
     function timeoutError(callLog: string[]) {
@@ -515,7 +522,7 @@ describe('browserContextFactory', () => {
     it('leaves other endpoint errors unchanged', async () => {
       connectOverCDP.mockRejectedValue(new Error('browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9222'));
       const factory = contextFactory(await resolveConfig({ browser: { cdpEndpoint: 'http://127.0.0.1:9222' } }));
-      await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal)).rejects.toThrow(/^browserType\.connectOverCDP: connect ECONNREFUSED 127\.0\.0\.1:9222$/);
+      await expect(factory.createContext(clientInfo, new AbortController().signal)).rejects.toThrow(/^browserType\.connectOverCDP: connect ECONNREFUSED 127\.0\.0\.1:9222$/);
     });
 
     it.each([
@@ -529,7 +536,7 @@ describe('browserContextFactory', () => {
       const [firstError, lastError] = Array.isArray(errors) ? errors : [errors, errors];
       connectOverCDP.mockRejectedValueOnce(firstError).mockRejectedValue(lastError);
       const factory = contextFactory(await resolveConfig({ browser: { cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 10 } } }));
-      const error = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal).catch(error => error);
+      const error = await factory.createContext(clientInfo, new AbortController().signal).catch(error => error);
       expect(error.message.startsWith('Timed out waiting for CDP endpoint http://127.0.0.1:9222.')).toBe(true);
       expect(error.message.includes(attachHint)).toBe(explained);
       expect(childProcess.kill).toHaveBeenCalledWith('SIGTERM');
@@ -569,7 +576,6 @@ describe('browserContextFactory', () => {
         },
       });
       const factory = contextFactory(config);
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
       const signal = new AbortController().signal;
 
       const pendingA = factory.createContext(clientInfo, signal);
@@ -627,7 +633,6 @@ describe('browserContextFactory', () => {
     const factory = contextFactory(await resolveConfig({
       browser: { isolated: true, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 } },
     }));
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
     const signal = new AbortController().signal;
     const first = await factory.createContext(clientInfo, signal);
     await first.close();
@@ -665,7 +670,6 @@ describe('browserContextFactory', () => {
     const factory = contextFactory(await resolveConfig({
       browser: { isolated: true, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 } },
     }));
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
     const signal = new AbortController().signal;
     const first = await factory.createContext(clientInfo, signal);
     let second: Awaited<ReturnType<typeof factory.createContext>> | undefined;
@@ -689,7 +693,7 @@ describe('browserContextFactory', () => {
 
     const factory = contextFactory(config);
 
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('Browser specified in your config is not installed. Either install it (likely) or change the config.');
   });
 
@@ -739,7 +743,7 @@ describe('browserContextFactory', () => {
     });
 
     const factory = contextFactory(config);
-    const result = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const result = await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(vi.mocked(playwright.chromium.launchPersistentContext).mock.calls[0][1]).not.toHaveProperty('storageState');
     expect(browserContext.setStorageState).toHaveBeenCalledWith('/tmp/auth.json');
@@ -752,7 +756,7 @@ describe('browserContextFactory', () => {
 
     // One server can hold several live sessions: a second context must get its
     // own profile, or its setup would destroy the first one's running browser.
-    const second = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const second = await factory.createContext(clientInfo, new AbortController().signal);
     const secondDir = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls[1][0];
     expect(secondDir).not.toBe(userDataDir);
 
@@ -768,91 +772,81 @@ describe('browserContextFactory', () => {
   // resolve to the same `mcp-<browser>` profile: one locked it, the second
   // spun on ProcessSingleton and failed with "Browser is already in use".
   it('gives each explicit browser session its own disposable profile while the default context keeps the stable one', async () => {
-    const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-    process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
-    try {
-      const browserContext = createMockBrowserContext();
-      vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
-      const rmSpy = vi.spyOn(fs.promises, 'rm');
+    const profilesDir = temporaryProfiles();
+    const browserContext = createMockBrowserContext();
+    vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
+    const rmSpy = vi.spyOn(fs.promises, 'rm');
 
-      const config = await resolveConfig({});
-      const factory = contextFactory(config);
-      expect(factory.sessionsUnsupportedReason).toBeUndefined();
+    const config = await resolveConfig({});
+    const factory = contextFactory(config);
+    expect(factory.sessionsUnsupportedReason).toBeUndefined();
 
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
-      const defaultResult = await factory.createContext(clientInfo, signal);
-      const first = await factory.createContext(clientInfo, signal, { browserSession: true });
-      const second = await factory.createContext(clientInfo, signal, { browserSession: true });
+    const signal = new AbortController().signal;
+    const defaultResult = await factory.createContext(clientInfo, signal);
+    const first = await factory.createContext(clientInfo, signal, { browserSession: true });
+    const second = await factory.createContext(clientInfo, signal, { browserSession: true });
 
-      const dirs = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls.map(([directory]) => directory);
-      // The default context keeps the stable profile so sign-in state still
-      // survives restarts; each session gets a fresh guid-suffixed one.
-      expect(dirs[0]).toBe(path.join(profilesDir, stableProfileName()));
-      expect(dirs[1]).toMatch(/-session-[0-9a-f]+$/);
-      expect(dirs[2]).toMatch(/-session-[0-9a-f]+$/);
-      expect(dirs[1]).not.toBe(dirs[2]);
+    const dirs = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls.map(([directory]) => directory);
+    // The default context keeps the stable profile so sign-in state still
+    // survives restarts; each session gets a fresh guid-suffixed one.
+    expect(dirs[0]).toBe(path.join(profilesDir, stableProfileName()));
+    expect(dirs[1]).toMatch(/-session-[0-9a-f]+$/);
+    expect(dirs[2]).toMatch(/-session-[0-9a-f]+$/);
+    expect(dirs[1]).not.toBe(dirs[2]);
 
-      // Session profiles are removed with their contexts; the stable profile
-      // is durable user data and must never be deleted.
-      await first.close();
-      expect(rmSpy).toHaveBeenCalledWith(dirs[1], { recursive: true, force: true });
-      await second.close();
-      expect(rmSpy).toHaveBeenCalledWith(dirs[2], { recursive: true, force: true });
-      await defaultResult.close();
-      expect(rmSpy).not.toHaveBeenCalledWith(dirs[0], expect.anything());
-    } finally {
-      delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      fs.rmSync(profilesDir, { recursive: true, force: true });
-    }
+    // Session profiles are removed with their contexts; the stable profile
+    // is durable user data and must never be deleted.
+    await first.close();
+    expect(rmSpy).toHaveBeenCalledWith(dirs[1], { recursive: true, force: true });
+    await second.close();
+    expect(rmSpy).toHaveBeenCalledWith(dirs[2], { recursive: true, force: true });
+    await defaultResult.close();
+    expect(rmSpy).not.toHaveBeenCalledWith(dirs[0], expect.anything());
   });
+
+  function trackProfileLaunches() {
+    const stableDir = path.join(temporaryProfiles(), stableProfileName());
+    const launchedDirs = new Map<playwright.BrowserContext, string>();
+    vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(async (dir: string) => {
+      const browserContext = createMockBrowserContext();
+      launchedDirs.set(browserContext, dir);
+      return browserContext;
+    });
+    return { stableDir, launchedDirs };
+  }
 
   // Each stateful HTTP client's backend builds its own default context, and
   // they all used to resolve to the stable mcp-<browser> profile: the second
   // concurrent client spun on Chromium's ProcessSingleton lock and failed
   // with "Browser is already in use".
   it('hands the stable profile to the first default context and a disposable fallback to a concurrent second', async () => {
-    const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-    process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
-    try {
-      const launchedDirs = new Map<any, string>();
-      vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(async (dir: string) => {
-        const browserContext = createMockBrowserContext();
-        launchedDirs.set(browserContext, dir);
-        return browserContext;
-      });
-      const rmSpy = vi.spyOn(fs.promises, 'rm');
+    const { stableDir, launchedDirs } = trackProfileLaunches();
+    const rmSpy = vi.spyOn(fs.promises, 'rm');
 
-      const config = await resolveConfig({});
-      const factory = contextFactory(config);
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
+    const config = await resolveConfig({});
+    const factory = contextFactory(config);
+    const signal = new AbortController().signal;
 
-      const [first, second] = await Promise.all([
-        factory.createContext(clientInfo, signal),
-        factory.createContext(clientInfo, signal),
-      ]);
+    const [first, second] = await Promise.all([
+      factory.createContext(clientInfo, signal),
+      factory.createContext(clientInfo, signal),
+    ]);
 
-      const stableDir = path.join(profilesDir, stableProfileName());
-      const dirs = [launchedDirs.get(first.browserContext)!, launchedDirs.get(second.browserContext)!];
-      expect(dirs.filter(dir => dir === stableDir)).toHaveLength(1);
-      const disposableDir = dirs.find(dir => dir !== stableDir)!;
-      expect(disposableDir).toMatch(/-concurrent-[0-9a-f]+$/);
+    const dirs = [launchedDirs.get(first.browserContext)!, launchedDirs.get(second.browserContext)!];
+    expect(dirs.filter(dir => dir === stableDir)).toHaveLength(1);
+    const disposableDir = dirs.find(dir => dir !== stableDir)!;
+    expect(disposableDir).toMatch(/-concurrent-[0-9a-f]+$/);
 
-      const stableHolder = dirs[0] === stableDir ? first : second;
-      const disposableHolder = stableHolder === first ? second : first;
-      await stableHolder.close();
-      const third = await factory.createContext(clientInfo, signal);
-      expect(launchedDirs.get(third.browserContext)).toBe(stableDir);
+    const stableHolder = dirs[0] === stableDir ? first : second;
+    const disposableHolder = stableHolder === first ? second : first;
+    await stableHolder.close();
+    const third = await factory.createContext(clientInfo, signal);
+    expect(launchedDirs.get(third.browserContext)).toBe(stableDir);
 
-      await disposableHolder.close();
-      expect(rmSpy).toHaveBeenCalledWith(disposableDir, { recursive: true, force: true });
-      await third.close();
-      expect(rmSpy).not.toHaveBeenCalledWith(stableDir, expect.anything());
-    } finally {
-      delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      fs.rmSync(profilesDir, { recursive: true, force: true });
-    }
+    await disposableHolder.close();
+    expect(rmSpy).toHaveBeenCalledWith(disposableDir, { recursive: true, force: true });
+    await third.close();
+    expect(rmSpy).not.toHaveBeenCalledWith(stableDir, expect.anything());
   });
 
   // A --connect-tool/--vscode provider switch-away starts an async close
@@ -861,51 +855,37 @@ describe('browserContextFactory', () => {
   // misclassified as concurrent and silently demoted to a -concurrent-
   // disposable profile, losing the stable profile's sign-in state.
   it('hands the stable profile to a default context arriving while the previous holder is closing', async () => {
-    const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-    process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
-    try {
-      const launchedDirs = new Map<any, string>();
-      vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(async (dir: string) => {
-        const browserContext = createMockBrowserContext();
-        launchedDirs.set(browserContext, dir);
-        return browserContext;
-      });
+    const { stableDir, launchedDirs } = trackProfileLaunches();
 
-      const config = await resolveConfig({});
-      const factory = contextFactory(config);
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
-      const stableDir = path.join(profilesDir, stableProfileName());
+    const config = await resolveConfig({});
+    const factory = contextFactory(config);
+    const signal = new AbortController().signal;
 
-      const holder = await factory.createContext(clientInfo, signal);
-      expect(launchedDirs.get(holder.browserContext)).toBe(stableDir);
-      expect(holder.closeStarting).toBeDefined();
+    const holder = await factory.createContext(clientInfo, signal);
+    expect(launchedDirs.get(holder.browserContext)).toBe(stableDir);
+    expect(holder.closeStarting).toBeDefined();
 
-      // The holder announces its close (the Context does this ahead of the
-      // download drain) and begins a shutdown that stays in flight.
-      let finishShutdown = () => {};
-      (holder.browserContext.close as any).mockImplementation(() => new Promise<void>(resolve => { finishShutdown = resolve; }));
-      holder.closeStarting!();
-      const closing = holder.close();
+    // The holder announces its close (the Context does this ahead of the
+    // download drain) and begins a shutdown that stays in flight.
+    const shutdown = Promise.withResolvers<void>();
+    vi.mocked(holder.browserContext.close).mockReturnValue(shutdown.promise);
+    holder.closeStarting!();
+    const closing = holder.close();
 
-      // A default claimant arriving mid-close is a successor, not genuine
-      // concurrency: it must wait for the release instead of launching into
-      // a disposable profile...
-      const pendingSuccessor = factory.createContext(clientInfo, signal);
-      for (let i = 0; i < 10; i++)
-        await Promise.resolve();
-      expect(vi.mocked(playwright.chromium.launchPersistentContext).mock.calls).toHaveLength(1);
+    // A default claimant arriving mid-close is a successor, not genuine
+    // concurrency: it must wait for the release instead of launching into
+    // a disposable profile...
+    const pendingSuccessor = factory.createContext(clientInfo, signal);
+    for (let i = 0; i < 10; i++)
+      await Promise.resolve();
+    expect(vi.mocked(playwright.chromium.launchPersistentContext).mock.calls).toHaveLength(1);
 
-      // ...and it gets the STABLE profile once the close completes.
-      finishShutdown();
-      await closing;
-      const successor = await pendingSuccessor;
-      expect(launchedDirs.get(successor.browserContext)).toBe(stableDir);
-      await successor.close();
-    } finally {
-      delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      fs.rmSync(profilesDir, { recursive: true, force: true });
-    }
+    // ...and it gets the STABLE profile once the close completes.
+    shutdown.resolve();
+    await closing;
+    const successor = await pendingSuccessor;
+    expect(launchedDirs.get(successor.browserContext)).toBe(stableDir);
+    await successor.close();
   });
 
   // Directory creation can fail after the factory reserves both the stable profile and a CDP port.
@@ -965,74 +945,60 @@ describe('browserContextFactory', () => {
   // hash of the server's own cwd instead — deterministic across restarts of
   // the same workspace (sign-in state survives), different across workspaces.
   it('keys the stable profile on the workspace cwd: stable across restarts, distinct across workspaces', async () => {
-    const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-    process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
+    const profilesDir = temporaryProfiles();
+    const browserContext = createMockBrowserContext();
+    vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
+
+    const signal = new AbortController().signal;
+    const launchedDir = (call: number) =>
+      vi.mocked(playwright.chromium.launchPersistentContext).mock.calls[call][0];
+
+    // Restart parity: a fresh factory built from the same config in the
+    // same workspace resolves to the same directory, so the profile's
+    // sign-in state survives a server restart.
+    const first = await contextFactory(await resolveConfig({})).createContext(clientInfo, signal);
+    await first.close();
+    const second = await contextFactory(await resolveConfig({})).createContext(clientInfo, signal);
+    await second.close();
+    expect(launchedDir(0)).toBe(path.join(profilesDir, stableProfileName()));
+    expect(launchedDir(1)).toBe(launchedDir(0));
+
+    // A server launched for another workspace (different cwd) gets its own
+    // profile: no ProcessSingleton contention, no inherited cookies.
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(path.join(os.tmpdir(), 'some-other-workspace'));
     try {
-      const browserContext = createMockBrowserContext();
-      vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
-
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
-      const launchedDir = (call: number) =>
-        vi.mocked(playwright.chromium.launchPersistentContext).mock.calls[call][0];
-
-      // Restart parity: a fresh factory built from the same config in the
-      // same workspace resolves to the same directory, so the profile's
-      // sign-in state survives a server restart.
-      const first = await contextFactory(await resolveConfig({})).createContext(clientInfo, signal);
-      await first.close();
-      const second = await contextFactory(await resolveConfig({})).createContext(clientInfo, signal);
-      await second.close();
-      expect(launchedDir(0)).toBe(path.join(profilesDir, stableProfileName()));
-      expect(launchedDir(1)).toBe(launchedDir(0));
-
-      // A server launched for another workspace (different cwd) gets its own
-      // profile: no ProcessSingleton contention, no inherited cookies.
-      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(path.join(os.tmpdir(), 'some-other-workspace'));
-      try {
-        const other = await contextFactory(await resolveConfig({})).createContext(clientInfo, signal);
-        await other.close();
-      } finally {
-        cwdSpy.mockRestore();
-      }
-      expect(launchedDir(2)).toBe(path.join(profilesDir, `mcp-chrome-${workspaceHash(path.join(os.tmpdir(), 'some-other-workspace'))}`));
-      expect(launchedDir(2)).not.toBe(launchedDir(0));
+      const other = await contextFactory(await resolveConfig({})).createContext(clientInfo, signal);
+      await other.close();
     } finally {
-      delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      fs.rmSync(profilesDir, { recursive: true, force: true });
+      cwdSpy.mockRestore();
     }
+    expect(launchedDir(2)).toBe(path.join(profilesDir, `mcp-chrome-${workspaceHash(path.join(os.tmpdir(), 'some-other-workspace'))}`));
+    expect(launchedDir(2)).not.toBe(launchedDir(0));
   });
 
   it('starts one trace-viewer server per config and shares it across launches', async () => {
     // With --save-trace in persistent mode every launch used to call
     // startTraceViewerServer(), leaking one listening HTTP server per
     // explicit-session open/close cycle for the life of the process.
-    const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-    process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
-    try {
-      vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(async () => createMockBrowserContext());
+    temporaryProfiles();
+    vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(async () => createMockBrowserContext());
 
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
-      await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 1, maxLength: 8 }), async order => {
-        startTraceViewerServerMock.mockClear();
-        const factories = await Promise.all(Array.from({ length: 4 }, async () => contextFactory(await resolveConfig({ saveTrace: true }))));
-        const dirs = new Map<number, string>();
-        for (const id of order) {
-          const handle = await factories[id].createContext(clientInfo, signal, { browserSession: true });
-          await handle.close();
-          const dir = vi.mocked(playwright.chromium.launchPersistentContext).mock.lastCall?.[1]?.tracesDir;
-          expect(dir).toMatch(/traces-/);
-          if (dirs.has(id))
-            expect(dir).toBe(dirs.get(id));
-          dirs.set(id, dir!);
-          expect(startTraceViewerServerMock).toHaveBeenCalledTimes(dirs.size);
-        }
-      }), { numRuns: 8, examples: [[[0, 1, 0, 1]]] });
-    } finally {
-      delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      fs.rmSync(profilesDir, { recursive: true, force: true });
-    }
+    const signal = new AbortController().signal;
+    await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 1, maxLength: 8 }), async order => {
+      startTraceViewerServerMock.mockClear();
+      const factories = await Promise.all(Array.from({ length: 4 }, async () => contextFactory(await resolveConfig({ saveTrace: true }))));
+      const dirs = new Map<number, string>();
+      for (const id of order) {
+        const handle = await factories[id].createContext(clientInfo, signal, { browserSession: true });
+        await handle.close();
+        const dir = vi.mocked(playwright.chromium.launchPersistentContext).mock.lastCall?.[1]?.tracesDir;
+        expect(dir).toMatch(/traces-/);
+        if (dirs.has(id))
+          expect(dir).toBe(dirs.get(id));
+        dirs.set(id, dir!);
+        expect(startTraceViewerServerMock).toHaveBeenCalledTimes(dirs.size);
+      }
+    }), { numRuns: 8, examples: [[[0, 1, 0, 1]]] });
   });
 
   it('gives concurrent persistent launches distinct per-launch CDP ports', async () => {
@@ -1041,38 +1007,31 @@ describe('browserContextFactory', () => {
     // launchPersistentContext() let a concurrent session overwrite it, so
     // both browsers raced for one port and one failed to bind. The port now
     // travels in per-launch options and the shared config stays untouched.
-    const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-    process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
-    try {
-      const launchGates: Array<(context: any) => void> = [];
-      vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(
-          () => new Promise(resolve => launchGates.push(resolve)));
+    temporaryProfiles();
+    const launchGates: Array<(context: any) => void> = [];
+    vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(
+        () => new Promise(resolve => launchGates.push(resolve)));
 
-      const config = await resolveConfig({});
-      const factory = contextFactory(config);
-      const clientInfo = { name: 'vitest', version: '1.0.0' };
-      const signal = new AbortController().signal;
+    const config = await resolveConfig({});
+    const factory = contextFactory(config);
+    const signal = new AbortController().signal;
 
-      // Both sessions allocate their port and reach the (gated) launch before
-      // either resolves — the overwrite window of the old shared-config path.
-      const pendingA = factory.createContext(clientInfo, signal, { browserSession: true });
-      const pendingB = factory.createContext(clientInfo, signal, { browserSession: true });
-      await vi.waitFor(() => expect(launchGates.length).toBe(2));
+    // Both sessions allocate their port and reach the (gated) launch before
+    // either resolves — the overwrite window of the old shared-config path.
+    const pendingA = factory.createContext(clientInfo, signal, { browserSession: true });
+    const pendingB = factory.createContext(clientInfo, signal, { browserSession: true });
+    await vi.waitFor(() => expect(launchGates.length).toBe(2));
 
-      const ports = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls
-          .map((call: any[]) => call[1]?.cdpPort as number | undefined);
-      expect(ports[0]).toEqual(expect.any(Number));
-      expect(ports[1]).toEqual(expect.any(Number));
-      expect(ports[0]).not.toBe(ports[1]);
-      // The allocation never leaks into the shared config.
-      expect((config.browser.launchOptions as any)?.cdpPort).toBeUndefined();
+    const ports = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls
+        .map((call: any[]) => call[1]?.cdpPort as number | undefined);
+    expect(ports[0]).toEqual(expect.any(Number));
+    expect(ports[1]).toEqual(expect.any(Number));
+    expect(ports[0]).not.toBe(ports[1]);
+    // The allocation never leaks into the shared config.
+    expect((config.browser.launchOptions as any)?.cdpPort).toBeUndefined();
 
-      launchGates.forEach(release => release(createMockBrowserContext()));
-      await Promise.all([pendingA, pendingB]);
-    } finally {
-      delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      fs.rmSync(profilesDir, { recursive: true, force: true });
-    }
+    launchGates.forEach(release => release(createMockBrowserContext()));
+    await Promise.all([pendingA, pendingB]);
   });
 
   it('reports which modes cannot mint separate per-session contexts', async () => {
@@ -1165,7 +1124,7 @@ describe('browserContextFactory', () => {
 
     const factory = contextFactory(config);
 
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('--storage-state and --user-data-dir contradict each other');
     expect(playwright.chromium.launchPersistentContext).not.toHaveBeenCalled();
   });
@@ -1221,7 +1180,7 @@ describe('browserContextFactory', () => {
       const browserContext = createTabStreamContext();
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const factory = contextFactory(await resolveConfig({ browser: { contextOptions: { storageState: '/tmp/auth.json' } } }));
-      const failure = expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+      const failure = expect(factory.createContext(clientInfo, new AbortController().signal))
           .rejects.toThrow(/Timed out after 30000ms replacing the pages open in the browser profile before applying the storage state/);
       await untilSweepStarts(browserContext);
       await vi.advanceTimersByTimeAsync(30_000);
@@ -1238,7 +1197,7 @@ describe('browserContextFactory', () => {
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
       const factory = contextFactory(await resolveConfig({ browser: { contextOptions: { storageState: '/tmp/auth.json' } } }));
-      const failure = expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+      const failure = expect(factory.createContext(clientInfo, new AbortController().signal))
           .rejects.toThrow('Timed out after 30000ms');
       await untilSweepStarts(browserContext);
       await vi.advanceTimersByTimeAsync(30_000);
@@ -1263,7 +1222,7 @@ describe('browserContextFactory', () => {
 
     const factory = contextFactory(config);
 
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('ENOENT');
     expect(browserContext.close).toHaveBeenCalledTimes(1);
   });
@@ -1273,15 +1232,9 @@ describe('browserContextFactory', () => {
     // sibling closing must not tear down a live audit.
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: { cdpEndpoint: 'http://127.0.0.1:9222' },
-    });
-
-    const factory = contextFactory(config);
-    const first = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    const second = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser);
+    const first = await factory.createContext(clientInfo, new AbortController().signal);
+    const second = await factory.createContext(clientInfo, new AbortController().signal);
 
     await second.close();
     expect(browser.close).not.toHaveBeenCalled();
@@ -1297,18 +1250,12 @@ describe('browserContextFactory', () => {
     const browser = createMockBrowser(browserContext);
     browser.contexts.mockReturnValueOnce([browserContext]).mockReturnValue([]);
     browser.newContext.mockRejectedValue(new Error('Target.createBrowserContext: Not supported'));
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: { cdpEndpoint: 'http://127.0.0.1:9222' },
-    });
-
-    const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser);
+    await factory.createContext(clientInfo, new AbortController().signal);
 
     // The second session's context creation fails; the first session's live
     // connection must survive that cleanup.
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('Target.createBrowserContext');
     expect(browser.close).not.toHaveBeenCalled();
   });
@@ -1322,21 +1269,15 @@ describe('browserContextFactory', () => {
     const browser = createMockBrowser(context1);
     browser.contexts.mockReturnValue([]);
     browser.newContext.mockResolvedValueOnce(context1).mockResolvedValueOnce(context2);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: { cdpEndpoint: 'http://127.0.0.1:9222' },
-    });
-
-    const factory = contextFactory(config);
-    const first = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser);
+    const first = await factory.createContext(clientInfo, new AbortController().signal);
     expect(first.browserContext).toBe(context1);
 
     // The created context closes externally; the memo must let go of it.
     const onClose = context1.on.mock.calls.find((call: any[]) => call[0] === 'close')?.[1];
     onClose?.();
 
-    const second = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const second = await factory.createContext(clientInfo, new AbortController().signal);
     expect(browser.newContext).toHaveBeenCalledTimes(2);
     expect(second.browserContext).toBe(context2);
   });
@@ -1350,15 +1291,9 @@ describe('browserContextFactory', () => {
     const context2 = createMockBrowserContext();
     const browser = createMockBrowser(context1);
     browser.newContext.mockResolvedValueOnce(context1).mockResolvedValueOnce(context2);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: { cdpEndpoint: 'http://127.0.0.1:9222', isolated: true },
-    });
-
-    const factory = contextFactory(config);
-    const first = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    const second = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser, { isolated: true });
+    const first = await factory.createContext(clientInfo, new AbortController().signal);
+    const second = await factory.createContext(clientInfo, new AbortController().signal);
 
     await first.close();
     expect(context1.close).toHaveBeenCalledTimes(1);
@@ -1377,22 +1312,13 @@ describe('browserContextFactory', () => {
     browser.contexts.mockReturnValueOnce([]).mockReturnValue([browserContext]);
     let releaseCreate: () => void;
     browser.newContext.mockImplementationOnce(() => new Promise(resolve => { releaseCreate = () => resolve(browserContext); }));
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        cdpEndpoint: 'http://127.0.0.1:9222',
-        contextOptions: { storageState: writeStateFile() },
-      },
-    });
-
-    const factory = contextFactory(config);
+    const factory = await attachFactory(browser, { contextOptions: { storageState: writeStateFile() } });
     // Session A is creating a fresh fallback context.
-    const pendingA = factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const pendingA = factory.createContext(clientInfo, new AbortController().signal);
     await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalled());
 
     // Session B fails context creation while A is still in flight.
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('Cannot apply --storage-state');
     expect(browser.close).not.toHaveBeenCalled();
 
@@ -1424,8 +1350,8 @@ describe('browserContextFactory', () => {
 
     const config = await resolveConfig({ browser: { isolated: true } });
     const factory = contextFactory(config);
-    const sessionA = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    const pendingB = factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const sessionA = await factory.createContext(clientInfo, new AbortController().signal);
+    const pendingB = factory.createContext(clientInfo, new AbortController().signal);
     await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalledTimes(2));
 
     // A closes while B's newContext() is still in flight: the shared browser
@@ -1453,17 +1379,13 @@ describe('browserContextFactory', () => {
     // so A defers the shutdown to B.
     const contextA = createMockBrowserContext();
     const contextB = createMockBrowserContext();
-    const browser = {
-      close: vi.fn().mockResolvedValue(undefined),
-      contexts: vi.fn().mockReturnValue([]),
-      newContext: vi.fn().mockResolvedValueOnce(contextA).mockResolvedValueOnce(contextB),
-      on: vi.fn(),
-    } as any;
+    const browser = createMockBrowser(contextA);
+    browser.contexts.mockReturnValue([]);
+    browser.newContext.mockResolvedValueOnce(contextA).mockResolvedValueOnce(contextB);
     vi.mocked(playwright.chromium.launch).mockResolvedValue(browser);
 
     const config = await resolveConfig({ browser: { isolated: true } });
     const factory = contextFactory(config);
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
     const signal = new AbortController().signal;
 
     const sessionA = await factory.createContext(clientInfo, signal);
@@ -1491,11 +1413,7 @@ describe('browserContextFactory', () => {
     // not disconnect the shared connection.
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({ browser: { cdpEndpoint: 'http://127.0.0.1:9222' } });
-    const factory = contextFactory(config);
-    const clientInfo = { name: 'vitest', version: '1.0.0' };
+    const factory = await attachFactory(browser);
     const signal = new AbortController().signal;
 
     const sessionA = await factory.createContext(clientInfo, signal);
@@ -1671,18 +1589,9 @@ describe('browserContextFactory', () => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
     browser.contexts.mockReturnValueOnce([]).mockReturnValue([browserContext]);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        cdpEndpoint: 'http://127.0.0.1:9222',
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
-    const first = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
-    const second = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser, { contextOptions: { storageState: '/tmp/auth.json' } });
+    const first = await factory.createContext(clientInfo, new AbortController().signal);
+    const second = await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(browser.newContext).toHaveBeenCalledTimes(1);
     expect(first.browserContext).toBe(second.browserContext);
@@ -1693,19 +1602,10 @@ describe('browserContextFactory', () => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
     browser.contexts.mockReturnValue([]);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        cdpEndpoint: 'http://127.0.0.1:9222',
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
+    const factory = await attachFactory(browser, { contextOptions: { storageState: '/tmp/auth.json' } });
     const [first, second] = await Promise.all([
-      factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal),
-      factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal),
+      factory.createContext(clientInfo, new AbortController().signal),
+      factory.createContext(clientInfo, new AbortController().signal),
     ]);
 
     expect(browser.newContext).toHaveBeenCalledTimes(1);
@@ -1720,17 +1620,8 @@ describe('browserContextFactory', () => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
     browser.contexts.mockReturnValue([]);
-    connectOverCDP.mockResolvedValue(browser);
-
-    const config = await resolveConfig({
-      browser: {
-        cdpEndpoint: 'http://127.0.0.1:9222',
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    });
-
-    const factory = contextFactory(config);
-    const result = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const factory = await attachFactory(browser, { contextOptions: { storageState: '/tmp/auth.json' } });
+    const result = await factory.createContext(clientInfo, new AbortController().signal);
 
     // The fresh context receives the configured options — storage state
     // included — directly; the reuse-path apply has nothing to run on.
@@ -1754,7 +1645,7 @@ describe('browserContextFactory', () => {
     });
 
     const factory = contextFactory(config);
-    const result = await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    const result = await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: '/tmp/auth.json' }));
     expect(browserContext.setStorageState).not.toHaveBeenCalled();
@@ -1781,7 +1672,7 @@ describe('browserContextFactory', () => {
 
     const factory = contextFactory(config);
 
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('ENOENT');
     expect(browser.close).toHaveBeenCalledTimes(1);
     expect(childProcess.kill).toHaveBeenCalledWith('SIGTERM');
@@ -1824,7 +1715,7 @@ describe('browserContextFactory', () => {
     });
 
     const factory = contextFactory(config);
-    await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+    await factory.createContext(clientInfo, new AbortController().signal);
 
     expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: '/tmp/auth.json' }));
   });
@@ -1864,10 +1755,6 @@ describe('browserContextFactory', () => {
 });
 
 describe('VSCodeBrowserContextFactory', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   function createVSCodePlaywright(browser: any) {
     return { chromium: { connect: vi.fn().mockResolvedValue(browser) } } as any;
   }
@@ -1903,7 +1790,7 @@ describe('VSCodeBrowserContextFactory', () => {
       [await resolveConfig({ browser: { launchOptions: { chromiumSandbox: true } } }), true],
     ] as const) {
       const factory = new VSCodeBrowserContextFactory(config, vscodePlaywright, 'ws://127.0.0.1:1234/');
-      await factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal);
+      await factory.createContext(clientInfo, new AbortController().signal);
       const endpoint = new URL(vscodePlaywright.chromium.connect.mock.calls.at(-1)[0]);
       const launchOptions = JSON.parse(endpoint.searchParams.get('launch-options')!);
       expect(launchOptions.chromiumSandbox).toBe(expected);
@@ -1926,7 +1813,7 @@ describe('VSCodeBrowserContextFactory', () => {
 
     const factory = new VSCodeBrowserContextFactory(config, vscodePlaywright, 'ws://127.0.0.1:1234/');
 
-    await expect(factory.createContext({ name: 'vitest', version: '1.0.0' }, new AbortController().signal))
+    await expect(factory.createContext(clientInfo, new AbortController().signal))
         .rejects.toThrow('--storage-state and --user-data-dir contradict each other');
     expect(vscodePlaywright.chromium.connect).not.toHaveBeenCalled();
     expect(browserContext.setStorageState).not.toHaveBeenCalled();

@@ -14,7 +14,7 @@ declare global {
   }
 }
 
-export const axeTagValues = [
+const axeTagValues = [
   'wcag2a', 'wcag2aa', 'wcag2aaa', 'wcag21a', 'wcag21aa', 'wcag21aaa',
   'wcag22a', 'wcag22aa', 'wcag22aaa', 'section508', 'cat.aria', 'cat.color',
   'cat.forms', 'cat.keyboard', 'cat.language', 'cat.name-role-value',
@@ -23,9 +23,9 @@ export const axeTagValues = [
   'best-practice', 'experimental',
 ] as const;
 
-export type AxeTag = (typeof axeTagValues)[number];
+type AxeTag = (typeof axeTagValues)[number];
 
-export const defaultAxeTags: readonly AxeTag[] = axeTagValues.filter(
+const defaultAxeTags: readonly AxeTag[] = axeTagValues.filter(
     tag => tag.startsWith('wcag') || tag === 'section508'
 );
 export type AxeNode = {
@@ -61,29 +61,35 @@ export type AxeScanOptions = {
   exclude?: readonly string[];
 };
 
-export const axeScopeSchemaShape = {
+export const axeFilters = {
   includeSelectors: z.array(z.string().min(1)).optional().describe('CSS selectors to restrict the scan to, e.g. ["#checkout-form"]. Omit to scan the whole page. Each selector may match multiple elements.'),
   excludeSelectors: z.array(z.string().min(1)).optional().describe('CSS selectors to exclude from the scan, e.g. ["#cookie-banner", "iframe.chat-widget"]. Applied after includeSelectors, so it can carve regions out of an included subtree.'),
-};
-
-export const axeRuleSchemaShape = {
   withRules: z.array(z.string().min(1)).min(1).optional().describe('Run only these Axe rule ids, e.g. ["color-contrast", "image-alt"]. Axe can run a rule list or a tag list but never both, so setting withRules ignores violationsTag entirely. Unknown rule ids are rejected rather than silently skipped, and so is an empty list — omit the option to scan by tags instead.'),
   disableRules: z.array(z.string().min(1)).optional().describe('Axe rule ids to skip, e.g. ["color-contrast"]. Unlike withRules this narrows whatever is already selected, so it applies to violationsTag and withRules alike. Disabling every rule in withRules is an error, not an empty scan. Unknown rule ids are rejected rather than silently skipped.'),
 };
 
-export const axeScanSchemaShape = {
+export const axeScanSchema = z.object({
   violationsTag: z.array(z.enum(axeTagValues)).min(1).default([...defaultAxeTags]).describe('Axe tags to include in scans.'),
   maxNodesPerViolation: z.number().int().min(1).max(50).default(10).describe('Maximum nodes kept per violation in the report.'),
   reportFile: z.string().optional().describe('Output JSON report file name.'),
-};
+  ...axeFilters,
+});
 
-export function axeScanOptions(params: {
-  violationsTag: readonly AxeTag[];
-  withRules?: readonly string[];
-  disableRules?: readonly string[];
-  includeSelectors?: readonly string[];
-  excludeSelectors?: readonly string[];
-}): AxeScanOptions {
+type ScanParams = z.output<typeof axeScanSchema>;
+
+export function axeReportOptions(params: ScanParams & { includeIncomplete: boolean }) {
+  return {
+    violationsTag: params.violationsTag,
+    includeIncomplete: params.includeIncomplete,
+    includeSelectors: params.includeSelectors ?? null,
+    excludeSelectors: params.excludeSelectors ?? null,
+    withRules: params.withRules ?? null,
+    disableRules: params.disableRules ?? null,
+    maxNodesPerViolation: params.maxNodesPerViolation,
+  };
+}
+
+export function axeScanOptions(params: ScanParams): AxeScanOptions {
   return {
     tags: params.violationsTag,
     rules: params.withRules,

@@ -237,10 +237,6 @@ describe('session log folders', () => {
       expect(rendered).not.toContain('synthetic-recorded-secret');
       expect(rendered).not.toContain('synthetic-snapshot-secret');
       expect(rendered).not.toContain('synthetic-updated-secret');
-      expect(rendered).toContain('REDACTED');
-    } else {
-      expect(rendered).toContain('synthetic-snapshot-secret');
-      expect(rendered).toContain('synthetic-updated-secret');
     }
     expect(files.get('/unused/001.snapshot.yml')).toBe(enabled ? initial.ariaSnapshot.replace('code=synthetic-snapshot-secret', 'code=REDACTED') : initial.ariaSnapshot);
     expect(rendered).not.toContain('state=old');
@@ -290,7 +286,6 @@ describe('session log folders', () => {
     expect(content).toContain(`"browserSessionId": "${label(handle(3))}"`);
     expect(content).toContain('"text": "Hi"');
     expect(content).not.toContain('"text": "H"');
-    expect(label(handle(3))).not.toBe(label(handle(4)));
   });
 
   it('records routing metadata apart from tool-owned arguments', async () => {

@@ -25,7 +25,7 @@ import { allTools } from '../../src/tools.js';
 import { toolByName } from '../helpers/tool.js';
 import type { BrowserContextFactory, ContextHandle } from '../../src/browser/browserContextFactory.js';
 import { EventEmitter } from 'events';
-import { createMockBrowserContext, createMockPage, newPageRegisteringTab } from './contextHarness.js';
+import { createMockBrowserContext, createMockPage, mockContextHandle } from './contextHarness.js';
 
 describe('closePage', () => {
   type CloseablePage = {
@@ -108,10 +108,11 @@ describe('closePage', () => {
 describe('Context', () => {
   let mockBrowserContextFactory: BrowserContextFactory;
   let mockBrowserContext: any;
+  let openContext: Awaited<ReturnType<typeof createMockBrowserContext>>['openContext'];
   let defaultConfig: Awaited<ReturnType<typeof resolveConfig>>;
 
   beforeEach(async () => {
-    ({ defaultConfig, mockBrowserContext, mockBrowserContextFactory } = await createMockBrowserContext());
+    ({ openContext, defaultConfig, mockBrowserContext, mockBrowserContextFactory } = await createMockBrowserContext());
   });
 
   afterEach(async () => {
@@ -119,13 +120,7 @@ describe('Context', () => {
   });
 
   it('starts with configured options and no open tabs', () => {
-    const context = new Context({
-      tools: [],
-      config: defaultConfig,
-      browserContextFactory: mockBrowserContextFactory,
-      sessionLog: undefined,
-      clientInfo: {},
-    });
+    const context = openContext();
 
     expect(context.tools).toEqual([]);
     expect(context.config).toBeDefined();
@@ -142,17 +137,11 @@ describe('Context', () => {
       // disposable profile forever.
       const close = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.tracing.start.mockRejectedValue(new Error('traces dir is not writable'));
-      (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
         browserContext: mockBrowserContext,
         close,
       });
-      const context = new Context({
-        tools: [],
-        config: { ...defaultConfig, saveTrace: true },
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext({ config: { ...defaultConfig, saveTrace: true } });
 
       await expect(context.newTab()).rejects.toThrow('traces dir is not writable');
       expect(close).toHaveBeenCalledTimes(1);
@@ -161,17 +150,11 @@ describe('Context', () => {
     it('does not take ownership of a trace started outside this server', async () => {
       const close = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.tracing.start.mockRejectedValue(new Error('Tracing has been already started'));
-      (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
         browserContext: mockBrowserContext,
         close,
       });
-      const context = new Context({
-        tools: [],
-        config: { ...defaultConfig, saveTrace: true },
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext({ config: { ...defaultConfig, saveTrace: true } });
 
       await expect(context.newTab()).rejects.toThrow('already started');
 
@@ -185,10 +168,7 @@ describe('Context', () => {
         const { start, stop } = mockBrowserContext.tracing;
         start.mockClear();
         stop.mockClear();
-        const open = () => new Context({
-          tools: [], config: { ...defaultConfig, saveTrace: true }, browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined, clientInfo: {},
-        });
+        const open = () => openContext({ config: { ...defaultConfig, saveTrace: true } });
         const sessions = priorities.map(open);
         try {
           await Promise.all(sessions.map(session => session.newTab()));
@@ -218,29 +198,12 @@ describe('Context', () => {
       // With --isolated several sessions' contexts share the browser's one
       // cached tracesDir; a fixed name made every context write the same
       // trace.trace/trace.network files concurrently.
-      const makeMockContext = () => {
-        const browserContext: any = new EventEmitter();
-        browserContext.newPage = newPageRegisteringTab(browserContext);
-        browserContext.pages = vi.fn().mockReturnValue([]);
-        browserContext.route = vi.fn().mockResolvedValue(undefined);
-        browserContext.tracing = {
-          start: vi.fn().mockResolvedValue(undefined),
-          stop: vi.fn().mockResolvedValue(undefined),
-        };
-        return browserContext;
-      };
-      const first = makeMockContext();
-      const second = makeMockContext();
-      (mockBrowserContextFactory.createContext as any)
+      const first = mockContextHandle();
+      const second = mockContextHandle();
+      vi.mocked(mockBrowserContextFactory.createContext)
           .mockResolvedValueOnce({ browserContext: first, close: vi.fn().mockResolvedValue(undefined) })
           .mockResolvedValueOnce({ browserContext: second, close: vi.fn().mockResolvedValue(undefined) });
-      const makeContext = () => new Context({
-        tools: [],
-        config: { ...defaultConfig, saveTrace: true },
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const makeContext = () => openContext({ config: { ...defaultConfig, saveTrace: true } });
 
       await makeContext().newTab();
       await makeContext().newTab();
@@ -261,17 +224,11 @@ describe('Context', () => {
       // leaks with every failed shutdown.
       const close = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.tracing.stop.mockRejectedValue(new Error('browser disconnected'));
-      (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
         browserContext: mockBrowserContext,
         close,
       });
-      const context = new Context({
-        tools: [],
-        config: { ...defaultConfig, saveTrace: true },
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext({ config: { ...defaultConfig, saveTrace: true } });
 
       await context.newTab();
       await context.closeBrowserContext();
@@ -282,13 +239,7 @@ describe('Context', () => {
 
   describe('newTab', () => {
     it('reports a clear error when the opened page never registers as a tab', async () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
 
       // newPage resolves without the 'page' event that registers the tab.
       mockBrowserContext.newPage = vi.fn().mockResolvedValue({});
@@ -311,7 +262,7 @@ describe('Context', () => {
           return page;
         });
         mockBrowserContext.pages.mockReturnValue(pages);
-        const context = new Context({ tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} });
+        const context = openContext();
         try {
           await browserTabs.handle(context, { action, index }, new Response(context, 'browser_tabs', {}));
           if (action === 'select')
@@ -403,17 +354,11 @@ describe('Context', () => {
       // the backend's default context the moment the response closes, which
       // used to abort saveAs() and leave the reported file missing/partial.
       const close = vi.fn().mockResolvedValue(undefined);
-      (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
         browserContext: mockBrowserContext,
         close,
       });
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
       await context.newTab();
 
       let finishDownload = () => {};
@@ -437,17 +382,11 @@ describe('Context', () => {
       vi.useFakeTimers();
       try {
         const close = vi.fn().mockResolvedValue(undefined);
-        (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+        vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
           browserContext: mockBrowserContext,
           close,
         });
-        const context = new Context({
-          tools: [],
-          config: defaultConfig,
-          browserContextFactory: mockBrowserContextFactory,
-          sessionLog: undefined,
-          clientInfo: {},
-        });
+        const context = openContext();
         await context.newTab();
 
         // Never resolves: a download stalled forever must not stall disposal.
@@ -468,18 +407,12 @@ describe('Context', () => {
       // told apart from a genuinely concurrent context.
       const close = vi.fn().mockResolvedValue(undefined);
       const closeStarting = vi.fn();
-      (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
         browserContext: mockBrowserContext,
         close,
         closeStarting,
       });
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
       await context.newTab();
 
       let finishDownload = () => {};
@@ -504,17 +437,11 @@ describe('Context', () => {
       // settled. The closing context must be unpublished before the drain so
       // such calls get the existing "being closed" rejection instead.
       const close = vi.fn().mockResolvedValue(undefined);
-      (mockBrowserContextFactory.createContext as any).mockResolvedValue({
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({
         browserContext: mockBrowserContext,
         close,
       });
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
       await context.newTab();
 
       let finishDownload = () => {};
@@ -539,13 +466,7 @@ describe('Context', () => {
     });
 
     it('logs a failed download save instead of leaving an unhandled rejection', async () => {
-      const context = new Context({
-        tools: [],
-        config: defaultConfig,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext();
       context.trackPendingDownload(Promise.reject(new Error('canceled')));
       // The tracked rejection settles handled; the set drains.
       await new Promise(resolve => setImmediate(resolve));
@@ -556,10 +477,7 @@ describe('Context', () => {
     });
 
     it('reports a failed save on the next tool response even after its tab closes', async () => {
-      const context = new Context({
-        tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined, clientInfo: {},
-      });
+      const context = openContext();
       const page = Object.assign(new EventEmitter(), {
         setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'https://fixture.local/',
       });
@@ -592,10 +510,7 @@ describe('Context', () => {
     });
 
     it('bounds retained download failures and reports omitted errors once', async () => {
-      const context = new Context({
-        tools: [], config: defaultConfig, browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined, clientInfo: {},
-      });
+      const context = openContext();
       for (let i = 0; i < 23; i++)
         context.trackPendingDownload(Promise.reject(new Error('ė'.repeat(5000))), 'report.txt');
       await vi.waitFor(() => expect(context.hasPendingDownloads()).toBe(false));
@@ -614,13 +529,7 @@ describe('Context', () => {
       // close; the session's 'page' listener and its tabs' page listeners
       // must not — they would keep creating tabs inside a disposed Context
       // and pile up with session churn.
-      const context = new Context({
-        tools: [],
-        config: { timeouts: {} } as any,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: undefined,
-        clientInfo: {},
-      });
+      const context = openContext({ config: { timeouts: {} } as any });
       const page = createMockPage();
       mockBrowserContext.newPage = vi.fn(async () => {
         mockBrowserContext.emit('page', page);

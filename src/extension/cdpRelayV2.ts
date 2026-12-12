@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import { ManualPromise } from '../mcp/manualPromise.js';
 import { errorMessage } from '../utils/errors.js';
 import { logUnhandledError } from '../utils/log.js';
 
@@ -50,9 +49,8 @@ type TabSession = {
 class TabDetachedWhileAttachingError extends Error {}
 
 export class ExtensionProtocolV2 {
-  private _sendToExtension: SendCommand;
   private _sendToCDPClient: SendToCDPClient | null = null;
-  private _ready = new ManualPromise();
+  private readonly _ready = Promise.withResolvers<void>();
   private _knownTabs = new Map<number, Tab>();
   private _tabSessions = new Map<number, TabSession>();
   private _tabAttachmentPromises = new Map<number, Promise<TabSession>>();
@@ -64,13 +62,12 @@ export class ExtensionProtocolV2 {
   private _detachSupported = true;
   private _nextSessionId = 1;
 
-  constructor(sendToExtension: SendCommand, private _connectPagePrefix?: string) {
-    this._sendToExtension = sendToExtension;
-    void this._ready.catch(logUnhandledError);
+  constructor(private readonly _sendToExtension: SendCommand, private _connectPagePrefix?: string) {
+    void this._ready.promise.catch(logUnhandledError);
   }
 
   ready(): Promise<void> {
-    return this._ready;
+    return this._ready.promise;
   }
 
   connectOverCDP(sendToCDPClient: SendToCDPClient): void {
@@ -78,8 +75,7 @@ export class ExtensionProtocolV2 {
   }
 
   onExtensionDisconnect(reason: string): void {
-    if (!this._ready.isDone())
-      this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
+    this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
   }
 
   handleExtensionEvent(method: string, params: any): void {

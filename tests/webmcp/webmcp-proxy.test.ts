@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import assert from 'node:assert/strict';
 import { forwardTransport } from '../mcp/transportFixture.js';
 import { Client } from '@modelcontextprotocol/client';
-import { describe, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveConfig } from '../../src/config.js';
 import { type CallToolRequestContext, type ServerBackendContext, wrapInProcess } from '../../src/mcp/server.js';
 import { SharedClientSlot } from '../../src/mcp/sharedClientSlot.js';
@@ -105,10 +105,10 @@ describe('WebMCP VS Code host routing', () => {
       const args = { browserSessionId: 42 };
       await backend.callTool('webmcp_page_tool', args, { signal: new AbortController().signal, requestId: 1,
         sendNotification: async value => { notifications.push(value); }, _meta });
-      assert.deepEqual(calls, [
+      expect(calls).toStrictEqual([
         { destination: 'host', _meta: { browserSessionId: 'bs_host' } },
         { destination: 'switched', name: 'webmcp_page_tool', args: { browserSessionId: 'page input', _meta: 'page metadata' }, _meta: undefined },
-        { destination: 'host', name: 'webmcp_page_tool', args, _meta: { ..._meta, progressToken: calls[2]._meta?.progressToken } },
+        { destination: 'host', name: 'webmcp_page_tool', args, _meta: { ..._meta, progressToken: expect.any(Number) } },
       ]);
       assert.deepEqual(notifications, [{ method: 'notifications/progress', params: { progressToken: 'host-progress', progress: 2, total: 3, message: 'Preparing audit' } }]);
     } finally {

@@ -16,6 +16,7 @@
 
 import { EventEmitter } from 'events';
 import { vi } from 'vitest';
+import { Context } from '../../src/browser/context.js';
 import { resolveConfig } from '../../src/config.js';
 import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
 
@@ -29,31 +30,40 @@ export function createMockPage() {
   return page;
 }
 
-export function newPageRegisteringTab(browserContext: EventEmitter) {
-  return vi.fn(async () => {
+export function mockContextHandle() {
+  const browserContext: any = new EventEmitter();
+  browserContext.newPage = vi.fn(async () => {
     const page = createMockPage();
     browserContext.emit('page', page);
     return page;
   });
-}
-
-export async function createMockBrowserContext() {
-  const defaultConfig = await resolveConfig({});
-  const mockBrowserContext: any = new EventEmitter();
-  mockBrowserContext.newPage = newPageRegisteringTab(mockBrowserContext);
-  mockBrowserContext.pages = vi.fn().mockReturnValue([]);
-  mockBrowserContext.route = vi.fn().mockResolvedValue(undefined);
-  mockBrowserContext._stopRecording = vi.fn().mockResolvedValue(undefined);
-  mockBrowserContext.tracing = {
+  browserContext.pages = vi.fn().mockReturnValue([]);
+  browserContext.route = vi.fn().mockResolvedValue(undefined);
+  browserContext._stopRecording = vi.fn().mockResolvedValue(undefined);
+  browserContext.tracing = {
     start: vi.fn().mockResolvedValue(undefined),
     stop: vi.fn().mockResolvedValue(undefined),
   };
 
+  return browserContext;
+}
+
+export async function createMockBrowserContext() {
+  const defaultConfig = await resolveConfig({});
+  const mockBrowserContext = mockContextHandle();
   const mockBrowserContextFactory: BrowserContextFactory = {
     createContext: vi.fn().mockResolvedValue({
       browserContext: mockBrowserContext,
       close: vi.fn().mockResolvedValue(undefined),
     }),
   };
-  return { defaultConfig, mockBrowserContext, mockBrowserContextFactory };
+  const openContext = (options: Partial<Context['options']> = {}) => new Context({
+    tools: [],
+    config: defaultConfig,
+    browserContextFactory: mockBrowserContextFactory,
+    sessionLog: undefined,
+    clientInfo: {},
+    ...options,
+  });
+  return { defaultConfig, mockBrowserContext, mockBrowserContextFactory, openContext };
 }

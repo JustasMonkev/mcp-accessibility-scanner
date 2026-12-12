@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import { ManualPromise } from '../mcp/manualPromise.js';
 import { errorMessage } from '../utils/errors.js';
 import { logUnhandledError } from '../utils/log.js';
 
@@ -40,18 +39,16 @@ const INIT_PROBE_ID = 2_147_483_647;
  * page) before Playwright connects.
  */
 export class ExtensionProtocolV3 {
-  private readonly _sendToExtension: SendToExtension;
   private _sendToCDPClient: SendToCDPClient | null = null;
-  private readonly _ready = new ManualPromise();
-  private _waitingForInitProbe = false;
+  private readonly _ready = Promise.withResolvers<void>();
+  private _probe: 'initial' | 'pending' | 'done' = 'initial';
 
-  constructor(sendToExtension: SendToExtension) {
-    this._sendToExtension = sendToExtension;
-    void this._ready.catch(logUnhandledError);
+  constructor(private readonly _sendToExtension: SendToExtension) {
+    void this._ready.promise.catch(logUnhandledError);
   }
 
   ready(): Promise<void> {
-    return this._ready;
+    return this._ready.promise;
   }
 
   connectOverCDP(sendToCDPClient: SendToCDPClient): void {
@@ -59,27 +56,27 @@ export class ExtensionProtocolV3 {
   }
 
   onExtensionConnect(): void {
-    if (this._waitingForInitProbe || this._ready.isDone())
+    if (this._probe !== 'initial')
       return;
-    this._waitingForInitProbe = true;
+    this._probe = 'pending';
     try {
       this._sendToExtension({ id: INIT_PROBE_ID, method: 'Browser.getVersion' });
     } catch (error) {
-      this._waitingForInitProbe = false;
-      if (!this._ready.isDone())
-        this._ready.reject(error instanceof Error ? error : new Error(errorMessage(error)));
+      this._probe = 'done';
+      this._ready.reject(error instanceof Error ? error : new Error(errorMessage(error)));
     }
   }
 
   onExtensionDisconnect(reason: string): void {
-    this._waitingForInitProbe = false;
-    if (!this._ready.isDone())
-      this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
+    if (this._probe === 'done')
+      return;
+    this._probe = 'done';
+    this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
   }
 
   handleExtensionMessage(message: CDPMessage): void {
-    if (this._waitingForInitProbe && message.id === INIT_PROBE_ID) {
-      this._waitingForInitProbe = false;
+    if (this._probe === 'pending' && message.id === INIT_PROBE_ID) {
+      this._probe = 'done';
       if (message.error)
         this._ready.reject(new Error(message.error.message || 'Extension failed to initialize'));
       else

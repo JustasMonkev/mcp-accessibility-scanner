@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fc from 'fast-check';
-import * as axe from '../../../../src/tools/audits/axe.js';
-import { createAxeResult, createHarness, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 describe('audit_site session cookie loss', () => {
-  let writeFileSpy: ReturnType<typeof vi.spyOn>;
+  let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();
@@ -18,7 +17,7 @@ describe('audit_site session cookie loss', () => {
       redirectMap: { 'https://example.com/redirect': reachedUrl },
       cookiesForUrl: url => url === reachedUrl || url === 'https://example.com/after' ? [] : [{ name: 'sid' }],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ maxPages: 3, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
@@ -46,7 +45,7 @@ describe('audit_site session cookie loss', () => {
           return step === -1 ? current : [...current, { name: 'sid0', domain: 'cdn.example.com' }, { name: 'new-' + step }];
         },
       });
-      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      mockCleanScan();
       await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'provided', urls, waitAfterNavigationMs: 0 }), response);
       const expected = reached.flatMap((url, step) => {
         const missing = cookies.flatMap((c, i) => !c.expired && c.loss === step ? ['sid' + i] : []);
@@ -69,11 +68,9 @@ describe('audit_site session cookie loss', () => {
     const { context, response, cookiesMock } = createHarness({}, {
       cookiesForUrl: () => [{ name: 'sid' }],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/profile'],
       maxPages: 5,
@@ -101,11 +98,9 @@ describe('audit_site session cookie loss', () => {
         }
       });
     }
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/failing-logout', 'https://example.com/profile'],
       maxPages: 5,
@@ -127,11 +122,9 @@ describe('audit_site session cookie loss', () => {
     const { context, response } = createHarness({}, {
       cookiesForUrl: url => url.endsWith('/profile') ? [] : [{ name: 'sid', expires: notYetExpired }],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/dashboard', 'https://example.com/profile'],
       maxPages: 5,
@@ -143,56 +136,31 @@ describe('audit_site session cookie loss', () => {
     expect(report.sessionLosses).toEqual([{ url: 'https://example.com/profile', cookies: ['sid'] }]);
   });
 
-  it('tracks cookies scoped to URLs discovered mid-crawl, not just the start URL', async () => {
-    // app_sid is scoped to /app, so the baseline read against the start URL
-    // cannot see it; it must join tracking when /app is discovered and its loss
-    // on /app/logout must still be reported.
+  // The initial URL cannot see app_sid. Discovering its path must start
+  // tracking the original cookie, including when the path ends in a slash.
+  it.each(['/app', '/app/'])('reports loss of a baseline cookie scoped to a discovered path %s', async path => {
+    const root = 'https://example.com';
+    const app = root + path;
+    const logout = root + '/app/logout';
     const { context, response } = createHarness({
-      'https://example.com/': ['https://example.com/app'],
-      'https://example.com/app': ['https://example.com/app/logout'],
-      'https://example.com/app/logout': [],
+      [root + '/']: [app],
+      [app]: [logout],
+      [logout]: [],
     }, {
-      cookiesForUrl: url => url.endsWith('/app/logout')
-        ? []
-        : [{ name: 'app_sid', path: '/app' }],
+      redirectMap: path.endsWith('/') ? { [root + '/app']: app } : undefined,
+      cookiesForUrl: url => url === logout ? [] : [{ name: 'app_sid', path }],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
-      startUrl: 'https://example.com/',
+    await tool.handle(context, parseParams({
+      startUrl: root + '/',
       maxPages: 5,
       maxDepth: 3,
       excludePathPatterns: [],
     }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([{ url: 'https://example.com/app/logout', cookies: ['app_sid'] }]);
-  });
-
-  it('preserves a discovered trailing slash when scoping cookies', async () => {
-    const { context, response } = createHarness({
-      'https://example.com/': ['https://example.com/app/'],
-      'https://example.com/app/': ['https://example.com/app/logout'],
-      'https://example.com/app/logout': [],
-    }, {
-      redirectMap: { 'https://example.com/app': 'https://example.com/app/' },
-      cookiesForUrl: url => url.endsWith('/app/logout')
-        ? []
-        : [{ name: 'app_sid', path: '/app/' }],
-    });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => createAxeResult(page.url(), []));
-
-    await tool.handle(context as any, parseParams({
-      startUrl: 'https://example.com/',
-      maxPages: 5,
-      maxDepth: 3,
-      excludePathPatterns: [],
-    }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.sessionLosses).toEqual([{ url: 'https://example.com/app/logout', cookies: ['app_sid'] }]);
+    expect(report.sessionLosses).toEqual([{ url: logout, cookies: ['app_sid'] }]);
   });
 
   it('does not report a cookie minted mid-crawl as a lost crawl-start cookie', async () => {
@@ -207,11 +175,9 @@ describe('audit_site session cookie loss', () => {
     }, {
       cookiesForUrl: url => url === 'about:blank' || url.endsWith('/gone') ? [] : [{ name: 'minted' }],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       startUrl: 'https://example.com/',
       maxPages: 5,
       maxDepth: 3,

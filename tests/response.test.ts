@@ -96,10 +96,8 @@ describe('Response', () => {
           await response.finish();
           vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce(lateFailure ? ['failed to download'] : []);
           const serialized = response.serialize();
-          const textItems = serialized.content.filter(item => item.type === 'text');
-          const text = textItems.map(item => item.text).join('');
+          const text = serialized.content.filter(item => item.type === 'text').map(item => item.text).join('');
           const expectText = mode !== 'only' || !captures.length || notice || lateFailure;
-          expect(textItems.length > 0).toBe(expectText);
           expect(text.includes('capture result')).toBe(withResult && (mode !== 'only' || !captures.length || lateFailure));
           expect(text.includes('browser reopened')).toBe(notice);
           expect(response.result().includes('browser reopened')).toBe(notice);
@@ -253,14 +251,6 @@ describe('Response', () => {
     expect(text).not.toContain('/tmp/absent.txt');
   });
 
-  describe('constructor', () => {
-    it('should create a response with tool name and args', () => {
-      const response = new Response(mockContext, 'test_tool', { param: 'value' });
-      expect(response.toolName).toBe('test_tool');
-      expect(response.toolArgs).toEqual({ param: 'value' });
-    });
-  });
-
   describe('addResult', () => {
     it('should concatenate multiple results', () => {
       const response = new Response(mockContext, 'test_tool', {});
@@ -343,13 +333,6 @@ describe('Response', () => {
   });
 
   describe('setIncludeTabs', () => {
-    it('should enable tabs listing', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeTabs();
-      const serialized = response.serialize();
-      expect(expectTextContent(serialized.content[0]).text).toContain('Open tabs');
-    });
-
     it('should truncate data URL payloads in tab titles', () => {
       const payload = Buffer.from('<p>hello</p>').toString('base64');
       mockTab.lastTitle = () => `data:text/html;base64,${payload}`;
@@ -359,6 +342,7 @@ describe('Response', () => {
       const serialized = response.serialize();
       const text = expectTextContent(serialized.content[0]).text;
 
+      expect(text).toContain('### Open tabs');
       expect(text).toContain('[data:text/html;base64,...]');
       expect(text).not.toContain(payload);
     });
@@ -524,7 +508,6 @@ describe('Response', () => {
       const serialized = response.serialize();
       const textContent = expectTextContent(serialized.content[0]);
 
-      expect(textContent.text).toContain('data:text/html;base64,...');
       expect(textContent.text).toContain('- Page Title: data:text/html;base64,...');
       expect(textContent.text).toContain('https://example.com/upload?src=data:text/html;base64,...&id=123');
       expect(textContent.text).not.toContain(payload);
