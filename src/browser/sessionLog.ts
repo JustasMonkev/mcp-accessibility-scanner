@@ -79,6 +79,10 @@ function redactSessionHandles(text: string): string {
   return text.replace(sessionHandlePattern, (handle, prefix: string) => `${prefix}_redacted_${createHash('sha256').update(handle).digest('hex').slice(0, 8)}`);
 }
 
+function fencedSection(heading: string, body: string, lang = ''): string[] {
+  return [heading, `\`\`\`${lang}`, body, '```'];
+}
+
 function renderUserAction(action: actions.Action, browserSessionId: string | undefined, code: string): string[] {
   const actionData: Record<string, unknown> = { ...action };
   delete actionData.ariaSnapshot;
@@ -87,16 +91,11 @@ function renderUserAction(action: actions.Action, browserSessionId: string | und
   const loggedAction = browserSessionId !== undefined
     ? { browserSessionId, ...actionData }
     : actionData;
-  const lines = [
+  return [
     `### User action: ${action.name}`,
-    `- Args`,
-    '```json',
-    JSON.stringify(loggedAction, null, 2),
-    '```',
+    ...fencedSection('- Args', JSON.stringify(loggedAction, null, 2), 'json'),
+    ...(code ? fencedSection('- Code', code, 'js') : []),
   ];
-  if (code)
-    lines.push(`- Code`, '```js', code, '```');
-  return lines;
 }
 
 // Entries are batched: each new entry restarts a short debounce, but a batch is
@@ -282,27 +281,16 @@ export class SessionLog {
         if (entry.toolCall) {
           lines.push(`### Tool call: ${entry.toolCall.toolName}`);
           if (entry.toolCall.meta)
-            lines.push(`- Metadata`, '```json', JSON.stringify(entry.toolCall.meta, null, 2), '```');
-          lines.push(
-              `- Args`,
-              '```json',
-              JSON.stringify(entry.toolCall.toolArgs, null, 2),
-              '```',
-          );
-          if (entry.toolCall.result) {
-            lines.push(
-                entry.toolCall.isError ? `- Error` : `- Result`,
-                '```',
-                entry.toolCall.result,
-                '```',
-            );
-          }
+            lines.push(...fencedSection('- Metadata', JSON.stringify(entry.toolCall.meta, null, 2), 'json'));
+          lines.push(...fencedSection('- Args', JSON.stringify(entry.toolCall.toolArgs, null, 2), 'json'));
+          if (entry.toolCall.result)
+            lines.push(...fencedSection(entry.toolCall.isError ? '- Error' : '- Result', entry.toolCall.result));
         }
 
         if (entry.userAction)
           lines.push(...renderUserAction(entry.userAction, entry.browserSessionId, entry.code));
         else if (entry.code)
-          lines.push(`- Code`, '```js', entry.code, '```');
+          lines.push(...fencedSection('- Code', entry.code, 'js'));
 
         if (entry.tabSnapshot) {
           const fileName = `${ordinal}.snapshot.yml`;

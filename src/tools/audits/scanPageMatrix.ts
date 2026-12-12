@@ -12,6 +12,7 @@ import {
   prepareAxeResults,
   runAxeScan,
   summarizeAxeViolations,
+  trimAxeResults,
   unscannedFrameLines,
   type AxeNode,
   type AxeViolation,
@@ -59,29 +60,12 @@ const variantSchema = z.object({
 });
 
 const defaultVariants: z.output<typeof variantSchema>[] = [
-  {
-    name: 'baseline',
-  },
-  {
-    name: 'mobile',
-    viewport: { width: 375, height: 812 },
-  },
-  {
-    name: 'desktop',
-    viewport: { width: 1280, height: 720 },
-  },
-  {
-    name: 'forced-colors',
-    media: { forcedColors: 'active', contrast: 'more' },
-  },
-  {
-    name: 'reduced-motion',
-    media: { reducedMotion: 'reduce' },
-  },
-  {
-    name: 'zoom-200',
-    zoomPercent: 200,
-  },
+  { name: 'baseline' },
+  { name: 'mobile', viewport: { width: 375, height: 812 } },
+  { name: 'desktop', viewport: { width: 1280, height: 720 } },
+  { name: 'forced-colors', media: { forcedColors: 'active', contrast: 'more' } },
+  { name: 'reduced-motion', media: { reducedMotion: 'reduce' } },
+  { name: 'zoom-200', zoomPercent: 200 },
 ];
 
 const scanPageMatrixSchema = z.object({
@@ -150,12 +134,6 @@ type VariantScan = {
   targetKeysByRule: Map<string, Set<string>>;
 };
 
-async function setZoom(page: playwright.Page, zoom: string): Promise<void> {
-  await page.evaluate(value => {
-    document.documentElement.style.zoom = value;
-  }, zoom);
-}
-
 // A canceled restore stops at its next step, so a page left to other clients
 // is not reset once a dialog that paused it closes.
 async function applyPageState(page: playwright.Page, state: PageState, signal: AbortSignal | undefined, reload = false): Promise<void> {
@@ -169,7 +147,7 @@ async function applyPageState(page: playwright.Page, state: PageState, signal: A
     await page.reload({ waitUntil: 'domcontentloaded' });
     signal?.throwIfAborted();
   }
-  await setZoom(page, state.zoom);
+  await page.evaluate(value => { document.documentElement.style.zoom = value; }, state.zoom);
 }
 
 // Where a dialog interrupted the scan. Before any variant was applied there
@@ -318,7 +296,7 @@ async function scanVariant(tab: Tab, variant: Variant, original: PageState, para
       unscannedFrames: axeResult.unscannedFrames,
       violations: violations.trimmed,
       incomplete: params.includeIncomplete
-        ? prepareAxeResults(axeResult.incomplete, params.maxNodesPerViolation).trimmed
+        ? trimAxeResults(axeResult.incomplete, { maxNodesPerViolation: params.maxNodesPerViolation })
         : [],
       nodeCountByRuleId: summary.byRuleId,
       comparisonIncompleteRuleIds: [],

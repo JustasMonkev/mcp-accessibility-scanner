@@ -143,7 +143,7 @@ export class SharedClientSlot {
         lease.retired = true;
       } else {
         this._leases.delete(previous);
-        await previous.close().catch(logUnhandledError);
+        await this._close(previous);
       }
     }
   }

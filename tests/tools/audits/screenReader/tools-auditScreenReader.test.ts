@@ -13,6 +13,14 @@ function checks(nodes: ScreenReaderNode[]): ScreenReaderCheck[] {
   return analyze(nodes).findings.map(finding => finding.check);
 }
 
+function makeRng(initialSeed: number) {
+  let seed = initialSeed;
+  return (limit: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % limit;
+  };
+}
+
 describe('parseAriaSnapshot', () => {
   it('property: Playwright-quoted keys round-trip punctuation and cannot move descendants to another parent', () => {
     const chunk = fc.constantFrom('Save', ' #', ': ', '{menu}', "'", '"', '\\', '/docs/', '[ref=fake]', 'λ');
@@ -45,8 +53,6 @@ describe('parseAriaSnapshot', () => {
   });
 
   it('parses keys Playwright YAML-quotes because of the accessible name', () => {
-    // Verified against Playwright 1.61.1: yamlEscapeKeyIfNeeded single-quotes the
-    // whole key (role, name, ref) for ": ", " #", braces and backticks.
     const nodes = parseAriaSnapshot([
       '- generic [active] [ref=e1]:',
       '  - \'button "Warning: Delete" [ref=e2]\'',
@@ -61,7 +67,6 @@ describe('parseAriaSnapshot', () => {
     expect(nodes[1]).toMatchObject({ name: 'Warning: Delete', ref: 'e2', parent: 0 });
     expect(nodes[2]).toMatchObject({ name: 'Item #1', ref: 'e3', parent: 0 });
     expect(nodes[3]).toMatchObject({ name: 'It\'s {here}', ref: 'e4', parent: 0 });
-    // A dropped container used to re-parent its children onto the grandparent.
     expect(nodes[5]).toMatchObject({ name: 'Open', ref: 'e6', parent: 4 });
   });
 
@@ -87,7 +92,6 @@ describe('parseAriaSnapshot', () => {
       ['/quoted/', 'e7', null, 0],
       [null, 'e8', null, 0],
     ]);
-    // Names must survive even when the page refuses axe name measurement.
     expect(analyze(nodes.map(entry => node(entry))).countByCheck['missing-accessible-name']).toBe(1);
   });
 });
@@ -116,11 +120,6 @@ describe('analyzeScreenReader accessible names', () => {
     }), { examples: [[[visible, { ...visible, source: 'unmeasured' }, { ...visible, parentHidden: true }, visible], 1]] });
   });
 
-  it('flags controls and images with no accessible name', () => {
-    expect(checks([node({ role: 'textbox', ref: 'e1' })])).toEqual(['missing-accessible-name']);
-    expect(checks([node({ role: 'img', ref: 'e1' })])).toEqual(['missing-accessible-name']);
-  });
-
   it('reports an unmeasured nameless control as inconclusive, not missing', () => {
     const result = analyzeScreenReader([
       node({ role: 'button', ref: 'e1', selector: 'button#empty' }),
@@ -134,40 +133,6 @@ describe('analyzeScreenReader accessible names', () => {
     ]);
     expect(result.countByCheck['missing-accessible-name']).toBe(1);
     expect(result.inconclusiveNames).toEqual({ count: 2, elements: [{ ref: 'e2', role: 'button', selector: 'button#unmeasured' }] });
-  });
-
-  it('ignores aria-hidden elements, which the snapshot still lists', () => {
-    expect(checks([
-      node({ role: 'img', ref: 'e1', ariaHidden: true }),
-      node({ role: 'button', ref: 'e2', ariaHidden: true, visibleText: 'Decorative' }),
-      node({ role: 'link', ref: 'e3', ariaHidden: true, name: 'Read more', href: '/a' }),
-    ])).toEqual([]);
-  });
-
-  it('inherits aria-hidden across an iframe, where closest() cannot see it', () => {
-    // Playwright inlines the child frame's tree under the iframe node, but inside
-    // that document nothing links back to <iframe aria-hidden="true">.
-    const frame = (ariaHidden: boolean) => [
-      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', ariaHidden }),
-      node({ role: 'generic', ref: 'f1e1', parent: 0 }),
-      node({ role: 'button', ref: 'f1e2', parent: 1 }),
-    ];
-    expect(checks(frame(true))).toEqual([]);
-    expect(checks(frame(false))).toEqual(['missing-accessible-name']);
-  });
-
-  it('takes a name the AI snapshot dropped from the accessible name measured in the page', () => {
-    // Playwright 1.62+ distils `<a><strong>Docs</strong></a>` to `- link:` over
-    // `- strong: Docs`; the link is named, the snapshot just left it out. The
-    // page's accessibility tree still has it, whatever the role and however
-    // the name was built.
-    expect(checks([
-      node({ role: 'link', ref: 'e1', href: '/docs', depth: 0, accessibleName: 'Docs' }),
-      node({ role: 'strong', ref: 'e2', parent: 0, depth: 1 }),
-      node({ role: 'button', ref: 'e3', depth: 0, accessibleName: 'Save' }),
-      node({ role: 'listbox', ref: 'e4', depth: 0, accessibleName: 'Colors' }),
-      node({ role: 'heading', ref: 'e5', parent: 3, depth: 1, name: 'Colors', level: 3 }),
-    ])).toEqual([]);
   });
 
   it('judges a restored name like any other and leaves a control the page names nothing unnamed', () => {
@@ -186,131 +151,110 @@ describe('analyzeScreenReader accessible names', () => {
     ]);
   });
 
-  it('never replaces a name the snapshot carries with the measured one', () => {
-    expect(checks([
+  it.each<[string, ScreenReaderNode[], ScreenReaderCheck[]]>([
+    ['unnamed textbox', [node({ role: 'textbox', ref: 'e1' })], ['missing-accessible-name']],
+    ['unnamed img', [node({ role: 'img', ref: 'e1' })], ['missing-accessible-name']],
+    ['unnamed exposed option', [node({ role: 'option', ref: 'e1' })], ['missing-accessible-name']],
+    ['named exposed option', [node({ role: 'option', ref: 'e1', name: 'Apples', visibleText: 'Apples' })], []],
+    ['aria-hidden elements', [
+      node({ role: 'img', ref: 'e1', ariaHidden: true }),
+      node({ role: 'button', ref: 'e2', ariaHidden: true, visibleText: 'Decorative' }),
+      node({ role: 'link', ref: 'e3', ariaHidden: true, name: 'Read more', href: '/a' }),
+    ], []],
+    ['aria-hidden inherited across iframe', [
+      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', ariaHidden: true }),
+      node({ role: 'generic', ref: 'f1e1', parent: 0 }),
+      node({ role: 'button', ref: 'f1e2', parent: 1 }),
+    ], []],
+    ['visible iframe descendant without name', [
+      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', ariaHidden: false }),
+      node({ role: 'generic', ref: 'f1e1', parent: 0 }),
+      node({ role: 'button', ref: 'f1e2', parent: 1 }),
+    ], ['missing-accessible-name']],
+    ['distilled snapshot name restored from accessibleName', [
+      node({ role: 'link', ref: 'e1', href: '/docs', depth: 0, accessibleName: 'Docs' }),
+      node({ role: 'strong', ref: 'e2', parent: 0, depth: 1 }),
+      node({ role: 'button', ref: 'e3', depth: 0, accessibleName: 'Save' }),
+      node({ role: 'listbox', ref: 'e4', depth: 0, accessibleName: 'Colors' }),
+      node({ role: 'heading', ref: 'e5', parent: 3, depth: 1, name: 'Colors', level: 3 }),
+    ], []],
+    ['snapshot name takes precedence over measured name', [
       node({ role: 'link', ref: 'e1', href: '/pricing', name: 'Pricing details', accessibleName: 'click here' }),
-    ])).toEqual([]);
-  });
-
-  it('does not flag containers, text nodes or named controls', () => {
-    expect(checks([
+    ], []],
+    ['containers, text nodes, named controls and ref-less controls', [
       node({ role: 'generic', ref: 'e1' }),
       node({ role: 'paragraph', ref: 'e2', visibleText: 'Some prose' }),
       node({ role: 'button', ref: 'e3', name: 'Save', visibleText: 'Save' }),
       node({ role: 'button', ref: null, name: null }),
-    ])).toEqual([]);
-  });
-
-  it('flags names that are useless out of context but keeps specific ones', () => {
-    expect(checks([node({ role: 'link', ref: 'e1', name: 'Read more', visibleText: 'Read more', href: '/a' })]))
-        .toEqual(['uninformative-accessible-name']);
-    expect(checks([node({ role: 'link', ref: 'e1', name: 'Read more about pricing', visibleText: 'Read more about pricing', href: '/a' })]))
-        .toEqual([]);
-    expect(checks([node({ role: 'link', ref: 'e1', name: 'Click here!', visibleText: 'Click here!', href: '/a' })]))
-        .toEqual(['uninformative-accessible-name']);
-  });
-
-  it('flags an exposed option with no name but not a named one', () => {
-    // A closed <select> exposes no refs, so this only fires for a rendered
-    // listbox, where a blank row is an unpickable choice.
-    expect(checks([node({ role: 'option', ref: 'e1' })])).toEqual(['missing-accessible-name']);
-    expect(checks([node({ role: 'option', ref: 'e1', name: 'Apples', visibleText: 'Apples' })])).toEqual([]);
-  });
-
-  it('flags file names used as alt text but not descriptions that mention a photo', () => {
-    expect(checks([node({ role: 'img', ref: 'e1', name: 'IMG_1234.jpg' })]))
-        .toEqual(['filename-as-accessible-name']);
-    expect(checks([node({ role: 'img', ref: 'e1', name: 'DSC00123' })]))
-        .toEqual(['filename-as-accessible-name']);
-    expect(checks([node({ role: 'img', ref: 'e1', name: 'Photo of the 2024 team offsite' })]))
-        .toEqual([]);
-  });
-
-  it('does not read a link or button named after a file as bad alt text', () => {
-    // Only an image is described by its name; a download link named after the
-    // file it fetches has nothing to fix.
-    expect(checks([node({ role: 'link', ref: 'e1', name: 'logo.png', visibleText: 'logo.png', href: '/logo.png' })]))
-        .toEqual([]);
-    expect(checks([node({ role: 'button', ref: 'e1', name: 'IMG_1234.jpg', visibleText: 'IMG_1234.jpg' })]))
-        .toEqual([]);
-  });
-
-  it('flags visible label and accessible name mismatches without punctuation or case noise', () => {
-    expect(checks([node({ role: 'button', ref: 'e1', name: 'Submit form', visibleText: 'Send' })]))
-        .toEqual(['label-in-name-mismatch']);
-    expect(checks([node({ role: 'button', ref: 'e1', name: 'Search products', visibleText: 'Search' })]))
-        .toEqual([]);
-    expect(checks([node({ role: 'button', ref: 'e1', name: 'save changes', visibleText: 'SAVE CHANGES!' })]))
-        .toEqual([]);
-  });
-
-  it('does not treat container text or icon-only controls as a label mismatch', () => {
-    expect(checks([
+    ], []],
+    ['uninformative link "Read more"', [node({ role: 'link', ref: 'e1', name: 'Read more', visibleText: 'Read more', href: '/a' })], ['uninformative-accessible-name']],
+    ['specific link "Read more about pricing"', [node({ role: 'link', ref: 'e1', name: 'Read more about pricing', visibleText: 'Read more about pricing', href: '/a' })], []],
+    ['uninformative link "Click here!"', [node({ role: 'link', ref: 'e1', name: 'Click here!', visibleText: 'Click here!', href: '/a' })], ['uninformative-accessible-name']],
+    ['filename alt text IMG_1234.jpg', [node({ role: 'img', ref: 'e1', name: 'IMG_1234.jpg' })], ['filename-as-accessible-name']],
+    ['camera filename alt text DSC00123', [node({ role: 'img', ref: 'e1', name: 'DSC00123' })], ['filename-as-accessible-name']],
+    ['descriptive photo alt text', [node({ role: 'img', ref: 'e1', name: 'Photo of the 2024 team offsite' })], []],
+    ['link or button named after a file is not bad alt text', [
+      node({ role: 'link', ref: 'e1', name: 'logo.png', visibleText: 'logo.png', href: '/logo.png' }),
+      node({ role: 'button', ref: 'e2', name: 'IMG_1234.jpg', visibleText: 'IMG_1234.jpg' }),
+    ], []],
+    ['label-in-name mismatch', [node({ role: 'button', ref: 'e1', name: 'Submit form', visibleText: 'Send' })], ['label-in-name-mismatch']],
+    ['label-in-name substring match', [node({ role: 'button', ref: 'e1', name: 'Search products', visibleText: 'Search' })], []],
+    ['label-in-name ignores case and punctuation', [node({ role: 'button', ref: 'e1', name: 'save changes', visibleText: 'SAVE CHANGES!' })], []],
+    ['container text and icon-only controls are not label mismatches', [
       node({ role: 'link', ref: 'e1', name: 'Product card', visibleText: 'Nice hat 19.99 Add to cart', childCount: 3 }),
       node({ role: 'button', ref: 'e2', name: 'Close dialog', visibleText: '×' }),
-    ])).toEqual([]);
-  });
-
-  it.each([
-    ['Café', 'Cafe\u0301'],
-    ['Cafe\u0301', 'Café'],
-  ])('matches canonically equivalent accessible name %s and visible label %s', (name, visibleText) => {
-    expect(checks([node({ role: 'button', name, visibleText })])).toEqual([]);
-  });
-
-  it('groups canonically equivalent sibling names when their destinations differ', () => {
-    expect(checks([
+    ], []],
+    ['canonically equivalent Café / Cafe\\u0301', [
+      node({ role: 'button', ref: 'e1', name: 'Café', visibleText: 'Cafe\u0301' }),
+      node({ role: 'button', ref: 'e2', name: 'Cafe\u0301', visibleText: 'Café' }),
+    ], []],
+    ['canonically equivalent sibling links with different hrefs', [
       node({ ref: 'parent', childCount: 2 }),
       node({ role: 'link', ref: 'e1', parent: 0, name: 'Café', href: '/a' }),
       node({ role: 'link', ref: 'e2', parent: 0, name: 'Cafe\u0301', href: '/b' }),
-    ])).toEqual(['duplicate-accessible-name']);
-  });
-
-  it('flags sibling controls that share a name but lead elsewhere', () => {
-    const siblings = [
+    ], ['duplicate-accessible-name']],
+    ['sibling links with same name and different hrefs', [
       node({ role: 'list', ref: 'e1' }),
       node({ role: 'link', ref: 'e2', parent: 0, name: 'Download', visibleText: 'Download', href: '/a.pdf' }),
       node({ role: 'link', ref: 'e3', parent: 0, name: 'Download', visibleText: 'Download', href: '/b.pdf' }),
-    ];
-    expect(checks(siblings)).toEqual(['duplicate-accessible-name']);
-  });
-
-  it('does not flag repeated names with the same target or in different containers', () => {
-    expect(checks([
+    ], ['duplicate-accessible-name']],
+    ['sibling links with same name and same href', [
       node({ role: 'list', ref: 'e1' }),
       node({ role: 'link', ref: 'e2', parent: 0, name: 'Home', visibleText: 'Home', href: '/' }),
       node({ role: 'link', ref: 'e3', parent: 0, name: 'Home', visibleText: 'Home', href: '/' }),
-    ])).toEqual([]);
-
-    expect(checks([
+    ], []],
+    ['same name in different containers', [
       node({ role: 'listitem', ref: 'e1' }),
       node({ role: 'listitem', ref: 'e2' }),
       node({ role: 'button', ref: 'e3', parent: 0, name: 'Edit', visibleText: 'Edit' }),
       node({ role: 'button', ref: 'e4', parent: 1, name: 'Edit', visibleText: 'Edit' }),
-    ])).toEqual([]);
-  });
-
-  it('does not claim controls differ when their destination is not observable', () => {
-    // Two "Save" submit buttons in one form, or an ARIA link with no href: the
-    // audit cannot see what either one does, so it cannot call them ambiguous.
-    expect(checks([
+    ], []],
+    ['unobservable destinations (buttons or missing href)', [
       node({ role: 'form', ref: 'e1' }),
       node({ role: 'button', ref: 'e2', parent: 0, name: 'Save', visibleText: 'Save' }),
       node({ role: 'button', ref: 'e3', parent: 0, name: 'Save', visibleText: 'Save' }),
-    ])).toEqual([]);
-
-    expect(checks([
-      node({ role: 'list', ref: 'e1' }),
-      node({ role: 'link', ref: 'e2', parent: 0, name: 'Download', visibleText: 'Download', href: '/a.pdf' }),
-      node({ role: 'link', ref: 'e3', parent: 0, name: 'Download', visibleText: 'Download' }),
-    ])).toEqual([]);
+      node({ role: 'list', ref: 'e4' }),
+      node({ role: 'link', ref: 'e5', parent: 3, name: 'Download', visibleText: 'Download', href: '/a.pdf' }),
+      node({ role: 'link', ref: 'e6', parent: 3, name: 'Download', visibleText: 'Download' }),
+    ], []],
+  ])('checks accessible names: %s', (_label, nodes, expected) => {
+    expect(checks(nodes)).toEqual(expected);
   });
 });
 
 describe('analyzeScreenReader reading order', () => {
-  // Every reading-order participant needs rendered text; see the icon-only test below.
   function block(ref: string, text: string, x: number, y: number, overrides: Partial<ScreenReaderNode> = {}) {
     return node({ role: 'paragraph', ref, parent: 0, name: null, visibleText: text, rect: rect(x, y), ...overrides });
+  }
+
+  function orientedRow(boxes: Rect[], layout: 'ltr' | 'rtl' | 'vertical') {
+    const direction = layout === 'rtl' ? 'rtl' : 'ltr';
+    return [node({ direction }), ...boxes.map((box, index) =>
+      block(`e${index + 2}`, `Paragraph ${index}`, 0, 0, {
+        direction,
+        rect: layout === 'rtl' ? rect(500 - box.x - box.width, box.y, box.width, box.height)
+          : layout === 'vertical' ? rect(box.y, box.x, box.height, box.width) : box,
+      }))];
   }
 
   it('property: permuting a single row reports exactly a reversal of its screen-reader-reachable text in reading direction', () => {
@@ -326,7 +270,7 @@ describe('analyzeScreenReader reading order', () => {
         }), { examples: [[[active(0), active(1), active(3), active(2)], 'ltr'], [[active(4), active(1)], 'rtl']] });
   });
 
-  it('flags a single row whose visual order is reversed', () => {
+  it('flags a single row whose visual order is reversed with actionable problem and fix text', () => {
     const result = analyze([
       node({ role: 'generic', ref: 'e1', selector: 'div.toolbar', visibleText: 'First in DOM Second in DOM' }),
       block('e2', 'First in DOM', 200, 10, { role: 'button', name: 'First in DOM' }),
@@ -335,63 +279,6 @@ describe('analyzeScreenReader reading order', () => {
     expect(result.findings.map(finding => finding.check)).toEqual(['reading-order-mismatch']);
     expect(result.findings[0].problem).toContain('First in DOM');
     expect(result.findings[0].fix).toContain('Verify the intended sequence with assistive technology');
-  });
-
-  it('flags a column whose visual order is reversed by absolute positioning', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Lower but first in DOM', 10, 200),
-      block('e3', 'Upper but second in DOM', 10, 10),
-    ])).toEqual(['reading-order-mismatch']);
-  });
-
-  it('accepts a matching row, a matching column and a right-to-left row', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Back', 10, 10, { role: 'button', name: 'Back' }),
-      block('e3', 'Next', 200, 10, { role: 'button', name: 'Next' }),
-    ])).toEqual([]);
-
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Top paragraph', 10, 10),
-      block('e3', 'Bottom paragraph', 10, 200),
-    ])).toEqual([]);
-
-    expect(checks([
-      node({ role: 'generic', ref: 'e1', direction: 'rtl' }),
-      block('e2', 'الأول', 300, 10, { role: 'link', name: 'الأول', href: '/1', direction: 'rtl' }),
-      block('e3', 'الثاني', 150, 10, { role: 'link', name: 'الثاني', href: '/2', direction: 'rtl' }),
-    ])).toEqual([]);
-  });
-
-  it('flags a right-to-left row only when it contradicts right-to-left reading', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1', direction: 'rtl' }),
-      block('e2', 'الأول', 150, 10, { role: 'link', name: 'الأول', href: '/1', direction: 'rtl' }),
-      block('e3', 'الثاني', 300, 10, { role: 'link', name: 'الثاني', href: '/2', direction: 'rtl' }),
-    ])).toEqual(['reading-order-mismatch']);
-  });
-
-  it('ignores two-dimensional layouts such as CSS multi-column and grids', () => {
-    // DOM order goes down column one then column two; row-major comparison would
-    // wrongly call this a mismatch.
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Column one top', 10, 100),
-      block('e3', 'Column one bottom', 10, 140),
-      block('e4', 'Column two top', 200, 100),
-      block('e5', 'Column two bottom', 200, 140),
-    ])).toEqual([]);
-  });
-
-  it('keeps a transitive overlap chain in one band', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'First in DOM', 400, 10),
-      block('e3', 'Second in DOM', 200, 20),
-      block('e4', 'Third in DOM', 10, 30),
-    ])).toEqual(['reading-order-mismatch']);
   });
 
   it('connects unequal intervals through a later long bridge without changing DOM order', () => {
@@ -407,12 +294,106 @@ describe('analyzeScreenReader reading order', () => {
     expect(result.findings[0].problem).toContain('visual order is [paragraph showing "Last in DOM" (div) -> paragraph showing "Second in DOM" (div) -> paragraph showing "First in DOM" (div)]');
   });
 
+  it('finds an inversion after all earlier pairs agree with DOM order', () => {
+    const result = analyze([
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'First', 10, 10),
+      block('e3', 'Second', 200, 10),
+      block('e4', 'Third', 600, 10),
+      block('e5', 'Fourth', 400, 10),
+    ]);
+
+    expect(result.countByCheck['reading-order-mismatch']).toBe(1);
+    expect(result.findings[0].problem).toContain('visual order is [paragraph showing "First" (div) -> paragraph showing "Second" (div) -> paragraph showing "Fourth" (div) -> paragraph showing "Third" (div)]');
+  });
+
+  it.each<[string, ScreenReaderNode[], ScreenReaderCheck[]]>([
+    ['reversed column', [node({ role: 'generic', ref: 'e1' }), block('e2', 'Lower', 10, 200), block('e3', 'Upper', 10, 10)], ['reading-order-mismatch']],
+    ['matching LTR row', [node({ role: 'generic', ref: 'e1' }), block('e2', 'Back', 10, 10, { role: 'button', name: 'Back' }), block('e3', 'Next', 200, 10, { role: 'button', name: 'Next' })], []],
+    ['matching column', [node({ role: 'generic', ref: 'e1' }), block('e2', 'Top', 10, 10), block('e3', 'Bottom', 10, 200)], []],
+    ['matching RTL row', [
+      node({ role: 'generic', ref: 'e1', direction: 'rtl' }),
+      block('e2', 'الأول', 300, 10, { role: 'link', name: 'الأول', href: '/1', direction: 'rtl' }),
+      block('e3', 'الثاني', 150, 10, { role: 'link', name: 'الثاني', href: '/2', direction: 'rtl' }),
+    ], []],
+    ['reversed RTL row', [
+      node({ role: 'generic', ref: 'e1', direction: 'rtl' }),
+      block('e2', 'الأول', 150, 10, { role: 'link', name: 'الأول', href: '/1', direction: 'rtl' }),
+      block('e3', 'الثاني', 300, 10, { role: 'link', name: 'الثاني', href: '/2', direction: 'rtl' }),
+    ], ['reading-order-mismatch']],
+    ['two-dimensional multi-column grid', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Col 1 top', 10, 100), block('e3', 'Col 1 bottom', 10, 140),
+      block('e4', 'Col 2 top', 200, 100), block('e5', 'Col 2 bottom', 200, 140),
+    ], []],
+    ['transitive overlap chain in one band', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'First', 400, 10), block('e3', 'Second', 200, 20), block('e4', 'Third', 10, 30),
+    ], ['reading-order-mismatch']],
+    ['repeated unions not joining a separate band', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Row 1 left', 10, 10), block('e3', 'Row 1 mid', 200, 10), block('e4', 'Row 1 right', 400, 10),
+      block('e5', 'Row 2 left', 10, 100),
+    ], []],
+    ['different-length intervals with same start bridged into one band', [
+      node({}),
+      block('e2', 'Short', 400, 0, { rect: rect(400, 0, 20, 10) }),
+      block('e3', 'Bridge', 200, 0, { rect: rect(200, 0, 20, 100) }),
+      block('e4', 'Later', 0, 60, { rect: rect(0, 60, 20, 20) }),
+    ], ['reading-order-mismatch']],
+    ['diagonal siblings with no overlapping row or column', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Lower right', 400, 400), block('e3', 'Upper left', 10, 10), block('e4', 'Middle', 200, 200),
+    ], []],
+    ['icon-only control rendered before its label', [
+      node({ role: 'listitem', ref: 'e1' }),
+      block('e2', 'Legislation', 60, 200, { role: 'link', name: 'Legislation', href: '#legislation' }),
+      node({ role: 'button', ref: 'e3', parent: 0, name: 'Toggle Legislation subsection', visibleText: '', rect: rect(37, 201, 22, 22) }),
+    ], []],
+    ['non-floating media reversed before later paragraph', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Figure caption', 756, 347, { role: 'figure', name: 'Figure caption', floating: false }),
+      block('e3', 'Body paragraph', 264, 347),
+    ], ['reading-order-mismatch']],
+    ['floated media placed beside a later paragraph', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Figure caption', 756, 347, { role: 'figure', name: 'Figure caption', floating: true }),
+      block('e3', 'Body paragraph', 264, 347),
+    ], []],
+    ['off-canvas, clipped, fixed and overlapping boxes', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Skip to content', -9999, 10, { role: 'link', name: 'Skip to content' }),
+      block('e3', 'Clipped', 10, 10, { role: 'link', name: 'Clipped', rect: rect(10, 10, 1, 1) }),
+      block('e4', 'Sticky header', 10, 500, { role: 'banner', positionFixed: true }),
+      block('e5', 'First paragraph', 10, 10),
+      block('e6', 'Overlapping paragraph', 15, 15),
+    ], []],
+    ['RTL children inside LTR iframe parent', [
+      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', direction: 'ltr', rect: rect(0, 0, 300, 80) }),
+      block('f1e2', 'rishon', 300, 10, { role: 'link', name: 'rishon', href: '/1', direction: 'rtl' }),
+      block('f1e3', 'sheni', 150, 10, { role: 'link', name: 'sheni', href: '/2', direction: 'rtl' }),
+    ], []],
+    ['RTL children inside unmeasured parent', [
+      node({ role: 'iframe', ref: null, tagName: null, direction: 'ltr', rect: null }),
+      block('f1e2', 'rishon', 300, 10, { role: 'link', name: 'rishon', href: '/1', direction: 'rtl' }),
+      block('f1e3', 'sheni', 150, 10, { role: 'link', name: 'sheni', href: '/2', direction: 'rtl' }),
+    ], []],
+    ['reversed RTL children inside LTR iframe parent', [
+      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', rect: rect(0, 0, 300, 80) }),
+      block('f1e2', 'rishon', 150, 10, { role: 'link', name: 'rishon', href: '/1', direction: 'rtl' }),
+      block('f1e3', 'sheni', 300, 10, { role: 'link', name: 'sheni', href: '/2', direction: 'rtl' }),
+    ], ['reading-order-mismatch']],
+    ['unmeasured element ignored', [
+      node({ role: 'generic', ref: 'e1' }),
+      block('e2', 'Unmeasured', 0, 0, { rect: null }),
+      block('e3', 'Measured', 10, 10),
+    ], []],
+  ])('checks reading order: %s', (_label, nodes, expected) => {
+    expect(checks(nodes)).toEqual(expected);
+  });
+
   it.each(['ltr', 'rtl'] as const)('matches reading order on seeded %s rows without mutating geometry', direction => {
-    let seed = 42;
-    const random = (limit: number) => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed % limit;
-    };
+    const random = makeRng(42);
     for (let sample = 0; sample < 60; sample++) {
       const length = 2 + random(38);
       const positions = Array.from({ length }, (_, index) => index);
@@ -437,51 +418,12 @@ describe('analyzeScreenReader reading order', () => {
     }
   });
 
-  it('does not count repeated unions as joining a separate band', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'First row left', 10, 10),
-      block('e3', 'First row middle', 200, 10),
-      block('e4', 'First row right', 400, 10),
-      block('e5', 'Second row left', 10, 100),
-    ])).toEqual([]);
-  });
+  it.each(['ltr', 'rtl', 'vertical'] as const)('finds non-adjacent inversions and preserves inclusive 1px tolerance for %s boxes', layout => {
+    const nonAdjacent = orientedRow([rect(100, 10, 20), rect(0, 10, 200), rect(50, 10, 20), rect(400, 10, 20)], layout);
+    expect(checks(nonAdjacent)).toEqual(['reading-order-mismatch']);
 
-  it('finds an inversion after all earlier pairs agree with DOM order', () => {
-    const result = analyze([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'First', 10, 10),
-      block('e3', 'Second', 200, 10),
-      block('e4', 'Third', 600, 10),
-      block('e5', 'Fourth', 400, 10),
-    ]);
-
-    expect(result.countByCheck['reading-order-mismatch']).toBe(1);
-    expect(result.findings[0].problem).toContain('visual order is [paragraph showing "First" (div) -> paragraph showing "Second" (div) -> paragraph showing "Fourth" (div) -> paragraph showing "Third" (div)]');
-  });
-
-  it.each(['ltr', 'rtl', 'vertical'] as const)('finds non-adjacent inversions among unequal overlapping %s boxes', layout => {
-    const boxes = [rect(100, 10, 20), rect(0, 10, 200), rect(50, 10, 20), rect(400, 10, 20)];
-    const nodes = [node({ direction: layout === 'rtl' ? 'rtl' : 'ltr' }), ...boxes.map((box, index) =>
-      block(`e${index + 2}`, `Paragraph ${index}`, 0, 0, {
-        direction: layout === 'rtl' ? 'rtl' : 'ltr',
-        rect: layout === 'rtl' ? rect(500 - box.x - box.width, box.y, box.width, box.height)
-          : layout === 'vertical' ? rect(box.y, box.x, box.height, box.width) : box,
-      }))];
-
-    expect(checks(nodes)).toEqual(['reading-order-mismatch']);
-  });
-
-  it.each(['ltr', 'rtl', 'vertical'] as const)('preserves the inclusive one-pixel inversion tolerance for %s boxes', layout => {
     for (const overlap of [0.99, 1, 1.01]) {
-      const boxes = [rect(100, 10, 20), rect(90, 10, 10 + overlap)];
-      const nodes = [node({ direction: layout === 'rtl' ? 'rtl' : 'ltr' }), ...boxes.map((box, index) =>
-        block(`e${index + 2}`, `Paragraph ${index}`, 0, 0, {
-          direction: layout === 'rtl' ? 'rtl' : 'ltr',
-          rect: layout === 'rtl' ? rect(500 - box.x - box.width, box.y, box.width, box.height)
-            : layout === 'vertical' ? rect(box.y, box.x, box.height, box.width) : box,
-        }))];
-
+      const nodes = orientedRow([rect(100, 10, 20), rect(90, 10, 10 + overlap)], layout);
       expect(analyze(nodes).countByCheck['reading-order-mismatch']).toBe(overlap <= 1 ? 1 : 0);
     }
   });
@@ -492,34 +434,19 @@ describe('analyzeScreenReader reading order', () => {
       block('e2', 'First', 200, 0, { rect: rect(200, 0, 20, 10) }),
       block('e3', 'Second', 0, 10 - overlapPercent / 10, { rect: rect(0, 10 - overlapPercent / 10, 20, 10) }),
     ];
-
     expect(analyze(nodes).countByCheck['reading-order-mismatch']).toBe(overlapPercent >= 50 ? 1 : 0);
-  });
-
-  it('keeps different-length intervals with the same start when a long interval bridges bands', () => {
-    expect(checks([
-      node({}),
-      block('e2', 'Short', 400, 0, { rect: rect(400, 0, 20, 10) }),
-      block('e3', 'Bridge', 200, 0, { rect: rect(200, 0, 20, 100) }),
-      block('e4', 'Later', 0, 60, { rect: rect(0, 60, 20, 20) }),
-    ])).toEqual(['reading-order-mismatch']);
   });
 
   it('keeps an exact-duplicate cluster separate from an isolated outlier', () => {
     const nodes = [node({}), ...Array.from({ length: 80 }, (_, index) =>
       block(`e${index + 2}`, `Paragraph ${index}`, 0, 0)), block('outlier', 'Isolated', 300, 300)];
     const before = structuredClone(nodes);
-
     expect(checks(nodes)).toEqual([]);
     expect(nodes).toEqual(before);
   });
 
   it('matches a graph-connectivity oracle on seeded fractional geometry without mutating input', () => {
-    let seed = 617;
-    const random = (limit: number) => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed % limit;
-    };
+    const random = makeRng(617);
     const connected = (boxes: Rect[], axis: 'x' | 'y') => {
       const reached = new Set([0]);
       const pending = [0];
@@ -571,78 +498,9 @@ describe('analyzeScreenReader reading order', () => {
           block(`second${group}`, 'Second', 0, 10, { parent }));
     }
     const result = analyze(nodes, 2);
-
     expect(result.findings.map(finding => finding.ref)).toEqual(['parent0', 'parent1']);
     expect(result.countByCheck['reading-order-mismatch']).toBe(3);
     expect(result.truncatedChecks).toEqual(['reading-order-mismatch']);
-  });
-
-  it('ignores diagonal siblings with no overlapping row or column', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Lower right', 400, 400),
-      block('e3', 'Upper left', 10, 10),
-      block('e4', 'Middle', 200, 200),
-    ])).toEqual([]);
-  });
-
-  it('ignores an icon-only control rendered before its label', () => {
-    // Disclosure arrows and leading icons carry no text, so their position is a
-    // rendering detail rather than a change of reading sequence.
-    expect(checks([
-      node({ role: 'listitem', ref: 'e1' }),
-      block('e2', 'Legislation', 60, 200, { role: 'link', name: 'Legislation', href: '#legislation' }),
-      node({ role: 'button', ref: 'e3', parent: 0, name: 'Toggle Legislation subsection', visibleText: '', rect: rect(37, 201, 22, 22) }),
-    ])).toEqual([]);
-  });
-
-  it('ignores floated media placed beside a later paragraph', () => {
-    const siblings = (floating: boolean) => [
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Figure caption', 756, 347, { role: 'figure', name: 'Figure caption', floating }),
-      block('e3', 'Body paragraph', 264, 347),
-    ];
-    expect(checks(siblings(false))).toEqual(['reading-order-mismatch']);
-    expect(checks(siblings(true))).toEqual([]);
-  });
-
-  it('ignores off-canvas, clipped, fixed and overlapping boxes', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Skip to content', -9999, 10, { role: 'link', name: 'Skip to content' }),
-      block('e3', 'Clipped', 10, 10, { role: 'link', name: 'Clipped', rect: rect(10, 10, 1, 1) }),
-      block('e4', 'Sticky header', 10, 500, { role: 'banner', positionFixed: true }),
-      block('e5', 'First paragraph', 10, 10),
-      block('e6', 'Overlapping paragraph', 15, 15),
-    ])).toEqual([]);
-  });
-
-  it('reads direction from the children when the parent carries none of its own', () => {
-    // An iframe element's direction is the embedding page's, and a parent that
-    // was never measured has no direction at all; both would otherwise be read
-    // as ltr and turn a correct right-to-left row into a false mismatch.
-    const rtlRow = (parent: Partial<ScreenReaderNode>) => [
-      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', direction: 'ltr', ...parent }),
-      block('f1e2', 'rishon', 300, 10, { role: 'link', name: 'rishon', href: '/1', direction: 'rtl' }),
-      block('f1e3', 'sheni', 150, 10, { role: 'link', name: 'sheni', href: '/2', direction: 'rtl' }),
-    ];
-    expect(checks(rtlRow({ rect: rect(0, 0, 300, 80) }))).toEqual([]);
-    expect(checks(rtlRow({ ref: null, rect: null, tagName: null }))).toEqual([]);
-
-    // The same row in the wrong right-to-left order is still reported.
-    expect(checks([
-      node({ role: 'iframe', ref: 'e1', tagName: 'iframe', rect: rect(0, 0, 300, 80) }),
-      block('f1e2', 'rishon', 150, 10, { role: 'link', name: 'rishon', href: '/1', direction: 'rtl' }),
-      block('f1e3', 'sheni', 300, 10, { role: 'link', name: 'sheni', href: '/2', direction: 'rtl' }),
-    ])).toEqual(['reading-order-mismatch']);
-  });
-
-  it('ignores elements that were not measured', () => {
-    expect(checks([
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Unmeasured', 0, 0, { rect: null }),
-      block('e3', 'Measured', 10, 10),
-    ])).toEqual([]);
   });
 });
 

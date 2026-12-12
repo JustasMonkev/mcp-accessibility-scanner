@@ -77,10 +77,6 @@ function branchCount(node: TreeNode): number {
   return (node.terminal.length ? 1 : 0) + node.children.size;
 }
 
-function coveredCount(part: Part): number {
-  return part.kind === 'singles' ? part.size : 1;
-}
-
 // The costs, in units of 2 ** -scale, of giving each count of URLs to a part
 // of the node at `depth`, where the part's own URLs are missed when it gets none.
 function partCosts(part: Part, k: number, depth: number, scale: number, wide: boolean): Row {
@@ -146,18 +142,24 @@ function mergeBigInts(previous: bigint[], costs: bigint[], minimum: number, k: n
   return { row, choice };
 }
 
-function mergePart(previous: Row, costs: Row, minimum: number, k: number): { row: Row, choice: Uint16Array } {
-  if (previous instanceof Float64Array && costs instanceof Float64Array)
-    return mergeDoubles(previous, costs, minimum, k);
-  if (Array.isArray(previous) && Array.isArray(costs))
-    return mergeBigInts(previous, costs, minimum, k);
-  throw new Error('Representative URL cost rows of one node must share a width.');
-}
-
 function mergeParts(nodeParts: Part[], costs: Row[], k: number, cover: boolean, choices: Uint16Array[]): Row {
-  let previous: Row = Array.isArray(costs[0]) ? [0n] : new Float64Array(1);
+  const minFor = (part: Part) => {
+    if (!cover)
+      return 0;
+    return part.kind === 'singles' ? part.size : 1;
+  };
+  if (Array.isArray(costs[0])) {
+    let previous: bigint[] = [0n];
+    for (let index = 0; index < nodeParts.length; index++) {
+      const { row, choice } = mergeBigInts(previous, costs[index] as bigint[], minFor(nodeParts[index]), k);
+      choices.push(choice);
+      previous = row;
+    }
+    return previous;
+  }
+  let previous: Float64Array = new Float64Array(1);
   for (let index = 0; index < nodeParts.length; index++) {
-    const { row, choice } = mergePart(previous, costs[index], cover ? coveredCount(nodeParts[index]) : 0, k);
+    const { row, choice } = mergeDoubles(previous, costs[index] as Float64Array, minFor(nodeParts[index]), k);
     choices.push(choice);
     previous = row;
   }
@@ -176,20 +178,7 @@ function joinRows(free: Row, covered: Row, from: number): Row {
 const defaultWorkBudget = 200_000_000;
 
 class WorkBudgetExceeded extends Error {}
-
-class WorkBudget {
-  private _remaining: number;
-
-  constructor(units: number) {
-    this._remaining = units;
-  }
-
-  spend(units: number): void {
-    this._remaining -= units;
-    if (this._remaining < 0)
-      throw new WorkBudgetExceeded();
-  }
-}
+type SpendBudget = (units: number) => void;
 
 // The cells mergeParts fills: each part's row holds at most k + 1 totals,
 // each trying at most that part's number of counts.
@@ -203,7 +192,7 @@ function mergeCells(costs: Row[], k: number): number {
   return cells;
 }
 
-function solveNode(node: TreeNode, k: number, budget: WorkBudget) {
+function solveNode(node: TreeNode, k: number, spend: SpendBudget) {
   if (!node.children.size) {
     node.best = newCosts(Math.min(k, node.size) + 1, node.depth);
     return;
@@ -219,10 +208,10 @@ function solveNode(node: TreeNode, k: number, budget: WorkBudget) {
   const bits = scale - node.depth + Math.log2(node.size) + 1;
   const wide = bits > 53;
   const words = wide ? Math.ceil(bits / 64) : 1;
-  budget.spend(nodeParts.reduce((units, part) => units + Math.min(k, part.size) + 1, 0) * words);
+  spend(nodeParts.reduce((units, part) => units + Math.min(k, part.size) + 1, 0) * words);
   const costs = nodeParts.map(part => partCosts(part, k, node.depth, scale, wide));
   const mergeWork = mergeCells(costs, k) * words;
-  budget.spend(mergeWork);
+  spend(mergeWork);
   node.parts = nodeParts;
   node.free = [];
   const free = mergeParts(nodeParts, costs, k, false, node.free);
@@ -231,7 +220,7 @@ function solveNode(node: TreeNode, k: number, budget: WorkBudget) {
     node.best = { scale, values: free };
     return;
   }
-  budget.spend(mergeWork);
+  spend(mergeWork);
   node.covered = [];
   const covered = mergeParts(nodeParts, costs, k, true, node.covered);
   node.best = { scale, values: joinRows(free, covered, branches) };
@@ -239,7 +228,7 @@ function solveNode(node: TreeNode, k: number, budget: WorkBudget) {
 
 // Children are solved before their parent. The traversal keeps its own stack,
 // since the tree is as deep as the longest listed URL.
-function solve(root: TreeNode, k: number, budget: WorkBudget) {
+function solve(root: TreeNode, k: number, spend: SpendBudget) {
   const preorder: TreeNode[] = [];
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
@@ -250,7 +239,7 @@ function solve(root: TreeNode, k: number, budget: WorkBudget) {
     }
   }
   for (let index = preorder.length - 1; index >= 0; index--)
-    solveNode(preorder[index], k, budget);
+    solveNode(preorder[index], k, spend);
 }
 
 function collect(root: TreeNode, k: number, selected: number[]) {
@@ -286,11 +275,11 @@ function collect(root: TreeNode, k: number, selected: number[]) {
   }
 }
 
-function buildTree(urls: readonly string[], budget: WorkBudget): TreeNode {
+function buildTree(urls: readonly string[], spend: SpendBudget): TreeNode {
   const root = newNode(0);
   urls.forEach((url, index) => {
     const segments = templateSegments(url);
-    budget.spend(segments.length + 1);
+    spend(segments.length + 1);
     let node = root;
     node.size++;
     for (const segment of segments) {
@@ -315,10 +304,15 @@ export function selectRepresentativeUrls(urls: readonly string[], k: number, wor
   if (urls.length <= k)
     return { urls: [...urls], complete: true };
   const selected: number[] = [];
+  let remaining = workBudget;
+  const spend: SpendBudget = units => {
+    remaining -= units;
+    if (remaining < 0)
+      throw new WorkBudgetExceeded();
+  };
   try {
-    const budget = new WorkBudget(workBudget);
-    const root = buildTree(urls, budget);
-    solve(root, k, budget);
+    const root = buildTree(urls, spend);
+    solve(root, k, spend);
     collect(root, k, selected);
   } catch (error) {
     if (!(error instanceof WorkBudgetExceeded))

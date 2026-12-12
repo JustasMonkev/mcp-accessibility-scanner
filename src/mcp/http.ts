@@ -19,10 +19,9 @@ import { once } from 'node:events';
 import net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
-import crypto from 'node:crypto';
 
 import { testDebug } from '../utils/log.js';
-import { validateAuthToken } from '../utils/authToken.js';
+import { timingSafeTokenEqual, validateAuthToken } from '../utils/authToken.js';
 
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
@@ -66,8 +65,8 @@ export function httpAddressToString(address: string | net.AddressInfo | null): s
 export async function installHttpTransport(httpServer: http.Server, serverBackendFactory: ServerBackendFactory, options?: { authToken?: string }) {
   validateAuthToken(options?.authToken);
   const address = httpServer.address();
-  if (options?.authToken !== undefined && (!address || typeof address !== 'object' ||
-    !(allowedLoopbackHostnamePattern.test(address.address) || address.address === '::1' || address.address === '::ffff:127.0.0.1')))
+  const normalizedAddress = address && typeof address === 'object' ? normalizeHostname(address.address) : undefined;
+  if (options?.authToken !== undefined && normalizedAddress !== '127.0.0.1' && normalizedAddress !== '::1')
     throw new Error('Bearer authentication requires a loopback HTTP listener. Use --host 127.0.0.1 behind a TLS reverse proxy for remote access.');
   const sessions = new SessionStore(serverBackendFactory);
   const authToken = options?.authToken;
@@ -89,16 +88,61 @@ export async function installHttpTransport(httpServer: http.Server, serverBacken
   });
 }
 
+function jsonRpcError(code: number, message: string, id: unknown = null) {
+  return { jsonrpc: '2.0', error: { code, message }, id };
+}
+
+function sendJsonRpcError(res: http.ServerResponse, statusCode: number, code: number, message: string) {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(jsonRpcError(code, message)));
+}
+
+async function sendBodyTooLarge(req: http.IncomingMessage, res: http.ServerResponse, overflowBytes: number) {
+  const reusable = req.headers['content-length'] === undefined && await discardRequestBody(req, overflowBytes);
+  if (res.destroyed)
+    return;
+  const responseBody = JSON.stringify(jsonRpcError(-32600, `Request body exceeded maximum size of ${maxJsonBodyBytes} bytes`));
+  res.statusCode = 413;
+  res.setHeader('Content-Type', 'application/json');
+  if (reusable) {
+    res.end(responseBody);
+    return;
+  }
+  res.setHeader('Connection', 'close');
+  res.setHeader('Content-Length', Buffer.byteLength(responseBody));
+  let closed = false;
+  const cleanup = () => {
+    clearTimeout(closeTimer);
+    req.off('end', onRequestEnd);
+  };
+  const closeResponse = (destroyRequest: boolean) => {
+    if (closed)
+      return;
+    closed = true;
+    cleanup();
+    res.end();
+    if (destroyRequest)
+      req.destroy();
+  };
+  const onRequestEnd = () => closeResponse(false);
+  const closeTimer = setTimeout(() => closeResponse(true), 1000);
+  closeTimer.unref();
+  req.once('end', onRequestEnd);
+  res.once('close', cleanup);
+  res.write(responseBody);
+  req.resume();
+}
+
 function sendInternalError(req: http.IncomingMessage, res: http.ServerResponse, parsedBody?: unknown) {
   if (res.headersSent) {
     res.destroy();
     return;
   }
-  const error = { code: -32603, message: 'Internal server error' };
   const messages = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
-  let responseBody: unknown = { jsonrpc: '2.0', error, id: null };
+  let responseBody: unknown = jsonRpcError(-32603, 'Internal server error');
   if (parsedBody !== undefined) {
-    const responses = messages.filter(isJSONRPCRequest).map(message => ({ jsonrpc: '2.0', error, id: message.id }));
+    const responses = messages.filter(isJSONRPCRequest).map(message => jsonRpcError(-32603, 'Internal server error', message.id));
     if (!responses.length)
       responseBody = undefined;
     else
@@ -119,9 +163,7 @@ function validateAuthorization(req: http.IncomingMessage, authToken: string | un
   const provided = typeof header === 'string' ? /^Bearer +(.+)$/i.exec(header)?.[1] : undefined;
   if (provided === undefined)
     return { statusCode: 401, message: 'Unauthorized: missing Authorization: Bearer <token> header.' };
-  const providedBuffer = Buffer.from(provided);
-  const expectedBuffer = Buffer.from(authToken);
-  if (providedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(providedBuffer, expectedBuffer))
+  if (!timingSafeTokenEqual(provided, authToken))
     return { statusCode: 401, message: 'Unauthorized: invalid token.' };
 }
 
@@ -193,9 +235,7 @@ class SessionStore {
       await this._handleSessionlessPost(req, res);
       return;
     }
-    res.statusCode = 405;
-    res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null }));
+    sendJsonRpcError(res, 405, -32000, 'Method not allowed.');
   }
 
   private async _handleSessionRequest(sessionId: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -228,44 +268,10 @@ class SessionStore {
       body = await readJsonBody(req);
     } catch (error) {
       if (error instanceof BodyTooLargeError) {
-        const reusable = req.headers['content-length'] === undefined && await discardRequestBody(req, error.overflowBytes);
-        if (res.destroyed)
-          return;
-        res.statusCode = 413;
-        res.setHeader('Content-Type', 'application/json');
-        const responseBody = JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: `Request body exceeded maximum size of ${maxJsonBodyBytes} bytes` }, id: null });
-        if (reusable) {
-          res.end(responseBody);
-          return;
-        }
-        res.setHeader('Connection', 'close');
-        res.setHeader('Content-Length', Buffer.byteLength(responseBody));
-        let closed = false;
-        const closeResponse = (destroyRequest: boolean) => {
-          if (closed)
-            return;
-          closed = true;
-          clearTimeout(closeTimer);
-          req.off('end', onRequestEnd);
-          res.end();
-          if (destroyRequest)
-            req.destroy();
-        };
-        const onRequestEnd = () => closeResponse(false);
-        const closeTimer = setTimeout(() => closeResponse(true), 1000);
-        closeTimer.unref();
-        req.once('end', onRequestEnd);
-        res.once('close', () => {
-          clearTimeout(closeTimer);
-          req.off('end', onRequestEnd);
-        });
-        res.write(responseBody);
-        req.resume();
+        await sendBodyTooLarge(req, res, error.overflowBytes);
         return;
       }
-      res.statusCode = 400;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error: Invalid JSON' }, id: null }));
+      sendJsonRpcError(res, 400, -32700, 'Parse error: Invalid JSON');
       return;
     }
     if (!(await isLegacyRequest(await toWebRequest(req, body), body))) {
@@ -430,16 +436,8 @@ function validateRequestHeaders(httpServer: http.Server, req: http.IncomingMessa
     testDebug('reject request with invalid origin header: %o', originHeader);
     return { statusCode: 400, message: 'Invalid Origin header' };
   }
-  if (!allowedHosts.has(origin.hostname)) {
-    testDebug('reject request for disallowed origin %s; allowed hosts: %o', origin.hostname, [...allowedHosts]);
-    return { statusCode: 403, message: 'Forbidden Origin header' };
-  }
-  if (origin.scheme !== host.scheme) {
-    testDebug('reject request with mismatched origin scheme %s for host scheme %s', origin.scheme, host.scheme);
-    return { statusCode: 403, message: 'Forbidden Origin header' };
-  }
-  if (origin.authority !== host.authority) {
-    testDebug('reject request with mismatched origin authority %s for host authority %s', origin.authority, host.authority);
+  if (!allowedHosts.has(origin.hostname) || origin.scheme !== host.scheme || origin.authority !== host.authority) {
+    testDebug('reject request with forbidden origin %s for host %s', originHeader, hostHeader);
     return { statusCode: 403, message: 'Forbidden Origin header' };
   }
 }

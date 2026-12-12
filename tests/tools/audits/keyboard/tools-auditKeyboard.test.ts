@@ -62,7 +62,6 @@ describe('runKeyboardFocusAudit', () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 10 }), fc.boolean(), fc.boolean(), async (count, reverse, stuck) => {
       const points = Array.from({ length: count }, (_, i) =>
         focusPoint({ focusIdentity: String(i + 1), role: 'button', tagName: 'BUTTON', name: 'Save' }));
-      // When the page consumes Tab, a focus-preserving re-render can change the label.
       points.push({ ...points[stuck ? count - 1 : 0], name: 'Saved' });
       points.unshift(focusPoint({ tagName: 'BODY' }));
       const result = await auditSequence(points, {
@@ -84,97 +83,6 @@ describe('runKeyboardFocusAudit', () => {
         }), { examples: [['BODY', true, false, false, 800], ['HTML', false, false, true, -801]] });
   });
 
-  it('detects skip links, focus cycles, visibility issues, and scroll jumps', async () => {
-    const sequence: FocusPoint[] = [
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'link', name: 'Skip to content', text: 'Skip to content', tagName: 'A', href: '#main' }),
-      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu', hasVisibleIndicator: false }),
-      focusPoint({ role: 'button', name: 'Search', tagName: 'BUTTON', id: 'search', scrollY: 1200 }),
-      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu', hasVisibleIndicator: false, scrollY: 1200 }),
-    ];
-
-    const result = await auditSequence(sequence, {
-      maxTabs: 10,
-      stopOnCycle: true,
-      checkSkipLink: true,
-      checkFocusTrap: true,
-      checkFocusVisibility: true,
-      checkFocusJumps: true,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-    });
-
-    expect(result.skipLink.found).toBe(true);
-    expect(result.skipLink.step).toBe(1);
-    expect(result.focusTrap.detected).toBe(true);
-    expect(result.focusTrap.step).toBe(4);
-    expect(result.focusVisibilityIssues.map(stop => stop.step)).toEqual([2, 4]);
-    expect(result.focusJumpIssues.map(stop => stop.step)).toEqual([3]);
-  });
-
-  it.each(['HTML'])('keeps a document fallback on %s in the report and checks it for jumps', async tagName => {
-    const point = { ...focusPoint({ tagName, hasVisibleIndicator: false, inViewport: false }), documentFallback: true };
-    const result = await auditSingleStop(point, { checkFocusVisibility: true, checkFocusJumps: true });
-
-    expect(result.stops).toHaveLength(1);
-    expect(result.stops[0].issues).toEqual(['focus-jump-or-not-visible']);
-    expect(result.stops[0]).not.toHaveProperty('documentFallback');
-    expect(result.focusVisibilityIssues).toEqual([]);
-  });
-
-  it('flags focus jumps past the scroll threshold and stops outside the viewport', async () => {
-    const jumpSteps = async (point: Partial<FocusPoint>) =>
-      (await auditSingleStop(focusPoint(point), { checkFocusJumps: true })).focusJumpIssues.map(stop => stop.step);
-
-    expect(await jumpSteps({ scrollY: 800 })).toEqual([]);
-    expect(await jumpSteps({ scrollY: 801 })).toEqual([1]);
-    expect(await jumpSteps({ inViewport: false })).toEqual([1]);
-    expect(await jumpSteps({ boundingBox: null })).toEqual([1]);
-  });
-
-  it('records a focus trap stop only once when stopOnCycle is false', async () => {
-    const sequence: FocusPoint[] = [
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
-      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
-    ];
-
-    const result = await auditSequence(sequence, {
-      maxTabs: 2,
-      checkFocusTrap: true,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-    });
-
-    expect(result.stops).toHaveLength(2);
-    const focusTrapStops = result.stops.filter(stop => stop.issues.includes('possible-focus-trap'));
-    expect(focusTrapStops).toHaveLength(1);
-    expect(focusTrapStops[0]?.step).toBe(2);
-  });
-
-  it('does not throw when skip-link URL values are not parseable URLs', async () => {
-    const sequence: FocusPoint[] = [
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'link', name: 'Skip to content', text: 'Skip to content', tagName: 'A', href: '#main' }),
-      focusPoint({ role: 'main', tagName: 'MAIN' }),
-    ];
-
-    const getCurrentUrl = vi.fn()
-        .mockResolvedValueOnce('not-a-url')
-        .mockResolvedValueOnce('still-not-a-url');
-
-    const result = await auditSequence(sequence, {
-      stopOnCycle: true,
-      checkSkipLink: true,
-      activateSkipLink: true,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-    }, { getCurrentUrl });
-
-    expect(result.skipLink.activation?.attempted).toBe(true);
-    expect(result.skipLink.activation?.hashChanged).toBe(false);
-  });
-
   it('property: implicit skip links restore only changed documents, not same-document URL edits', async () => {
     const source = 'https://keyboard.test/start#prior';
     const target = fc.constantFrom(source, 'https://keyboard.test/rewritten#main', 'https://keyboard.test/next#prior', 'bad url');
@@ -194,205 +102,107 @@ describe('runKeyboardFocusAudit', () => {
     }), { examples: [['https://keyboard.test/rewritten#main', false, 'a'], ['bad url', false, null], [source, true, 'link']] });
   });
 
-  it('alternates Tab and Shift+Tab when includeShiftTab is enabled', async () => {
-    const sequence: FocusPoint[] = [
+  it('detects skip links, focus cycles, visibility issues, and scroll jumps', async () => {
+    const result = await auditSequence([
       focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
-      focusPoint({ role: 'button', name: 'Two', tagName: 'BUTTON', id: 'two' }),
-      focusPoint({ role: 'button', name: 'Three', tagName: 'BUTTON', id: 'three' }),
-      focusPoint({ role: 'button', name: 'Four', tagName: 'BUTTON', id: 'four' }),
-      focusPoint({ role: 'button', name: 'Five', tagName: 'BUTTON', id: 'five' }),
-      focusPoint({ role: 'button', name: 'Six', tagName: 'BUTTON', id: 'six' }),
-      focusPoint({ role: 'button', name: 'Seven', tagName: 'BUTTON', id: 'seven' }),
-    ];
+      focusPoint({ role: 'link', name: 'Skip to content', text: 'Skip to content', tagName: 'A', href: '#main' }),
+      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu', hasVisibleIndicator: false }),
+      focusPoint({ role: 'button', name: 'Search', tagName: 'BUTTON', id: 'search', scrollY: 1200 }),
+      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu', hasVisibleIndicator: false, scrollY: 1200 }),
+    ], {
+      maxTabs: 10, stopOnCycle: true, checkSkipLink: true, checkFocusTrap: true,
+      checkFocusVisibility: true, checkFocusJumps: true, checkTargetSize: false, checkFocusObscured: false,
+    });
 
-    const pressKey = vi.fn<KeyboardDriver['pressKey']>(async () => undefined);
-    await auditSequence(sequence, {
-      maxTabs: 4,
-      includeShiftTab: true,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-    }, { pressKey });
-
-    expect(pressKey.mock.calls.map(call => call[0])).toEqual(['Tab', 'Shift+Tab', 'Tab', 'Shift+Tab']);
+    expect(result.skipLink).toMatchObject({ found: true, step: 1 });
+    expect(result.focusTrap).toMatchObject({ detected: true, step: 4 });
+    expect(result.focusVisibilityIssues.map(stop => stop.step)).toEqual([2, 4]);
+    expect(result.focusJumpIssues.map(stop => stop.step)).toEqual([3]);
   });
 
-  it('captures screenshots for issues up to maxIssueScreenshots', async () => {
-    const sequence: FocusPoint[] = [
+  it('records focus trap once with stopOnCycle=false, keeps HTML fallback jump issue, and handles unparseable skip-link URLs', async () => {
+    const htmlFallback = await auditSingleStop({ ...focusPoint({ tagName: 'HTML', hasVisibleIndicator: false, inViewport: false }), documentFallback: true } as any, { checkFocusVisibility: true, checkFocusJumps: true });
+    expect(htmlFallback.stops[0].issues).toEqual(['focus-jump-or-not-visible']);
+    expect(htmlFallback.stops[0]).not.toHaveProperty('documentFallback');
+    expect(htmlFallback.focusVisibilityIssues).toEqual([]);
+
+    const jumpSteps = async (point: Partial<FocusPoint>) =>
+      (await auditSingleStop(focusPoint(point), { checkFocusJumps: true })).focusJumpIssues.map(stop => stop.step);
+    expect([await jumpSteps({ scrollY: 800 }), await jumpSteps({ scrollY: 801 }), await jumpSteps({ inViewport: false }), await jumpSteps({ boundingBox: null })])
+        .toEqual([[], [1], [1], [1]]);
+
+    const trap = await auditSequence([
       focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'First', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false, inViewport: false, boundingBox: null }),
-      focusPoint({ role: 'button', name: 'Second', tagName: 'BUTTON', id: 'two', hasVisibleIndicator: false, inViewport: false, boundingBox: null }),
-      focusPoint({ role: 'button', name: 'Third', tagName: 'BUTTON', id: 'three', hasVisibleIndicator: false, inViewport: false, boundingBox: null }),
-      focusPoint({ role: 'button', name: 'Fourth', tagName: 'BUTTON', id: 'four', hasVisibleIndicator: false, inViewport: false, boundingBox: null }),
-      focusPoint({ role: 'button', name: 'First', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false, inViewport: false, boundingBox: null }),
+      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
+      focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
+    ], { maxTabs: 2, checkFocusTrap: true, checkTargetSize: false, checkFocusObscured: false });
+    expect(trap.stops.filter(stop => stop.issues.includes('possible-focus-trap')).map(s => s.step)).toEqual([2]);
+
+    const skipUnparseable = await auditSequence([
+      focusPoint({ role: 'document', tagName: 'BODY' }),
+      focusPoint({ role: 'link', name: 'Skip to content', text: 'Skip to content', tagName: 'A', href: '#main' }),
+      focusPoint({ role: 'main', tagName: 'MAIN' }),
+    ], { stopOnCycle: true, checkSkipLink: true, activateSkipLink: true, checkTargetSize: false, checkFocusObscured: false }, {
+      getCurrentUrl: vi.fn().mockResolvedValueOnce('not-a-url').mockResolvedValueOnce('still-not-a-url'),
+    });
+    expect(skipUnparseable.skipLink.activation).toMatchObject({ attempted: true, hashChanged: false });
+  });
+
+  it('alternates Tab/Shift+Tab, caps issue screenshots, and handles long runs', async () => {
+    const pressKey = vi.fn<KeyboardDriver['pressKey']>(async () => undefined);
+    const buttons = (n: number, extra: Partial<FocusPoint> = {}) => [
+      focusPoint({ role: 'document', tagName: 'BODY' }),
+      ...Array.from({ length: n }, (_, i) => focusPoint({ role: 'button', name: `Button ${i}`, tagName: 'BUTTON', id: `btn-${i}`, ...extra })),
     ];
+
+    await auditSequence(buttons(7), { maxTabs: 4, includeShiftTab: true, checkTargetSize: false, checkFocusObscured: false }, { pressKey });
+    expect(pressKey.mock.calls.map(call => call[0])).toEqual(['Tab', 'Shift+Tab', 'Tab', 'Shift+Tab']);
 
     const captureScreenshot = vi.fn(async (label: string) => `/tmp/${label}.png`);
-    const result = await auditSequence(sequence, {
-      maxTabs: 3,
-      stopOnCycle: true,
-      cycleWindow: 3,
-      checkFocusTrap: true,
-      checkFocusVisibility: true,
-      checkFocusJumps: true,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-      jumpScrollThresholdPx: 10,
-      screenshotOnIssue: true,
-      maxIssueScreenshots: 2,
+    const capped = await auditSequence(buttons(4, { hasVisibleIndicator: false, inViewport: false, boundingBox: null }), {
+      maxTabs: 3, stopOnCycle: true, cycleWindow: 3, checkFocusTrap: true, checkFocusVisibility: true, checkFocusJumps: true,
+      checkTargetSize: false, checkFocusObscured: false, jumpScrollThresholdPx: 10, screenshotOnIssue: true, maxIssueScreenshots: 2,
     }, { captureScreenshot });
-
     expect(captureScreenshot).toHaveBeenCalledTimes(2);
-    expect(result.screenshots).toHaveLength(2);
+    expect(capped.screenshots).toHaveLength(2);
+
+    const longRun = await auditSequence(buttons(220), { maxTabs: 100, cycleWindow: 10, checkTargetSize: false, checkFocusObscured: false });
+    expect(longRun.stops).toHaveLength(100);
   });
 
-  it('supports long runs up to maxTabs without hanging', async () => {
-    const sequence: FocusPoint[] = Array.from({ length: 220 }, (_, index) => {
-      return focusPoint({
-        role: 'button',
-        name: `Button ${index}`,
-        tagName: 'BUTTON',
-        id: `btn-${index}`,
-      });
-    });
-
-    const result = await auditSequence(sequence, {
-      maxTabs: 100,
-      cycleWindow: 10,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-    });
-
-    expect(result.stops).toHaveLength(100);
-  });
-
-  it('classifies undersized targets from the measured spacing outcome', async () => {
-    const boundary = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', name: 'Exactly', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 24, height: 24 },
-    }));
-    expect(boundary.targetSizeIssues).toHaveLength(0);
-    expect(boundary.targetSizeInconclusive).toHaveLength(0);
-
-    const clear = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Tiny', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 23, height: 23 }, targetSpacing: 'clear',
-    }));
-    expect(clear.targetSizeIssues).toHaveLength(0);
-    expect(clear.targetSizeInconclusive).toHaveLength(0);
-
-    const crowded = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Tiny', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'crowded',
-      neighborTargets: [{ x: 20, y: 0, width: 16, height: 16 }],
-    }));
-    expect(crowded.targetSizeIssues.map(stop => stop.step)).toEqual([1]);
-    expect(crowded.stops[0]?.issues).toContain('target-size-below-minimum');
-    expect(crowded.targetSizeInconclusive).toHaveLength(0);
-  });
-
-  it('reports a truncated spacing search as inconclusive, not as a pass or a finding', async () => {
-    const truncated = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Crowded page', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'inconclusive',
-    }));
-    expect(truncated.targetSizeIssues).toHaveLength(0);
-    expect(truncated.stops[0]?.issues).toEqual([]);
-    expect(truncated.targetSizeInconclusive.map(stop => stop.step)).toEqual([1]);
-
-    const checkOff = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Crowded page', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'inconclusive',
-    }), { checkTargetSize: false });
-    expect(checkOff.targetSizeInconclusive).toHaveLength(0);
-  });
-
-  it('measures a control clicked through its descendants by their region, not its own box', async () => {
-    const icon = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 40, height: 40 }, targetBox: { x: 0, y: 0, width: 10, height: 10 },
-      targetSpacing: 'crowded', neighborTargets: [{ x: 10, y: 0, width: 16, height: 16 }],
-    }));
-    expect(icon.targetSizeIssues.map(stop => stop.step)).toEqual([1]);
-
-    const roomy = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetBox: { x: 0, y: 0, width: 30, height: 30 },
-    }));
-    expect(roomy.targetSizeIssues).toHaveLength(0);
-    expect(roomy.targetSizeInconclusive).toHaveLength(0);
-
-    // A region the work limit cut short is inconclusive even for a roomy own box.
-    const unmeasured = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 40, height: 40 }, targetBox: null, targetSpacing: 'inconclusive',
-    }));
-    expect(unmeasured.targetSizeIssues).toHaveLength(0);
-    expect(unmeasured.targetSizeInconclusive.map(stop => stop.step)).toEqual([1]);
-  });
-
-  it('does not apply target size to inline targets or non-target focus stops', async () => {
-    const inline = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'terms', isPointerTarget: true, inlineTarget: true,
-      boundingBox: { x: 0, y: 0, width: 40, height: 18 }, targetSpacing: 'crowded',
-      neighborTargets: [{ x: 44, y: 0, width: 40, height: 18 }],
-    }));
-    expect(inline.targetSizeIssues).toHaveLength(0);
-
-    const documentRoot = await auditSingleStop(focusPoint({
-      role: 'document', tagName: 'BODY',
-      boundingBox: { x: 0, y: 0, width: 10, height: 10 },
-    }));
-    expect(documentRoot.targetSizeIssues).toHaveLength(0);
-
-    const checkOff = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', isPointerTarget: true,
-      boundingBox: { x: 0, y: 0, width: 10, height: 10 },
-    }), { checkTargetSize: false });
-    expect(checkOff.targetSizeIssues).toHaveLength(0);
-  });
-
-  it('flags a fully obscured focus target but not a partially obscured one', async () => {
-    const hidden = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Behind footer', isPointerTarget: true,
-      obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#sticky-footer' },
-    }));
-    expect(hidden.focusObscuredIssues.map(stop => stop.step)).toEqual([1]);
-    expect(hidden.stops[0]?.issues).toContain('focus-entirely-obscured');
-
-    const partial = await auditSingleStop(focusPoint({
-      role: 'link', tagName: 'A', name: 'Half covered', isPointerTarget: true,
-      obstruction: { sampled: 5, blocked: 4, blockedBy: 'div#sticky-footer' },
-    }));
-    expect(partial.focusObscuredIssues).toHaveLength(0);
-  });
-
-  it('applies SC 2.4.11 to focusable stops that are not pointer targets', async () => {
-    // A contenteditable or iframe is measured too; the measurement layer no longer
-    // gates obstruction sampling on isPointerTarget.
-    const editable = await auditSingleStop(focusPoint({
-      role: 'div', tagName: 'DIV', name: 'Editable region', isPointerTarget: false,
-      obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#panel' },
-    }));
-    expect(editable.focusObscuredIssues.map(stop => stop.step)).toEqual([1]);
-    expect(editable.targetSizeIssues).toHaveLength(0);
-
-    // A transparent click-catcher paints nothing, so measurement reports it unblocked.
-    const behindGlass = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', name: 'Covered control', isPointerTarget: true,
-      obstruction: { sampled: 5, blocked: 0, blockedBy: null },
-    }));
-    expect(behindGlass.focusObscuredIssues).toHaveLength(0);
-  });
-
-  it('does not flag obscured focus when nothing was measured or the check is off', async () => {
-    const unmeasured = await auditSingleStop(focusPoint({ role: 'button', tagName: 'BUTTON', isPointerTarget: true }));
-    expect(unmeasured.focusObscuredIssues).toHaveLength(0);
-
-    const off = await auditSingleStop(focusPoint({
-      role: 'button', tagName: 'BUTTON', isPointerTarget: true,
-      obstruction: { sampled: 5, blocked: 5, blockedBy: 'div' },
-    }), { checkFocusObscured: false });
-    expect(off.focusObscuredIssues).toHaveLength(0);
+  it.each<{
+    name: string;
+    point: Partial<FocusPoint>;
+    options?: Partial<KeyboardAuditOptions>;
+    targetIssues?: number[];
+    inconclusive?: number[];
+    obscured?: number[];
+    stopIssues?: string[];
+  }>([
+    { name: '24x24 boundary target', point: { role: 'button', tagName: 'BUTTON', name: 'Exactly', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 24, height: 24 } }, inconclusive: [] },
+    { name: 'undersized but clear target', point: { role: 'link', tagName: 'A', name: 'Tiny', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 23, height: 23 }, targetSpacing: 'clear' }, inconclusive: [] },
+    { name: 'undersized crowded target', point: { role: 'link', tagName: 'A', name: 'Tiny', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'crowded', neighborTargets: [{ x: 20, y: 0, width: 16, height: 16 }] }, targetIssues: [1], inconclusive: [], stopIssues: ['target-size-below-minimum'] },
+    { name: 'truncated spacing search is inconclusive', point: { role: 'link', tagName: 'A', name: 'Crowded page', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'inconclusive' }, inconclusive: [1], stopIssues: [] },
+    { name: 'inconclusive ignored when checkTargetSize=false', point: { role: 'link', tagName: 'A', name: 'Crowded page', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'inconclusive' }, options: { checkTargetSize: false }, inconclusive: [] },
+    { name: 'crowded small descendant targetBox on roomy control', point: { role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 40, height: 40 }, targetBox: { x: 0, y: 0, width: 10, height: 10 }, targetSpacing: 'crowded', neighborTargets: [{ x: 10, y: 0, width: 16, height: 16 }] }, targetIssues: [1] },
+    { name: 'roomy descendant targetBox on small control', point: { role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetBox: { x: 0, y: 0, width: 30, height: 30 } }, inconclusive: [] },
+    { name: 'unmeasured descendant region is inconclusive even on roomy box', point: { role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 40, height: 40 }, targetBox: null, targetSpacing: 'inconclusive' }, inconclusive: [1] },
+    { name: 'inline target exempt from target size', point: { role: 'link', tagName: 'A', name: 'terms', isPointerTarget: true, inlineTarget: true, boundingBox: { x: 0, y: 0, width: 40, height: 18 }, targetSpacing: 'crowded', neighborTargets: [{ x: 44, y: 0, width: 40, height: 18 }] } },
+    { name: 'non-pointer document root exempt from target size', point: { role: 'document', tagName: 'BODY', boundingBox: { x: 0, y: 0, width: 10, height: 10 } } },
+    { name: 'small pointer target ignored when checkTargetSize=false', point: { role: 'button', tagName: 'BUTTON', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 10, height: 10 } }, options: { checkTargetSize: false } },
+    { name: 'fully obscured focus target', point: { role: 'link', tagName: 'A', name: 'Behind footer', isPointerTarget: true, obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#sticky-footer' } }, obscured: [1], stopIssues: ['focus-entirely-obscured'] },
+    { name: 'partially obscured focus target passes', point: { role: 'link', tagName: 'A', name: 'Half covered', isPointerTarget: true, obstruction: { sampled: 5, blocked: 4, blockedBy: 'div#sticky-footer' } } },
+    { name: 'fully obscured non-pointer focusable region flagged for SC 2.4.11', point: { role: 'div', tagName: 'DIV', name: 'Editable region', isPointerTarget: false, obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#panel' } }, obscured: [1] },
+    { name: 'transparent overlay (0 blocked) passes', point: { role: 'button', tagName: 'BUTTON', name: 'Covered control', isPointerTarget: true, obstruction: { sampled: 5, blocked: 0, blockedBy: null } } },
+    { name: 'unmeasured obstruction passes', point: { role: 'button', tagName: 'BUTTON', isPointerTarget: true } },
+    { name: 'fully obscured ignored when checkFocusObscured=false', point: { role: 'button', tagName: 'BUTTON', isPointerTarget: true, obstruction: { sampled: 5, blocked: 5, blockedBy: 'div' } }, options: { checkFocusObscured: false } },
+  ])('classifies WCAG 2.2 stop: $name', async ({ point, options, targetIssues = [], inconclusive, obscured = [], stopIssues }) => {
+    const result = await auditSingleStop(focusPoint(point), options);
+    expect(result.targetSizeIssues.map(s => s.step)).toEqual(targetIssues);
+    if (inconclusive !== undefined)
+      expect(result.targetSizeInconclusive.map(s => s.step)).toEqual(inconclusive);
+    expect(result.focusObscuredIssues.map(s => s.step)).toEqual(obscured);
+    if (stopIssues !== undefined)
+      expect(result.stops[0]?.issues).toEqual(stopIssues);
   });
 });

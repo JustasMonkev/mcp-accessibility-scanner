@@ -293,13 +293,7 @@ function mergeCdpLaunchLayers(layers: Record<CdpLaunchSource, Partial<CdpLaunch>
     }
     return undefined;
   }
-  const merged: CdpLaunch = { command: app.command };
-  if (app.layer.args !== undefined)
-    merged.args = app.layer.args;
-  if (app.layer.cwd !== undefined)
-    merged.cwd = app.layer.cwd;
-  if (app.layer.env !== undefined)
-    merged.env = app.layer.env;
+  const merged: CdpLaunch = { command: app.command, ...pickDefined({ args: app.layer.args, cwd: app.layer.cwd, env: app.layer.env }) };
   for (const source of cdpLaunchSources) {
     const layer = layers[source];
     if (!layer)
@@ -500,7 +494,7 @@ function cliOptionsFromEnv(): CLIOptions {
   options.navigationTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_NAVIGATION_TIMEOUT);
   options.defaultTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_DEFAULT_TIMEOUT);
   options.timeoutSettle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE);
-  options.timeoutIdle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_IDLE?.trim());
+  options.timeoutIdle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_IDLE);
   return options;
 }
 
@@ -519,35 +513,30 @@ async function loadConfig(configFile: string | undefined): Promise<Config> {
 
 function normalizeConfigPaths(config: Config, configDir: string): void {
   const resolvePath = (value: string) => typeof value === 'string' && value.trim() && !path.isAbsolute(value) ? path.resolve(configDir, value) : value;
-  if (config.outputDir !== undefined)
-    config.outputDir = resolvePath(config.outputDir);
+  const resolveFields = <T extends object>(obj: T | undefined, ...keys: (keyof T)[]) => {
+    if (!obj)
+      return;
+    for (const key of keys) {
+      const value = obj[key];
+      if (typeof value === 'string')
+        obj[key] = resolvePath(value) as T[keyof T];
+    }
+  };
+  resolveFields(config, 'outputDir');
   const browser = config.browser;
   if (!browser)
     return;
-  if (browser.userDataDir !== undefined)
-    browser.userDataDir = resolvePath(browser.userDataDir);
+  resolveFields(browser, 'userDataDir');
   if (Array.isArray(browser.allowedUploadDirs))
     browser.allowedUploadDirs = browser.allowedUploadDirs.map(resolvePath);
-  if (browser.cdpLaunch?.cwd !== undefined)
-    browser.cdpLaunch.cwd = resolvePath(browser.cdpLaunch.cwd);
-  const launchOptions = browser.launchOptions;
-  for (const key of ['executablePath', 'downloadsPath', 'tracesDir', 'artifactsDir'] as const) {
-    if (launchOptions?.[key] !== undefined)
-      launchOptions[key] = resolvePath(launchOptions[key]);
-  }
+  resolveFields(browser.cdpLaunch, 'cwd');
+  resolveFields(browser.launchOptions, 'executablePath', 'downloadsPath', 'tracesDir', 'artifactsDir');
   const contextOptions = browser.contextOptions;
-  if (typeof contextOptions?.storageState === 'string')
-    contextOptions.storageState = resolvePath(contextOptions.storageState);
-  if (contextOptions?.recordHar?.path !== undefined)
-    contextOptions.recordHar.path = resolvePath(contextOptions.recordHar.path);
-  if (contextOptions?.recordVideo?.dir !== undefined)
-    contextOptions.recordVideo.dir = resolvePath(contextOptions.recordVideo.dir);
-  for (const certificate of contextOptions?.clientCertificates ?? []) {
-    for (const key of ['certPath', 'keyPath', 'pfxPath'] as const) {
-      if (certificate[key] !== undefined)
-        certificate[key] = resolvePath(certificate[key]);
-    }
-  }
+  resolveFields(contextOptions, 'storageState');
+  resolveFields(contextOptions?.recordHar, 'path');
+  resolveFields(contextOptions?.recordVideo, 'dir');
+  for (const certificate of contextOptions?.clientCertificates ?? [])
+    resolveFields(certificate, 'certPath', 'keyPath', 'pfxPath');
 }
 
 const defaultOutputDirs = new WeakMap<FullConfig, string>();
@@ -636,10 +625,8 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
       ...pickDefined(overrides.server),
     },
     timeouts: {
-      navigationTimeout: overrides.timeouts?.navigationTimeout !== undefined ? overrides.timeouts.navigationTimeout : base.timeouts.navigationTimeout,
-      defaultTimeout: overrides.timeouts?.defaultTimeout !== undefined ? overrides.timeouts.defaultTimeout : base.timeouts.defaultTimeout,
-      settle: overrides.timeouts?.settle !== undefined ? overrides.timeouts.settle : base.timeouts.settle,
-      idle: overrides.timeouts?.idle !== undefined ? overrides.timeouts.idle : base.timeouts.idle,
+      ...base.timeouts,
+      ...pickDefined(overrides.timeouts),
     },
   } as FullConfig;
 }

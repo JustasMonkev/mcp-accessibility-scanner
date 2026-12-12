@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { defineTabTool } from '../tool.js';
 import { measureScreenReaderElements } from './screenReaderMeasurement.js';
-import { reserveReportPath, writeJsonReport } from './report.js';
+import { renderCheckSummaryTable, reserveReportPath, writeJsonReport } from './report.js';
 
 import type { ElementFacts, Rect } from './screenReaderMeasurement.js';
 
@@ -134,16 +134,11 @@ function describe(node: ScreenReaderNode): string {
 // A band is a connected component: a long span can bridge two shorter ones
 // that do not overlap each other. Only connectivity, not the band count, matters.
 function formsOneBand(rects: Rect[], axis: 'x' | 'y'): boolean {
-  const spans: { start: number, size: number, end: number }[] = [];
-  for (const rect of rects) {
+  const spans = rects.map(rect => {
     const start = axis === 'x' ? rect.x : rect.y;
     const size = axis === 'x' ? rect.width : rect.height;
-    const last = spans[spans.length - 1];
-    if (!last || start !== last.start || size !== last.size)
-      spans.push({ start, size, end: start + size });
-  }
-  if (spans.length === 1)
-    return true;
+    return { start, size, end: start + size };
+  });
   spans.sort((a, b) => a.start - b.start || a.size - b.size);
   const unique = spans.filter((span, i) => !i || span.start !== spans[i - 1].start || span.size !== spans[i - 1].size);
   const parent = unique.map((_, i) => i);
@@ -181,10 +176,6 @@ function isLayoutRelevant(node: ScreenReaderNode): node is ScreenReaderNode & { 
     return false;
   const { x, y, width, height } = node.rect;
   return width >= minLayoutSizePx && height >= minLayoutSizePx && x + width > 0 && y + height > 0;
-}
-
-function restoreDistilledNames(nodes: ScreenReaderNode[]): ScreenReaderNode[] {
-  return nodes.map(node => node.name === null && node.accessibleName ? { ...node, name: node.accessibleName } : node);
 }
 
 function hasNamedControlAncestor(nodes: ScreenReaderNode[], index: number): boolean {
@@ -358,12 +349,14 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
   }
 }
 
-function inheritAriaHidden(nodes: ScreenReaderNode[]): ScreenReaderNode[] {
+function normalizeNodes(nodes: ScreenReaderNode[]): ScreenReaderNode[] {
   const hidden = nodes.map(node => node.ariaHidden);
   return nodes.map((node, index) => {
     if (node.parent !== null && hidden[node.parent])
       hidden[index] = true;
-    return hidden[index] === node.ariaHidden ? node : { ...node, ariaHidden: true };
+    const ariaHidden = hidden[index];
+    const name = node.name === null && node.accessibleName ? node.accessibleName : node.name;
+    return ariaHidden === node.ariaHidden && name === node.name ? node : { ...node, ariaHidden, name };
   });
 }
 
@@ -372,7 +365,7 @@ export function analyzeScreenReader(
   rawNodes: ScreenReaderNode[],
   options: ScreenReaderAuditOptions
 ): ScreenReaderAuditResult {
-  const nodes = restoreDistilledNames(inheritAriaHidden(rawNodes));
+  const nodes = normalizeNodes(rawNodes);
 
   const findings: ScreenReaderFinding[] = [];
   const countByCheck = {
@@ -564,13 +557,7 @@ function renderScreenReaderSummary(result: ScreenReaderAuditResult, measurement:
       ? [`Missing name inconclusive (no snapshot name, accessible name not measured; not counted as missing-accessible-name): ${result.inconclusiveNames.count}${result.inconclusiveNames.count > result.inconclusiveNames.elements.length ? ` (showing ${result.inconclusiveNames.elements.length})` : ''}`,
         ...result.inconclusiveNames.elements.map(element => `- ${element.role} ${element.selector ?? ''} Ref: ${element.ref}`.replace(/\s+/g, ' '))]
       : []),
-    `Findings: ${totalFindings}`,
-    'Check | Findings',
-    '--- | ---',
-    ...Object.entries(result.countByCheck).map(([check, count]) => `${check} | ${count}`),
-    ...(result.truncatedChecks.length
-      ? ['', `Showing at most ${options.maxFindingsPerCheck} findings per check; truncated: ${result.truncatedChecks.join(', ')}`]
-      : []),
+    ...renderCheckSummaryTable(totalFindings, result.countByCheck, result.truncatedChecks, options.maxFindingsPerCheck),
     '',
     ...(findingLines.length ? findingLines : [renderEmptySummaryLine(result, measurement, options)]),
     '',

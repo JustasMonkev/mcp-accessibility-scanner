@@ -109,17 +109,9 @@ function targetSizeVerdict(point: FocusPoint): TargetSizeVerdict {
   if (point.targetBox === null)
     return 'inconclusive';
   const rect = point.targetBox ?? point.boundingBox;
-  if (!rect)
+  if (!rect || (rect.width >= MIN_TARGET_SIZE_PX && rect.height >= MIN_TARGET_SIZE_PX) || point.inlineTarget || point.targetSpacing === 'clear')
     return 'pass';
-  if (rect.width >= MIN_TARGET_SIZE_PX && rect.height >= MIN_TARGET_SIZE_PX)
-    return 'pass';
-  if (point.inlineTarget)
-    return 'pass';
-  if (point.targetSpacing === 'clear')
-    return 'pass';
-  if (point.targetSpacing === 'crowded')
-    return 'fail';
-  return 'inconclusive';
+  return point.targetSpacing === 'crowded' ? 'fail' : 'inconclusive';
 }
 
 function isFocusEntirelyObscured(point: FocusPoint): boolean {
@@ -201,18 +193,8 @@ export async function runKeyboardFocusAudit(
   const stops: FocusStop[] = [];
   const uniqueFingerprints = new Set<string>();
   const screenshots: string[] = [];
-  const skipLink: {
-    found: boolean;
-    step: number | null;
-    activated: boolean;
-    activation: SkipLinkActivation | null;
-  } = { found: false, step: null, activated: false, activation: null };
-  const focusTrap: {
-    detected: boolean;
-    step: number | null;
-    cycleFingerprint: string | null;
-    recentFingerprints: string[];
-  } = { detected: false, step: null, cycleFingerprint: null, recentFingerprints: [] };
+  const skipLink = { found: false, step: null as number | null, activated: false, activation: null as SkipLinkActivation | null };
+  const focusTrap = { detected: false, step: null as number | null, cycleFingerprint: null as string | null, recentFingerprints: [] as string[] };
   let lastKnownPoint: FocusPoint | null = null;
 
   const recordIssue = async (stop: FocusStop, issue: FocusIssue) => {
@@ -355,6 +337,8 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
 
   // Hit testing skips hidden (`visibility: hidden` or `collapse`) and `pointer-events: none`
   // boxes. Fully transparent elements still take clicks.
+  const toRect = ({ x, y, width, height }: DOMRect) => ({ x, y, width, height });
+
   function takesHits(style: CSSStyleDeclaration): boolean {
     return style.visibility === 'visible' && style.pointerEvents !== 'none';
   }
@@ -601,7 +585,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
         if (other === 'inconclusive')
           return inconclusive;
         if (other && crowds(center, other))
-          return { spacing: 'crowded', neighbors: [{ x: other.x, y: other.y, width: other.width, height: other.height }] };
+          return { spacing: 'crowded', neighbors: [toRect(other)] };
       }
     }
     return { spacing: 'clear', neighbors: [] };
@@ -738,12 +722,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     id: focused.id || null,
     href: focused instanceof HTMLAnchorElement ? focused.href : null,
     text,
-    boundingBox: rect.width > 0 || rect.height > 0 ? {
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
-    } : null,
+    boundingBox: rect.width > 0 || rect.height > 0 ? toRect(rect) : null,
     inViewport: isInViewport(rect),
     hasVisibleIndicator: hasFocusRing(style),
     documentFallback: focused === fallbackElement && !focused.matches(':focus'),
@@ -757,7 +736,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   };
   // Only a region measured from descendants differs from the element's own box.
   if (pointerTarget && region !== rect)
-    point.targetBox = measured && { x: measured.x, y: measured.y, width: measured.width, height: measured.height };
+    point.targetBox = measured && toRect(measured);
   return point;
 }
 

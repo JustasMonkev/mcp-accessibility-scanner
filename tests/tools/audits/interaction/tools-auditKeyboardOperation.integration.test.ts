@@ -17,30 +17,27 @@
 import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { chromium } from 'playwright-core';
+import { beforeEach, expect, it, onTestFinished } from 'vitest';
 import auditKeyboardOperationTools from '../../../../src/tools/audits/interaction/auditKeyboardOperation.js';
 import { pageListenerCount } from './pageListenerCount.js';
 import { Response } from '../../../../src/response.js';
-import type { Browser, BrowserContext, Page } from 'playwright-core';
+import type { Page } from 'playwright-core';
 import type { Context } from '../../../../src/browser/context.js';
 import type { ModalState } from '../../../../src/browser/tab.js';
+import { makeTempDir, useChromiumBrowser } from '../../../helpers/fixtures.js';
 
 const tool = auditKeyboardOperationTools[0];
-let browser: Browser;
-let browserContext: BrowserContext;
+const browser = useChromiumBrowser();
 let page: Page;
 let directory: string;
 let context: Context;
 
-beforeAll(async () => { browser = await chromium.launch({ headless: true }); });
-afterAll(async () => { await browser?.close(); });
 beforeEach(async () => {
-  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keyboard-operation-'));
-  browserContext = await browser.newContext();
+  directory = await makeTempDir('keyboard-operation-');
+  const browserContext = await browser.get().newContext();
+  onTestFinished(() => browserContext.close().catch(() => {}));
   page = await browserContext.newPage();
   const modalStates: ModalState[] = [];
   const outputFile = async (name: string) => path.join(directory, name);
@@ -52,10 +49,6 @@ beforeEach(async () => {
   page.on('dialog', dialog => setModalState({ type: 'dialog', dialog, description: 'Dialog' }));
   page.on('filechooser', fileChooser => setModalState({ type: 'fileChooser', fileChooser, description: 'File chooser' }));
   context = { currentTabOrDie: () => tab, takeDownloadErrors: (): string[] => [], config: { filePaths: 'absolute' } } as Context;
-});
-afterEach(async () => {
-  await browserContext?.close();
-  await fs.rm(directory, { recursive: true, force: true });
 });
 
 async function audit(args: unknown, signal?: AbortSignal) {
@@ -141,77 +134,102 @@ it('operates a button, menu, and native dialog with real keys and verifies focus
   expect(report.steps.every((step: { status: string }) => step.status === 'passed')).toBe(true);
 });
 
-it('samples expectations together even if focus changes after the first observation', async () => {
-  await page.setContent(`<input id="first" value="one"><button id="second">Two</button><script>
-    const first = document.getElementById('first');
-    const second = document.getElementById('second');
-    Object.defineProperty(first, 'value', {
-      get() {
-        queueMicrotask(() => second.focus());
-        return 'one';
-      },
-    });
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#first', focused: true, value: 'one' }, { selector: '#second', focused: true }] },
-  ] });
-  expect(report.status).toBe('failed');
-  expect(report.findings).toEqual([expect.objectContaining({ selector: '#second', property: 'focused' })]);
-  await expect(page.locator('#second').evaluate(element => element === document.activeElement)).resolves.toBe(true);
-});
-
-it('marks selector matches that change across the observation incomplete', async () => {
-  await page.setContent(`<input id="trigger"><button id="other">Other</button><script>
-    Object.defineProperty(document.getElementById('trigger'), 'value', {
-      get() {
-        queueMicrotask(() => document.getElementById('other').classList.add('appeared'));
-        return 'one';
-      },
-    });
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#trigger', value: 'one' }, { selector: '.appeared', visible: false }] },
-  ] });
-  expect(report.status).toBe('incomplete');
-  expect(report.reason).toBe('A selector changed matches during expectation measurement.');
-});
-
-it('does not pass a transient focus state that is lost before the observation window ends', async () => {
-  await page.setContent(`<button id="start">Start</button><button id="next">Next</button><script>
-    document.addEventListener('keydown', event => {
-      if (event.key === 'Tab' && event.target.id === 'start')
-        setTimeout(() => document.getElementById('start').focus(), 10);
-    });
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 80, steps: [
-    { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
-    { key: 'Tab', expect: [{ selector: '#next', focused: true }] },
-  ] });
-  expect(report.status).toBe('failed');
-  expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'failed']);
-  expect(report.findings).toEqual([expect.objectContaining({ step: 2, selector: '#next', property: 'focused' })]);
-});
-
-it('observes a legitimate asynchronous expected state within the supplied window', async () => {
-  await page.setContent(`<button id="toggle" aria-expanded="false">Toggle</button><script>
-    document.getElementById('toggle').addEventListener('click', () => {
-      setTimeout(() => document.getElementById('toggle').setAttribute('aria-expanded', 'true'), 10);
-    });
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 80, steps: [
-    { key: 'Tab', expect: [{ selector: '#toggle', focused: true }] },
-    { key: 'Enter', expect: [{ selector: '#toggle', expanded: true }] },
-  ] });
-  expect(report.status).toBe('passed');
-  expect(report.steps.every((step: { status: string }) => step.status === 'passed')).toBe(true);
+it.each<{ name: string; html: string; args: Record<string, unknown>; check: (res: Awaited<ReturnType<typeof audit>>) => Promise<void> | void }>([
+  {
+    name: 'samples expectations together even if focus changes after the first observation',
+    html: `<input id="first" value="one"><button id="second">Two</button><script>Object.defineProperty(document.getElementById('first'), 'value', { get() { queueMicrotask(() => document.getElementById('second').focus()); return 'one'; } });</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 0, steps: [{ key: 'Tab', expect: [{ selector: '#first', focused: true, value: 'one' }, { selector: '#second', focused: true }] }] },
+    check: async ({ report }) => {
+      expect(report.status).toBe('failed');
+      expect(report.findings).toEqual([expect.objectContaining({ selector: '#second', property: 'focused' })]);
+      await expect(page.locator('#second').evaluate(el => el === document.activeElement)).resolves.toBe(true);
+    },
+  },
+  {
+    name: 'marks selector matches changing across observation incomplete',
+    html: `<input id="trigger"><button id="other">Other</button><script>Object.defineProperty(document.getElementById('trigger'), 'value', { get() { queueMicrotask(() => document.getElementById('other').classList.add('appeared')); return 'one'; } });</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 0, steps: [{ key: 'Tab', expect: [{ selector: '#trigger', value: 'one' }, { selector: '.appeared', visible: false }] }] },
+    check: ({ report }) => expect(report).toMatchObject({ status: 'incomplete', reason: 'A selector changed matches during expectation measurement.' }),
+  },
+  {
+    name: 'does not pass a transient focus state lost before observation window ends',
+    html: `<button id="start">Start</button><button id="next">Next</button><script>document.addEventListener('keydown', e => { if (e.key === 'Tab' && e.target.id === 'start') setTimeout(() => document.getElementById('start').focus(), 10); });</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 80, steps: [{ key: 'Tab', expect: [{ selector: '#start', focused: true }] }, { key: 'Tab', expect: [{ selector: '#next', focused: true }] }] },
+    check: ({ report }) => {
+      expect(report.status).toBe('failed');
+      expect(report.steps.map((s: { status: string }) => s.status)).toEqual(['passed', 'failed']);
+      expect(report.findings).toEqual([expect.objectContaining({ step: 2, selector: '#next', property: 'focused' })]);
+    },
+  },
+  {
+    name: 'observes asynchronous expanded state within the supplied window',
+    html: `<button id="toggle" aria-expanded="false">Toggle</button><script>document.getElementById('toggle').addEventListener('click', () => setTimeout(() => document.getElementById('toggle').setAttribute('aria-expanded', 'true'), 10));</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 80, steps: [{ key: 'Tab', expect: [{ selector: '#toggle', focused: true }] }, { key: 'Enter', expect: [{ selector: '#toggle', expanded: true }] }] },
+    check: ({ report }) => expect(report.status).toBe('passed'),
+  },
+  {
+    name: 'types Unicode and newline into textarea inside open shadow root',
+    html: `<div id="host"></div><script>document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<textarea id="field"></textarea>';</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 0, steps: [{ key: 'Tab', expect: [{ selector: '#field', focused: true }] }, { text: 'a\r\n🙂é', expect: [{ selector: '#field', value: 'a\n🙂é' }] }] },
+    check: async ({ report }) => {
+      expect(report.status).toBe('passed');
+      expect(await page.locator('#field').inputValue()).toBe('a\n🙂é');
+      expect(report.steps[1].characterCount).toBe(5);
+    },
+  },
+  {
+    name: 'types into focused contenteditable without selecting another node',
+    html: '<div id="field" contenteditable></div>',
+    args: { reportFile: 'report.json', timeoutMs: 0, steps: [{ key: 'Tab', expect: [{ selector: '#field', focused: true }] }, { text: 'editable', expect: [{ selector: '#field', text: 'editable' }] }] },
+    check: async ({ report }) => {
+      expect(report.status).toBe('passed');
+      expect(await page.locator('#field').textContent()).toBe('editable');
+    },
+  },
+  {
+    name: 'measures native/ARIA state, dynamic targets, text and values without storing secret text',
+    html: `<input id="check" type="checkbox"><input id="range" type="range" min="0" max="2" value="0"><button id="create">Create</button><script>document.getElementById('create').onclick = () => { const r = document.createElement('div'); r.id = 'future'; r.textContent = 'sensitive result'; document.body.append(r); };</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 20, steps: [
+      { key: 'Tab', expect: [{ selector: '#check', checked: false, disabled: false }] },
+      { key: 'Space', expect: [{ selector: '#check', checked: true }] },
+      { key: 'Tab', expect: [{ selector: '#range', focused: true }] },
+      { key: 'ArrowRight', expect: [{ selector: '#range', value: '1' }] },
+      { key: 'Tab', expect: [{ selector: '#create', focused: true }] },
+      { key: 'Enter', expect: [{ selector: '#future', visible: true, text: 'sensitive result' }] },
+    ] },
+    check: ({ report }) => {
+      expect(report.status).toBe('passed');
+      expect(JSON.stringify(report)).not.toContain('sensitive result');
+    },
+  },
+  {
+    name: 'waits for explicitly expected async DOM insertion without storing observed text',
+    html: `<button id="start">Start</button><script>document.getElementById('start').onclick = () => setTimeout(() => { const r = document.createElement('div'); r.id = 'later'; r.textContent = 'done'; document.body.append(r); }, 40);</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 300, steps: [{ key: 'Tab', expect: [{ selector: '#start', focused: true }] }, { key: 'Enter', expect: [{ selector: '#later', visible: true, text: 'done' }] }] },
+    check: async ({ report }) => {
+      expect(report.status).toBe('passed');
+      expect(await page.locator('#later').textContent()).toBe('done');
+    },
+  },
+  {
+    name: 'reads focus inside open shadow roots and ARIA mixed/pressed/selected states',
+    html: `<div id="host"></div><script>const root = document.getElementById('host').attachShadow({ mode: 'open' }); root.innerHTML = '<button id="mixed" role="checkbox" aria-checked="mixed">Mixed</button><button id="pressed" aria-pressed="false">Toggle</button><button id="selected" role="tab" aria-selected="false">Tab</button>'; root.getElementById('pressed').onclick = e => e.target.setAttribute('aria-pressed', 'true');</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 0, steps: [
+      { key: 'Tab', expect: [{ selector: '#host #mixed:visible', focused: true, checked: 'mixed' }] },
+      { key: 'Tab', expect: [{ selector: '#pressed', focused: true, pressed: false }] },
+      { key: 'Space', expect: [{ selector: '#pressed', pressed: true }] },
+      { key: 'Tab', expect: [{ selector: '#selected', focused: true, selected: false }] },
+    ] },
+    check: ({ report }) => expect(report.status).toBe('passed'),
+  },
+])('runs keyboard scenario: $name', async ({ html, args, check }) => {
+  await page.setContent(html);
+  await check(await audit(args));
 });
 
 it.each([true, false])('measures an initially absent progress state at the deadline (becomes available: %s)', async becomesAvailable => {
   await page.setContent(`<button id="start">Start</button><div id="progress" role="progressbar"></div><script>
-    document.getElementById('start').onclick = () => {
-      if (${becomesAvailable})
-        setTimeout(() => document.getElementById('progress').setAttribute('aria-valuenow', '100'), 10);
-    };
+    document.getElementById('start').onclick = () => { if (${becomesAvailable}) setTimeout(() => document.getElementById('progress').setAttribute('aria-valuenow', '100'), 10); };
   </script>`);
   const { report } = await audit({ reportFile: 'report.json', timeoutMs: 80, steps: [
     { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
@@ -248,8 +266,7 @@ it('types and edits the focused field through keyboard events without reporting 
     { type: 'input', trusted: true, inputType: 'deleteContentBackward' },
     { type: 'input', trusted: true, inputType: 'deleteContentForward' },
   ]));
-  expect(JSON.stringify(report)).not.toContain('secret');
-  expect(JSON.stringify(response.serialize())).not.toContain('secret');
+  expect(JSON.stringify([report, response.serialize()])).not.toContain('secret');
 });
 
 it.each(['focus-theft', 'replacement', 'readonly', 'disabled'])('stops typing into the original identity on %s', async interruption => {
@@ -274,8 +291,7 @@ it.each(['focus-theft', 'replacement', 'readonly', 'disabled'])('stops typing in
   expect(await page.locator('body').getAttribute('data-typed')).toBe('s');
   expect(await page.locator('#field').inputValue()).toBe('s');
   expect(await page.locator('#other').inputValue()).toBe('');
-  expect(JSON.stringify(report)).not.toContain('secret');
-  expect(JSON.stringify(response.serialize())).not.toContain('secret');
+  expect(JSON.stringify([report, response.serialize()])).not.toContain('secret');
 });
 
 it.each(['cancel', 'modal'])('stops text input on %s before later characters or steps', async interruption => {
@@ -288,14 +304,11 @@ it.each(['cancel', 'modal'])('stops text input on %s before later characters or 
     { text: 'secret', expect: [{ selector: '#field', value: 'secret' }] },
     { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
   ] }, controller.signal);
-  expect(report.status).toBe('incomplete');
-  expect(report.reason).toBe(interruption === 'modal' ? 'A browser modal interrupted the scenario.' : 'The scenario was cancelled.');
+  expect(report).toMatchObject({ status: 'incomplete', reason: interruption === 'modal' ? 'A browser modal interrupted the scenario.' : 'The scenario was cancelled.' });
   expect(response.isError()).toBe(true);
   expect(report.steps[2].status).toBe('not-run');
-  if (interruption === 'modal') {
-    const modal = context.currentTabOrDie().modalStates().find(state => state.type === 'dialog');
-    await modal?.dialog.dismiss();
-  }
+  if (interruption === 'modal')
+    await context.currentTabOrDie().modalStates().find(state => state.type === 'dialog')?.dialog.dismiss();
   expect(await page.locator('#field').inputValue()).toBe('s');
   expect(await page.locator('#other').inputValue()).toBe('');
 });
@@ -317,36 +330,15 @@ it.each(['body', 'button', 'readonly', 'iframe'])('does not redirect text from u
   expect(await page.frameLocator('iframe').locator('input').inputValue()).toBe('');
 });
 
-it('types Unicode and newline input into a textarea in an open shadow root', async () => {
-  await page.setContent(`<div id="host"></div><script>
-    document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<textarea id="field"></textarea>';
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#field', focused: true }] },
-    { text: 'a\r\n🙂é', expect: [{ selector: '#field', value: 'a\n🙂é' }] },
-  ] });
-  expect(report.status).toBe('passed');
-  expect(await page.locator('#field').inputValue()).toBe('a\n🙂é');
-  expect(report.steps[1].characterCount).toBe(5);
-});
-
-it('types into the focused contenteditable without selecting a different node', async () => {
-  await page.setContent('<div id="field" contenteditable></div>');
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#field', focused: true }] },
-    { text: 'editable', expect: [{ selector: '#field', text: 'editable' }] },
-  ] });
-  expect(report.status).toBe('passed');
-  expect(await page.locator('#field').textContent()).toBe('editable');
-});
-
 it.each([
-  { broken: 'button', expectation: { selector: '#start', expanded: true } },
-  { broken: 'menu', expectation: { selector: '#menu', visible: true } },
-  { broken: 'dialog', expectation: { selector: '#dialog', visible: true } },
-  { broken: 'focus', expectation: { selector: '#next', focused: true } },
-])('finds a broken $broken outcome and does not execute later keys', async ({ expectation }) => {
-  await page.setContent(`<button id="start" aria-expanded="false">Start</button><div id="menu" hidden>Menu</div><dialog id="dialog">Dialog</dialog><button id="next">Next</button>
+  { broken: 'button', property: 'expanded', expectation: { selector: '#start', expanded: true } },
+  { broken: 'menu', property: 'visible', expectation: { selector: '#menu', visible: true } },
+  { broken: 'dialog', property: 'visible', expectation: { selector: '#dialog', visible: true } },
+  { broken: 'focus', property: 'focused', expectation: { selector: '#next', focused: true } },
+  { broken: 'text', property: 'text', expectation: { selector: '#result', text: 'complete' } },
+  { broken: 'value', property: 'value', expectation: { selector: '#value', value: 'expected value' } },
+])('finds a broken $broken outcome and does not execute later keys', async ({ property, expectation }) => {
+  await page.setContent(`<button id="start" aria-expanded="false">Start</button><div id="menu" hidden>Menu</div><dialog id="dialog">Dialog</dialog><p id="result">Action complete</p><input id="value" value="actual value"><button id="next">Next</button>
     <script>window.keyCount = 0; document.addEventListener('keydown', () => window.keyCount++);</script>`);
   const { report, response } = await audit({ reportFile: 'report.json', timeoutMs: 20, steps: [
     { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
@@ -355,7 +347,7 @@ it.each([
   ] });
   expect(response.isError()).not.toBe(true);
   expect(report.status).toBe('failed');
-  expect(report.findings).toHaveLength(1);
+  expect(report.findings).toEqual([expect.objectContaining({ step: 2, selector: expectation.selector, property })]);
   expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'failed', 'not-run']);
   expect(await page.evaluate('window.keyCount')).toBe(2);
 });
@@ -376,39 +368,7 @@ it.each([
   ]);
 });
 
-it('measures native and ARIA state, dynamic future targets, exact text, and values without storing secret values', async () => {
-  await page.setContent(`<input id="check" type="checkbox"><input id="range" type="range" min="0" max="2" value="0"><button id="create">Create</button>
-    <script>document.getElementById('create').onclick = () => { const result = document.createElement('div'); result.id = 'future'; result.textContent = 'sensitive result'; document.body.append(result); };</script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 20, steps: [
-    { key: 'Tab', expect: [{ selector: '#check', checked: false, disabled: false }] },
-    { key: 'Space', expect: [{ selector: '#check', checked: true }] },
-    { key: 'Tab', expect: [{ selector: '#range', focused: true }] },
-    { key: 'ArrowRight', expect: [{ selector: '#range', value: '1' }] },
-    { key: 'Tab', expect: [{ selector: '#create', focused: true }] },
-    { key: 'Enter', expect: [{ selector: '#future', visible: true, text: 'sensitive result' }] },
-  ] });
-  expect(report.status).toBe('passed');
-  expect(JSON.stringify(report)).not.toContain('sensitive result');
-});
-
-it.each([
-  { property: 'text', expectation: { selector: '#result', text: 'complete' } },
-  { property: 'value', expectation: { selector: '#value', value: 'expected value' } },
-])('reports an exact $property mismatch and does not execute later keys', async ({ property, expectation }) => {
-  await page.setContent(`<button id=start>Start</button><p id=result>Action complete</p><input id=value value="actual value"><button id=next>Next</button>
-    <script>document.documentElement.dataset.keyCount='0'; document.addEventListener('keydown',()=>document.documentElement.dataset.keyCount=String(Number(document.documentElement.dataset.keyCount)+1));</script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
-    { key: 'Enter', expect: [expectation] },
-    { key: 'Tab', expect: [{ selector: '#value', focused: true }] },
-  ] });
-  expect(report.status).toBe('failed');
-  expect(report.findings).toEqual([expect.objectContaining({ step: 2, selector: expectation.selector, property })]);
-  expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'failed', 'not-run']);
-  expect(await page.evaluate(() => Number(document.documentElement.dataset.keyCount))).toBe(2);
-});
-
-it('rejects malformed and unbounded input before actions', async () => {
+it('rejects malformed input, validates selectors up front, and honors pre-action cancellation', async () => {
   await page.setContent('<button>Start</button>');
   for (const args of [
     { steps: [] },
@@ -421,19 +381,22 @@ it('rejects malformed and unbounded input before actions', async () => {
     { timeoutMs: 1001, steps: [{ key: 'Tab', expect: [{ selector: 'button', focused: true }] }] },
   ])
     expect(tool.schema.inputSchema.safeParse(args).success).toBe(false);
-  expect(await page.locator('button').evaluate(element => element === document.activeElement)).toBe(false);
-});
 
-it('validates every selector before executing the first key', async () => {
-  await page.setContent('<button>Start</button>');
-  const { report, response } = await audit({ reportFile: 'report.json', steps: [
-    { key: 'Tab', expect: [{ selector: 'button', focused: true }] },
-    { key: 'Enter', expect: [{ selector: '[', visible: true }] },
-  ] });
-  expect(report.status).toBe('incomplete');
-  expect(response.isError()).toBe(true);
-  expect(report.steps.every((step: { status: string }) => step.status === 'not-run')).toBe(true);
-  expect(await page.locator('button').evaluate(element => element === document.activeElement)).toBe(false);
+  const badSelector = await audit({ reportFile: 'bad-selector.json', steps: [{ key: 'Tab', expect: [{ selector: 'button', focused: true }] }, { key: 'Enter', expect: [{ selector: '[', visible: true }] }] });
+  expect(badSelector.report.status).toBe('incomplete');
+  expect(badSelector.response.isError()).toBe(true);
+  expect(badSelector.report.steps.every((step: { status: string }) => step.status === 'not-run')).toBe(true);
+  expect(await page.locator('button').evaluate(el => el === document.activeElement)).toBe(false);
+
+  const listeners = pageListenerCount(page, 'framenavigated');
+  const controller = new AbortController();
+  controller.abort();
+  const canceled = await audit({ reportFile: 'canceled.json', steps: [{ key: 'Tab', expect: [{ selector: 'button', focused: true }] }] }, controller.signal);
+  expect(canceled.report.status).toBe('incomplete');
+  expect(canceled.response.isError()).toBe(true);
+  expect(canceled.report.steps[0].status).toBe('not-run');
+  expect(await page.locator('button').evaluate(el => el === document.activeElement)).toBe(false);
+  expect(pageListenerCount(page, 'framenavigated')).toBe(listeners);
 });
 
 it.each(['ambiguous', 'unsupported'])('marks %s measurements incomplete instead of passing or filing a defect', async kind => {
@@ -449,12 +412,13 @@ it.each(['ambiguous', 'unsupported'])('marks %s measurements incomplete instead 
 });
 
 it.each([
-  { interruption: 'navigation', reason: 'Main-frame navigation invalidated the scenario.' },
-  { interruption: 'modal', reason: 'A browser modal interrupted the scenario.' },
-  { interruption: 'cancel', reason: 'The scenario was cancelled.' },
-])('stops the scenario on $interruption without issuing later keys', async ({ interruption, reason }) => {
-  await page.setContent(`<button id="start">Start</button><button id="next">Next</button><script>
-    document.getElementById('start').onclick = () => { ${interruption === 'navigation' ? "location.hash = 'changed'" : interruption === 'modal' ? "alert('stop')" : "document.body.dataset.started = 'yes'"} };
+  { interruption: 'navigation', reason: 'Main-frame navigation invalidated the scenario.', action: "location.hash = 'changed'" },
+  { interruption: 'modal', reason: 'A browser modal interrupted the scenario.', action: "alert('stop')" },
+  { interruption: 'fileChooser', reason: 'A browser modal interrupted the scenario.', action: "document.getElementById('file').click()" },
+  { interruption: 'cancel', reason: 'The scenario was cancelled.', action: "document.body.dataset.started = 'yes'" },
+])('stops the scenario on $interruption without issuing later keys', async ({ interruption, reason, action }) => {
+  await page.setContent(`<button id="start">Start</button><input id="file" type="file" hidden><button id="next">Next</button><script>
+    document.getElementById('start').onclick = () => { ${action}; };
     window.keyCount = 0; document.addEventListener('keydown', () => window.keyCount++);
   </script>`);
   const controller = new AbortController();
@@ -467,71 +431,9 @@ it.each([
     { key: 'Enter', expect: [{ selector: '#next', focused: true }] },
     { key: 'Tab', expect: [{ selector: '#next', focused: true }] },
   ] }, controller.signal);
-  expect(report.status).toBe('incomplete');
-  expect(report.reason).toBe(reason);
-  expect(response.isError()).toBe(true);
-  expect(report.steps[2].status).toBe('not-run');
-  if (interruption !== 'modal')
-    expect(await page.evaluate('window.keyCount')).toBe(2);
-});
-
-it('stops the scenario when a key opens a file chooser', async () => {
-  await page.setContent(`<button id="start">Upload</button><input id="file" type="file" hidden><button id="next">Next</button><script>
-    document.getElementById('start').onclick = () => document.getElementById('file').click();
-    window.keyCount = 0; document.addEventListener('keydown', () => window.keyCount++);
-  </script>`);
-  const { report, response } = await audit({ reportFile: 'report.json', timeoutMs: 300, steps: [
-    { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
-    { key: 'Enter', expect: [{ selector: '#start', focused: true }] },
-    { key: 'Tab', expect: [{ selector: '#next', focused: true }] },
-  ] });
-  expect(report.status).toBe('incomplete');
-  expect(report.reason).toBe('A browser modal interrupted the scenario.');
+  expect(report).toMatchObject({ status: 'incomplete', reason });
   expect(response.isError()).toBe(true);
   expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'incomplete', 'not-run']);
-  expect(await page.evaluate('window.keyCount')).toBe(2);
-});
-
-it('waits for an explicitly expected asynchronous outcome without storing the observed text', async () => {
-  await page.setContent(`<button id="start">Start</button><script>
-    document.getElementById('start').onclick = () => setTimeout(() => {
-      const result = document.createElement('div'); result.id = 'later'; result.textContent = 'done'; document.body.append(result);
-    }, 40);
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 300, steps: [
-    { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
-    { key: 'Enter', expect: [{ selector: '#later', visible: true, text: 'done' }] },
-  ] });
-  expect(report.status).toBe('passed');
-  expect(await page.locator('#later').textContent()).toBe('done');
-});
-
-it('reads focus inside open shadow roots and ARIA mixed/pressed/selected states', async () => {
-  await page.setContent(`<div id="host"></div><script>
-    const root = document.getElementById('host').attachShadow({ mode: 'open' });
-    root.innerHTML = '<button id="mixed" role="checkbox" aria-checked="mixed">Mixed</button><button id="pressed" aria-pressed="false">Toggle</button><button id="selected" role="tab" aria-selected="false">Tab</button>';
-    root.getElementById('pressed').onclick = event => event.target.setAttribute('aria-pressed', 'true');
-  </script>`);
-  const { report } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#host #mixed:visible', focused: true, checked: 'mixed' }] },
-    { key: 'Tab', expect: [{ selector: '#pressed', focused: true, pressed: false }] },
-    { key: 'Space', expect: [{ selector: '#pressed', pressed: true }] },
-    { key: 'Tab', expect: [{ selector: '#selected', focused: true, selected: false }] },
-  ] });
-  expect(report.status).toBe('passed');
-});
-
-it('honors cancellation before any key and releases page event listeners', async () => {
-  await page.setContent('<button>Start</button>');
-  const listeners = pageListenerCount(page, 'framenavigated');
-  const controller = new AbortController();
-  controller.abort();
-  const { report, response } = await audit({ reportFile: 'report.json', steps: [
-    { key: 'Tab', expect: [{ selector: 'button', focused: true }] },
-  ] }, controller.signal);
-  expect(report.status).toBe('incomplete');
-  expect(response.isError()).toBe(true);
-  expect(report.steps[0].status).toBe('not-run');
-  expect(await page.locator('button').evaluate(element => element === document.activeElement)).toBe(false);
-  expect(pageListenerCount(page, 'framenavigated')).toBe(listeners);
+  if (interruption !== 'modal')
+    expect(await page.evaluate('window.keyCount')).toBe(2);
 });

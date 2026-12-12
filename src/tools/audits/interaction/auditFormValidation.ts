@@ -9,8 +9,7 @@ import { z } from 'zod';
 import { defineTabTool } from '../../tool.js';
 import { reserveReportPath, writeJsonReport } from '../report.js';
 import { createFeedbackReader, readFeedback, readFields, uniqueElement, type FieldEvidence, type FeedbackEvidence } from './formValidationMeasurement.js';
-import { assertFocusedEditable, typeIntoFocusedElement } from './keyboardInput.js';
-import { scenarioGuard, type Bounded, type ScenarioGuard } from './scenarioGuard.js';
+import { assertFocusedEditable, scenarioGuard, typeIntoFocusedElement, type Bounded, type ScenarioGuard } from './scenarioGuard.js';
 
 const selector = z.string().trim().min(1).max(500);
 const inputSchema = z.object({
@@ -212,17 +211,11 @@ const auditFormValidation = defineTabTool({
       const current = await readFeedback(page, params.expectedFeedback, bounded, feedbackReader, 'current');
       if (current.some(point => point.textTruncated) && !incomplete.includes('feedback-text-truncated'))
         incomplete.push('feedback-text-truncated');
-      feedback = current.map((point, index) => ({
-        selector: params.expectedFeedback[index].selector,
-        kind: params.expectedFeedback[index].kind,
-        present: point.present,
-        textPresent: point.text.trim().length > 0,
-        exposed: point.exposed,
-        focused: point.focused,
-        live: point.live,
-        baselineLive: point.baselineLive,
-        textTruncated: point.textTruncated,
-        changed: point.present && (point.text !== baseline[index].text || point.exposed !== baseline[index].exposed || !baseline[index].present),
+      feedback = current.map(({ text, ...point }, index) => ({
+        ...params.expectedFeedback[index],
+        ...point,
+        textPresent: text.trim().length > 0,
+        changed: point.present && (text !== baseline[index].text || point.exposed !== baseline[index].exposed || !baseline[index].present),
       }));
       fields = await readFields(page, params, feedback, guard);
     } catch (error) {

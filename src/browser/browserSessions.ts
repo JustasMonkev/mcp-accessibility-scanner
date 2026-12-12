@@ -24,16 +24,9 @@ const defaultSessionTtlMs = 30 * 60 * 1000;
 
 /** @public */
 export function browserSessionTtlMs(): number {
-  const value = process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS;
-  if (value === undefined)
-    return defaultSessionTtlMs;
-  const trimmed = value.trim();
-  if (!trimmed)
-    return defaultSessionTtlMs;
-  const parsed = Number(trimmed);
-  if (!Number.isFinite(parsed))
-    return defaultSessionTtlMs;
-  return parsed;
+  const trimmed = process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS?.trim();
+  const parsed = trimmed ? Number(trimmed) : NaN;
+  return Number.isFinite(parsed) ? parsed : defaultSessionTtlMs;
 }
 
 type SessionEntry = {
@@ -64,9 +57,7 @@ export class BrowserSessionRegistry {
   }
 
   resolve(id: string): Context {
-    const entry = this._sessions.get(id);
-    if (!entry)
-      throw new Error(this._unknownSessionMessage(id));
+    const entry = this._requireSession(id);
     entry.lastUsedAt = Date.now();
     return entry.context;
   }
@@ -78,9 +69,7 @@ export class BrowserSessionRegistry {
   }
 
   async close(id: string): Promise<void> {
-    const entry = this._sessions.get(id);
-    if (!entry)
-      throw new Error(this._unknownSessionMessage(id));
+    const entry = this._requireSession(id);
     // A restore left waiting on a dialog is canceled by disposing the context.
     if (entry.context.isRunningTool({ ignoreCancelableHolds: true }))
       throw new Error(`Browser session "${id}" still has a tool call running. Wait for it to finish, then retry browser_session_close.`);
@@ -96,8 +85,11 @@ export class BrowserSessionRegistry {
     await Promise.all(contexts.map(context => context.dispose().catch(logUnhandledError)));
   }
 
-  private _unknownSessionMessage(id: string): string {
-    return `Unknown browserSessionId "${id}": the session may have expired or been closed. Use browser_session_open to open a session, or omit browserSessionId to use the default session.`;
+  private _requireSession(id: string): SessionEntry {
+    const entry = this._sessions.get(id);
+    if (!entry)
+      throw new Error(`Unknown browserSessionId "${id}": the session may have expired or been closed. Use browser_session_open to open a session, or omit browserSessionId to use the default session.`);
+    return entry;
   }
 
   private _ensureReaper(): void {

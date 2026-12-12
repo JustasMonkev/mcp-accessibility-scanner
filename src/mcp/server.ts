@@ -14,17 +14,42 @@
  * limitations under the License.
  */
 
+import path from 'node:path';
 import debug from 'debug';
 
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import { InProcessTransport } from './inProcessTransport.js';
 import { createUrlRedactor, redactToolResult } from '../utils/url/urlRedaction.js';
 import { logUnhandledError } from '../utils/log.js';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
-import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
+import type { SkillCatalog, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
+import type { Config } from '../../config.js';
 export type { Server } from '@modelcontextprotocol/server';
 export type { Tool, CallToolResult, CallToolRequest } from '@modelcontextprotocol/server';
+
+export type ToolPolicy = Pick<Config, 'allowedTools' | 'blockedTools'>;
+
+export function isToolBlocked(config: ToolPolicy, name: string): boolean {
+  return config.blockedTools?.includes(name) ?? false;
+}
+
+export function assertToolNotBlocked(config: ToolPolicy, name: string): void {
+  if (isToolBlocked(config, name))
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool "${name}" not found`);
+}
+
+const bundledSkillsRoot = path.join(import.meta.dirname, '..', '..', 'skills');
+let bundledSkills: Promise<SkillCatalog> | undefined;
+
+export function loadBundledSkills(): Promise<SkillCatalog> {
+  if (!bundledSkills) {
+    bundledSkills = loadSkills(bundledSkillsRoot, { strict: true });
+    bundledSkills.catch(() => { bundledSkills = undefined; });
+  }
+  return bundledSkills;
+}
 
 const serverDebug = debug('pw:mcp:server');
 

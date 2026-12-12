@@ -20,17 +20,16 @@ import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/client';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
+import { connectInProcessClient, makeTempDir } from '../../helpers/fixtures.js';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { resolveConfig } from '../../../src/config.js';
 import { Context } from '../../../src/browser/context.js';
-import { wrapInProcess } from '../../../src/mcp/server.js';
 
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a prompt read-only browser-cache error through MCP and remains responsive', async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-install-permissions-'));
+  const directory = await makeTempDir('mcp-install-permissions-');
   const cache = path.join(directory, 'cache');
   const children: ChildProcess[] = [];
   const originalFork = childProcess.fork;
@@ -40,35 +39,13 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a p
     return child;
   });
   syncBuiltinESMExports();
-  const client = new Client({ name: 'install-permissions-test', version: '1' });
   const config = await resolveConfig({
     capabilities: ['install'],
     browser: { browserName: 'chromium', isolated: true },
     outputDir: path.join(directory, 'output'),
   });
   const backend = new BrowserServerBackend(config, contextFactory(config));
-  try {
-    await fs.mkdir(cache, { mode: 0o555 });
-    await expect(fs.writeFile(path.join(cache, 'must-not-write'), 'probe')).rejects.toMatchObject({ code: 'EACCES' });
-    vi.stubEnv('PLAYWRIGHT_BROWSERS_PATH', cache);
-    await client.connect(await wrapInProcess(backend));
-    const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 5000 });
-    const text = JSON.stringify(result.content);
-    process.stdout.write(JSON.stringify({ scenario: 'read-only-browser-cache', platform: process.platform, machine: os.machine(), node: process.version,
-      playwrightCore: playwrightCorePackage.version, isError: result.isError }) + '\n');
-    expect(result.isError).toBe(true);
-    expect(text).toMatch(/EACCES|EROFS/);
-    expect(text).toContain('Failed to install browser');
-    expect(children).toHaveLength(1);
-    expect(children[0].exitCode).not.toBeNull();
-    expect(children[0].exitCode).not.toBe(0);
-    expect(await fs.readdir(cache)).toEqual([]);
-    const tools = await client.listTools({}, { timeout: 2000 });
-    expect(tools.tools.some(tool => tool.name === 'browser_install')).toBe(true);
-    const followup = await client.callTool({ name: 'browser_default_timeout', arguments: { timeout: 30000 } }, { timeout: 2000 });
-    expect(followup.isError, JSON.stringify(followup.content)).not.toBe(true);
-    expect(JSON.stringify(followup.content)).toContain('Default timeout set to 30000ms');
-  } finally {
+  onTestFinished(async () => {
     for (const child of children) {
       if (child.exitCode === null && child.signalCode === null) {
         const closed = once(child, 'close');
@@ -76,13 +53,32 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a p
         await closed;
       }
     }
-    await client.close();
     backend.serverClosed();
     await Context.disposeAll();
     fork.mockRestore();
     syncBuiltinESMExports();
     vi.unstubAllEnvs();
-    await fs.chmod(cache, 0o755);
-    await fs.rm(directory, { recursive: true, force: true });
-  }
+    await fs.chmod(cache, 0o755).catch(() => {});
+  });
+
+  await fs.mkdir(cache, { mode: 0o555 });
+  await expect(fs.writeFile(path.join(cache, 'must-not-write'), 'probe')).rejects.toMatchObject({ code: 'EACCES' });
+  vi.stubEnv('PLAYWRIGHT_BROWSERS_PATH', cache);
+  const { client } = await connectInProcessClient(backend, { name: 'install-permissions-test', version: '1' });
+
+  const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 5000 });
+  const text = JSON.stringify(result.content);
+  process.stdout.write(JSON.stringify({ scenario: 'read-only-browser-cache', platform: process.platform, machine: os.machine(), node: process.version, playwrightCore: playwrightCorePackage.version, isError: result.isError }) + '\n');
+  expect(result.isError).toBe(true);
+  expect(text).toMatch(/EACCES|EROFS/);
+  expect(text).toContain('Failed to install browser');
+  expect(children).toHaveLength(1);
+  expect(children[0].exitCode).not.toBeNull();
+  expect(children[0].exitCode).not.toBe(0);
+  expect(await fs.readdir(cache)).toEqual([]);
+  const tools = await client.listTools({}, { timeout: 2000 });
+  expect(tools.tools.some(tool => tool.name === 'browser_install')).toBe(true);
+  const followup = await client.callTool({ name: 'browser_default_timeout', arguments: { timeout: 30000 } }, { timeout: 2000 });
+  expect(followup.isError, JSON.stringify(followup.content)).not.toBe(true);
+  expect(JSON.stringify(followup.content)).toContain('Default timeout set to 30000ms');
 }, 15000);

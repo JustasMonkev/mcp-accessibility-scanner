@@ -16,9 +16,8 @@
 
 import { z } from 'zod';
 
-import { defineTabTool } from '../tool.js';
+import { defineTabTool, fieldTypeSchema, resolveLocator } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
-import { generateLocator } from '../utils.js';
 
 import type { Page } from 'playwright-core';
 
@@ -114,7 +113,7 @@ const verifyValue = defineTabTool({
     title: 'Verify value',
     description: 'Verify element value',
     inputSchema: z.object({
-      type: z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']).describe('Type of the element'),
+      type: fieldTypeSchema.describe('Type of the element'),
       element: z.string().describe('Human-readable element description'),
       ref: z.string().describe('Exact target element reference that points to the element'),
       value: z.string().describe('Value to verify. For checkbox, use "true" or "false".'),
@@ -123,8 +122,7 @@ const verifyValue = defineTabTool({
   },
 
   handle: async (tab, params, response) => {
-    const locator = await tab.refLocator({ ref: params.ref, element: params.element });
-    const locatorSource = `page.${await generateLocator(locator)}`;
+    const { locator, code: locatorSource } = await resolveLocator(tab, { ref: params.ref, element: params.element });
     const isCheckable = params.type === 'checkbox' || params.type === 'radio';
     const value = isCheckable ? await locator.isChecked() : await locator.inputValue();
     const expected = isCheckable ? params.value === 'true' : params.value;

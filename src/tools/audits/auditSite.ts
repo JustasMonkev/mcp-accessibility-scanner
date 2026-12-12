@@ -12,8 +12,7 @@ import { TabEvents, type Tab } from '../../browser/tab.js';
 import type { Context } from '../../browser/context.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
 import { HtmlPatternGroups } from '../../utils/crawl/htmlPatterns.js';
-import { logUnhandledError } from '../../utils/log.js';
-import { errorMessage } from '../../utils/errors.js';
+import { errorMessage, logUnhandledError } from '../../utils/log.js';
 import { isHttpUrl } from '../../utils/url/httpUrl.js';
 import { isUrlAllowedByOriginPolicy } from '../../utils/url/originPolicy.js';
 import { extractSitemapPages } from '../../utils/crawl/sitemap.js';
@@ -85,19 +84,8 @@ type ViolationSummaryAggregate = {
   patterns: HtmlPatternGroups<SummaryViolation['sampleNodes'][number]>;
 };
 
-const defaultIgnoreQueryParams = [
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
-  'gclid',
-  'fbclid',
-];
-
-const defaultExcludePathPatterns = [
-  'logout|signout',
-];
+const defaultIgnoreQueryParams = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid'];
+const defaultExcludePathPatterns = ['logout|signout'];
 
 const maxExcludeRegexPatternLength = 200;
 
@@ -148,10 +136,6 @@ const auditSiteSchema = z.object({
     });
   }
 });
-
-function normalizeWhitespace(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
-}
 
 function resolveStartUrl(params: AuditSiteParams, activeTabUrl: string): URL {
   if (params.startUrl === undefined && params.strategy === 'provided') {
@@ -213,9 +197,6 @@ async function readPage(page: Page, linkSelector: string): Promise<{ title: stri
   }), linkSelector);
 }
 
-const allLinksSelector = 'a[href]';
-const navLinksSelector = 'nav a[href], header a[href], [role="navigation"] a[href]';
-
 function parseSitemapUrl(input: string, base: URL, scope: CrawlScope, config: FullConfig): string {
   const url = URL.parse(input, base);
   if (!url)
@@ -236,27 +217,23 @@ function aggregateIntoSummary(
   violations: AxeViolation[],
   pageUrl: string
 ) {
-  for (const violation of violations) {
-    const existingSummary = summaryByRuleId.get(violation.id);
-    const summary: ViolationSummaryAggregate = existingSummary ?? {
-      rule: {
-        id: violation.id,
-        impact: violation.impact,
-        tags: [...violation.tags],
-        help: violation.help,
-        helpUrl: violation.helpUrl,
-        description: violation.description,
-      },
-      pagesAffected: new Set<string>(),
-      totalOccurrences: 0,
-      fingerprints: new Set<string>(),
-      patterns: new HtmlPatternGroups(maxSimilarPatterns, maxGroupedOccurrences),
-    };
+  for (const { nodes, ...rule } of violations) {
+    let summary = summaryByRuleId.get(rule.id);
+    if (!summary) {
+      summary = {
+        rule: { ...rule, tags: [...rule.tags] },
+        pagesAffected: new Set<string>(),
+        totalOccurrences: 0,
+        fingerprints: new Set<string>(),
+        patterns: new HtmlPatternGroups(maxSimilarPatterns, maxGroupedOccurrences),
+      };
+      summaryByRuleId.set(rule.id, summary);
+    }
     summary.pagesAffected.add(pageUrl);
-    summary.totalOccurrences += violation.nodes.length;
+    summary.totalOccurrences += nodes.length;
 
-    for (const node of violation.nodes) {
-      const normalizedHtml = normalizeWhitespace(node.html ?? '');
+    for (const node of nodes) {
+      const normalizedHtml = (node.html ?? '').replace(/\s+/g, ' ').trim();
       const fingerprint = createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64');
       if (summary.fingerprints.has(fingerprint))
         continue;
@@ -268,8 +245,6 @@ function aggregateIntoSummary(
         failureSummary: node.failureSummary ?? null,
       });
     }
-
-    summaryByRuleId.set(violation.id, summary);
   }
 }
 
@@ -300,12 +275,6 @@ function summarizeTopViolations(violations: SummaryViolation[], count: number): 
       .map(violation => `- ${violation.id} (${violation.impact ?? 'unknown'}): ${violation.pagesAffected.length} pages, ${violation.totalOccurrences} nodes, ${violation.similarPatterns} ${violation.similarPatterns === 1 ? 'pattern' : 'patterns'}${violation.similarPatternsCapped ? ' (partial)' : ''}`);
 }
 
-function sortScannedPagesByViolations(pages: PageReport[]): PageReport[] {
-  return pages
-      .filter(page => page.status === 'scanned')
-      .sort((first, second) => (second.summary?.totalRules ?? 0) - (first.summary?.totalRules ?? 0));
-}
-
 function selectViolationWitnesses(pages: PageReport[]): SummaryReport['violationWitnessPages'] {
   const candidates = pages.values().filter(page => page.status === 'scanned').map(page => ({
     url: page.url,
@@ -326,20 +295,8 @@ function selectViolationWitnesses(pages: PageReport[]): SummaryReport['violation
   return witnesses;
 }
 
-function summarizeTopPages(sortedScannedPages: PageReport[], count: number): string[] {
-  return sortedScannedPages
-      .slice(0, count)
-      .map(page => `- ${page.url}: ${page.summary?.totalRules ?? 0} violations, ${page.summary?.totalNodes ?? 0} nodes`);
-}
-
 function openDialog(tab: Tab) {
   return tab.modalStates().find(state => state.type === 'dialog');
-}
-
-function dialogFailure(description: string): Error {
-  const named = truncateDataUrls(description);
-  const shown = named.length > 200 ? `${named.slice(0, 200)}…` : named;
-  return new Error(`The page opened a dialog that the crawl does not answer, so it was not audited: ${shown}`);
 }
 
 function watchNavigationCommit(page: Page, requestedUrl: string) {
@@ -387,7 +344,8 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
       return;
     fired = true;
     raisedByOutgoingDocument = !navigationMayHaveStarted || (hasOutgoingDocument && !navigation.committed());
-    reject(dialogFailure(state.description));
+    const named = truncateDataUrls(state.description);
+    reject(new Error(`The page opened a dialog that the crawl does not answer, so it was not audited: ${named.length > 200 ? `${named.slice(0, 200)}…` : named}`));
   };
   const present = openDialog(tab);
   if (present)
@@ -667,9 +625,9 @@ async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: 
 
 function linkSelectorFor(params: AuditSiteParams, depth: number): string {
   if (params.strategy === 'links' && depth < params.maxDepth)
-    return allLinksSelector;
+    return 'a[href]';
   if (params.strategy === 'nav' && depth === 0)
-    return navLinksSelector;
+    return 'nav a[href], header a[href], [role="navigation"] a[href]';
   return '';
 }
 
@@ -750,18 +708,8 @@ function topSummaryEntries(violations: SummaryViolation[]) {
   }));
 }
 
-type SiteReportInput = {
-  startUrl: URL,
-  params: AuditSiteParams,
-  scanStartedAt: number,
-  pages: PageReport[],
-  summary: SummaryReport,
-  representativeSelection: CrawlFrontier['representativeSelection'],
-  sessionLosses: SessionLoss[],
-  crawlTabRestarts: { url: string }[],
-};
-
-function buildSiteReport({ startUrl, params, scanStartedAt, pages, summary, representativeSelection, sessionLosses, crawlTabRestarts }: SiteReportInput) {
+function buildSiteReport(input: { startUrl: URL, params: AuditSiteParams, scanStartedAt: number, crawl: SiteCrawl, frontier: CrawlFrontier, summary: SummaryReport }) {
+  const { startUrl, params, scanStartedAt, crawl, frontier, summary } = input;
   return {
     version: 'v2',
     metadata: {
@@ -783,11 +731,11 @@ function buildSiteReport({ startUrl, params, scanStartedAt, pages, summary, repr
       finishedAt: new Date().toISOString(),
       durationMs: Date.now() - scanStartedAt,
     },
-    pages,
+    pages: crawl.pages,
     summary,
-    representativeSelection,
-    sessionLosses,
-    crawlTabRestarts,
+    representativeSelection: frontier.representativeSelection,
+    sessionLosses: crawl.sessionLosses,
+    crawlTabRestarts: crawl.crawlTabRestarts,
   };
 }
 
@@ -872,7 +820,7 @@ function renderSiteSummary(report: SiteReport, pagesWithUnscannedFrames: PageRep
     ] : []),
     '',
     'Per-page summary (top 20 by violation count):',
-    ...orNone(summarizeTopPages(scannedPagesByViolations, 20)),
+    ...orNone(scannedPagesByViolations.slice(0, 20).map(page => `- ${page.url}: ${page.summary?.totalRules ?? 0} violations, ${page.summary?.totalNodes ?? 0} nodes`)),
     '',
     `JSON report: ${reportPath}`,
   ].join('\n');
@@ -1096,9 +1044,9 @@ const auditSite = defineTabTool({
     }
 
     signal?.throwIfAborted();
-    const { pages, crawlTabRestarts } = crawl;
+    const { pages } = crawl;
     const pagesWithUnscannedFrames = pages.filter(page => page.unscannedFrames.length);
-    const scannedPagesByViolations = sortScannedPagesByViolations(pages);
+    const scannedPagesByViolations = pages.filter(page => page.status === 'scanned').sort((a, b) => (b.summary?.totalRules ?? 0) - (a.summary?.totalRules ?? 0));
     const summary: SummaryReport = {
       violationWitnessPages: selectViolationWitnesses(pages),
       totals: {
@@ -1109,10 +1057,8 @@ const auditSite = defineTabTool({
       },
       ...crawl.aggregatedFindings(),
     };
-    const { representativeSelection } = frontier;
-    const sessionLosses = crawl.sessionLosses;
 
-    const report = buildSiteReport({ startUrl, params, scanStartedAt, pages, summary, representativeSelection, sessionLosses, crawlTabRestarts });
+    const report = buildSiteReport({ startUrl, params, scanStartedAt, crawl, frontier, summary });
     response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
       name: 'audit-site-report',

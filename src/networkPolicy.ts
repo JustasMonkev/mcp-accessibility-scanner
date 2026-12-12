@@ -38,16 +38,20 @@ function isAllowed(config: PolicyConfig, url: string): boolean {
   return isUrlAllowedByOriginPolicy(config.network, url);
 }
 
+function getOrInstall<K extends object, V>(cache: WeakMap<K, Promise<V>>, key: K, create: () => Promise<V>): Promise<V> {
+  let installation = cache.get(key);
+  if (!installation) {
+    installation = create();
+    cache.set(key, installation);
+    installation.catch(() => cache.delete(key));
+  }
+  return installation;
+}
+
 export function ensureNetworkPolicyRoutes(config: PolicyConfig, context: BrowserContext): Promise<void> {
   if (!hasNetworkPolicy(config))
     return Promise.resolve();
-  let installation = policyInstallations.get(context);
-  if (!installation) {
-    installation = installPolicy(config, context);
-    policyInstallations.set(context, installation);
-    installation.catch(() => policyInstallations.delete(context));
-  }
-  return installation;
+  return getOrInstall(policyInstallations, context, () => installPolicy(config, context));
 }
 
 async function installPolicy(config: PolicyConfig, context: BrowserContext): Promise<void> {
@@ -55,13 +59,7 @@ async function installPolicy(config: PolicyConfig, context: BrowserContext): Pro
   const browser = context.browser();
   if (browser?.browserType().name() !== 'chromium')
     throw new Error('Origin restrictions require a locally launched Chromium browser.');
-  let installation = browserPolicies.get(browser);
-  if (!installation) {
-    installation = installBrowserPolicy(config, browser);
-    browserPolicies.set(browser, installation);
-    installation.catch(() => browserPolicies.delete(browser));
-  }
-  await installation;
+  await getOrInstall(browserPolicies, browser, () => installBrowserPolicy(config, browser));
   await context.route('**', async route => {
     if (isAllowed(config, route.request().url()))
       await route.continue();

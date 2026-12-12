@@ -22,10 +22,9 @@ import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/client';
 import { SKILLS_EXTENSION_ID } from '@modelcontextprotocol/server/ext/skills';
 
-import { createServer } from '../src/mcp/server.js';
+import { createServer, loadBundledSkills } from '../src/mcp/server.js';
 import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
 import { allTools } from '../src/tools.js';
-import { loadBundledSkills } from '../src/skills.js';
 
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 

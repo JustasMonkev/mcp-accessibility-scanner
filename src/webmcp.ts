@@ -18,7 +18,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import { withConcurrency } from './tools/audits/axe.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
-import { errorMessage } from './utils/errors.js';
+import { errorMessage } from './utils/log.js';
 import { fromJsonSchema, specTypeSchemas } from '@modelcontextprotocol/server';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import type { StandardSchemaWithJSON, Tool } from '@modelcontextprotocol/server';
@@ -103,12 +103,26 @@ function frameIdentity(page: playwright.Page, frame: playwright.Frame): string {
       observedPages.delete(page);
     });
   }
-  let id = frameIds.get(frame);
+  return weakUuid(frameIds, frame);
+}
+
+function weakUuid<K extends object>(map: WeakMap<K, string>, key: K): string {
+  let id = map.get(key);
   if (!id) {
     id = randomUUID();
-    frameIds.set(frame, id);
+    map.set(key, id);
   }
   return id;
+}
+
+function trackPending<K, V>(map: Map<K, Promise<V>> | WeakMap<K & object, Promise<V>>, key: K, promise: Promise<V>): Promise<V> {
+  map.set(key as never, promise);
+  const clear = () => {
+    if (map.get(key as never) === promise)
+      map.delete(key as never);
+  };
+  void promise.then(clear, clear);
+  return promise;
 }
 
 function isSupportedInputSchema(root: unknown, visit?: (schema: Record<string, unknown>) => void): boolean {
@@ -486,16 +500,10 @@ function runInPage({ tab, frame, tool, timeOrigin, invocationKey }: InvocationTa
     onChooser = () => reject(new Error('WebMCP opened a file chooser. Use browser_file_upload; the page action may still be running.'));
     tab.page.on('dialog', onDialog);
     tab.page.on('filechooser', onChooser);
-    const evaluation = frame.evaluate(callInPage, {
+    const evaluation = trackPending(pendingInvocations, invocationKey, frame.evaluate(callInPage, {
       name: tool.name, inputJson, timeOrigin, resultBytes: limits.resultBytes,
       errorBytes: limits.description, expected: JSON.stringify(tool), runningKey: `${documentKey}:running`,
-    });
-    pendingInvocations.set(invocationKey, evaluation);
-    const clear = () => {
-      if (pendingInvocations.get(invocationKey) === evaluation)
-        pendingInvocations.delete(invocationKey);
-    };
-    void evaluation.then(clear, clear);
+    }));
     void evaluation.then(resolve, reject);
   });
   return bounded(run, tab.operationTimeout(), signal).finally(() => {
@@ -546,13 +554,14 @@ function toolDefinition(scopeId: string, listing: FrameListing, target: Invocati
   const { tool, frameLabel } = target;
   const digest = createHash('sha256').update(JSON.stringify([scopeId, listing.documentId, listing.timeOrigin, tool])).digest('hex').slice(0, 20);
   const base = tool.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36) || 'tool';
+  const title = truncateDataUrls(tool.title);
   return {
     schema: {
       name: `webmcp_${base}_${digest}`,
-      title: truncateDataUrls(tool.title),
+      title,
       description: `${untrustedNote} [Frame: ${frameLabel}] ${truncateDataUrls(tool.description)}`.slice(0, limits.description),
       inputSchema: tool.inputSchema,
-      annotations: { title: truncateDataUrls(tool.title), readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+      annotations: { title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     handle: (params, response, signal) => invoke(target, params, response, signal),
   };
@@ -561,11 +570,7 @@ function toolDefinition(scopeId: string, listing: FrameListing, target: Invocati
 export async function listWebMCPTools(tab: Tab, scope: object = tab.context, reservedNames: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<WebMCPToolDefinition[]> {
   if (tab.isClosed() || tab.modalStates().length)
     return [];
-  let scopeId = scopeIds.get(scope);
-  if (!scopeId) {
-    scopeId = randomUUID();
-    scopeIds.set(scope, scopeId);
-  }
+  const scopeId = weakUuid(scopeIds, scope);
   const page = tab.page;
   const frames = page.frames().slice(0, limits.frames);
   const work = frames.map((frame, index) => {
@@ -581,17 +586,7 @@ export async function listWebMCPTools(tab: Tab, scope: object = tab.context, res
       return [];
     const identity = frameIdentity(tab.page, frame);
     try {
-      let pending = pendingDiscovery.get(frame);
-      if (!pending) {
-        const read = frame.evaluate(collectInPageScript, budget);
-        pending = read;
-        pendingDiscovery.set(frame, read);
-        const clear = () => {
-          if (pendingDiscovery.get(frame) === read)
-            pendingDiscovery.delete(frame);
-        };
-        void read.then(clear, clear);
-      }
+      const pending = pendingDiscovery.get(frame) ?? trackPending(pendingDiscovery, frame, frame.evaluate(collectInPageScript, budget));
       const raw = await bounded(() => pending, remaining, signal);
       const listing = await parseListing(raw, budget.tools, deadline, signal);
       if (!listing || !frameStillCurrent(tab, frame, identity))

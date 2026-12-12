@@ -16,7 +16,8 @@
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
-import formTools from '../../../src/tools/page/form.js';
+import keyboardTools from '../../../src/tools/page/keyboard.js';
+import { toolByName } from '../../helpers/tool.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
 import type { Tab } from '../../../src/browser/tab.js';
@@ -69,7 +70,7 @@ describe('form tool generated-code replay', () => {
           return ['setChecked', value === 'true'];
         return ['fill', value];
       });
-      await formTools[0].handle(context, { fields }, result);
+      await toolByName(keyboardTools, 'browser_fill_form').handle(context, { fields }, result);
       expect(actions).toEqual(expected);
       expect(tab.refLocator.mock.calls).toEqual(fields.slice(0, attempted).map(({ name, ref }) => [{ element: name, ref }]));
       if (fields.length > stop)
@@ -94,7 +95,7 @@ describe('form tool generated-code replay', () => {
         throw new Error('Option not found');
       selected = found.value;
     } });
-    await formTools[0].handle(context, { fields: [{ name: 'Field', ref: 'e1', type: 'combobox', value: label }] }, response);
+    await toolByName(keyboardTools, 'browser_fill_form').handle(context, { fields: [{ name: 'Field', ref: 'e1', type: 'combobox', value: label }] }, response);
     expect(selected).toBe('correct-value');
     selected = '';
     await replay(response, page);

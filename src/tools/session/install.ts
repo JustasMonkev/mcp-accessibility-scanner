@@ -18,8 +18,11 @@ import { execFile, fork } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import { defineTool } from '../tool.js';
+
+const execFileAsync = promisify(execFile);
 
 const windowsArchitectureScript = `
 $ErrorActionPreference = 'Stop'
@@ -69,16 +72,10 @@ const install = defineTool({
         if (!path.win32.isAbsolute(windowsRoot))
           throw new Error('Windows system directory must be absolute');
         const powershell = path.win32.join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-        architecture = await new Promise<string>((resolve, reject) => {
-          execFile(powershell, [
-            '-NoProfile', '-NonInteractive', '-Command', windowsArchitectureScript,
-          ], { encoding: 'utf8', timeout: 30000, windowsHide: true }, (error, stdout) => {
-            if (error)
-              reject(error);
-            else
-              resolve(stdout.trim());
-          });
-        });
+        const { stdout } = await execFileAsync(powershell, [
+          '-NoProfile', '-NonInteractive', '-Command', windowsArchitectureScript,
+        ], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+        architecture = stdout.trim();
       } catch (error) {
         throw new Error(`Cannot verify native Windows architecture; refusing the Chrome installer. ${workaround}`, { cause: error });
       }

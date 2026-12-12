@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { toolByName } from '../helpers/tool.js';
 import keyboardTools from '../../src/tools/page/keyboard.js';
-import navigateTools from '../../src/tools/session/navigate.js';
+import navigateTools from '../../src/tools/session/common.js';
 import { Response } from '../../src/response.js';
 
 describe('tool code generation', () => {

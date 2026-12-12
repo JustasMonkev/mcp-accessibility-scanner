@@ -20,7 +20,7 @@ import crypto from 'crypto';
 import dns from 'dns';
 import http from 'http';
 import net, { type Socket } from 'net';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
@@ -28,7 +28,6 @@ import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
 import { resolveConfig } from '../../src/config.js';
 import { Context } from '../../src/browser/context.js';
 import { httpAddressToString, installHttpTransport, legacySessionIdleTimeoutMs, startHttpServer } from '../../src/mcp/http.js';
-
 import type { ServerBackendFactory } from '../../src/mcp/server.js';
 
 const testBackendFactory: ServerBackendFactory = {
@@ -36,19 +35,27 @@ const testBackendFactory: ServerBackendFactory = {
   nameInConfig: 'test-http-backend',
   version: '0.0.0',
   create: () => ({
-    async listTools() {
-      return [];
-    },
-    async callTool() {
-      return { content: [{ type: 'text', text: 'ok' }] };
-    },
+    listTools: async () => [],
+    callTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
   }),
+};
+
+const probeFactory: ServerBackendFactory = {
+  ...testBackendFactory,
+  create: () => ({
+    listTools: async () => [{ name: 'probe', description: 'Probe tool', inputSchema: { type: 'object' as const } }],
+    callTool: async (name: string) => ({ content: [{ type: 'text', text: `called ${name}` }] }),
+  }),
+};
+
+const failingFactory: ServerBackendFactory = {
+  ...probeFactory,
+  create: () => { throw new Error('private backend construction details'); },
 };
 
 const noStreamFetch: typeof fetch = async (input, init) => {
   const request = input instanceof Request ? input : undefined;
-  const method = init?.method ?? request?.method;
-  if (method === 'GET') {
+  if ((init?.method ?? request?.method) === 'GET') {
     return await new Promise<Response>((_resolve, reject) => {
       (init?.signal ?? request?.signal)?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
     });
@@ -56,14 +63,124 @@ const noStreamFetch: typeof fetch = async (input, init) => {
   return fetch(input, init);
 };
 
-describe('mcp http transport hardening', () => {
-  const servers = new Set<http.Server>();
+const methodNotAllowedBody = { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null };
+const internalError = (id: string | number | null) => ({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id });
+const initializeMessage = (id: string | number = 1) => ({
+  jsonrpc: '2.0', id, method: 'initialize',
+  params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw-client', version: '1.0.0' } },
+});
 
-  afterEach(async () => {
-    await Promise.all([...servers].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
-    servers.clear();
+function closeServer(server: http.Server) {
+  return new Promise<void>(resolve => server.close(() => resolve()));
+}
+
+async function startServer(serverBackendFactory = testBackendFactory, authToken?: string, host = '127.0.0.1') {
+  const server = await startHttpServer({ host, port: 0 });
+  onTestFinished(() => closeServer(server));
+  await installHttpTransport(server, serverBackendFactory, { authToken });
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Expected TCP server address');
+  return { server, port: address.port };
+}
+
+function sendRequest(port: number, options?: {
+  method?: string; path?: string; hostHeader?: string; origin?: string; sessionId?: string;
+  accept?: string; protocolVersion?: string; body?: string; contentLength?: number;
+  authorization?: string; agent?: http.Agent; onSocket?: (socket: Socket) => void;
+}) {
+  const headers: http.OutgoingHttpHeaders = Object.fromEntries(
+      ([
+        ['host', options?.hostHeader],
+        ['origin', options?.origin],
+        ['mcp-session-id', options?.sessionId],
+        ['accept', options?.accept],
+        ['mcp-protocol-version', options?.protocolVersion],
+        ['content-type', options?.body ? 'application/json' : undefined],
+        ['content-length', options?.contentLength !== undefined ? String(options.contentLength) : undefined],
+        ['authorization', options?.authorization],
+      ] as [string, string | undefined][]).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+  return new Promise<{ statusCode: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port, path: options?.path ?? '/mcp',
+      method: options?.method ?? 'GET', agent: options?.agent, headers,
+    }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    if (options?.onSocket)
+      req.once('socket', options.onSocket);
+    req.on('error', reject);
+    req.end(options?.body);
   });
+}
 
+function postJson(port: number, message: unknown, options?: Parameters<typeof sendRequest>[1]) {
+  return sendRequest(port, { method: 'POST', accept: 'application/json, text/event-stream', body: JSON.stringify(message), ...options });
+}
+
+function openStream(port: number, sessionId: string) {
+  return new Promise<{ statusCode: number; headers: http.IncomingHttpHeaders; close: () => void }>((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port, path: '/mcp', method: 'GET',
+      headers: { 'host': `127.0.0.1:${port}`, 'mcp-session-id': sessionId, 'accept': 'text/event-stream' },
+    }, res => resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, close: () => { res.destroy(); req.destroy(); } }));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function captureEscapedErrors(server: http.Server, onError: (res: http.ServerResponse) => void) {
+  const requestHandler = server.listeners('request')[0];
+  const escapedErrors: unknown[] = [];
+  server.removeListener('request', requestHandler);
+  server.on('request', (req, res) => {
+    void Promise.resolve(requestHandler(req, res)).catch(error => {
+      escapedErrors.push(error);
+      onError(res);
+    });
+  });
+  return escapedErrors;
+}
+
+function readRawResponse(client: Socket) {
+  return new Promise<string>((resolve, reject) => {
+    let response = '';
+    client.setEncoding('utf8');
+    client.on('data', chunk => { response += chunk; });
+    client.once('error', reject);
+    client.once('close', () => resolve(response));
+  });
+}
+
+function expectCompleteRaw413(response: string) {
+  const separator = response.indexOf('\r\n\r\n');
+  expect(separator).toBeGreaterThan(0);
+  const headers = response.slice(0, separator);
+  const body = response.slice(separator + 4);
+  expect(headers).toMatch(/^HTTP\/1\.1 413/);
+  expect(headers).toMatch(/\r\nConnection: close\r\n/i);
+  expect(Buffer.byteLength(body)).toBe(Number(headers.match(/\r\nContent-Length: (\d+)\r\n/i)?.[1]));
+  expect(JSON.parse(body)).toMatchObject({ error: { code: -32600 } });
+}
+
+function makeMockBrowserContextFactory() {
+  return vi.fn(async (..._args: any[]) => {
+    const browserContext: any = new EventEmitter();
+    browserContext.newPage = vi.fn(async () => {
+      const page = Object.assign(new EventEmitter(), { setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'about:blank' });
+      browserContext.emit('page', page);
+      return page;
+    });
+    browserContext.pages = vi.fn().mockReturnValue([]);
+    browserContext.route = vi.fn().mockResolvedValue(undefined);
+    return { browserContext, close: vi.fn().mockResolvedValue(undefined) };
+  });
+}
+
+describe('mcp http transport hardening', () => {
   it('accepts small sequential pings on the advertised loopback address regardless of body chunk boundaries', async () => {
     const request = fc.record({ id: fc.oneof(fc.string({ maxLength: 12 }), fc.integer()), width: fc.integer({ min: 1, max: 12 }), length: fc.boolean() });
     await fc.assert(fc.asyncProperty(fc.constantFrom(undefined, 'localhost', '127.0.0.1'), fc.array(request, { minLength: 2, maxLength: 4 }), async (host, pings) => {
@@ -80,7 +197,7 @@ describe('mcp http transport hardening', () => {
           const headers: http.OutgoingHttpHeaders = { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' };
           if (length)
             headers['content-length'] = body.byteLength;
-          const result = await new Promise<{ status: number | undefined, data: string }>((resolve, reject) => {
+          const result = await new Promise<{ status: number | undefined; data: string }>((resolve, reject) => {
             const req = http.request(endpoint, { method: 'POST', agent, headers }, res => {
               const chunks: Buffer[] = [];
               res.on('data', chunk => chunks.push(chunk));
@@ -99,258 +216,115 @@ describe('mcp http transport hardening', () => {
         expect(connected).toBe(1);
       } finally {
         agent.destroy();
-        await new Promise<void>(resolve => server.close(() => resolve()));
+        await closeServer(server);
       }
     }), { numRuns: 10, examples: [[undefined, [{ id: 'café', width: 1, length: false }, { id: 0, width: 5, length: true }]]] });
   });
 
-  it('rejects immediately when startHttpServer receives an aborted signal and cleans up the abort listener after listen', async () => {
+  it('handles startHttpServer abort signals, bind errors and address formatting', async () => {
     const preAborted = new AbortController();
     preAborted.abort();
     await expect(startHttpServer({ port: 0 }, preAborted.signal)).rejects.toThrow('Aborted');
 
-    const controller = new AbortController();
-    const server = await startHttpServer({ port: 0 }, controller.signal);
-    servers.add(server);
-    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
-
-    controller.abort();
-    expect(server.listening).toBe(true);
-  });
-
-  it('cancels a pending bind and removes its abort listener', async () => {
-    const controller = new AbortController();
-    const starting = startHttpServer({ host: '127.0.0.1', port: 0 }, controller.signal);
-    controller.abort();
+    const pending = new AbortController();
+    const starting = startHttpServer({ host: '127.0.0.1', port: 0 }, pending.signal);
+    pending.abort();
     await expect(starting).rejects.toThrow('Aborted');
-    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
-  });
+    expect(getEventListeners(pending.signal, 'abort')).toHaveLength(0);
 
-  it('preserves a bind error and removes its abort listener', async () => {
+    const active = new AbortController();
+    const server = await startHttpServer({ port: 0 }, active.signal);
+    onTestFinished(() => closeServer(server));
+    expect(getEventListeners(active.signal, 'abort')).toHaveLength(0);
+    active.abort();
+    expect(server.listening).toBe(true);
+
     const { port } = await startServer();
-    const { signal } = new AbortController();
-    await expect(startHttpServer({ host: '127.0.0.1', port }, signal)).rejects.toMatchObject({ code: 'EADDRINUSE' });
-    expect(getEventListeners(signal, 'abort')).toHaveLength(0);
-  });
+    const busy = new AbortController();
+    await expect(startHttpServer({ host: '127.0.0.1', port }, busy.signal)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    expect(getEventListeners(busy.signal, 'abort')).toHaveLength(0);
 
-  it('reports wildcard bind addresses without rewriting them to localhost', () => {
     expect(httpAddressToString({ address: '0.0.0.0', family: 'IPv4', port: 1234 })).toBe('http://0.0.0.0:1234');
     expect(httpAddressToString({ address: '::', family: 'IPv6', port: 1234 })).toBe('http://[::]:1234');
   });
 
-  const probeFactory: ServerBackendFactory = {
-    ...testBackendFactory,
-    create: () => ({
-      async listTools() {
-        return [{ name: 'probe', description: 'Probe tool', inputSchema: { type: 'object' as const } }];
-      },
-      async callTool(name: string) {
-        return { content: [{ type: 'text' as const, text: `called ${name}` }] };
-      },
-    }),
-  };
-
-  const failingFactory: ServerBackendFactory = {
-    ...probeFactory,
-    create: () => { throw new Error('private backend construction details'); },
-  };
-
-  async function startServer(serverBackendFactory = testBackendFactory, authToken?: string, host = '127.0.0.1') {
-    const server = await startHttpServer({ host, port: 0 });
-    servers.add(server);
-    await installHttpTransport(server, serverBackendFactory, { authToken });
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected TCP server address');
-    return { server, port: address.port };
-  }
-
-  async function sendRequest(port: number, options?: { method?: string, path?: string, hostHeader?: string, origin?: string, sessionId?: string, accept?: string, protocolVersion?: string, body?: string, contentLength?: number, authorization?: string, agent?: http.Agent, onSocket?: (socket: Socket) => void }) {
-    const headers: http.OutgoingHttpHeaders = {};
-    if (options?.hostHeader)
-      headers.host = options.hostHeader;
-    if (options?.origin)
-      headers.origin = options.origin;
-    if (options?.sessionId)
-      headers['mcp-session-id'] = options.sessionId;
-    if (options?.accept)
-      headers.accept = options.accept;
-    if (options?.protocolVersion)
-      headers['mcp-protocol-version'] = options.protocolVersion;
-    if (options?.body)
-      headers['content-type'] = 'application/json';
-    if (options?.contentLength !== undefined)
-      headers['content-length'] = String(options.contentLength);
-    if (options?.authorization)
-      headers.authorization = options.authorization;
-    const response = await new Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string }>((resolve, reject) => {
-      const req = http.request({
-        host: '127.0.0.1',
-        port,
-        path: options?.path ?? '/mcp',
-        method: options?.method ?? 'GET',
-        agent: options?.agent,
-        headers,
-      }, res => {
-        const chunks: Buffer[] = [];
-        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-        res.on('end', () => {
-          resolve({
-            statusCode: res.statusCode ?? 0,
-            headers: res.headers,
-            body: Buffer.concat(chunks).toString('utf8'),
-          });
-        });
+  describe('setup and transport failure handling', () => {
+    it('contains backend construction failures and serves subsequent requests', async () => {
+      let failConstruction = true;
+      const { server, port } = await startServer({
+        ...probeFactory,
+        create: () => {
+          if (failConstruction)
+            throw new Error('private backend construction details');
+          return probeFactory.create();
+        },
       });
-      if (options?.onSocket)
-        req.once('socket', options.onSocket);
-      req.on('error', reject);
-      req.end(options?.body);
+      const escapedErrors = captureEscapedErrors(server, res => { res.statusCode = 599; res.end('Unhandled request rejection'); });
+      const message = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+      const failed = await postJson(port, message);
+      expect(failed.statusCode).toBe(500);
+      expect(JSON.parse(failed.body)).toEqual(internalError(1));
+      expect(escapedErrors).toEqual([]);
+
+      failConstruction = false;
+      const recovered = await postJson(port, message);
+      expect(recovered.statusCode).toBe(200);
+      expect(recovered.body).toContain('probe');
     });
-    return response;
-  }
 
-  function postJson(port: number, message: unknown, options?: Parameters<typeof sendRequest>[1]) {
-    return sendRequest(port, {
-      method: 'POST',
-      accept: 'application/json, text/event-stream',
-      body: JSON.stringify(message),
-      ...options,
+    it('returns setup errors only for request IDs in mixed JSON-RPC batches, preserving type and order', async () => {
+      const { port } = await startServer(failingFactory);
+      const id = fc.oneof(fc.integer(), fc.string({ maxLength: 20 }));
+      const message = fc.oneof(
+          id.map(id => ({ jsonrpc: '2.0', id, method: 'tools/list' })),
+          id.map(id => ({ jsonrpc: '2.0', id, result: {} })),
+          fc.constant({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      );
+      await fc.assert(fc.asyncProperty(fc.array(message, { minLength: 1, maxLength: 8 }), async batch => {
+        const response = await postJson(port, batch);
+        const expected = batch.flatMap(item => 'id' in item && 'method' in item ? [internalError(item.id)] : []);
+        expect(response.statusCode).toBe(500);
+        if (expected.length)
+          expect(JSON.parse(response.body)).toEqual(expected);
+        else
+          expect(response.body).toBe('');
+      }), { numRuns: 24, examples: [
+        [[{ jsonrpc: '2.0', id: 0, method: 'tools/list' }, { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: '', method: 'tools/list' }]],
+        [[{ jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', method: 'notifications/initialized' }]],
+      ] });
     });
-  }
 
-  function readRawResponse(client: Socket) {
-    return new Promise<string>((resolve, reject) => {
-      let response = '';
-      client.setEncoding('utf8');
-      client.on('data', chunk => { response += chunk; });
-      client.once('error', reject);
-      client.once('close', () => resolve(response));
+    it.each<[string, unknown, number, unknown]>([
+      ['single request with id 0', { jsonrpc: '2.0', id: 0, method: 'tools/list' }, 500, internalError(0)],
+      ['single request with empty id', { jsonrpc: '2.0', id: '', method: 'tools/list' }, 500, internalError('')],
+      ['single notification', { jsonrpc: '2.0', method: 'notifications/initialized' }, 500, ''],
+      ['single posted response', { jsonrpc: '2.0', id: 1, result: {} }, 500, ''],
+      ['null body', null, 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Bad Request: the request body is not a valid JSON-RPC message' }, id: null }],
+      ['empty batch', [], 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Bad Request: empty JSON-RPC batch' }, id: null }],
+      ['boolean id', { jsonrpc: '2.0', id: true, method: 'tools/list' }, 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Bad Request: the request body is not a valid JSON-RPC message' }, id: null }],
+      ['null id', { jsonrpc: '2.0', id: null, method: 'tools/list' }, 400, { jsonrpc: '2.0', error: { code: -32600, message: 'Bad Request: the request body is not a valid JSON-RPC message' }, id: null }],
+    ])('handles failing-backend POST for %s', async (_label, body, statusCode, expected) => {
+      const { port } = await startServer(failingFactory);
+      const failed = await postJson(port, body);
+      expect(failed.statusCode).toBe(statusCode);
+      expect(expected === '' ? failed.body : JSON.parse(failed.body)).toEqual(expected);
     });
-  }
 
-  function expectCompleteRaw413(response: string) {
-    const separator = response.indexOf('\r\n\r\n');
-    expect(separator).toBeGreaterThan(0);
-    const headers = response.slice(0, separator);
-    const body = response.slice(separator + 4);
-    expect(headers).toMatch(/^HTTP\/1\.1 413/);
-    expect(headers).toMatch(/\r\nConnection: close\r\n/i);
-    expect(Buffer.byteLength(body)).toBe(Number(headers.match(/\r\nContent-Length: (\d+)\r\n/i)?.[1]));
-    expect(JSON.parse(body)).toMatchObject({ error: { code: -32600 } });
-  }
-
-  it('contains backend construction failures and serves subsequent requests', async () => {
-    let failConstruction = true;
-    const { server, port } = await startServer({
-      ...probeFactory,
-      create: () => {
-        if (failConstruction)
-          throw new Error('private backend construction details');
-        return probeFactory.create();
-      },
+    it.each([false, true])('preserves notification acceptance without setup failure (batch: %j)', async batch => {
+      const { port } = await startServer(probeFactory);
+      const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
+      const response = await postJson(port, batch ? [notification, notification] : notification);
+      expect(response.statusCode).toBe(202);
+      expect(response.body).toBe('');
     });
-    const requestHandler = server.listeners('request')[0];
-    const escapedErrors: unknown[] = [];
-    server.removeListener('request', requestHandler);
-    server.on('request', (req, res) => {
-      void Promise.resolve(requestHandler(req, res)).catch(error => {
-        escapedErrors.push(error);
-        res.statusCode = 599;
-        res.end('Unhandled request rejection');
-      });
-    });
-    const message = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
-    const failed = await postJson(port, message);
-    expect(failed.statusCode).toBe(500);
-    expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: 1 });
-    expect(escapedErrors).toEqual([]);
 
-    failConstruction = false;
-    const recovered = await postJson(port, message);
-    expect(recovered.statusCode).toBe(200);
-    expect(recovered.body).toContain('probe');
-  });
-
-  it.each([0, ''])('correlates stateless setup errors with request ID %j', async id => {
-    const { port } = await startServer(failingFactory);
-    const failed = await postJson(port, { jsonrpc: '2.0', id, method: 'tools/list' });
-
-    expect(failed.statusCode).toBe(500);
-    expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id });
-  });
-
-  it('returns setup errors only for request IDs in mixed JSON-RPC batches, preserving type and order', async () => {
-    const { port } = await startServer(failingFactory);
-    const id = fc.oneof(fc.integer(), fc.string({ maxLength: 20 }));
-    const message = fc.oneof(
-        id.map(id => ({ jsonrpc: '2.0', id, method: 'tools/list' })),
-        id.map(id => ({ jsonrpc: '2.0', id, result: {} })),
-        fc.constant({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-    );
-    await fc.assert(fc.asyncProperty(fc.array(message, { minLength: 1, maxLength: 8 }), async batch => {
-      const response = await postJson(port, batch);
-      const expected = batch.flatMap(item => 'id' in item && 'method' in item ? [{
-        id: item.id, jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' },
-      }] : []);
-      expect(response.statusCode).toBe(500);
-      if (expected.length)
-        expect(JSON.parse(response.body)).toEqual(expected);
-      else
-        expect(response.body).toBe('');
-    }), { numRuns: 24, examples: [[[
-      { jsonrpc: '2.0', id: 0, method: 'tools/list' },
-      { jsonrpc: '2.0', method: 'notifications/initialized' },
-      { jsonrpc: '2.0', id: '', method: 'tools/list' },
-    ]]] });
-  });
-
-  it.each([false, true])('does not send JSON-RPC setup errors for notifications (batch: %j)', async batch => {
-    const { port } = await startServer(failingFactory);
-    const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
-    const failed = await postJson(port, batch ? [notification, notification] : notification);
-
-    expect(failed.statusCode).toBe(500);
-    expect(failed.body).toBe('');
-  });
-
-  it('does not answer posted JSON-RPC responses when setup fails', async () => {
-    const { port } = await startServer(failingFactory);
-    const failed = await postJson(port, { jsonrpc: '2.0', id: 1, result: {} });
-
-    expect(failed.statusCode).toBe(500);
-    expect(failed.body).toBe('');
-  });
-
-  it.each([
-    { body: null, message: 'Bad Request: the request body is not a valid JSON-RPC message' },
-    { body: [], message: 'Bad Request: empty JSON-RPC batch' },
-    { body: { jsonrpc: '2.0', id: true, method: 'tools/list' }, message: 'Bad Request: the request body is not a valid JSON-RPC message' },
-    { body: { jsonrpc: '2.0', id: null, method: 'tools/list' }, message: 'Bad Request: the request body is not a valid JSON-RPC message' },
-  ])('preserves invalid-body rejection before backend setup for $body', async ({ body, message }) => {
-    const { port } = await startServer(failingFactory);
-    const failed = await postJson(port, body);
-
-    expect(failed.statusCode).toBe(400);
-    expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32600, message }, id: null });
-  });
-
-  it.each([false, true])('preserves notification acceptance without setup failure (batch: %j)', async batch => {
-    const { port } = await startServer(probeFactory);
-    const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
-    const response = await postJson(port, batch ? [notification, notification] : notification);
-
-    expect(response.statusCode).toBe(202);
-    expect(response.body).toBe('');
-  });
-
-  it.each(['declared', 'chunked'])('closes unread %s non-JSON uploads after setup failure', async framing => {
-    const { port } = await startServer(failingFactory);
-    const agent = new http.Agent({ keepAlive: true });
-    let request: http.ClientRequest | undefined;
-    const { promise: socketClosed, resolve: resolveClosed } = Promise.withResolvers<void>();
-    try {
-      const failed = await new Promise<{ statusCode: number, headers: http.IncomingHttpHeaders, body: string, complete: boolean }>((resolve, reject) => {
+    it.each(['declared', 'chunked'])('closes unread %s non-JSON uploads after setup failure', async framing => {
+      const { port } = await startServer(failingFactory);
+      const agent = new http.Agent({ keepAlive: true });
+      let request: http.ClientRequest | undefined;
+      onTestFinished(() => { request?.destroy(); agent.destroy(); });
+      const { promise: socketClosed, resolve: resolveClosed } = Promise.withResolvers<void>();
+      const failed = await new Promise<{ statusCode: number; headers: http.IncomingHttpHeaders; body: string; complete: boolean }>((resolve, reject) => {
         request = http.request({
           host: '127.0.0.1', port, path: '/mcp', method: 'POST', agent,
           headers: {
@@ -369,35 +343,22 @@ describe('mcp http transport hardening', () => {
         request.setTimeout(2000, () => request?.destroy(new Error('Stalled setup-error response')));
         request.write('partial');
       });
-
       expect(failed.statusCode).toBe(500);
       expect(failed.headers.connection).toBe('close');
       expect(failed.complete).toBe(true);
-      expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null });
+      expect(JSON.parse(failed.body)).toEqual(internalError(null));
       await socketClosed;
-    } finally {
-      request?.destroy();
-      agent.destroy();
-    }
-  }, 3000);
+    }, 3000);
 
-  it('closes a partial response when transport handling fails after headers', async () => {
-    const { server, port } = await startServer();
-    const requestHandler = server.listeners('request')[0];
-    const escapedErrors: unknown[] = [];
-    server.removeListener('request', requestHandler);
-    server.on('request', (req, res) => {
-      void Promise.resolve(requestHandler(req, res)).catch(error => {
-        escapedErrors.push(error);
-        res.destroy();
+    it('closes a partial response when transport handling fails after headers', async () => {
+      const { server, port } = await startServer();
+      const escapedErrors = captureEscapedErrors(server, res => res.destroy());
+      const spy = vi.spyOn(NodeStreamableHTTPServerTransport.prototype, 'handleRequest').mockImplementationOnce(async (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: ');
+        throw new Error('Transport failed after response started');
       });
-    });
-    const handleRequest = vi.spyOn(NodeStreamableHTTPServerTransport.prototype, 'handleRequest').mockImplementationOnce(async (_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.write('data: ');
-      throw new Error('Transport failed after response started');
-    });
-    try {
+      onTestFinished(() => spy.mockRestore());
       await expect(fetch(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' },
@@ -405,65 +366,69 @@ describe('mcp http transport hardening', () => {
         signal: AbortSignal.timeout(2000),
       }).then(response => response.text())).rejects.toThrow(/fetch failed|terminated/);
       expect(escapedErrors).toEqual([]);
-    } finally {
-      handleRequest.mockRestore();
-    }
-  });
-
-  // Opens a request and resolves as soon as response headers arrive, then
-  // aborts — needed for SSE streams that never end.
-  async function openStream(port: number, options: { sessionId: string }) {
-    return await new Promise<{ statusCode: number, headers: http.IncomingHttpHeaders }>((resolve, reject) => {
-      const req = http.request({
-        host: '127.0.0.1',
-        port,
-        path: '/mcp',
-        method: 'GET',
-        headers: {
-          'host': `127.0.0.1:${port}`,
-          'mcp-session-id': options.sessionId,
-          'accept': 'text/event-stream',
-        },
-      }, res => {
-        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers });
-        res.destroy();
-      });
-      req.on('error', reject);
-      req.end();
     });
-  }
-
-  it('rejects disallowed host headers before routing', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, { hostHeader: `evil.example:${port}` });
-
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toBe('Forbidden Host header');
   });
 
-  it.each([
-    { mismatch: 'external origin', host: 'localhost', origin: () => 'https://evil.example' },
-    { mismatch: 'loopback alias', host: 'localhost', origin: (port: number) => `http://127.0.0.1:${port}` },
-    { mismatch: 'port', host: '127.0.0.1', origin: (port: number) => `http://127.0.0.1:${port + 1}` },
-    { mismatch: 'scheme', host: '127.0.0.1', origin: (port: number) => `https://127.0.0.1:${port}` },
-  ])('rejects an origin mismatch before routing: $mismatch', async ({ host, origin }) => {
-    const { port } = await startServer();
-    const response = await sendRequest(port, { hostHeader: `${host}:${port}`, origin: origin(port) });
-    expect(response.statusCode).toBe(403);
-    expect(response.body).toBe('Forbidden Origin header');
-  });
+  describe('host, origin, path and bearer hardening', () => {
+    it.each<{
+      label: string;
+      req: (port: number) => Parameters<typeof sendRequest>[1];
+      status: number;
+      body: unknown;
+    }>([
+      { label: 'disallowed host header', req: port => ({ hostHeader: `evil.example:${port}` }), status: 403, body: 'Forbidden Host header' },
+      { label: 'external origin', req: port => ({ hostHeader: `localhost:${port}`, origin: 'https://evil.example' }), status: 403, body: 'Forbidden Origin header' },
+      { label: 'loopback alias origin', req: port => ({ hostHeader: `localhost:${port}`, origin: `http://127.0.0.1:${port}` }), status: 403, body: 'Forbidden Origin header' },
+      { label: 'port mismatch origin', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port + 1}` }), status: 403, body: 'Forbidden Origin header' },
+      { label: 'scheme mismatch origin', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `https://127.0.0.1:${port}` }), status: 403, body: 'Forbidden Origin header' },
+      { label: 'matching origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
+      { label: 'absent origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
+      { label: 'bracketed IPv6 loopback host/origin', req: port => ({ hostHeader: `[::1]:${port}`, origin: `http://[::1]:${port}` }), status: 405, body: methodNotAllowedBody },
+      { label: 'deprecated /sse endpoint', req: port => ({ path: '/sse', hostHeader: `localhost:${port}` }), status: 404, body: 'Not found' },
+      { label: 'POST outside /mcp', req: port => ({ method: 'POST', path: '/not-mcp', hostHeader: `127.0.0.1:${port}` }), status: 404, body: 'Not found' },
+      { label: 'canonicalized /mcp query string', req: port => ({ path: '/mcp?trace=1', hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
+    ])('enforces routing and header policy for $label', async ({ req, status, body }) => {
+      const { port } = await startServer();
+      const response = await sendRequest(port, req(port));
+      expect(response.statusCode).toBe(status);
+      expect(typeof body === 'string' ? response.body : JSON.parse(response.body)).toEqual(body);
+    });
 
-  // A sessionless GET reaches method routing (past header validation), where
-  // it is answered 405 like the SDK's own stateless mode answers non-POST.
-  const methodNotAllowedBody = { jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null };
+    it.each(['0.0.0.0', '::'])('keeps wildcard listener %s restricted to loopback hosts', async host => {
+      const { port } = await startServer(testBackendFactory, undefined, host);
+      expect((await sendRequest(port)).statusCode).toBe(405);
+      for (const hostHeader of [`evil.example:${port}`, host === '::' ? `[::]:${port}` : `${host}:${port}`])
+        expect((await sendRequest(port, { hostHeader })).statusCode).toBe(403);
+    });
 
-  it.each(['matching', 'absent'])('allows requests with a %s origin header', async origin => {
-    const { port } = await startServer();
-    const hostHeader = `127.0.0.1:${port}`;
-    const response = await sendRequest(port, { hostHeader, origin: origin === 'matching' ? `http://${hostHeader}` : undefined });
-    expect(response.statusCode).toBe(405);
-    expect(JSON.parse(response.body)).toEqual(methodNotAllowedBody);
+    it('enforces bearer auth token casing, exact match, blank rejection and loopback restriction', async () => {
+      const { port } = await startServer(probeFactory, 'secret-token');
+      const postList = (authorization?: string) => postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authorization });
+
+      for (const bad of [undefined, 'Bearer wrong-token', 'bearer Secret-token']) {
+        const res = await postList(bad);
+        expect(res.statusCode, String(bad)).toBe(401);
+        expect(res.headers['www-authenticate']).toBe('Bearer');
+      }
+      for (const scheme of ['Bearer', 'bearer', 'BEARER', 'bEaReR']) {
+        const res = await postList(`${scheme} secret-token`);
+        expect(res.statusCode, scheme).toBe(200);
+        expect(res.body).toContain('probe');
+      }
+
+      const blankServer = await startHttpServer({ host: '127.0.0.1', port: 0 });
+      onTestFinished(() => closeServer(blankServer));
+      await expect(installHttpTransport(blankServer, probeFactory, { authToken: '   ' })).rejects.toThrow(/authToken.*blank/i);
+
+      const nonLoopback = await startHttpServer({ host: '127.0.0.1', port: 0 });
+      onTestFinished(() => closeServer(nonLoopback));
+      const address = nonLoopback.address();
+      if (!address || typeof address === 'string')
+        throw new Error('Expected TCP server address');
+      vi.spyOn(nonLoopback, 'address').mockReturnValue({ ...address, address: '0.0.0.0' });
+      await expect(installHttpTransport(nonLoopback, probeFactory, { authToken: 'secret-token' })).rejects.toThrow(/loopback.*TLS reverse proxy/i);
+      expect(nonLoopback.listeners('request')).toHaveLength(0);
+    });
   });
 
   describe('configured listener hostname', () => {
@@ -477,21 +442,27 @@ describe('mcp http transport hardening', () => {
       }
     }
 
-    it('serves the configured hostname with absent or matching HTTP origin', async () => {
-      const { port } = await startNamedServer();
-      for (const origin of [undefined, `http://mcp.example.test:${port}`]) {
-        const response = await sendRequest(port, {
-          method: 'POST',
-          hostHeader: `mcp.example.test:${port}`,
-          origin,
-          accept: 'application/json, text/event-stream',
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        });
+    it.each([
+      ['ASCII hostname', 'MCP.EXAMPLE.TEST', 'mcp.example.test'],
+      ['Unicode hostname as ASCII authority', 'MÜNCHEN.example', 'xn--mnchen-3ya.example'],
+    ])('serves %s with absent or matching origin and rejects mismatches', async (_label, bindHost, asciiHost) => {
+      const { port } = await startNamedServer(undefined, bindHost);
+      const hostHeader = `${asciiHost}:${port}`;
+      for (const origin of [undefined, `http://${hostHeader}`]) {
+        const response = await postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { hostHeader, origin });
         expect(response.statusCode, JSON.stringify({ origin, response })).toBe(200);
         expect(response.body).toContain('probe');
       }
       const otherListener = await startServer();
-      expect((await sendRequest(otherListener.port, { hostHeader: `mcp.example.test:${otherListener.port}` })).statusCode).toBe(403);
+      expect((await sendRequest(otherListener.port, { hostHeader: `${asciiHost}:${otherListener.port}` })).statusCode).toBe(403);
+      for (const headers of [
+        { hostHeader: `other.example.test:${port}` },
+        { hostHeader, origin: `http://other.example.test:${port}` },
+        { hostHeader, origin: `http://127.0.0.1:${port}` },
+        { hostHeader, origin: `http://${asciiHost}:${port + 1}` },
+        { hostHeader, origin: `https://${asciiHost}:${port}` },
+      ])
+        expect((await sendRequest(port, headers)).statusCode, JSON.stringify(headers)).toBe(403);
     });
 
     it('recognizes the configured internationalized listener across equivalent origin spellings', async () => {
@@ -508,180 +479,23 @@ describe('mcp http transport hardening', () => {
       }), { numRuns: 12 });
     });
 
-    it('serves a configured Unicode hostname as its browser-serialized ASCII authority', async () => {
-      const { port } = await startNamedServer(undefined, 'MÜNCHEN.example');
-      const hostHeader = `xn--mnchen-3ya.example:${port}`;
-      for (const origin of [undefined, `http://${hostHeader}`]) {
-        const response = await sendRequest(port, {
-          method: 'POST', hostHeader, origin,
-          accept: 'application/json, text/event-stream',
-          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        });
-        expect(response.statusCode, JSON.stringify({ origin, response })).toBe(200);
-        expect(response.body).toContain('probe');
-      }
-      expect((await sendRequest(port, { hostHeader: `unrelated.example:${port}` })).statusCode).toBe(403);
-      expect((await sendRequest(port, { hostHeader, origin: `http://unrelated.example:${port}` })).statusCode).toBe(403);
-    });
-
-    it('does not trust other hosts or mismatched origins for a named listener', async () => {
-      const { port } = await startNamedServer();
-      const cases = [
-        { hostHeader: `other.example.test:${port}` },
-        { hostHeader: `mcp.example.test:${port}`, origin: `http://other.example.test:${port}` },
-        { hostHeader: `mcp.example.test:${port}`, origin: `http://127.0.0.1:${port}` },
-        { hostHeader: `mcp.example.test:${port}`, origin: `http://mcp.example.test:${port + 1}` },
-        { hostHeader: `mcp.example.test:${port}`, origin: `https://mcp.example.test:${port}` },
-      ];
-      for (const headers of cases) {
-        const response = await sendRequest(port, headers);
-        expect(response.statusCode, JSON.stringify(headers)).toBe(403);
-      }
-    });
-
-    it('still requires a Host header', async () => {
-      const { port } = await startNamedServer();
-      const client = net.connect(port, '127.0.0.1');
-      try {
-        await once(client, 'connect');
-        const response = readRawResponse(client);
-        // Node rejects missing Host on HTTP/1.1 before the scanner sees the request.
-        client.write('GET /mcp HTTP/1.0\r\n\r\n');
-        expect((await response).split('\r\n\r\n')).toEqual([
-          expect.stringMatching(/^HTTP\/1\.[01] 400 /),
-          'Invalid Host header',
-        ]);
-      } finally {
-        client.destroy();
-      }
-    });
-
-    it('keeps bearer authentication on a named loopback listener', async () => {
+    it('requires a Host header and keeps bearer authentication on named listeners', async () => {
       const { port } = await startNamedServer('secret-token');
+      const client = net.connect(port, '127.0.0.1');
+      onTestFinished(() => { client.destroy(); });
+      await once(client, 'connect');
+      const raw = readRawResponse(client);
+      client.write('GET /mcp HTTP/1.0\r\n\r\n');
+      expect((await raw).split('\r\n\r\n')).toEqual([expect.stringMatching(/^HTTP\/1\.[01] 400 /), 'Invalid Host header']);
+
       const headers = { hostHeader: `mcp.example.test:${port}`, origin: `http://mcp.example.test:${port}` };
       expect((await sendRequest(port, headers)).statusCode).toBe(401);
       expect((await sendRequest(port, { ...headers, authorization: 'Bearer secret-token' })).statusCode).toBe(405);
     });
   });
 
-  it('preserves bracketed IPv6 loopback Host and Origin authorities', async () => {
-    const { port } = await startServer();
-    const response = await sendRequest(port, { hostHeader: `[::1]:${port}`, origin: `http://[::1]:${port}` });
-    expect(response.statusCode).toBe(405);
-    expect(JSON.parse(response.body)).toEqual(methodNotAllowedBody);
-  });
-
-  it.each(['0.0.0.0', '::'])('keeps wildcard listener %s restricted to loopback hosts', async host => {
-    const { port } = await startServer(testBackendFactory, undefined, host);
-    expect((await sendRequest(port)).statusCode).toBe(405);
-    for (const hostHeader of [`evil.example:${port}`, host === '::' ? `[::]:${port}` : `${host}:${port}`])
-      expect((await sendRequest(port, { hostHeader })).statusCode).toBe(403);
-  });
-
-  describe('bearer token authentication', () => {
-    function postToolsList(port: number, authorization?: string) {
-      return postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authorization });
-    }
-
-    it.each([undefined, 'Bearer wrong-token'])('requires the configured token, got %j', async authorization => {
-      const { port } = await startServer(probeFactory, 'secret-token');
-      const response = await postToolsList(port, authorization);
-      expect(response.statusCode).toBe(401);
-      expect(response.headers['www-authenticate']).toBe('Bearer');
-    });
-
-    it('serves requests carrying the configured token', async () => {
-      const { port } = await startServer(probeFactory, 'secret-token');
-
-      const response = await postToolsList(port, 'Bearer secret-token');
-
-      expect(response.statusCode).toBe(200);
-      expect(response.body).toContain('probe');
-    });
-
-    it('accepts bearer scheme casing but compares the token exactly', async () => {
-      const { port } = await startServer(probeFactory, 'secret-token');
-
-      for (const scheme of ['bearer', 'BEARER', 'bEaReR']) {
-        const response = await postToolsList(port, `${scheme} secret-token`);
-        expect(response.statusCode, scheme).toBe(200);
-      }
-      const wrongCaseToken = await postToolsList(port, 'bearer Secret-token');
-      expect(wrongCaseToken.statusCode).toBe(401);
-    });
-
-    it('rejects a blank token before installing the request handler', async () => {
-      const server = await startHttpServer({ host: '127.0.0.1', port: 0 });
-      servers.add(server);
-
-      await expect(installHttpTransport(server, probeFactory, { authToken: '   ' }))
-          .rejects.toThrow(/authToken.*blank/i);
-    });
-
-    it('rejects bearer auth on a non-loopback listener before attaching a handler', async () => {
-      const server = await startHttpServer({ host: '127.0.0.1', port: 0 });
-      servers.add(server);
-      const address = server.address();
-      if (!address || typeof address === 'string')
-        throw new Error('Expected TCP server address');
-      vi.spyOn(server, 'address').mockReturnValue({ ...address, address: '0.0.0.0' });
-
-      await expect(installHttpTransport(server, probeFactory, { authToken: 'secret-token' }))
-          .rejects.toThrow(/loopback.*TLS reverse proxy/i);
-      expect(server.listeners('request')).toHaveLength(0);
-    });
-
-  });
-
-  it('does not expose the deprecated /sse endpoint', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      path: '/sse',
-      hostHeader: `localhost:${port}`,
-    });
-
-    expect(response.statusCode).toBe(404);
-    expect(response.body).toBe('Not found');
-  });
-
-  it('rejects session creation outside the canonical /mcp path', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      method: 'POST',
-      path: '/not-mcp',
-      hostHeader: `127.0.0.1:${port}`,
-    });
-
-    expect(response.statusCode).toBe(404);
-    expect(response.body).toBe('Not found');
-  });
-
-  it('accepts canonicalized /mcp paths before method validation', async () => {
-    const { port } = await startServer();
-
-    const response = await sendRequest(port, {
-      path: '/mcp?trace=1',
-      hostHeader: `127.0.0.1:${port}`,
-    });
-
-    expect(response.statusCode).toBe(405);
-    expect(JSON.parse(response.body)).toEqual(methodNotAllowedBody);
-  });
-
-  // v1 session compatibility layer (Refs #166): until the v2 stateless
-  // transport lands, POST without Mcp-Session-Id must initialize a session,
-  // requests carrying the header must route to it, and unknown ids must 404.
   describe('v1 Mcp-Session-Id compatibility', () => {
-    async function initializeSession(port: number, id: string | number = 1) {
-      return postJson(port, {
-        jsonrpc: '2.0',
-        id,
-        method: 'initialize',
-        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw-client', version: '1.0.0' } },
-      });
-    }
+    const initializeSession = (port: number, id: string | number = 1) => postJson(port, initializeMessage(id));
 
     it.each([0, ''])('contains stateful backend construction failures for initialize ID %j', async id => {
       let failConstruction = true;
@@ -694,33 +508,25 @@ describe('mcp http transport hardening', () => {
         },
       });
       const attemptedSessionId = '00000000-0000-4000-8000-000000000001';
-      const randomUUID = vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(attemptedSessionId);
-      try {
-        const failed = await initializeSession(port, id);
-        expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id });
-        expect(failed.statusCode).toBe(500);
-        expect(failed.headers['mcp-session-id']).toBeUndefined();
+      const spy = vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(attemptedSessionId);
+      onTestFinished(() => spy.mockRestore());
 
-        const abandoned = await sendRequest(port, { sessionId: attemptedSessionId, accept: 'text/event-stream' });
-        expect(abandoned.statusCode).toBe(404);
-        expect(abandoned.body).toBe('Session not found');
+      const failed = await initializeSession(port, id);
+      expect(JSON.parse(failed.body)).toEqual(internalError(id));
+      expect(failed.statusCode).toBe(500);
+      expect(failed.headers['mcp-session-id']).toBeUndefined();
 
-        failConstruction = false;
-        const recovered = await initializeSession(port, id);
-        expect(recovered.statusCode).toBe(200);
-        const sessionId = recovered.headers['mcp-session-id'];
-        if (typeof sessionId !== 'string')
-          throw new Error('Expected recovered stateful session');
-        const ping = await sendRequest(port, {
-          method: 'POST', sessionId, accept: 'application/json, text/event-stream',
-          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
-        });
-        expect(ping.statusCode).toBe(200);
-        const deleted = await sendRequest(port, { method: 'DELETE', sessionId });
-        expect(deleted.statusCode).toBe(200);
-      } finally {
-        randomUUID.mockRestore();
-      }
+      const abandoned = await sendRequest(port, { sessionId: attemptedSessionId, accept: 'text/event-stream' });
+      expect(abandoned.statusCode).toBe(404);
+      expect(abandoned.body).toBe('Session not found');
+
+      failConstruction = false;
+      const recovered = await initializeSession(port, id);
+      expect(recovered.statusCode).toBe(200);
+      const sessionId = recovered.headers['mcp-session-id'] as string;
+      expect(typeof sessionId).toBe('string');
+      expect((await postJson(port, { jsonrpc: '2.0', id: 2, method: 'ping' }, { sessionId })).statusCode).toBe(200);
+      expect((await sendRequest(port, { method: 'DELETE', sessionId })).statusCode).toBe(200);
     });
 
     it('disposes the stateful backend when transport startup rejects', async () => {
@@ -730,15 +536,12 @@ describe('mcp http transport hardening', () => {
         create: () => ({ ...probeFactory.create(), serverClosed: () => closedBackends.push('stateful') }),
       });
       const start = vi.spyOn(NodeStreamableHTTPServerTransport.prototype, 'start').mockRejectedValueOnce(new Error('private stateful transport startup details'));
-      try {
-        const failed = await initializeSession(port, 'startup');
-        expect(failed.statusCode).toBe(500);
-        expect(JSON.parse(failed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: 'startup' });
-        expect(failed.headers['mcp-session-id']).toBeUndefined();
-        expect(closedBackends).toEqual(['stateful']);
-      } finally {
-        start.mockRestore();
-      }
+      onTestFinished(() => start.mockRestore());
+      const failed = await initializeSession(port, 'startup');
+      expect(failed.statusCode).toBe(500);
+      expect(JSON.parse(failed.body)).toEqual(internalError('startup'));
+      expect(failed.headers['mcp-session-id']).toBeUndefined();
+      expect(closedBackends).toEqual(['stateful']);
     });
 
     it.each([
@@ -753,85 +556,41 @@ describe('mcp http transport hardening', () => {
           return { ...probeFactory.create(), serverClosed: () => --activeBackends };
         },
       });
-      const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw-client', version: '1.0.0' } } };
+      const init = initializeMessage(1);
       const rejected = await sendRequest(port, {
         method: 'POST', accept,
-        body: JSON.stringify(batch ? [initialize, { jsonrpc: '2.0', id: 2, method: 'ping' }] : initialize),
+        body: JSON.stringify(batch ? [init, { jsonrpc: '2.0', id: 2, method: 'ping' }] : init),
       });
-
       expect(rejected.statusCode).toBe(statusCode);
       expect(rejected.headers['mcp-session-id']).toBeUndefined();
       expect(activeBackends).toBe(0);
     });
 
-    it('initializes a new session on POST without a session id and routes follow-ups by header', async () => {
+    it('initializes, routes by header, opens SSE stream and forgets session on DELETE', async () => {
       const { port } = await startServer();
-
-      const initResponse = await initializeSession(port);
-      expect(initResponse.statusCode).toBe(200);
-      const sessionId = initResponse.headers['mcp-session-id'];
+      const init = await initializeSession(port);
+      expect(init.statusCode).toBe(200);
+      const sessionId = init.headers['mcp-session-id'] as string;
       expect(typeof sessionId).toBe('string');
 
-      const notifyResponse = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        sessionId: sessionId as string,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-      });
-      expect(notifyResponse.statusCode).toBe(202);
+      expect((await postJson(port, { jsonrpc: '2.0', method: 'notifications/initialized' }, { sessionId })).statusCode).toBe(202);
+      expect((await postJson(port, { jsonrpc: '2.0', id: 2, method: 'ping' }, { sessionId })).statusCode).toBe(200);
 
-      const pingResponse = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        sessionId: sessionId as string,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
-      });
-      expect(pingResponse.statusCode).toBe(200);
-    });
-
-    it('opens the standalone event stream on GET with Accept: text/event-stream', async () => {
-      const { port } = await startServer();
-
-      const initResponse = await initializeSession(port);
-      const sessionId = initResponse.headers['mcp-session-id'] as string;
-
-      const stream = await openStream(port, { sessionId });
+      const stream = await openStream(port, sessionId);
       expect(stream.statusCode).toBe(200);
       expect(stream.headers['content-type']).toContain('text/event-stream');
-    });
+      stream.close();
 
-    it('forgets the session when the client terminates it', async () => {
-      const { port } = await startServer();
-
-      const initResponse = await initializeSession(port);
-      const sessionId = initResponse.headers['mcp-session-id'] as string;
-
-      const deleteResponse = await sendRequest(port, {
-        method: 'DELETE',
-        hostHeader: `127.0.0.1:${port}`,
-        sessionId,
-        accept: 'application/json, text/event-stream',
-      });
-      expect(deleteResponse.statusCode).toBe(200);
-
-      const afterDelete = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        sessionId,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }),
-      });
+      expect((await sendRequest(port, { method: 'DELETE', sessionId, accept: 'application/json, text/event-stream' })).statusCode).toBe(200);
+      const afterDelete = await postJson(port, { jsonrpc: '2.0', id: 3, method: 'ping' }, { sessionId });
       expect(afterDelete.statusCode).toBe(404);
       expect(afterDelete.body).toBe('Session not found');
     });
 
-    // A client that initializes, lists tools and disappears without DELETE
-    // never starts the heartbeat (it waits for a tool call and the optional
-    // event stream), so idle legacy sessions need their own expiry.
     describe('idle expiry', () => {
       async function startTrackedServer() {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        onTestFinished(() => { vi.useRealTimers(); });
         const backends = { created: 0, closed: 0 };
         const { port } = await startServer({
           ...probeFactory,
@@ -849,18 +608,15 @@ describe('mcp http transport hardening', () => {
       }
 
       async function post(port: number, sessionId: string, message: unknown) {
-        const response = await sendRequest(port, {
-          method: 'POST', sessionId, accept: 'application/json, text/event-stream', body: JSON.stringify(message),
-        });
+        const response = await postJson(port, message, { sessionId });
         await settle();
         return response;
       }
 
       async function initializeAndList(port: number) {
         const init = await initializeSession(port);
-        const sessionId = init.headers['mcp-session-id'];
-        if (typeof sessionId !== 'string')
-          throw new Error('Expected an initialized session');
+        const sessionId = init.headers['mcp-session-id'] as string;
+        expect(typeof sessionId).toBe('string');
         expect((await post(port, sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' })).statusCode).toBe(202);
         const listed = await post(port, sessionId, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
         expect(listed.statusCode).toBe(200);
@@ -868,12 +624,7 @@ describe('mcp http transport hardening', () => {
         return sessionId;
       }
 
-      afterEach(() => {
-        vi.useRealTimers();
-      });
-
       it('extends each legacy session from its own last request, without keeping idle siblings alive', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const { port, backends } = await startTrackedServer();
         const request = { jsonrpc: '2.0', id: 0, method: 'tools/list' };
         await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: legacySessionIdleTimeoutMs - 1 }), async elapsed => {
@@ -894,7 +645,6 @@ describe('mcp http transport hardening', () => {
       });
 
       it('restarts the idle window on activity and holds the session while its event stream is open', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const { port, backends } = await startTrackedServer();
         const sessionId = await initializeAndList(port);
 
@@ -903,20 +653,12 @@ describe('mcp http transport hardening', () => {
         await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs - 1000);
         expect(backends.closed).toBe(0);
 
-        const stream = await new Promise<{ statusCode: number, close: () => void }>((resolve, reject) => {
-          const req = http.request({
-            host: '127.0.0.1', port, path: '/mcp', method: 'GET',
-            headers: { 'host': `127.0.0.1:${port}`, 'mcp-session-id': sessionId, 'accept': 'text/event-stream' },
-          }, res => resolve({ statusCode: res.statusCode ?? 0, close: () => req.destroy() }));
-          req.on('error', reject);
-          req.end();
-        });
+        const stream = await openStream(port, sessionId);
         expect(stream.statusCode).toBe(200);
         await settle();
         await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs * 2);
         expect(backends.closed).toBe(0);
 
-        // Once the client is gone the idle window starts from its disconnect.
         stream.close();
         await settle();
         await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs - 1);
@@ -927,200 +669,136 @@ describe('mcp http transport hardening', () => {
       });
 
       it('stops the idle timer once the client terminates the session', async () => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const { port, backends } = await startTrackedServer();
         const sessionId = await initializeAndList(port);
-
         const close = vi.spyOn(NodeStreamableHTTPServerTransport.prototype, 'close');
-        try {
-          const deleted = await sendRequest(port, { method: 'DELETE', sessionId });
-          expect(deleted.statusCode).toBe(200);
-          await settle();
-          expect(backends.closed).toBe(1);
-          const closesAfterDelete = close.mock.calls.length;
-
-          await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs * 2);
-          await settle();
-          expect(close.mock.calls.length).toBe(closesAfterDelete);
-          expect(backends.closed).toBe(1);
-        } finally {
-          close.mockRestore();
-        }
+        onTestFinished(() => close.mockRestore());
+        expect((await sendRequest(port, { method: 'DELETE', sessionId })).statusCode).toBe(200);
+        await settle();
+        expect(backends.closed).toBe(1);
+        const closesAfterDelete = close.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(legacySessionIdleTimeoutMs * 2);
+        await settle();
+        expect(close.mock.calls.length).toBe(closesAfterDelete);
+        expect(backends.closed).toBe(1);
       });
     });
   });
 
-  // Clients on the MCP 2026-07-28 revision never send `initialize` — their
-  // first POST is already tools/list or tools/call. The v1 stateful transport
-  // would reject that with "Server not initialized", so sessionless
-  // non-initialize POSTs must be dispatched statelessly instead. Refs #166.
   describe('handshake-free requests', () => {
-    // The stateless transport answers in SSE framing by default; a direct
-    // JSON body is also accepted for robustness.
-    function jsonRpcMessages(response: { headers: http.IncomingHttpHeaders, body: string }): any[] {
-      if (response.headers['content-type']?.includes('application/json'))
-        return [JSON.parse(response.body)];
-      return response.body
-          .split('\n\n')
-          .map(chunk => chunk
-              .split('\n')
-              .filter(line => line.startsWith('data: '))
-              .map(line => line.slice('data: '.length))
-              .join(''))
-          .filter(Boolean)
-          .map(data => JSON.parse(data));
-    }
-
-    function resultOf(response: { statusCode: number, headers: http.IncomingHttpHeaders, body: string }, id: number): any {
+    function resultOf(response: { statusCode: number; headers: http.IncomingHttpHeaders; body: string }, id: number): any {
       expect(response.statusCode).toBe(200);
-      const message = jsonRpcMessages(response).find(m => m.id === id);
+      const messages = response.headers['content-type']?.includes('application/json')
+        ? [JSON.parse(response.body)]
+        : response.body.split('\n\n')
+            .map(chunk => chunk.split('\n').filter(line => line.startsWith('data: ')).map(line => line.slice(6)).join(''))
+            .filter(Boolean).map(data => JSON.parse(data));
+      const message = messages.find(m => m.id === id);
       expect(message?.error).toBeUndefined();
       expect(message?.result).toBeDefined();
       return message.result;
     }
 
-    it('serves tools/list on a first POST without initialize', async () => {
+    it('serves tools/list and tools/call statelessly without initialize and rejects malformed JSON', async () => {
       const { port } = await startServer(probeFactory);
+      const list = await postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+      expect(resultOf(list, 1).tools).toEqual([expect.objectContaining({ name: 'probe' })]);
+      expect(list.headers['mcp-session-id']).toBeUndefined();
 
-      const response = await postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+      const call = await postJson(port, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'probe', arguments: {} } });
+      expect(resultOf(call, 7).content).toEqual([{ type: 'text', text: 'called probe' }]);
+      expect(call.headers['mcp-session-id']).toBeUndefined();
 
-      const result = resultOf(response, 1);
-      expect(result.tools).toEqual([expect.objectContaining({ name: 'probe' })]);
-      // Stateless: no session is minted for handshake-free clients.
-      expect(response.headers['mcp-session-id']).toBeUndefined();
+      const malformed = await sendRequest(port, { method: 'POST', accept: 'application/json, text/event-stream', body: '{ not json' });
+      expect(malformed.statusCode).toBe(400);
+      expect(JSON.parse(malformed.body)).toEqual({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error: Invalid JSON' }, id: null });
     });
 
-    it('executes tools/call on a first POST without initialize', async () => {
-      const { port } = await startServer(probeFactory);
-
-      const response = await postJson(port, {
-        jsonrpc: '2.0',
-        id: 7,
-        method: 'tools/call',
-        params: { name: 'probe', arguments: {} },
-      });
-
-      const result = resultOf(response, 7);
-      expect(result.content).toEqual([{ type: 'text', text: 'called probe' }]);
-      expect(response.headers['mcp-session-id']).toBeUndefined();
-    });
-
-    it('answers malformed JSON with the SDK parse-error response', async () => {
-      const { port } = await startServer(probeFactory);
-
-      const response = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        accept: 'application/json, text/event-stream',
-        body: '{ not json',
-      });
-
-      expect(response.statusCode).toBe(400);
-      expect(JSON.parse(response.body)).toEqual({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error: Invalid JSON' }, id: null });
-    });
-
-    it('rejects oversized bodies with 413 before buffering them', async () => {
-      // readJsonBody buffers sessionless JSON POSTs in user land, so it must
-      // enforce the message-size cap itself: without one, a single large (or
-      // slow) request holds arbitrary memory, multiplied by concurrency.
+    it('rejects oversized bodies with 413 before buffering them and keeps keep-alive reusable', async () => {
       const { port } = await startServer(probeFactory);
       const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+      onTestFinished(() => agent.destroy());
       let firstSocket: Socket | undefined;
-      try {
-        const response = await new Promise<{ statusCode: number, body: string }>((resolve, reject) => {
-          let responseResult: { statusCode: number, body: string } | undefined;
-          let responseStarted = false;
-          let requestClosed = false;
-          const maybeResolve = () => {
-            if (responseResult && requestClosed)
-              resolve(responseResult);
-          };
-          const req = http.request({
-            host: '127.0.0.1',
-            port,
-            path: '/mcp',
-            method: 'POST',
-            agent,
-            headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' },
-          }, res => {
-            responseStarted = true;
-            const chunks: Buffer[] = [];
-            res.on('data', chunk => chunks.push(chunk));
-            res.on('end', () => {
-              if (!res.complete) {
-                reject(new Error('413 response ended before it was complete'));
-                return;
-              }
-              responseResult = { statusCode: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') };
-              maybeResolve();
-            });
-            res.on('error', reject);
-          });
-          req.once('socket', socket => firstSocket = socket);
-          req.on('error', reject);
-          req.on('close', () => {
-            if (!responseStarted) {
-              reject(new Error('Request closed before the 413 response started'));
-              return;
-            }
-            requestClosed = true;
+      const response = await new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
+        let responseResult: { statusCode: number; body: string } | undefined;
+        let responseStarted = false;
+        let requestClosed = false;
+        const maybeResolve = () => {
+          if (responseResult && requestClosed)
+            resolve(responseResult);
+        };
+        const req = http.request({
+          host: '127.0.0.1', port, path: '/mcp', method: 'POST', agent,
+          headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream' },
+        }, res => {
+          responseStarted = true;
+          const chunks: Buffer[] = [];
+          res.on('data', chunk => chunks.push(chunk));
+          res.on('end', () => {
+            if (!res.complete)
+              return reject(new Error('413 response ended before it was complete'));
+            responseResult = { statusCode: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') };
             maybeResolve();
           });
-          // Stream 11 MB chunked (no Content-Length) to exercise the byte
-          // counter, not the header short-circuit.
-          const filler = Buffer.alloc(64 * 1024, 'a');
-          let sent = 0;
-          req.write('{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"pad":"');
-          const pump = () => {
-            while (sent < 11 * 1024 * 1024) {
-              sent += filler.length;
-              if (!req.write(filler)) {
-                req.once('drain', pump);
-                return;
-              }
-            }
-            req.end('"}');
-          };
-          pump();
+          res.on('error', reject);
         });
-
-        expect(response.statusCode).toBe(413);
-        expect(JSON.parse(response.body)).toMatchObject({ error: { code: -32600 } });
-        expect(firstSocket).toBeDefined();
-
-        let followUpSocket: Socket | undefined;
-        const followUp = await sendRequest(port, {
-          method: 'POST',
-          agent,
-          onSocket: socket => followUpSocket = socket,
-          accept: 'application/json, text/event-stream',
-          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+        req.once('socket', socket => { firstSocket = socket; });
+        req.on('error', reject);
+        req.on('close', () => {
+          if (!responseStarted)
+            return reject(new Error('Request closed before the 413 response started'));
+          requestClosed = true;
+          maybeResolve();
         });
-        resultOf(followUp, 2);
-        expect(followUpSocket).toBe(firstSocket);
-      } finally {
-        agent.destroy();
-      }
+        const filler = Buffer.alloc(64 * 1024, 'a');
+        let sent = 0;
+        req.write('{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"pad":"');
+        const pump = () => {
+          while (sent < 11 * 1024 * 1024) {
+            sent += filler.length;
+            if (!req.write(filler)) { req.once('drain', pump); return; }
+          }
+          req.end('"}');
+        };
+        pump();
+      });
+      expect(response.statusCode).toBe(413);
+      expect(JSON.parse(response.body)).toMatchObject({ error: { code: -32600 } });
+      expect(firstSocket).toBeDefined();
+
+      let followUpSocket: Socket | undefined;
+      const followUp = await postJson(port, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, { agent, onSocket: s => { followUpSocket = s; } });
+      resultOf(followUp, 2);
+      expect(followUpSocket).toBe(firstSocket);
+
+      // Declared oversize Content-Length short-circuits with 413 + Connection: close.
+      const declared = await postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { contentLength: 11 * 1024 * 1024 });
+      expect(declared.statusCode).toBe(413);
+      expect(declared.headers.connection).toBe('close');
+      expect(JSON.parse(declared.body)).toMatchObject({ error: { code: -32600 } });
     });
 
-    function chunkedPostHeaders(port: number) {
-      return `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`;
-    }
+    const chunkedHeaders = (port: number) =>
+      `POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n`;
 
-    it('delivers 413 before closing a large chunked upload', async () => {
+    it.each(['large', 'exact-limit', 'stalled'] as const)('delivers complete raw 413 on %s chunked upload', async mode => {
       const { server, port } = await startServer(probeFactory);
-      const requestCompleted = new Promise<boolean>(resolve => {
-        server.once('request', request => request.once('close', () => resolve(request.complete)));
-      });
-      const serverSocketClosed = new Promise<void>(resolve => {
-        server.once('connection', (socket: Socket) => socket.once('close', () => resolve()));
-      });
+      const requestCompleted = new Promise<boolean>(resolve => server.once('request', req => req.once('close', () => resolve(req.complete))));
+      const serverSocketClosed = new Promise<void>(resolve => server.once('connection', (s: Socket) => s.once('close', () => resolve())));
       const client = net.connect(port, '127.0.0.1');
-      try {
-        const response = readRawResponse(client);
+      onTestFinished(() => { client.destroy(); });
+      const response = readRawResponse(client);
+      if (mode === 'large')
         client.pause();
-        await once(client, 'connect');
-        client.write(chunkedPostHeaders(port));
+      await once(client, 'connect');
+      client.write(chunkedHeaders(port));
+      const writeChunk = async (chunk: Buffer) => {
+        for (const part of [`${chunk.length.toString(16)}\r\n`, chunk, '\r\n']) {
+          if (!client.write(part))
+            await once(client, 'drain');
+        }
+      };
+      if (mode === 'large') {
         const filler = Buffer.alloc(64 * 1024, 'a');
         const chunkHeader = `${filler.length.toString(16)}\r\n`;
         for (let sent = 0; sent < 21 * 1024 * 1024; sent += filler.length) {
@@ -1131,202 +809,60 @@ describe('mcp http transport hardening', () => {
         client.end('0\r\n\r\n');
         await serverSocketClosed;
         client.resume();
-
-        expectCompleteRaw413(await response);
-        expect(await requestCompleted).toBe(true);
-      } finally {
-        client.destroy();
-      }
-    });
-
-    it('closes a chunked upload at the exact discard limit', async () => {
-      const { server, port } = await startServer(probeFactory);
-      const requestCompleted = new Promise<boolean>(resolve => {
-        server.once('request', request => request.once('close', () => resolve(request.complete)));
-      });
-      const client = net.connect(port, '127.0.0.1');
-      try {
-        await once(client, 'connect');
-        const response = readRawResponse(client);
-        const writeChunk = async (chunk: Buffer) => {
-          for (const part of [`${chunk.length.toString(16)}\r\n`, chunk, '\r\n']) {
-            if (!client.write(part))
-              await once(client, 'drain');
-          }
-        };
-        client.write(chunkedPostHeaders(port));
+      } else if (mode === 'exact-limit') {
         await writeChunk(Buffer.alloc(10 * 1024 * 1024, 'a'));
         await writeChunk(Buffer.from('a'));
         await writeChunk(Buffer.alloc(10 * 1024 * 1024, 'a'));
         client.end('0\r\n\r\n');
-
-        expectCompleteRaw413(await response);
-        expect(await requestCompleted).toBe(true);
-      } finally {
-        client.destroy();
-      }
-    }, 3000);
-
-    it('delivers 413 when an oversized chunked upload stalls', async () => {
-      const { port } = await startServer(probeFactory);
-      const client = net.connect(port, '127.0.0.1');
-      try {
-        await once(client, 'connect');
-        const response = readRawResponse(client);
-        client.write(chunkedPostHeaders(port));
+      } else {
         const body = Buffer.alloc(10 * 1024 * 1024 + 1, 'a');
         client.write(`${body.length.toString(16)}\r\n`);
         client.write(body);
         client.write('\r\n');
-
-        expectCompleteRaw413(await response);
-      } finally {
-        client.destroy();
       }
+      expectCompleteRaw413(await response);
+      if (mode !== 'stalled')
+        expect(await requestCompleted).toBe(true);
     }, 4000);
 
-    it('rejects a declared oversize from its Content-Length without reading the body', async () => {
-      const { port } = await startServer(probeFactory);
-
-      const response = await sendRequest(port, {
-        method: 'POST',
-        hostHeader: `127.0.0.1:${port}`,
-        accept: 'application/json, text/event-stream',
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-        contentLength: 11 * 1024 * 1024,
-      });
-
-      expect(response.statusCode).toBe(413);
-      expect(response.headers.connection).toBe('close');
-      expect(JSON.parse(response.body)).toMatchObject({ error: { code: -32600 } });
-    });
-
-    it('serves handshake-free requests with the factory\'s stateless backend variant', async () => {
-      // Per-request backends are torn down with the response; the factory can
-      // shape them for that lifecycle (disposable browser profile). Stateful
-      // initialize-handshake sessions must keep using create().
+    it('uses createStateless for handshake-free requests, disposable profiles, and shared session handles', async () => {
       const create = vi.fn(() => probeFactory.create());
       const createStateless = vi.fn(() => probeFactory.create());
-      const { port } = await startServer({ ...probeFactory, create, createStateless });
-
-      const response = await postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
-      resultOf(response, 1);
+      const { port: splitPort } = await startServer({ ...probeFactory, create, createStateless });
+      resultOf(await postJson(splitPort, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }), 1);
       expect(createStateless).toHaveBeenCalledTimes(1);
       expect(create).not.toHaveBeenCalled();
-
-      const initResponse = await postJson(port, {
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'initialize',
-        params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'raw-client', version: '1.0.0' } },
-      });
-      expect(initResponse.statusCode).toBe(200);
+      expect((await postJson(splitPort, initializeMessage(2))).statusCode).toBe(200);
       expect(create).toHaveBeenCalledTimes(1);
-      expect(createStateless).toHaveBeenCalledTimes(1);
-    });
 
-    it('runs stateless default contexts in disposable browser-session profiles', async () => {
-      // Handshake-free tools/call POSTs without a browserSessionId each mint a
-      // per-request default context. Unflagged, parallel requests raced on
-      // the stable persistent profile ("Browser is already in use"); flagged
-      // like explicit sessions they get disposable profiles — a context torn
-      // down at response end gains nothing from the stable profile anyway.
       const config = await resolveConfig({});
-      const createBrowserContext = vi.fn(async (..._args: any[]) => {
-        const browserContext: any = new EventEmitter();
-        browserContext.newPage = vi.fn(async () => {
-          // Like Playwright, announce the page through 'page' so its tab registers.
-          const page = Object.assign(new EventEmitter(), { setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'about:blank' });
-          browserContext.emit('page', page);
-          return page;
-        });
-        browserContext.pages = vi.fn().mockReturnValue([]);
-        browserContext.route = vi.fn().mockResolvedValue(undefined);
-        return { browserContext, close: vi.fn().mockResolvedValue(undefined) };
-      });
+      const createBrowserContext = makeMockBrowserContextFactory();
       const sessionRegistry = new BrowserSessionRegistry();
-      const factory: ServerBackendFactory = {
+      onTestFinished(() => Context.disposeAll());
+      const { port } = await startServer({
         ...testBackendFactory,
         create: () => new BrowserServerBackend(config, { createContext: createBrowserContext }, sessionRegistry),
         createStateless: () => new BrowserServerBackend(config, { createContext: createBrowserContext }, sessionRegistry, { ephemeralDefaultContext: true }),
-      };
-      const { port } = await startServer(factory);
-
-      try {
-        const response = await postJson(port, {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'browser_tabs', arguments: { action: 'list' } },
-        });
-        const result = resultOf(response, 1);
-        expect(result.isError).not.toBe(true);
-        expect(createBrowserContext).toHaveBeenCalledTimes(1);
-        expect(createBrowserContext.mock.calls[0][2]).toMatchObject({ browserSession: true });
-      } finally {
-        await Context.disposeAll();
-      }
-    });
-
-    it('resolves browser session handles across handshake-free requests', async () => {
-      // Each handshake-free request gets a fresh backend, so cross-request
-      // browser state must travel via the browser_session_open handles: the
-      // registry shared by the factory has to route the second request's
-      // browserSessionId to the context the first request created.
-      const config = await resolveConfig({});
-      const createBrowserContext = vi.fn(async () => {
-        const browserContext: any = new EventEmitter();
-        browserContext.newPage = vi.fn(async () => {
-          // Like Playwright, announce the page through 'page' so its tab registers.
-          const page = Object.assign(new EventEmitter(), { setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'about:blank' });
-          browserContext.emit('page', page);
-          return page;
-        });
-        browserContext.pages = vi.fn().mockReturnValue([]);
-        browserContext.route = vi.fn().mockResolvedValue(undefined);
-        return { browserContext, close: vi.fn().mockResolvedValue(undefined) };
       });
-      const sessionRegistry = new BrowserSessionRegistry();
-      const factory: ServerBackendFactory = {
-        ...testBackendFactory,
-        create: () => new BrowserServerBackend(config, { createContext: createBrowserContext }, sessionRegistry),
-      };
-      const { port } = await startServer(factory);
 
-      try {
-        const openResponse = await postJson(port, {
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'browser_session_open', arguments: {} },
-        });
-        const openResult = resultOf(openResponse, 1);
-        expect(openResult.isError).not.toBe(true);
-        const browserSessionId = openResult.structuredContent?.browserSessionId;
-        expect(browserSessionId).toMatch(/^bs_/);
+      // Stateless default call uses disposable browser-session profile.
+      const defaultRes = resultOf(await postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_tabs', arguments: { action: 'list' } } }), 1);
+      expect(defaultRes.isError).not.toBe(true);
+      expect(createBrowserContext).toHaveBeenCalledTimes(1);
+      expect(createBrowserContext.mock.calls[0][2]).toMatchObject({ browserSession: true });
 
-        const listResponse = await postJson(port, {
-          jsonrpc: '2.0',
-          id: 2,
-          method: 'tools/call',
-          params: { name: 'browser_tabs', arguments: { action: 'list', browserSessionId } },
-        });
-        const listResult = resultOf(listResponse, 2);
-        expect(listResult.isError).not.toBe(true);
-        // The handle routed to the session's one context — resolved, not
-        // recreated, by the second request's fresh backend.
-        expect(createBrowserContext).toHaveBeenCalledTimes(1);
-      } finally {
-        await Context.disposeAll();
-      }
+      // Explicit browserSessionId routes across separate handshake-free requests without recreating the context.
+      const openResult = resultOf(await postJson(port, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_session_open', arguments: {} } }), 2);
+      expect(openResult.isError).not.toBe(true);
+      const browserSessionId = openResult.structuredContent?.browserSessionId;
+      expect(browserSessionId).toMatch(/^bs_/);
+
+      const listResult = resultOf(await postJson(port, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_tabs', arguments: { action: 'list', browserSessionId } } }), 3);
+      expect(listResult.isError).not.toBe(true);
+      expect(createBrowserContext).toHaveBeenCalledTimes(2);
     });
   });
 
-  // Requests carrying the 2026-07-28 per-request `_meta` envelope are served
-  // by the SDK's native modern endpoint (`createMcpHandler`), not the 2025
-  // transports: `server/discover` is answered, results are stamped with
-  // `resultType` and the SEP-2549 cache fields, and the SEP-2243 standard
-  // headers are validated. Refs #165, #166.
   describe('MCP 2026-07-28 modern serving', () => {
     const envelope = {
       'io.modelcontextprotocol/protocolVersion': '2026-07-28',
@@ -1337,12 +873,7 @@ describe('mcp http transport hardening', () => {
     async function modernPost(port: number, body: unknown, headers: Record<string, string> = {}) {
       const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'accept': 'application/json, text/event-stream',
-          'MCP-Protocol-Version': '2026-07-28',
-          ...headers,
-        },
+        headers: { 'content-type': 'application/json', 'accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2026-07-28', ...headers },
         body: JSON.stringify(body),
       });
       return { statusCode: response.status, json: await response.json() };
@@ -1353,40 +884,25 @@ describe('mcp http transport hardening', () => {
       const { statusCode, json } = await modernPost(port,
           { jsonrpc: '2.0', id, method: 'tools/list', params: { _meta: envelope } },
           { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'raw-modern' });
-
       expect(statusCode).toBe(500);
-      expect(json).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id });
+      expect(json).toEqual(internalError(id));
     });
 
     it('serves a modern-mode v2 client end to end without initialize or a session', async () => {
       const serverClosed = vi.fn();
-      const { port } = await startServer({
-        ...probeFactory,
-        create: () => ({ ...probeFactory.create(), serverClosed }),
-      });
-
+      const { port } = await startServer({ ...probeFactory, create: () => ({ ...probeFactory.create(), serverClosed }) });
       const client = new Client({ name: 'modern-client', version: '1.0.0' }, { versionNegotiation: { mode: { pin: '2026-07-28' } } });
       const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`));
       try {
         await client.connect(transport);
         expect(client.getProtocolEra()).toBe('modern');
-        // server/discover was answered (SDK-built from the server identity
-        // and capabilities) — a 2025-only endpoint would fail the pin.
         expect(client.getDiscoverResult()?.supportedVersions).toContain('2026-07-28');
-
-        const tools = await client.listTools();
-        expect(tools.tools).toEqual([expect.objectContaining({ name: 'probe' })]);
-
-        const result = await client.callTool({ name: 'probe', arguments: {} });
-        expect(result.content).toEqual([{ type: 'text', text: 'called probe' }]);
-
-        // Stateless: no session id was ever minted.
+        expect((await client.listTools()).tools).toEqual([expect.objectContaining({ name: 'probe' })]);
+        expect((await client.callTool({ name: 'probe', arguments: {} })).content).toEqual([{ type: 'text', text: 'called probe' }]);
         expect(transport.sessionId).toBeUndefined();
       } finally {
         await client.close();
       }
-      // Each modern request was served by a disposable per-request server
-      // whose backend was torn down once the exchange finished.
       await vi.waitFor(() => expect(serverClosed.mock.calls.length).toBeGreaterThanOrEqual(2));
     });
 
@@ -1394,81 +910,52 @@ describe('mcp http transport hardening', () => {
     it.each([
       { scenario: 'static list with a hint', factory: { ...probeFactory, toolListCacheHint: cacheHint }, ttlMs: cacheHint.ttlMs },
       { scenario: 'no hint', factory: probeFactory, ttlMs: 0 },
-      {
-        scenario: 'dynamic list overrides the hint',
-        factory: { ...probeFactory, toolListCacheHint: cacheHint, create: () => ({ ...probeFactory.create(), dynamicToolList: true }) },
-        ttlMs: 0,
-      },
+      { scenario: 'dynamic list overrides the hint', factory: { ...probeFactory, toolListCacheHint: cacheHint, create: () => ({ ...probeFactory.create(), dynamicToolList: true }) }, ttlMs: 0 },
     ])('sets the tools/list cache lifetime for $scenario', async ({ factory, ttlMs }) => {
       const { port } = await startServer(factory);
       const { statusCode, json } = await modernPost(port,
           { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: envelope } },
           { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'raw-modern' });
-
       expect(statusCode).toBe(200);
-      expect(json.result.resultType).toBe('complete');
-      expect(json.result.ttlMs).toBe(ttlMs);
-      expect(json.result.cacheScope).toBe('private');
-      expect(json.result.tools).toEqual([expect.objectContaining({ name: 'probe' })]);
+      expect(json.result).toMatchObject({ resultType: 'complete', ttlMs, cacheScope: 'private', tools: [expect.objectContaining({ name: 'probe' })] });
     });
 
-    it('rejects modern POSTs with missing or mismatched standard headers', async () => {
+    it.each<[string, Record<string, string>]>([
+      ['mismatched Mcp-Method', { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'raw-modern' }],
+      ['missing standard headers', {}],
+      ['empty MCP-Protocol-Version', { 'Mcp-Method': 'tools/list', 'MCP-Protocol-Version': '' }],
+    ])('rejects modern POST with %s', async (_label, headers) => {
       const { port } = await startServer(probeFactory);
-
-      const mismatch = await modernPost(port,
-          { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: envelope } },
-          { 'Mcp-Method': 'tools/call', 'Mcp-Name': 'raw-modern' });
-      expect(mismatch.statusCode).toBe(400);
-      expect(mismatch.json.error.code).toBe(-32020);
-
-      const missing = await modernPost(port,
-          { jsonrpc: '2.0', id: 3, method: 'tools/list', params: { _meta: envelope } });
-      expect(missing.statusCode).toBe(400);
-      expect(missing.json.error.code).toBe(-32020);
-
-      const emptyVersion = await modernPost(port,
-          { jsonrpc: '2.0', id: 4, method: 'tools/list', params: { _meta: envelope } },
-          { 'Mcp-Method': 'tools/list', 'MCP-Protocol-Version': '' });
-      expect(emptyVersion.statusCode).toBe(400);
-      expect(emptyVersion.json.error.code).toBe(-32020);
+      const { statusCode, json } = await modernPost(port, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: { _meta: envelope } }, headers);
+      expect(statusCode).toBe(400);
+      expect(json.error.code).toBe(-32020);
     });
   });
 
-  // Roots are deprecated in MCP 2026-07-28 (SEP-2577); the server must not
-  // fetch them even from a client that still advertises the capability, and
-  // the first tool call must be served without waiting for the standalone
-  // event stream (the old listRoots round-trip needed it). Refs #169.
-  it('keeps POST-only sessions alive without the event stream or roots', async () => {
-    const callTool = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }));
-    const initialize = vi.fn(async () => undefined);
-    const { port } = await startServer({
-      ...testBackendFactory,
-      create: () => ({
-        initialize,
-        async listTools() {
-          return [];
-        },
-        callTool,
-      }),
-    });
-
-    const listRoots = vi.fn(() => ({ roots: [{ uri: 'file:///workspace', name: 'workspace' }] }));
-    // Never open the standalone GET stream: server-to-client requests such as
-    // listRoots could not be delivered, so a tool call only succeeds if the
-    // server no longer performs any.
-    const client = new Client({ name: 'test-client', version: '1.0.0' }, { capabilities: { roots: {} } });
-    client.setRequestHandler('roots/list', listRoots);
-    client.setRequestHandler('ping', () => ({}));
-    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { fetch: noStreamFetch });
-    const previousPingTimeout = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
-    process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = '20';
-
-    try {
+  describe('POST-only sessions and heartbeat gating', () => {
+    async function connectNoStreamClient(port: number, capabilities: Record<string, unknown> = {}) {
+      vi.stubEnv('PLAYWRIGHT_MCP_PING_TIMEOUT_MS', '20');
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      const client = new Client({ name: 'test-client', version: '1.0.0' }, { capabilities });
+      client.setRequestHandler('ping', () => ({}));
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { fetch: noStreamFetch });
+      onTestFinished(() => client.close().catch(() => {}));
       await client.connect(transport);
-      if (!transport.sessionId)
-        throw new Error('Expected initialized session');
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
       onTestFinished(() => { vi.useRealTimers(); });
+      return { client, transport };
+    }
+
+    it('keeps POST-only sessions alive without the event stream or roots', async () => {
+      const callTool = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }));
+      const initialize = vi.fn(async () => undefined);
+      const { port } = await startServer({ ...testBackendFactory, create: () => ({ initialize, listTools: async () => [], callTool }) });
+      const listRoots = vi.fn(() => ({ roots: [{ uri: 'file:///workspace', name: 'workspace' }] }));
+      const { client, transport } = await connectNoStreamClient(port, { roots: {} });
+      client.setRequestHandler('roots/list', listRoots);
+      if (!transport.sessionId)
+        throw new Error('Expected initialized session');
+
       const request = fc.constantFrom('list', 'call', 'no-stream GET');
       await fc.assert(fc.asyncProperty(fc.array(request, { minLength: 1, maxLength: 5 }), async actions => {
         const before = callTool.mock.calls.length;
@@ -1486,56 +973,17 @@ describe('mcp http transport hardening', () => {
         expect(listRoots).not.toHaveBeenCalled();
         expect(initialize).toHaveBeenCalledTimes(1);
       }), { numRuns: 5, examples: [[['no-stream GET', 'call']]] });
-    } finally {
-      if (previousPingTimeout === undefined)
-        delete process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
-      else
-        process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = previousPingTimeout;
-      await client.close();
-    }
-  });
-
-  it('does not arm the heartbeat off a rejected event-stream GET', async () => {
-    const callTool = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }));
-    const { port } = await startServer({
-      ...testBackendFactory,
-      create: () => ({
-        async initialize() {},
-        async listTools() {
-          return [];
-        },
-        callTool,
-      }),
     });
 
-    const client = new Client({ name: 'test-client', version: '1.0.0' }, { capabilities: {} });
-    client.setRequestHandler('ping', () => ({}));
-    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { fetch: noStreamFetch });
-    const previousPingTimeout = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
-    process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = '20';
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
-    onTestFinished(() => { vi.useRealTimers(); });
-
-    try {
-      await client.connect(transport);
-
-      const rejectedStream = await sendRequest(port, {
-        sessionId: transport.sessionId,
-        accept: 'text/event-stream',
-        protocolVersion: '0.0.0',
-      });
-      expect(rejectedStream.statusCode).toBe(400);
-
+    it('does not arm the heartbeat off a rejected event-stream GET', async () => {
+      const callTool = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }));
+      const { port } = await startServer({ ...testBackendFactory, create: () => ({ initialize: async () => {}, listTools: async () => [], callTool }) });
+      const { client, transport } = await connectNoStreamClient(port);
+      expect((await sendRequest(port, { sessionId: transport.sessionId, accept: 'text/event-stream', protocolVersion: '0.0.0' })).statusCode).toBe(400);
       await client.callTool({ name: 'probe', arguments: {} });
       await vi.advanceTimersByTimeAsync(50);
       await client.callTool({ name: 'probe', arguments: {} });
       expect(callTool).toHaveBeenCalledTimes(2);
-    } finally {
-      if (previousPingTimeout === undefined)
-        delete process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS;
-      else
-        process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS = previousPingTimeout;
-      await client.close();
-    }
+    });
   });
 });

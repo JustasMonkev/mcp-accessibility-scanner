@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { makeTempDir } from '../../helpers/fixtures.js';
 import uploadFileTools, { prepareUploadFiles } from '../../../src/tools/page/files.js';
 import { resolveConfig } from '../../../src/config.js';
 import { Tab } from '../../../src/browser/tab.js';
@@ -53,7 +54,6 @@ async function createHarness(allowedUploadDirs?: string[], setFilesImpl: (files:
     context,
   };
   currentTabOrDie.mockReturnValue(tab);
-  // SAFETY: the upload tool and Response only use the configured timeouts, upload policy and tab lookup.
   const toolContext = context as Context;
   function openChooser() {
     const pageStub: Pick<Page, 'isClosed' | 'setDefaultTimeout' | 'setDefaultNavigationTimeout' | 'waitForTimeout'> = page;
@@ -62,8 +62,7 @@ async function createHarness(allowedUploadDirs?: string[], setFilesImpl: (files:
     page.emit('filechooser', modalState.fileChooser);
     return realTab;
   }
-  const response = new Response(toolContext, 'browser_file_upload', {});
-  return { context: toolContext, response, setFiles, tab, openChooser };
+  return { context: toolContext, response: new Response(toolContext, 'browser_file_upload', {}), setFiles, tab, openChooser };
 }
 
 describe('browser_file_upload completion', () => {
@@ -139,210 +138,173 @@ describe('browser_file_upload completion', () => {
 });
 
 describe('browser_file_upload allowedUploadDirs', () => {
-  it('allows any path when no allowlist is configured', async () => {
-    const { context, response, setFiles } = await createHarness(undefined);
-
-    await uploadFile.handle(context, { paths: ['/etc/passwd'] }, response);
-
-    expect(setFiles).toHaveBeenCalledWith(['/etc/passwd']);
+  it.each([
+    { name: 'unrestricted mode allows any path', dirs: undefined, paths: ['/etc/passwd'] },
+    { name: 'empty upload clears the file chooser even when deny-all', dirs: [], paths: [] },
+  ])('$name', async ({ dirs, paths }) => {
+    const { context, response, setFiles } = await createHarness(dirs);
+    await uploadFile.handle(context, { paths }, response);
+    expect(setFiles).toHaveBeenCalledWith(paths);
   });
 
   it('passes a snapshot of the checked file bytes and a defined MIME type in caller order', async () => {
     const files = fc.array(fc.record({ content: fc.uint8Array(), suffix: fc.constantFrom('.txt', '.test-fixture', '') }), { minLength: 1, maxLength: 4 });
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-property-upload-'));
-    try {
-      await fc.assert(fc.asyncProperty(files, async entries => {
-        const names = entries.map(({ suffix }, i) => 'file-' + i + suffix);
-        const paths = names.map(name => path.join(dir, name));
-        await Promise.all(entries.map(({ content }, i) => fs.promises.writeFile(paths[i], content)));
-        const { context, response, setFiles } = await createHarness([dir], async () => {
-          await Promise.all(paths.map(file => fs.promises.writeFile(file, 'changed after validation')));
-        });
-        await uploadFile.handle(context, { paths }, response);
-        const sent = setFiles.mock.calls[0][0] as { name: string, mimeType: string, buffer: Buffer }[];
-        expect(sent.map(file => [file.name, file.mimeType, file.buffer])).toEqual(entries.map(({ content, suffix }, i) =>
-          [names[i], suffix === '.txt' ? 'text/plain' : 'application/octet-stream', Buffer.from(content)]));
-      }), { numRuns: 12 });
-    } finally {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    }
+    const dir = await makeTempDir('mcp-property-upload-');
+    await fc.assert(fc.asyncProperty(files, async entries => {
+      const names = entries.map(({ suffix }, i) => 'file-' + i + suffix);
+      const paths = names.map(name => path.join(dir, name));
+      await Promise.all(entries.map(({ content }, i) => fs.promises.writeFile(paths[i], content)));
+      const { context, response, setFiles } = await createHarness([dir], async () => {
+        await Promise.all(paths.map(file => fs.promises.writeFile(file, 'changed after validation')));
+      });
+      await uploadFile.handle(context, { paths }, response);
+      const sent = setFiles.mock.calls[0][0] as { name: string; mimeType: string; buffer: Buffer }[];
+      expect(sent.map(f => [f.name, f.mimeType, f.buffer])).toEqual(entries.map(({ content, suffix }, i) =>
+        [names[i], suffix === '.txt' ? 'text/plain' : 'application/octet-stream', Buffer.from(content)]));
+    }), { numRuns: 12 });
   });
 
-  it('rejects paths outside the configured directories before touching the file chooser', async () => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const { context, response, setFiles, tab } = await createHarness([dir]);
-
-    try {
-      await expect(uploadFile.handle(context, { paths: ['/etc/passwd', '/etc/hosts'] }, response))
-          .rejects.toThrow(/outside the allowed upload directories/);
-
-      expect(setFiles).not.toHaveBeenCalled();
-      expect(tab.clearModalState).not.toHaveBeenCalled();
-    } finally {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    }
+  it.each([
+    {
+      name: 'paths outside configured directories',
+      setup: async (root: string) => ({ allowed: [root], paths: ['/etc/passwd', '/etc/hosts'] }),
+      error: /outside the allowed upload directories/,
+    },
+    {
+      name: 'path traversal escaping configured directory',
+      setup: async (root: string) => {
+        const allowed = path.join(root, 'allowed');
+        await fs.promises.mkdir(allowed);
+        await fs.promises.writeFile(path.join(root, 'outside.txt'), 'outside');
+        return { allowed: [allowed], paths: [path.join(allowed, '..', 'outside.txt')] };
+      },
+      error: /outside the allowed upload directories/,
+    },
+    {
+      name: 'file symlink resolving outside an allowed root',
+      setup: async (root: string) => {
+        const allowed = path.join(root, 'allowed');
+        const outside = path.join(root, 'secret.txt');
+        const link = path.join(allowed, 'upload.txt');
+        await fs.promises.mkdir(allowed);
+        await fs.promises.writeFile(outside, 'secret');
+        await fs.promises.symlink(outside, link);
+        return { allowed: [allowed], paths: [link] };
+      },
+      error: /outside the allowed upload directories/,
+    },
+    {
+      name: 'directories under a restricted upload root',
+      setup: async (root: string) => {
+        const allowed = path.join(root, 'allowed');
+        const directory = path.join(allowed, 'folder');
+        await fs.promises.mkdir(directory, { recursive: true });
+        return { allowed: [allowed], paths: [directory] };
+      },
+      error: /regular files/,
+    },
+    {
+      name: 'restricted uploads over the 50 MiB total limit',
+      setup: async (root: string) => {
+        const target = path.join(root, 'large.bin');
+        await fs.promises.writeFile(target, '');
+        await fs.promises.truncate(target, 50 * 1024 * 1024 + 1);
+        return { allowed: [root], paths: [target] };
+      },
+      error: /50 MiB/,
+    },
+  ])('rejects $name before touching the file chooser', async ({ setup, error }) => {
+    const root = await makeTempDir('mcp-upload-');
+    const { allowed, paths } = await setup(root);
+    const { context, response, setFiles, tab } = await createHarness(allowed);
+    await expect(uploadFile.handle(context, { paths }, response)).rejects.toThrow(error);
+    expect(setFiles).not.toHaveBeenCalled();
+    expect(tab.clearModalState).not.toHaveBeenCalled();
   });
 
-  it('rejects traversal that escapes the configured directory', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const dir = path.join(root, 'allowed');
-    await fs.promises.mkdir(dir);
-    const outside = path.join(root, 'outside.txt');
-    await fs.promises.writeFile(outside, 'outside');
-    const { context, response, setFiles } = await createHarness([dir]);
-    const escaping = path.join(dir, '..', 'outside.txt');
-
-    try {
-      await expect(uploadFile.handle(context, { paths: [escaping] }, response))
-          .rejects.toThrow(/outside the allowed upload directories/);
-
-      expect(setFiles).not.toHaveBeenCalled();
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('accepts every path only when each is inside some allowed directory', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
+  it('accepts multi-root uploads only when every path is allowed, and allows files below a symlinked root', async () => {
+    const root = await makeTempDir('mcp-upload-');
     const first = path.join(root, 'uploads-a');
     const second = path.join(root, 'uploads-b');
-    await fs.promises.mkdir(first);
-    await fs.promises.mkdir(second);
-    const firstFile = path.join(first, 'a.txt');
-    const secondFile = path.join(second, 'b.txt');
-    await fs.promises.writeFile(firstFile, 'a');
-    await fs.promises.writeFile(secondFile, 'b');
-    const { context, response, setFiles } = await createHarness([first, second]);
+    const linked = path.join(root, 'linked');
+    await Promise.all([fs.promises.mkdir(first), fs.promises.mkdir(second)]);
+    await fs.promises.symlink(first, linked, 'dir');
+    const [firstFile, secondFile] = [path.join(first, 'a.txt'), path.join(second, 'b.txt')];
+    await Promise.all([fs.promises.writeFile(firstFile, 'safe'), fs.promises.writeFile(secondFile, 'b')]);
 
-    try {
-      await expect(uploadFile.handle(context, { paths: [firstFile, secondFile] }, response))
-          .resolves.toBeUndefined();
-      expect(setFiles).toHaveBeenCalledTimes(1);
+    const multi = await createHarness([first, second]);
+    await expect(uploadFile.handle(multi.context, { paths: [firstFile, secondFile] }, multi.response)).resolves.toBeUndefined();
+    expect(multi.setFiles).toHaveBeenCalledTimes(1);
+    await expect(uploadFile.handle(multi.context, { paths: [firstFile, '/etc/passwd'] }, multi.response))
+        .rejects.toThrow(/outside the allowed upload directories/);
 
-      await expect(uploadFile.handle(context, { paths: [firstFile, '/etc/passwd'] }, response))
-          .rejects.toThrow(/outside the allowed upload directories/);
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('allows a file below an allowed root symlink', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const realRoot = path.join(root, 'real');
-    const linkedRoot = path.join(root, 'linked');
-    await fs.promises.mkdir(realRoot);
-    await fs.promises.symlink(realRoot, linkedRoot, 'dir');
-    const inside = path.join(realRoot, 'inside.txt');
-    await fs.promises.writeFile(inside, 'safe');
-    const { context, response, setFiles } = await createHarness([linkedRoot]);
-
-    try {
-      await uploadFile.handle(context, { paths: [path.join(linkedRoot, 'inside.txt')] }, response);
-
-      // SAFETY: the restricted upload contract passes FilePayload objects to setFiles.
-      const uploaded = setFiles.mock.calls[0][0] as Array<{ name: string, buffer: Uint8Array }>;
-      expect(uploaded[0].name).toBe('inside.txt');
-      expect(Buffer.from(uploaded[0].buffer).toString()).toBe('safe');
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects a file symlink that resolves outside an allowed root', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const allowed = path.join(root, 'allowed');
-    const outside = path.join(root, 'secret.txt');
-    const link = path.join(allowed, 'upload.txt');
-    await fs.promises.mkdir(allowed);
-    await fs.promises.writeFile(outside, 'secret');
-    await fs.promises.symlink(outside, link);
-    const { context, response, setFiles } = await createHarness([allowed]);
-
-    try {
-      await expect(uploadFile.handle(context, { paths: [link] }, response))
-          .rejects.toThrow(/outside the allowed upload directories/);
-      expect(setFiles).not.toHaveBeenCalled();
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
+    const viaSymlink = await createHarness([linked]);
+    await uploadFile.handle(viaSymlink.context, { paths: [path.join(linked, 'a.txt')] }, viaSymlink.response);
+    const uploaded = viaSymlink.setFiles.mock.calls[0][0] as Array<{ name: string; buffer: Uint8Array }>;
+    expect(uploaded[0].name).toBe('a.txt');
+    expect(Buffer.from(uploaded[0].buffer).toString()).toBe('safe');
   });
 
   it('freezes the upload before an allowed file is replaced', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
+    const root = await makeTempDir('mcp-upload-');
     const allowed = path.join(root, 'allowed');
     await fs.promises.mkdir(allowed);
     const target = path.join(allowed, 'upload.txt');
     const outside = path.join(root, 'secret.txt');
-    await fs.promises.writeFile(target, 'safe');
-    await fs.promises.writeFile(outside, 'secret');
-    const setFilesImpl = async (files: unknown) => {
+    await Promise.all([fs.promises.writeFile(target, 'safe'), fs.promises.writeFile(outside, 'secret')]);
+    const { context, response, setFiles } = await createHarness([allowed], async files => {
       await fs.promises.unlink(target);
       await fs.promises.symlink(outside, target);
-      // SAFETY: the restricted upload contract passes FilePayload objects to setFiles.
-      const uploaded = files as Array<{ buffer: Uint8Array }>;
-      expect(Buffer.from(uploaded[0].buffer).toString()).toBe('safe');
-    };
-    const { context, response, setFiles } = await createHarness([allowed], setFilesImpl);
-
-    try {
-      await uploadFile.handle(context, { paths: [target] }, response);
-      expect(setFiles).toHaveBeenCalledTimes(1);
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
+      expect(Buffer.from((files as Array<{ buffer: Uint8Array }>)[0].buffer).toString()).toBe('safe');
+    });
+    await uploadFile.handle(context, { paths: [target] }, response);
+    expect(setFiles).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an ancestor swap even when each pathname recheck is raced', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
+    const root = await makeTempDir('mcp-upload-');
     const allowed = path.join(root, 'allowed');
     const parked = path.join(root, 'allowed-parked');
     const outside = path.join(root, 'outside');
     const target = path.join(allowed, 'upload.txt');
-    await fs.promises.mkdir(allowed);
-    await fs.promises.mkdir(outside);
-    await fs.promises.writeFile(target, 'safe');
-    await fs.promises.writeFile(path.join(outside, 'upload.txt'), 'secret');
+    await Promise.all([fs.promises.mkdir(allowed), fs.promises.mkdir(outside)]);
+    await Promise.all([fs.promises.writeFile(target, 'safe'), fs.promises.writeFile(path.join(outside, 'upload.txt'), 'secret')]);
     const originalRealpath = fs.promises.realpath.bind(fs.promises);
     const originalStat = fs.promises.stat.bind(fs.promises);
-    let ancestorSwapped = false;
-    const isTargetPath = (filePath: string | Buffer | URL) => String(filePath).endsWith(`${path.sep}allowed${path.sep}upload.txt`);
-    const swapAncestor = async () => {
-      await fs.promises.rename(allowed, parked);
-      await fs.promises.symlink(outside, allowed, 'dir');
-      ancestorSwapped = true;
-    };
-    const restoreAncestor = async () => {
-      if (ancestorSwapped) {
-        await fs.promises.unlink(allowed);
-        await fs.promises.rename(parked, allowed);
-        ancestorSwapped = false;
-      }
+    let swapped = false;
+    const isTarget = (filePath: string | Buffer | URL) => String(filePath).endsWith(`${path.sep}allowed${path.sep}upload.txt`);
+    const restore = async () => {
+      if (!swapped)
+        return;
+      await fs.promises.unlink(allowed);
+      await fs.promises.rename(parked, allowed);
+      swapped = false;
     };
     vi.spyOn(fs.promises, 'stat').mockImplementation(async filePath => {
-      if (!ancestorSwapped && isTargetPath(filePath))
-        await swapAncestor();
+      if (!swapped && isTarget(filePath)) {
+        await fs.promises.rename(allowed, parked);
+        await fs.promises.symlink(outside, allowed, 'dir');
+        swapped = true;
+      }
       return await originalStat(filePath);
     });
     vi.spyOn(fs.promises, 'realpath').mockImplementation(async filePath => {
-      if (ancestorSwapped && isTargetPath(filePath))
-        await restoreAncestor();
+      if (swapped && isTarget(filePath))
+        await restore();
       return await originalRealpath(filePath);
     });
     const { context, response, setFiles } = await createHarness([allowed]);
-
     try {
-      await expect(uploadFile.handle(context, { paths: [target] }, response))
-          .rejects.toThrow(/changed during validation|ELOOP/);
+      await expect(uploadFile.handle(context, { paths: [target] }, response)).rejects.toThrow(/changed during validation|ELOOP/);
       expect(setFiles).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
-      await restoreAncestor();
-      await fs.promises.rm(root, { recursive: true, force: true });
+      await restore();
     }
   });
 
   it.each(['allowed', 'outside', 'unavailable'])('checks the Linux descriptor path when it is %s', async result => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-fd-'));
+    const dir = await makeTempDir('mcp-upload-fd-');
     const file = path.join(dir, 'upload.txt');
     await fs.promises.writeFile(file, 'safe');
     const canonical = await fs.promises.realpath(file);
@@ -355,20 +317,16 @@ describe('browser_file_upload allowedUploadDirs', () => {
     });
     Object.defineProperty(process, 'platform', { value: 'linux' });
     try {
-      if (result === 'allowed') {
-        expect(await prepareUploadFiles(config, [file])).toEqual([
-          { name: 'upload.txt', mimeType: 'text/plain', buffer: Buffer.from('safe') },
-        ]);
-      } else {
+      if (result === 'allowed')
+        expect(await prepareUploadFiles(config, [file])).toEqual([{ name: 'upload.txt', mimeType: 'text/plain', buffer: Buffer.from('safe') }]);
+      else
         await expect(prepareUploadFiles(config, [file])).rejects.toThrow(/changed during validation|proc unavailable/);
-      }
       const descriptorPath = String(readlink.mock.calls[0][0]);
       expect(descriptorPath).toMatch(/^\/proc\/self\/fd\/\d+$/);
       expect(() => fs.fstatSync(Number(descriptorPath.split('/').at(-1)))).toThrow(/EBADF/);
     } finally {
       Object.defineProperty(process, 'platform', { value: platform });
       readlink.mockRestore();
-      await fs.promises.rm(dir, { recursive: true, force: true });
     }
   });
 
@@ -389,68 +347,22 @@ describe('browser_file_upload allowedUploadDirs', () => {
   });
 
   it.each([false, true])('retains startup roots after a configured path is retargeted (symlink: %s)', async symlink => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-roots-'));
+    const dir = await makeTempDir('mcp-upload-roots-');
     const allowed = path.join(dir, 'allowed');
     const outside = path.join(dir, 'outside');
     const configured = symlink ? path.join(dir, 'alias') : allowed;
-    await fs.promises.mkdir(allowed);
-    await fs.promises.mkdir(outside);
+    await Promise.all([fs.promises.mkdir(allowed), fs.promises.mkdir(outside)]);
     const secret = path.join(outside, 'secret.txt');
     await fs.promises.writeFile(secret, 'secret');
     if (symlink)
       await fs.promises.symlink(allowed, configured, 'dir');
-    try {
-      const config = await resolveConfig({ browser: { allowedUploadDirs: [configured] } });
-      if (symlink)
-        await fs.promises.unlink(configured);
-      else
-        await fs.promises.rename(allowed, path.join(dir, 'parked'));
-      await fs.promises.symlink(outside, configured, 'dir');
-
-      for (const target of [secret, path.join(configured, 'secret.txt')])
-        await expect(prepareUploadFiles(config, [target])).rejects.toThrow(/outside the allowed upload directories/);
-    } finally {
-      await fs.promises.rm(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects directories under a restricted upload root', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const allowed = path.join(root, 'allowed');
-    const directory = path.join(allowed, 'folder');
-    await fs.promises.mkdir(directory, { recursive: true });
-    const { context, response, setFiles } = await createHarness([allowed]);
-
-    try {
-      await expect(uploadFile.handle(context, { paths: [directory] }, response))
-          .rejects.toThrow(/regular files/);
-      expect(setFiles).not.toHaveBeenCalled();
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('rejects restricted uploads over the 50 MiB total limit', async () => {
-    const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-upload-'));
-    const target = path.join(root, 'large.bin');
-    await fs.promises.writeFile(target, '');
-    await fs.promises.truncate(target, 50 * 1024 * 1024 + 1);
-    const { context, response, setFiles } = await createHarness([root]);
-
-    try {
-      await expect(uploadFile.handle(context, { paths: [target] }, response))
-          .rejects.toThrow(/50 MiB/);
-      expect(setFiles).not.toHaveBeenCalled();
-    } finally {
-      await fs.promises.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('preserves empty uploads as the file chooser clear operation', async () => {
-    const { context, response, setFiles } = await createHarness([]);
-
-    await uploadFile.handle(context, { paths: [] }, response);
-
-    expect(setFiles).toHaveBeenCalledWith([]);
+    const config = await resolveConfig({ browser: { allowedUploadDirs: [configured] } });
+    if (symlink)
+      await fs.promises.unlink(configured);
+    else
+      await fs.promises.rename(allowed, path.join(dir, 'parked'));
+    await fs.promises.symlink(outside, configured, 'dir');
+    for (const target of [secret, path.join(configured, 'secret.txt')])
+      await expect(prepareUploadFiles(config, [target])).rejects.toThrow(/outside the allowed upload directories/);
   });
 });

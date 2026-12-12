@@ -23,16 +23,15 @@ import { Response } from './response.js';
 import { SessionLog } from './browser/sessionLog.js';
 import { allTools, filteredTools, type RegisteredTool } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
-import { assertToolNotBlocked } from './mcp/toolPolicy.js';
+import type * as mcpServer from './mcp/server.js';
+import { assertToolNotBlocked, type CallToolRequestContext, type ServerBackend } from './mcp/server.js';
 import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 
 import type { Tab } from './browser/tab.js';
 import type { BrowserContextFactory } from './browser/browserContextFactory.js';
-import type * as mcpServer from './mcp/server.js';
 import { rejectOnAbort } from './utils/timeout.js';
-import type { ServerBackend } from './mcp/server.js';
 
 const sessionManagementTools = new Set(['browser_session_open', 'browser_session_close']);
 const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTools]);
@@ -130,7 +129,7 @@ export class BrowserServerBackend implements ServerBackend {
       this._webmcpObserver?.dispose();
       if (!this._closed && !this._ephemeralDefaultContext) {
         this._webmcpObserver = new WebMCPObserver(
-            signal => this._currentWebMCPTools(context, signal), dynamic,
+            async signal => (await this._discoverWebMCPTools(context, signal)).tools, dynamic,
             () => this._notifyToolListChanged?.() ?? Promise.resolve(), logUnhandledError,
         );
       }
@@ -149,11 +148,8 @@ export class BrowserServerBackend implements ServerBackend {
   }
 
   private async _listWebMCPToolsForListing(context: Context, signal: AbortSignal | undefined): Promise<WebMCPToolDefinition[]> {
-    const factory = this._browserContextFactory;
     try {
-      if (context === this._context && factory.sharedContext && !factory.attachNeedsUser && !context.currentTab())
-        await rejectOnAbort(() => context.ensureTab(signal), signal);
-      return await this._currentWebMCPTools(context, signal, true);
+      return (await this._discoverWebMCPTools(context, signal, true)).tools;
     } catch (error) {
       signal?.throwIfAborted();
       logUnhandledError(error);
@@ -161,29 +157,26 @@ export class BrowserServerBackend implements ServerBackend {
     }
   }
 
-  private async _currentWebMCPTools(context: Context, signal?: AbortSignal, listing = false): Promise<WebMCPToolDefinition[]> {
-    return (await this._discoverWebMCPTools(context, signal, listing)).tools;
-  }
-
   private async _discoverWebMCPTools(context: Context, signal?: AbortSignal, listing = false): Promise<{ tab: Tab | undefined, tools: WebMCPToolDefinition[] }> {
-    const sharedDefault = this._ephemeralDefaultContext && context === this._context && this._browserContextFactory.sharedContext;
-    const attach = sharedDefault && !(listing && this._browserContextFactory.attachNeedsUser);
+    const isDefaultShared = context === this._context && this._browserContextFactory.sharedContext;
+    const attach = isDefaultShared && (listing ? !this._browserContextFactory.attachNeedsUser : this._ephemeralDefaultContext);
     const tab = context.currentTab() ?? (attach ? await rejectOnAbort(() => context.ensureTab(signal), signal) : undefined);
-    const tools = tab ? await listWebMCPTools(tab, sharedDefault ? this._browserContextFactory : context, new Set(this._toolsByName.keys()), signal) : [];
+    const scope = this._ephemeralDefaultContext && isDefaultShared ? this._browserContextFactory : context;
+    const tools = tab ? await listWebMCPTools(tab, scope, new Set(this._toolsByName.keys()), signal) : [];
     return { tab, tools };
   }
 
-  private async _callWebMCP(name: string, rawArguments: ToolArguments, requestContext?: mcpServer.CallToolRequestContext) {
+  private async _callWebMCP(name: string, rawArguments: ToolArguments, requestContext?: CallToolRequestContext) {
     if (!name.startsWith('webmcp_'))
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool "${name}" not found`);
     const id = webMCPSessionId(requestContext?._meta);
     const context = this._contextFor(id);
     const params = { ...(rawArguments ?? {}) };
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
-    let endToolCall: (() => void) | undefined;
-    try {
-      endToolCall = context.beginToolCall(name);
-      await context.runToolCall(endToolCall, async () => {
+    return await this._executeToolCall({
+      context, name, sessionId: id, response, refreshObserver: true,
+      formatError: error => `WebMCP call failed (page output is untrusted): ${String(error)}`,
+      run: async () => {
         requestContext?.signal.throwIfAborted();
         const idleNotice = await context.resumeAfterIdle();
         if (idleNotice)
@@ -192,31 +185,22 @@ export class BrowserServerBackend implements ServerBackend {
         const tool = tools.find(candidate => candidate.schema.name === name);
         if (!tool)
           throw new Error('WebMCP tool is stale or unavailable in this scope. List tools again with the same request metadata.');
-        // The handler runs on the page of the tab it was discovered on. A tab
-        // switch while discovery was pending would leave that page unrecorded,
-        // so another context could claim it; otherwise resolving the current
-        // tab records the call on that page and checks page claims.
         if (context.currentTab() !== tab)
           throw new Error('The active tab changed while WebMCP tools were being discovered. List tools again with the same request metadata.');
         context.currentTabOrDie();
         await tool.handle(params, response, requestContext?.signal);
         if (!requestContext?.signal.aborted)
           await response.finish();
-      });
-      const sessionLog = await this._sessionLogFor(context, id);
-      sessionLog?.logResponse(response, id === undefined ? undefined : { browserSessionId: id });
-    } catch (error) {
-      response.addError(`WebMCP call failed (page output is untrusted): ${String(error)}`);
-    } finally {
-      endToolCall?.();
-      if (id !== undefined)
-        this._sessionRegistry?.touch(id);
-      void this._webmcpObserver?.refresh();
-    }
-    return response.serialize();
+      },
+      afterRun: async () => {
+        const sessionLog = await this._sessionLogFor(context, id);
+        sessionLog?.logResponse(response, id === undefined ? undefined : { browserSessionId: id });
+        return undefined;
+      },
+    });
   }
 
-  async callTool(name: string, rawArguments: ToolArguments, requestContext?: mcpServer.CallToolRequestContext) {
+  async callTool(name: string, rawArguments: ToolArguments, requestContext?: CallToolRequestContext) {
     assertToolNotBlocked(this._config, name);
     const tool = this._toolsByName.get(name);
     if (!tool)
@@ -229,11 +213,10 @@ export class BrowserServerBackend implements ServerBackend {
     const responseArguments = routedSessionId !== undefined ? { browserSessionId: routedSessionId, ...parsedArguments } : parsedArguments;
     const closingSessionContext = name === 'browser_session_close' ? this._sessionContextOrUndefined(parsedArguments.browserSessionId) : undefined;
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
-    let sessionLog: SessionLog | undefined;
-    let endToolCall: (() => void) | undefined;
-    try {
-      endToolCall = context.beginToolCall(name, tool.exclusive);
-      await context.runToolCall(endToolCall, async () => {
+    return await this._executeToolCall({
+      context, name, exclusive: tool.exclusive, sessionId: routedSessionId, response,
+      cleanupOnError: true, refreshObserver: !tool.browserless,
+      run: async () => {
         const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
         if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup) {
           const idleNotice = await context.resumeAfterIdle();
@@ -243,22 +226,48 @@ export class BrowserServerBackend implements ServerBackend {
         await run(context, response, requestContext?.signal);
         if (!tool.browserless)
           await response.finish();
-      });
-      if (name === 'browser_session_close')
-        await this._logClosedSession(closingSessionContext, response);
-      else
-        sessionLog = await this._sessionLogFor(context, routedSessionId);
+      },
+      afterRun: async () => {
+        if (name === 'browser_session_close') {
+          await this._logClosedSession(closingSessionContext, response);
+          return undefined;
+        }
+        const sessionLog = await this._sessionLogFor(context, routedSessionId);
+        return () => sessionLog?.logResponse(response);
+      },
+    });
+  }
+
+  private async _executeToolCall(options: {
+    context: Context;
+    name: string;
+    exclusive?: boolean;
+    sessionId: string | undefined;
+    response: Response;
+    cleanupOnError?: boolean;
+    refreshObserver: boolean;
+    formatError?: (error: unknown) => string;
+    run: () => Promise<void>;
+    afterRun: () => Promise<(() => void) | undefined>;
+  }) {
+    let beforePublish: (() => void) | undefined;
+    let endToolCall: (() => void) | undefined;
+    try {
+      endToolCall = options.context.beginToolCall(options.name, options.exclusive);
+      await options.context.runToolCall(endToolCall, options.run);
+      beforePublish = await options.afterRun();
     } catch (error) {
-      await response.cleanupFilesOnError().catch(logUnhandledError);
-      response.addError(String(error));
+      if (options.cleanupOnError)
+        await options.response.cleanupFilesOnError().catch(logUnhandledError);
+      options.response.addError(options.formatError ? options.formatError(error) : String(error));
     } finally {
       endToolCall?.();
-      if (routedSessionId !== undefined)
-        this._sessionRegistry?.touch(routedSessionId);
+      if (options.sessionId !== undefined)
+        this._sessionRegistry?.touch(options.sessionId);
+      if (options.refreshObserver)
+        void this._webmcpObserver?.refresh();
     }
-    if (!tool.browserless)
-      void this._webmcpObserver?.refresh();
-    return response.serialize(() => sessionLog?.logResponse(response));
+    return options.response.serialize(beforePublish);
   }
 
   private _sessionLogFor(context: Context, browserSessionId: string | undefined): Promise<SessionLog | undefined> {

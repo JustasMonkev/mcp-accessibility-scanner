@@ -16,8 +16,8 @@
 
 import { z } from 'zod';
 import { defineTabTool } from '../tool.js';
-import { truncateDataUrls } from '../../utils/dataUrl.js';
-import { errorMessage } from '../../utils/errors.js';
+import { formatConsoleMessage, truncateDataUrls } from '../../utils/dataUrl.js';
+import { errorMessage } from '../../utils/log.js';
 
 import type { Request, Response } from 'playwright-core';
 import type { Tab } from '../../browser/tab.js';
@@ -191,7 +191,26 @@ function summarizeBody(body: Buffer, mimeType: string): string[] {
   return [`<redacted, ${body.length} bytes${mimeType ? `, ${mimeType}` : ''}>`];
 }
 
+const consoleMessages = defineTabTool({
+  capability: 'core',
+  schema: {
+    name: 'browser_console_messages',
+    title: 'Get console messages',
+    description: 'Returns the most recent 200 console messages since the last explicit navigation, including messages from pages reached by link clicks or back navigation, with a count of any omitted ones',
+    inputSchema: z.object({}),
+    type: 'readOnly',
+  },
+  handle: async (tab, params, response) => {
+    const omitted = tab.omittedConsoleMessages();
+    if (omitted)
+      response.addResult(`${omitted} earlier console ${omitted === 1 ? 'message was' : 'messages were'} omitted; only the most recent ${tab.consoleMessages().length} are kept.`);
+    for (const message of tab.consoleMessages())
+      response.addResult(formatConsoleMessage(message));
+  },
+});
+
 export default [
+  consoleMessages,
   requests,
   requestDetails,
 ];

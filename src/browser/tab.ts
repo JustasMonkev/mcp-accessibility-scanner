@@ -18,9 +18,8 @@ import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import type * as playwright from 'playwright-core';
 import type { Request, Response } from 'playwright-core';
-import { logUnhandledError } from '../utils/log.js';
-import { errorMessage } from '../utils/errors.js';
-import { isToolBlocked } from '../mcp/toolPolicy.js';
+import { errorMessage, logUnhandledError } from '../utils/log.js';
+import { isToolBlocked } from '../mcp/server.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '../utils/fileUtils.js';
 import { rejectAfterTimeout, settleWithin, sleep } from '../utils/timeout.js';
@@ -91,7 +90,9 @@ const pageDefaultTimeouts = new WeakMap<playwright.Page, number>();
 const maxRetainedRequests = 200;
 const maxCurrentPageRequests = 200;
 const maxRetainedConsoleMessages = 200;
-const maxDownloadErrorBytes = 2000;
+export function formatDownloadError(text: string): string {
+  return truncateWithMarker(truncateDataUrls(text), 2000);
+}
 const maxFileNameBytes = 255;
 
 function uniqueDownloadFileName(suggestedFilename: string): string {
@@ -220,7 +221,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       await download.saveAs(entry.outputFile);
       entry.finished = true;
     } catch (error) {
-      entry.error = truncateWithMarker(truncateDataUrls(errorMessage(error)), maxDownloadErrorBytes);
+      entry.error = formatDownloadError(errorMessage(error));
       throw error;
     }
   }

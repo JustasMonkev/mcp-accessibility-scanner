@@ -16,6 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { textOf } from '../../helpers/fixtures.js';
 import { toolByName } from '../../helpers/tool.js';
 import tabsTools from '../../../src/tools/session/tabs.js';
 import { Response } from '../../../src/response.js';
@@ -23,32 +24,23 @@ import { Context } from '../../../src/browser/context.js';
 import type { Tab } from '../../../src/browser/tab.js';
 
 describe('Tabs Tools', () => {
+  const tabsTool = toolByName(tabsTools, 'browser_tabs');
+  const navTimeoutTool = toolByName(tabsTools, 'browser_navigation_timeout');
+  const defaultTimeoutTool = toolByName(tabsTools, 'browser_default_timeout');
   let mockContext: Context;
   let mockTab1: Tab;
   let mockTab2: Tab;
   let response: Response;
 
   beforeEach(() => {
-    mockTab1 = {
-      page: {
-        url: () => 'https://example.com',
-        setDefaultNavigationTimeout: vi.fn(),
-      },
+    const makeTab = (url: string, title: string, current: boolean) => ({
+      page: { url: () => url, setDefaultNavigationTimeout: vi.fn() },
       setDefaultTimeout: vi.fn(),
-      lastTitle: () => 'Example Page',
-      isCurrentTab: () => true,
-    } as any;
-
-    mockTab2 = {
-      page: {
-        url: () => 'https://other.com',
-        setDefaultNavigationTimeout: vi.fn(),
-      },
-      setDefaultTimeout: vi.fn(),
-      lastTitle: () => 'Other Page',
-      isCurrentTab: () => false,
-    } as any;
-
+      lastTitle: () => title,
+      isCurrentTab: () => current,
+    }) as any;
+    mockTab1 = makeTab('https://example.com', 'Example Page', true);
+    mockTab2 = makeTab('https://other.com', 'Other Page', false);
     mockContext = {
       currentTabOrDie: () => mockTab1,
       _tabs: [mockTab1, mockTab2],
@@ -58,98 +50,57 @@ describe('Tabs Tools', () => {
       manageExistingTab: vi.fn().mockResolvedValue(undefined),
       ensureTab: vi.fn().mockResolvedValue(mockTab1),
       takeDownloadErrors: vi.fn().mockReturnValue([]),
-      config: {
-        imageResponses: 'allow',
-      },
+      config: { imageResponses: 'allow' },
     } as any;
-
     response = new Response(mockContext, 'test_tool', {});
   });
 
-  describe('browser_tabs tool', () => {
-    const tabsTool = toolByName(tabsTools, 'browser_tabs');
-
-    it('should list tabs', async () => {
-      await tabsTool.handle(mockContext, { action: 'list' }, response);
-
-      expect(mockContext.ensureTab).toHaveBeenCalled();
-      const serialized = response.serialize();
-      const item = serialized.content[0];
-      if (item.type !== 'text')
-        throw new Error('Expected the tab list as text');
-      expect(item.text).toContain([
-        '### Open tabs',
-        '- 0: (current) [Example Page] (https://example.com)',
-        '- 1: [Other Page] (https://other.com)',
-      ].join('\n'));
-    });
-
-    it('rejects any unsupported isolation name before attaching, choosing or modifying any tab', async () => {
-      const freshName = fc.string().filter(name => name !== 'default');
-      await fc.assert(fc.asyncProperty(freshName, fc.constantFrom('list', 'select', 'close', 'new'), fc.nat(10), async (isolatedContext, action, index) => {
-        await expect(tabsTool.handle(mockContext, { isolatedContext, action, index }, response)).rejects.toThrow('is not supported');
-        expect(mockContext.ensureTab).not.toHaveBeenCalled();
-        expect(mockContext.newTab).not.toHaveBeenCalled();
-        expect(mockContext.manageExistingTab).not.toHaveBeenCalled();
-      }), { examples: [['', 'new', 0]] });
-    });
-
-    it('should accept isolatedContext default and create new tab', async () => {
-      await tabsTool.handle(mockContext, { action: 'new', isolatedContext: 'default' }, response);
-
-      expect(mockContext.newTab).toHaveBeenCalled();
-    });
-
-    it('should select tab by index', async () => {
-      await tabsTool.handle(mockContext, { action: 'select', index: 1 }, response);
-
-      expect(mockContext.manageExistingTab).toHaveBeenCalledWith('select', 1, undefined);
-    });
-
-    it.each([-1, 0.5])('rejects an invalid tab index (%s)', index => {
+  it('lists tabs, handles new/select/close actions, validates indices, and exposes core-tabs capability', async () => {
+    expect(tabsTools.every(t => t.capability === 'core-tabs')).toBe(true);
+    for (const index of [-1, 0.5])
       expect(tabsTool.schema.inputSchema.safeParse({ action: 'select', index }).success).toBe(false);
-    });
 
-    it('should close tab by index', async () => {
-      await tabsTool.handle(mockContext, { action: 'close', index: 1 }, response);
+    await tabsTool.handle(mockContext, { action: 'list' }, response);
+    expect(mockContext.ensureTab).toHaveBeenCalled();
+    expect(textOf(response.serialize())).toContain([
+      '### Open tabs',
+      '- 0: (current) [Example Page] (https://example.com)',
+      '- 1: [Other Page] (https://other.com)',
+    ].join('\n'));
 
-      expect(mockContext.manageExistingTab).toHaveBeenCalledWith('close', 1, undefined);
-    });
+    await tabsTool.handle(mockContext, { action: 'new', isolatedContext: 'default' }, response);
+    expect(mockContext.newTab).toHaveBeenCalled();
 
-    it('should close current tab when no index provided', async () => {
-      await tabsTool.handle(mockContext, { action: 'close' }, response);
+    await tabsTool.handle(mockContext, { action: 'select', index: 1 }, response);
+    expect(mockContext.manageExistingTab).toHaveBeenCalledWith('select', 1, undefined);
 
-      expect(mockContext.manageExistingTab).toHaveBeenCalledWith('close', undefined, undefined);
-    });
+    await tabsTool.handle(mockContext, { action: 'close', index: 1 }, response);
+    expect(mockContext.manageExistingTab).toHaveBeenCalledWith('close', 1, undefined);
+
+    await tabsTool.handle(mockContext, { action: 'close' }, response);
+    expect(mockContext.manageExistingTab).toHaveBeenCalledWith('close', undefined, undefined);
   });
 
-  describe('browser_navigation_timeout tool', () => {
-    const navTimeoutTool = toolByName(tabsTools, 'browser_navigation_timeout');
-
-    it('should set navigation timeout for all tabs', async () => {
-      await navTimeoutTool.handle(mockContext, { timeout: 60000 }, response);
-
-      expect(mockTab1.page.setDefaultNavigationTimeout).toHaveBeenCalledWith(60000);
-      expect(mockTab2.page.setDefaultNavigationTimeout).toHaveBeenCalledWith(60000);
-      expect(response.result()).toContain('60000ms');
-    });
+  it('rejects any unsupported isolation name before attaching, choosing or modifying any tab', async () => {
+    const freshName = fc.string().filter(name => name !== 'default');
+    await fc.assert(fc.asyncProperty(freshName, fc.constantFrom('list', 'select', 'close', 'new'), fc.nat(10), async (isolatedContext, action, index) => {
+      await expect(tabsTool.handle(mockContext, { isolatedContext, action, index }, response)).rejects.toThrow('is not supported');
+      expect(mockContext.ensureTab).not.toHaveBeenCalled();
+      expect(mockContext.newTab).not.toHaveBeenCalled();
+      expect(mockContext.manageExistingTab).not.toHaveBeenCalled();
+    }), { examples: [['', 'new', 0]] });
   });
 
-  describe('browser_default_timeout tool', () => {
-    const defaultTimeoutTool = toolByName(tabsTools, 'browser_default_timeout');
+  it('sets navigation and default timeouts for all tabs', async () => {
+    await navTimeoutTool.handle(mockContext, { timeout: 60000 }, response);
+    expect(mockTab1.page.setDefaultNavigationTimeout).toHaveBeenCalledWith(60000);
+    expect(mockTab2.page.setDefaultNavigationTimeout).toHaveBeenCalledWith(60000);
+    expect(response.result()).toContain('60000ms');
 
-    it('should set default timeout for all tabs', async () => {
-      await defaultTimeoutTool.handle(mockContext, { timeout: 30000 }, response);
-
-      expect(mockTab1.setDefaultTimeout).toHaveBeenCalledWith(30000);
-      expect(mockTab2.setDefaultTimeout).toHaveBeenCalledWith(30000);
-      expect(response.result()).toContain('30000ms');
-    });
-  });
-
-  it('should all have core-tabs capability', () => {
-    tabsTools.forEach(tool => {
-      expect(tool.capability).toBe('core-tabs');
-    });
+    const defaultResp = new Response(mockContext, 'browser_default_timeout', {});
+    await defaultTimeoutTool.handle(mockContext, { timeout: 30000 }, defaultResp);
+    expect(mockTab1.setDefaultTimeout).toHaveBeenCalledWith(30000);
+    expect(mockTab2.setDefaultTimeout).toHaveBeenCalledWith(30000);
+    expect(defaultResp.result()).toContain('30000ms');
   });
 });

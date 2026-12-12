@@ -17,6 +17,7 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import { isUrlAllowedByOriginPolicy } from '../../../src/utils/url/originPolicy.js';
+type OriginPolicy = Parameters<typeof isUrlAllowedByOriginPolicy>[0];
 
 describe('isUrlAllowedByOriginPolicy', () => {
   it('compares the policy port to the effective port, independently of URL serialization', () => {
@@ -35,63 +36,71 @@ describe('isUrlAllowedByOriginPolicy', () => {
         }), { examples: [['https', 0, 8443, false, true], ['ws', 1, 8080, true, false]] });
   });
 
-  it.each([
-    'http://evil.com/',
-    'https://evil.com/path?q=1',
-    'http://evil.com:8080/',
-    'https://evil.com:8443/x',
-    'http://evil.com./',
-    'http://evil.com../',
-    'http://evil.com.:8080/',
-    'ws://evil.com:9000/socket',
-    'wss://evil.com./socket',
-  ])('a portless blocklist entry blocks %s', url => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com'] }, url)).toBe(false);
-  });
-
-  it.each([
-    ['http://evil.com:8080/', false],
-    ['http://evil.com.:8080/', false],
-    ['http://evil.com/', true],
-    ['http://evil.com:9090/', true],
-  ] as const)('a blocklist entry with a port blocks only that port: %s -> allowed=%s', (url, allowed) => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com:8080'] }, url)).toBe(allowed);
-  });
-
-  it.each([
-    ['http://sub.evil.com./', ['*.evil.com']],
-    ['http://sub.evil.com:3000/', ['*.evil.com']],
-  ] as const)('wildcard blocklist entries cover trailing-dot and nondefault-port hosts: %s', (url, blockedOrigins) => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [...blockedOrigins] }, url)).toBe(false);
-  });
-
-  it.each([
-    'http://evil.com./',
-    'http://evil.com/',
-    'http://evil.com.:8080/',
-    'http://evil.com:8080/',
-  ])('a trailing-dot blocklist entry blocks its host on every port: %s', url => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com.'] }, url)).toBe(false);
-  });
-
-  it('a trailing-dot blocklist entry with a port blocks only that port', () => {
-    const policy = { blockedOrigins: ['evil.com.:8080'] };
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com.:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com:9090/')).toBe(true);
-  });
-
-  it('lets a trailing-dot blocklist entry win over a port-scoped allowlist entry', () => {
-    const policy = { allowedOrigins: ['evil.com:8080'], blockedOrigins: ['evil.com.'] };
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com.:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://evil.com:8080/')).toBe(false);
-  });
-
-  it('treats a trailing-dot allowlist entry as its host without widening wildcard-only entries', () => {
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com.'] }, 'https://example.com/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com.:8443'] }, 'https://example.com:8443/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com.'] }, 'https://example.com:8443/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['*.'] }, 'https://example.com/')).toBe(false);
+  it.each<[string, OriginPolicy | undefined, [string, boolean][]]>([
+    ['portless blocklist blocks every port/scheme/trailing-dot and leaves lookalikes', { blockedOrigins: ['evil.com'] }, [
+      ['http://evil.com/', false], ['https://evil.com/path?q=1', false], ['http://evil.com:8080/', false],
+      ['https://evil.com:8443/x', false], ['http://evil.com./', false], ['http://evil.com../', false],
+      ['http://evil.com.:8080/', false], ['http://evil.com...:8080/', false], ['ws://evil.com:9000/socket', false],
+      ['wss://evil.com./socket', false], ['blob:http://evil.com/uuid', false], ['http://user:pass@evil.com:8080/', false],
+      ['http://notevil.com/', true], ['http://evil.com.example/', true], ['http://sub.evil.com/', true],
+      ['http://example.com/?next=http://evil.com/', true], ['not a url', true],
+    ]],
+    ['port-scoped blocklist blocks only that port', { blockedOrigins: ['evil.com:8080'] }, [
+      ['http://evil.com:8080/', false], ['http://evil.com.:8080/', false], ['http://evil.com/', true], ['http://evil.com:9090/', true],
+    ]],
+    ['trailing-dot blocklist (with and without port)', { blockedOrigins: ['evil.com.'] }, [
+      ['http://evil.com./', false], ['http://evil.com/', false], ['http://evil.com.:8080/', false], ['http://evil.com:8080/', false],
+    ]],
+    ['trailing-dot port-scoped blocklist', { blockedOrigins: ['evil.com.:8080'] }, [
+      ['http://evil.com:8080/', false], ['http://evil.com.:8080/', false], ['http://evil.com:9090/', true],
+    ]],
+    ['multi-dot blocklist entries', { blockedOrigins: ['evil.com..'] }, [['http://evil.com/', false]]],
+    ['wildcard blocklist covers trailing-dot and nondefault ports', { blockedOrigins: ['*.evil.com'] }, [
+      ['http://sub.evil.com./', false], ['http://sub.evil.com:3000/', false],
+    ]],
+    ['blocklist wins over allowlist regardless of dots or ports', { allowedOrigins: ['evil.com:8080'], blockedOrigins: ['evil.com.'] }, [
+      ['http://evil.com.:8080/', false], ['http://evil.com:8080/', false],
+    ]],
+    ['blocklist wins over wildcard/port allowlist', { allowedOrigins: ['*.example', 'tracker.example:8080'], blockedOrigins: ['tracker.example'] }, [
+      ['https://app.example/', true], ['http://tracker.example:8080/', false], ['http://tracker.example./', false],
+    ]],
+    ['multi-dot blocklist wins over allowlist', { allowedOrigins: ['evil.com'], blockedOrigins: ['evil.com..'] }, [['http://evil.com/', false]]],
+    ['allowlist exact-port, trailing-dot, credentials and unparsable URLs', { allowedOrigins: ['example.com', 'localhost:3000'] }, [
+      ['https://example.com/', true], ['https://example.com:443/', true], ['https://example.com./', true],
+      ['https://example.com../', false], ['http://example.com:443/', false], ['https://example.com:8443/', false],
+      ['http://localhost:3000/', true], ['http://localhost.:3000/', true], ['http://localhost:3001/', false],
+      ['http://example.com@evil.com/', false], ['https://evil.com/', false], ['not a url', false],
+    ]],
+    ['trailing-dot and multi-dot allowlist normalization', { allowedOrigins: ['example.com.'] }, [
+      ['https://example.com/', true], ['https://example.com:8443/', false],
+    ]],
+    ['trailing-dot allowlist with port', { allowedOrigins: ['example.com.:8443'] }, [['https://example.com:8443/', true]]],
+    ['multi-dot allowlist entries rejected', { allowedOrigins: ['example.com..', 'example.com..:8443'] }, [
+      ['https://example.com/', false], ['https://example.com:8443/', false],
+    ]],
+    ['dotted wildcard blocklist matches literal dotted hostname on any port', { blockedOrigins: ['*.'] }, [
+      ['http://foo./', false], ['http://foo.:8080/', false], ['http://a.b.:9000/', false], ['http://foo/', true], ['http://foo:8080/', true],
+    ]],
+    ['dotted wildcard allowlist matches only literal dotted hostname on default port', { allowedOrigins: ['*.'] }, [
+      ['http://foo./', true], ['https://example.com/', false], ['http://foo/', false], ['http://foo.:8080/', false],
+    ]],
+    ['host wildcards apply separately to host and configured port', { allowedOrigins: ['*.example.com:8443'] }, [
+      ['https://a.example.com:8443/', true], ['https://a.example.com/', false],
+    ]],
+    ['host wildcard blocklist with/without port', { blockedOrigins: ['example.c*:8443'] }, [
+      ['https://example.com:8443/', false], ['https://example.com/', true],
+    ]],
+    ['non-numeric port globs and IPv6 literals', { allowedOrigins: ['example.com:*', '[::1]:8080'] }, [
+      ['http://example.com:8080/', true], ['http://[::1]:8080/', true],
+    ]],
+    ['non-numeric port glob and IPv6 blocklist', { blockedOrigins: ['example.com:*', '[::1]'] }, [
+      ['http://example.com:8080/', false], ['http://[::1]:8080/', false],
+    ]],
+    ['undefined policy allows all', undefined, [['http://evil.com/', true]]],
+    ['empty policy allows all', {}, [['http://evil.com:8080/', true]]],
+  ])('%s', (_name, policy, cases) => {
+    for (const [url, allowed] of cases)
+      expect(isUrlAllowedByOriginPolicy(policy, url), url).toBe(allowed);
   });
 
   it.each([
@@ -102,25 +111,15 @@ describe('isUrlAllowedByOriginPolicy', () => {
     ['http://example.com./', 'example.com:80', true],
     ['http://example.com/', 'example.com:443', false],
     ['https://example.com:8443/', 'example.com:443', false],
-  ] as const)('an entry with an explicit port matches the effective port: %s with %s -> %s', (url, entry, matched) => {
+    ['https://example.com/', 'example.com:0443', true],
+    ['wss://example.com/socket', 'example.com:00443', true],
+    ['http://example.com/', 'example.com:080', true],
+    ['http://example.com:8080/', 'example.com:08080', true],
+    ['http://example.com:9090/', 'example.com:08080', false],
+    ['http://example.com/', 'example.com:0443', false],
+  ] as const)('explicit/zero-padded port %s with %s -> matched=%s', (url, entry, matched) => {
     expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [entry] }, url)).toBe(!matched);
     expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(matched);
-  });
-
-  it('keeps a portless allowlist entry to the default port even when it is spelled out', () => {
-    const policy = { allowedOrigins: ['example.com'] };
-    expect(isUrlAllowedByOriginPolicy(policy, 'https://example.com:443/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://example.com:443/')).toBe(false);
-  });
-
-  it('normalizes only the single root dot on the allow side, and every terminal dot on the block side', () => {
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com..'] }, 'https://example.com/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com..:8443'] }, 'https://example.com:8443/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com'] }, 'https://example.com../')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com'] }, 'https://example.com./')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com..'] }, 'http://evil.com/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com'] }, 'http://evil.com...:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['evil.com'], blockedOrigins: ['evil.com..'] }, 'http://evil.com/')).toBe(false);
   });
 
   it.each([
@@ -128,82 +127,9 @@ describe('isUrlAllowedByOriginPolicy', () => {
     ['example.*', 'http://example.com:8080/'],
     ['example.com*', 'http://example.com:8080/'],
     ['*.example.com', 'https://a.example.com:8443/'],
-  ] as const)('a portless allowlist host pattern %s cannot absorb the port of %s', (entry, url) => {
+  ] as const)('portless allowlist host pattern %s cannot absorb the port of %s', (entry, url) => {
     expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(false);
     expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url.replace(/:\d+\//, '/'))).toBe(true);
-  });
-
-  it('applies host wildcards to the hostname and the configured port separately', () => {
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['*.example.com:8443'] }, 'https://a.example.com:8443/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['*.example.com:8443'] }, 'https://a.example.com/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['*.example.com'] }, 'https://a.example.com:8443/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['example.c*:8443'] }, 'https://example.com:8443/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['example.c*:8443'] }, 'https://example.com/')).toBe(true);
-  });
-
-  it.each([
-    ['example.com:0443', 'https://example.com/', true],
-    ['example.com:00443', 'wss://example.com/socket', true],
-    ['example.com:080', 'http://example.com/', true],
-    ['example.com:08080', 'http://example.com:8080/', true],
-    ['example.com:08080', 'http://example.com:9090/', false],
-    ['example.com:0443', 'http://example.com/', false],
-  ] as const)('compares a zero-padded entry port by value: %s with %s -> %s', (entry, url, matched) => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [entry] }, url)).toBe(!matched);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(matched);
-  });
-
-  it('matches a dotted wildcard entry against the literal hostname on any port', () => {
-    for (const url of ['http://foo./', 'http://foo.:8080/', 'http://a.b.:9000/'])
-      expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['*.'] }, url), url).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['*.'] }, 'http://foo/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['*.'] }, 'http://foo:8080/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['*.'] }, 'http://foo./')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['*.'] }, 'http://foo/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['*.'] }, 'http://foo.:8080/')).toBe(false);
-  });
-
-  it('keeps whole-URL glob matching for entries whose port is not numeric', () => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['example.com:*'] }, 'http://example.com:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com:*'] }, 'http://example.com:8080/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['[::1]'] }, 'http://[::1]:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['[::1]:8080'] }, 'http://[::1]:8080/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com'] }, 'blob:http://evil.com/uuid')).toBe(false);
-  });
-
-  it('matches the hostname even when the request URL carries credentials', () => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com'] }, 'http://user:pass@evil.com:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com'] }, 'http://example.com@evil.com/')).toBe(false);
-  });
-
-  it('does not block unrelated or lookalike hosts', () => {
-    const policy = { blockedOrigins: ['evil.com'] };
-    for (const url of ['http://notevil.com/', 'http://evil.com.example/', 'http://sub.evil.com/', 'http://example.com/?next=http://evil.com/'])
-      expect(isUrlAllowedByOriginPolicy(policy, url), url).toBe(true);
-  });
-
-  it('keeps exact-port allowlist semantics and accepts the trailing-dot spelling of an allowed host', () => {
-    const policy = { allowedOrigins: ['example.com', 'localhost:3000'] };
-    expect(isUrlAllowedByOriginPolicy(policy, 'https://example.com/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy(policy, 'https://example.com./')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy(policy, 'https://example.com:8443/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://localhost:3000/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://localhost.:3000/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://localhost:3001/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy(policy, 'https://evil.com/')).toBe(false);
-  });
-
-  it('lets the blocklist win over the allowlist on any port', () => {
-    const policy = { allowedOrigins: ['*.example', 'tracker.example:8080'], blockedOrigins: ['tracker.example'] };
-    expect(isUrlAllowedByOriginPolicy(policy, 'https://app.example/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://tracker.example:8080/')).toBe(false);
-    expect(isUrlAllowedByOriginPolicy(policy, 'http://tracker.example./')).toBe(false);
-  });
-
-  it('allows everything without a policy and keeps unparsable URLs to raw matching', () => {
-    expect(isUrlAllowedByOriginPolicy(undefined, 'http://evil.com/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({}, 'http://evil.com:8080/')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['evil.com'] }, 'not a url')).toBe(true);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['example.com'] }, 'not a url')).toBe(false);
+    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [entry] }, url)).toBe(false);
   });
 });

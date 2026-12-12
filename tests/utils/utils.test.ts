@@ -14,30 +14,19 @@
  * limitations under the License.
  */
 
-import { chromium } from 'playwright-core';
-import { canLaunchBundledChromium } from '../helpers/chromium.js';
 import { describe, it, expect } from 'vitest';
+import { canLaunchBundledChromium } from '../helpers/chromium.js';
+import { useChromiumBrowser } from '../helpers/fixtures.js';
 import { createGuid, createHash, createShortGuid } from '../../src/utils/guid.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes } from '../../src/utils/fileUtils.js';
 import { compressAriaSnapshot } from '../../src/utils/ariaCompression.js';
 import { truncateDataUrls } from '../../src/utils/dataUrl.js';
 
 const canRunAriaSnapshotIntegration = await canLaunchBundledChromium();
-
-async function compressHtml(html: string) {
-  const browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-  try {
-    const page = await browser.newPage();
-    await page.setContent(html);
-    const snapshot = await page.ariaSnapshot({ mode: 'ai' });
-    return { snapshot, result: compressAriaSnapshot(snapshot) };
-  } finally {
-    await browser.close().catch(() => undefined);
-  }
-}
+const repeat = <T>(count: number, fn: (index: number) => T): T[] => Array.from({ length: count }, (_, i) => fn(i));
 
 describe('Utils', () => {
-  it('clips at code point boundaries and preserves lone surrogates', () => {
+  it('clips at code point boundaries, preserves lone surrogates, and handles budgets above shared buffer', () => {
     for (const text of ['short', 'aé€🚀z', 'x\uD800y\uDC00z', '🚀'.repeat(5)]) {
       for (let budget = 0; budget <= Buffer.byteLength(text) + 1; budget++) {
         let expected = '';
@@ -49,61 +38,32 @@ describe('Utils', () => {
         expect(truncateToUtf8Bytes(text, budget)).toBe(expected);
       }
     }
+    const large = '€'.repeat(30_000);
+    expect(truncateToUtf8Bytes(large, 70_001)).toBe('€'.repeat(23_333));
+    expect(truncateToUtf8Bytes(large, 90_000)).toBe(large);
   });
 
-  it('clips budgets larger than the shared encode buffer', () => {
-    const text = '€'.repeat(30_000);
-    expect(truncateToUtf8Bytes(text, 70_001)).toBe('€'.repeat(23_333));
-    expect(truncateToUtf8Bytes(text, 90_000)).toBe(text);
-  });
-
-  it('preserves raw SVG suffixes after internal whitespace runs', () => {
-    const spaces = ' \t\u2003'.repeat(100);
-    const svg = `data:image/svg+xml,<svg><text>x${spaces}y</text></svg>`;
-    expect(truncateDataUrls(`${svg}${spaces}end`)).toBe(`data:image/svg+xml,...${spaces}end`);
-    expect(truncateDataUrls(`"${svg}" [ref=e1]`)).toBe('"data:image/svg+xml,..." [ref=e1]');
-    expect(truncateDataUrls(`data:image/svg+xml,<svg x${spaces}\r\nnext`)).toBe('data:image/svg+xml,...\r\nnext');
-  });
-
-  it('keeps identifiers unique and well formed across random pool refills', () => {
-    // 16 + 4 bytes per round consumes several 4 KiB pools.
-    const ids = Array.from({ length: 1000 }, () => [createGuid(), createShortGuid()]).flat();
+  it('generates unique well-formed GUIDs, hashes, and collision-resistant timestamps', () => {
+    const ids = repeat(1000, () => [createGuid(), createShortGuid()]).flat();
     expect(new Set(ids).size).toBe(ids.length);
     for (const [index, id] of ids.entries())
       expect(id).toMatch(index % 2 ? /^[a-f0-9]{8}$/ : /^[a-f0-9]{32}$/);
-  });
 
-  describe('safeIsoTimestampForFileName', () => {
-    it('is filename-safe and collision-resistant within one millisecond', () => {
-      // Default artifact names (screenshots, PDFs, reports) land in an output
-      // directory shared by concurrent sessions; a timestamp alone let two
-      // same-millisecond artifacts overwrite each other.
-      const values = Array.from({ length: 25 }, () => safeIsoTimestampForFileName());
-      for (const value of values) {
-        // No characters the path sanitizer would need to rewrite (it keeps
-        // the final extension-style dot of the ISO milliseconds).
-        expect(value).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9-]+\.[0-9]{3}Z-[a-f0-9]{8}$/);
-      }
-      expect(new Set(values).size).toBe(values.length);
-    });
-  });
+    const timestamps = repeat(25, () => safeIsoTimestampForFileName());
+    for (const value of timestamps)
+      expect(value).toMatch(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9-]+\.[0-9]{3}Z-[a-f0-9]{8}$/);
+    expect(new Set(timestamps).size).toBe(timestamps.length);
 
-  describe('createHash', () => {
-    it('should return the first 7 hex characters of the sha256 digest', () => {
-      expect(createHash('test data')).toBe('916f002');
-    });
-
-    it('should generate different hashes for different data', () => {
-      const hash1 = createHash('test1');
-      const hash2 = createHash('test2');
-      expect(hash1).not.toBe(hash2);
-    });
+    expect(createHash('test data')).toBe('916f002');
+    expect(createHash('test1')).not.toBe(createHash('test2'));
   });
 
   describe('data URL truncation', () => {
     const base64Payload = Buffer.from('<p>hello</p>').toString('base64');
     const encodedPayload = encodeURIComponent(base64Payload);
     const largeParameter = 'a'.repeat(1024);
+    const spaces = ' \t\u2003'.repeat(100);
+    const spacedSvg = `data:image/svg+xml,<svg><text>x${spaces}y</text></svg>`;
 
     it.each([
       ['direct data URL payloads', 'data:text/html;base64,PHAgLz4=', 'data:text/html;base64,...'],
@@ -137,6 +97,9 @@ describe('Utils', () => {
       ['wrappers around raw data URLs', '- img "url(data:image/svg+xml,<svg></svg>)" [ref=e1]', '- img "url(data:image/svg+xml,...)" [ref=e1]'],
       ['refs after encoded raw markup data URLs', '- button "data:image/svg+xml,%3Csvg%3E%3C%2Fsvg%3E" [ref=e1]', '- button "data:image/svg+xml,..." [ref=e1]'],
       ['wrappers around non-markup raw data URLs', '[LOG] url(data:text/plain,hello) done', '[LOG] url(data:text/plain,...) done'],
+      ['raw SVG suffix after internal whitespace runs', `${spacedSvg}${spaces}end`, `data:image/svg+xml,...${spaces}end`],
+      ['quoted raw SVG with internal whitespace runs', `"${spacedSvg}" [ref=e1]`, '"data:image/svg+xml,..." [ref=e1]'],
+      ['unclosed raw SVG ending at CRLF', `data:image/svg+xml,<svg x${spaces}\r\nnext`, 'data:image/svg+xml,...\r\nnext'],
     ])('handles %s', (_description, input, expected) => {
       expect(truncateDataUrls(input)).toBe(expected);
     });
@@ -163,319 +126,166 @@ describe('Utils', () => {
         const prefix = 'data:image/png;base64,';
         const suffix = `${boundary} [ref=e2]`;
         expect(truncateDataUrls(`${prefix}AAAA%2B%2F%3D${suffix}`)).toBe(`${prefix}...${suffix}`);
-      }
+      },
     );
   });
 
   describe('ARIA snapshot compression', () => {
-    it('should collapse repeated non-interactive ARIA nodes', () => {
-      const result = compressAriaSnapshot(repeatedListSnapshot(150));
-
-      expect(result.removed).toBe(140);
-      expect(result.output.split('\n')[0]).toBe('- listitem: Item 1');
-      expect(result.output).toContain('Item 10');
-      expect(result.output).not.toContain('Item 11');
-      expect(result.output).not.toContain('Item 150');
-      expect(result.output).toContain('# playwright-compress: 140 repeated ARIA nodes collapsed');
-      expect(result.output).toContain('browser_evaluate()');
-    });
-
-    it('only groups siblings of the same parent', () => {
-      const items = Array.from({ length: 75 }, (_, index) => `  - paragraph "Item ${index}"`);
-      const snapshot = ['- list:', ...items, '- list:', ...items].join('\n');
-
-      expect(compressAriaSnapshot(snapshot)).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('tracks tab and carriage-return indentation like the full parser', () => {
-      const items = Array.from({ length: 150 }, (_, index) => `- paragraph "Item ${index}"`);
-      expect(compressAriaSnapshot(['- heading "Intro"', '\t- text: tab-indented', ...items].join('\n')).removed).toBe(140);
-      expect(compressAriaSnapshot(['- list:', ...items.map(item => `  ${item}\r`)].join('\n')).removed).toBe(140);
-    });
-
-    it('should not compress snapshots below the safety threshold', () => {
-      const snapshot = repeatedListSnapshot(50);
-
+    it.each([
+      {
+        name: 'repeated non-interactive ARIA nodes',
+        snapshot: repeat(150, i => `- listitem: Item ${i + 1}`).join('\n'),
+        removed: 140,
+        contains: ['- listitem: Item 1', 'Item 10', '# playwright-compress: 140 repeated ARIA nodes collapsed', 'browser_evaluate()'],
+        notContains: ['Item 11', 'Item 150'],
+      },
+      {
+        name: 'repeated ARIA node subtrees',
+        snapshot: repeat(150, i => `- listitem:\n  - text: Item ${i + 1}`).join('\n'),
+        removed: 280,
+        contains: ['Item 10'],
+        notContains: ['Item 11', 'Item 150'],
+      },
+      {
+        name: 'repeated non-interactive nodes with refs',
+        snapshot: repeat(150, i => `- listitem [ref=e${i + 1}]: Item ${i + 1}`).join('\n'),
+        removed: 140,
+        contains: ['Item 10', '# playwright-compress: 140 repeated ARIA nodes collapsed'],
+        notContains: ['Item 11', 'Item 150'],
+      },
+      {
+        name: 'unrelated repeated siblings under a shared parent with refs',
+        snapshot: ['- document:', '  - button "Save" [ref=save]', ...repeat(150, i => `  - text: Item ${i + 1}`)].join('\n'),
+        removed: 140,
+        contains: ['button "Save" [ref=save]', 'Item 10', '# playwright-compress: 140 repeated ARIA nodes collapsed'],
+        notContains: ['Item 11', 'Item 150'],
+      },
+      {
+        name: 'non-interactive lines whose text mentions interactive roles',
+        snapshot: repeat(150, i => `- text: Press the button ${i + 1}`).join('\n'),
+        removed: 140,
+        contains: ['Press the button 10'],
+        notContains: ['Press the button 11', 'Press the button 150'],
+      },
+      {
+        name: 'tab-indented siblings',
+        snapshot: ['- heading "Intro"', '\t- text: tab-indented', ...repeat(150, i => `- paragraph "Item ${i}"`)].join('\n'),
+        removed: 140,
+        contains: [],
+        notContains: [],
+      },
+      {
+        name: 'carriage-return indented siblings',
+        snapshot: ['- list:', ...repeat(150, i => `  - paragraph "Item ${i}"\r`)].join('\n'),
+        removed: 140,
+        contains: [],
+        notContains: [],
+      },
+    ])('collapses $name', ({ snapshot, removed, contains, notContains }) => {
       const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('should collapse repeated ARIA node subtrees', () => {
-      const snapshot = Array.from({ length: 150 }, (_, index) => [
-        '- listitem:',
-        `  - text: Item ${index + 1}`,
-      ].join('\n')).join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result.removed).toBe(280);
-      expect(result.output).toContain('Item 10');
-      expect(result.output).not.toContain('Item 11');
-      expect(result.output).not.toContain('Item 150');
+      expect(result.removed).toBe(removed);
+      for (const expected of contains)
+        expect(result.output).toContain(expected);
+      for (const forbidden of notContains)
+        expect(result.output).not.toContain(forbidden);
     });
 
     it('keeps rare nested role shapes when collapsing repeated card headers', () => {
-      const card = (roles: string[]) => ['- article:', ...roles.map(role => `  - ${role}`)].join('\n');
+      const card = (roles: string[]) => ['- article:', ...roles.map(r => `  - ${r}`)].join('\n');
       const title = '\'heading "Title: headline"\'';
       const detail = '\'paragraph "Description: detail"\'';
       const ordinary = card([title, detail]);
       const alert = card([title, '\'status "Payment: pending"\'']);
       const reversed = card([detail, title]);
       const nested = '- article:\n  - heading "Title":\n    - paragraph: Description';
-      const snapshot = [...Array<string>(120).fill(ordinary), alert, reversed, nested].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
+      const result = compressAriaSnapshot([...Array<string>(120).fill(ordinary), alert, reversed, nested].join('\n'));
       expect(result.output).toContain([alert, reversed, nested].join('\n'));
       expect(result.removed).toBe(110 * 3);
     });
 
-    it('should keep repeated interactive ARIA nodes', () => {
-      const snapshot = Array.from({ length: 150 }, (_, index) => `- button "Action ${index + 1}" [ref=e${index + 1}]`).join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
+    it.each([
+      ['snapshots below the safety threshold', () => repeat(50, i => `- listitem: Item ${i + 1}`).join('\n')],
+      ['siblings under different parents', () => {
+        const items = repeat(75, i => `  - paragraph "Item ${i}"`);
+        return ['- list:', ...items, '- list:', ...items].join('\n');
+      }],
+      ['repeated interactive buttons', () => repeat(150, i => `- button "Action ${i + 1}" [ref=e${i + 1}]`).join('\n')],
+      ['focusable range widget refs', () => [
+        ...repeat(150, i => `- scrollbar "List scroll ${i + 1}" [ref=scroll-${i + 1}]`),
+        ...repeat(150, i => `- separator "Pane splitter ${i + 1}" [ref=splitter-${i + 1}]`),
+      ].join('\n')],
+      ['cursor-pointer card refs', () => repeat(150, i => `- listitem "Card ${i + 1}" [ref=card-${i + 1}] [cursor=pointer]:\n  - text: Card ${i + 1}`).join('\n')],
+      ['non-interactive subtrees with interactive descendants', () => repeat(150, i => `- listitem:\n  - text: Item ${i + 1}\n  - button "Action ${i + 1}" [ref=action-${i + 1}]`).join('\n')],
+      ['rows with protected gridcell descendants', () => ['- grid:', ...repeat(150, i => `  - row:\n    - gridcell "Order ${i + 1}" [ref=cell-${i + 1}]`)].join('\n')],
+      ['actionable treegrid rows', () => ['- treegrid:', ...repeat(150, i => `  - row "Order ${i + 1}" [ref=row-${i + 1}]:\n    - gridcell "Order ${i + 1}"`)].join('\n')],
+      ['deeply nested actionable grid rows without ancestor walks', () => ['- grid:', ...repeat(1500, i => `${'  '.repeat(i + 1)}- row "Order ${i + 1}" [ref=row-${i + 1}]:`)].join('\n')],
+      ['descendants of interactive nodes', () => ['- link "Order" [ref=order-link]:', ...repeat(150, i => `  - text: Detail ${i + 1}`)].join('\n')],
+    ])('preserves %s', (_name, build) => {
+      const snapshot = build();
+      expect(compressAriaSnapshot(snapshot)).toEqual({ output: snapshot, removed: 0 });
     });
 
-    it('should keep repeated focusable range widget refs', () => {
-      const snapshot = [
-        ...Array.from({ length: 150 }, (_, index) => `- scrollbar "List scroll ${index + 1}" [ref=scroll-${index + 1}]`),
-        ...Array.from({ length: 150 }, (_, index) => `- separator "Pane splitter ${index + 1}" [ref=splitter-${index + 1}]`),
-      ].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('should keep repeated cursor-pointer refs', () => {
-      const snapshot = Array.from({ length: 150 }, (_, index) => [
-        `- listitem "Card ${index + 1}" [ref=card-${index + 1}] [cursor=pointer]:`,
-        `  - text: Card ${index + 1}`,
-      ].join('\n')).join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('keeps repeated descendants within a cursor-pointer target', () => {
-      const snapshot = [
-        '- listitem "Card" [ref=card] [cursor=pointer]:',
-        ...Array.from({ length: 150 }, (_, index) => `  - text: Detail ${index + 1}`),
-      ].join('\n');
-
+    it('keeps repeated descendants within a cursor-pointer target only when it carries a ref', () => {
+      const snapshot = ['- listitem "Card" [ref=card] [cursor=pointer]:', ...repeat(150, i => `  - text: Detail ${i + 1}`)].join('\n');
       expect(compressAriaSnapshot(snapshot)).toEqual({ output: snapshot, removed: 0 });
       expect(compressAriaSnapshot(snapshot.replace('[ref=card] ', '')).removed).toBe(140);
     });
 
-    it('should keep repeated non-interactive subtrees that contain interactive descendants', () => {
-      const snapshot = Array.from({ length: 150 }, (_, index) => [
-        '- listitem:',
-        `  - text: Item ${index + 1}`,
-        `  - button "Action ${index + 1}" [ref=action-${index + 1}]`,
-      ].join('\n')).join('\n');
+    describe.skipIf(!canRunAriaSnapshotIntegration)('real Playwright snapshots', () => {
+      const browser = useChromiumBrowser();
 
-      const result = compressAriaSnapshot(snapshot);
+      async function compressHtml(html: string) {
+        const page = await browser.newPage();
+        await page.setContent(html);
+        const snapshot = await page.ariaSnapshot({ mode: 'ai' });
+        return { snapshot, result: compressAriaSnapshot(snapshot) };
+      }
 
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
+      it.each([
+        {
+          name: 'list snapshots with non-actionable refs',
+          html: `<ul>${repeat(150, i => `<li>Item ${i + 1}</li>`).join('')}</ul>`,
+          label: 'Item', snapshotIncludes: '[ref=', outputIncludes: [],
+        },
+        {
+          name: 'lists inside landmarks',
+          html: `<main><ul>${repeat(150, i => `<li>Item ${i + 1}</li>`).join('')}</ul></main>`,
+          label: 'Item', snapshotIncludes: 'main', outputIncludes: ['main'],
+        },
+        {
+          name: 'repeated cards with headings while keeping rare status cards',
+          html: `<main>${repeat(150, i => `<article><h2>Title ${i + 1}</h2><p>Summary ${i + 1}</p></article>`).join('')}<article><h2>Order</h2><p role="status">Payment pending</p></article></main>`,
+          label: 'Title', snapshotIncludes: 'Title 150', outputIncludes: ['Payment pending'],
+        },
+        {
+          name: 'plain table rows',
+          html: `<table><tbody>${repeat(150, i => `<tr><td>Order ${i + 1}</td><td>Status ${i + 1}</td></tr>`).join('')}</tbody></table>`,
+          label: 'Order', snapshotIncludes: 'Order 150', outputIncludes: [],
+        },
+      ])('compresses $name', async ({ html, label, snapshotIncludes, outputIncludes }) => {
+        const { snapshot, result } = await compressHtml(html);
+        expect(snapshot).toContain(snapshotIncludes);
+        expect(snapshot).toContain(`${label} 150`);
+        expect(result.removed).toBeGreaterThan(0);
+        expect(result.output).toContain(`${label} 10`);
+        expect(result.output).not.toContain(`${label} 11`);
+        expect(result.output).not.toContain(`${label} 150`);
+        expect(result.output).toContain('playwright-compress:');
+        for (const text of outputIncludes)
+          expect(result.output).toContain(text);
+      });
 
-    it('should keep repeated rows with protected gridcell descendants', () => {
-      const snapshot = [
-        '- grid:',
-        ...Array.from({ length: 150 }, (_, index) => [
-          '  - row:',
-          `    - gridcell "Order ${index + 1}" [ref=cell-${index + 1}]`,
-        ].join('\n')),
-      ].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('should keep repeated actionable treegrid rows', () => {
-      const snapshot = [
-        '- treegrid:',
-        ...Array.from({ length: 150 }, (_, index) => [
-          `  - row "Order ${index + 1}" [ref=row-${index + 1}]:`,
-          `    - gridcell "Order ${index + 1}"`,
-        ].join('\n')),
-      ].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('should keep deeply nested actionable grid rows without ancestor walks', () => {
-      const snapshot = [
-        '- grid:',
-        ...Array.from({ length: 1500 }, (_, index) => `${'  '.repeat(index + 1)}- row "Order ${index + 1}" [ref=row-${index + 1}]:`),
-      ].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it('should collapse repeated non-interactive nodes even when they have refs', () => {
-      const snapshot = Array.from({ length: 150 }, (_, index) => `- listitem [ref=e${index + 1}]: Item ${index + 1}`).join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result.removed).toBe(140);
-      expect(result.output).toContain('Item 10');
-      expect(result.output).not.toContain('Item 11');
-      expect(result.output).not.toContain('Item 150');
-      expect(result.output).toContain('# playwright-compress: 140 repeated ARIA nodes collapsed');
-    });
-
-    it('should keep descendants of interactive nodes', () => {
-      const snapshot = [
-        '- link "Order" [ref=order-link]:',
-        ...Array.from({ length: 150 }, (_, index) => `  - text: Detail ${index + 1}`),
-      ].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should compress real Playwright list snapshots with non-actionable refs', async () => {
-      const items = Array.from({ length: 150 }, (_, index) => `<li>Item ${index + 1}</li>`).join('');
-      const { snapshot, result } = await compressHtml(`<ul>${items}</ul>`);
-
-      expect(snapshot).toContain('[ref=');
-      expect(snapshot).toContain('Item 150');
-      expect(result.removed).toBeGreaterThan(0);
-      expect(result.output).toContain('Item 10');
-      expect(result.output).not.toContain('Item 11');
-      expect(result.output).not.toContain('Item 150');
-      expect(result.output).toContain('playwright-compress:');
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should compress real Playwright lists inside landmarks', async () => {
-      const items = Array.from({ length: 150 }, (_, index) => `<li>Item ${index + 1}</li>`).join('');
-      const { snapshot, result } = await compressHtml(`<main><ul>${items}</ul></main>`);
-
-      expect(snapshot).toContain('main');
-      expect(snapshot).toContain('Item 150');
-      expect(result.removed).toBeGreaterThan(0);
-      expect(result.output).toContain('main');
-      expect(result.output).toContain('Item 10');
-      expect(result.output).not.toContain('Item 11');
-      expect(result.output).not.toContain('Item 150');
-      expect(result.output).toContain('playwright-compress:');
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should compress real Playwright repeated cards with headings', async () => {
-      const cards = Array.from({ length: 150 }, (_, index) => [
-        '<article>',
-        `<h2>Title ${index + 1}</h2>`,
-        `<p>Summary ${index + 1}</p>`,
-        '</article>',
-      ].join('')).join('');
-      const { snapshot, result } = await compressHtml(`<main>${cards}<article><h2>Order</h2><p role="status">Payment pending</p></article></main>`);
-
-      expect(result.output).toContain('Payment pending');
-      expect(snapshot).toContain('Title 150');
-      expect(result.removed).toBeGreaterThan(0);
-      expect(result.output).toContain('Title 10');
-      expect(result.output).not.toContain('Title 11');
-      expect(result.output).not.toContain('Title 150');
-      expect(result.output).toContain('playwright-compress:');
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should preserve real Playwright slider controls', async () => {
-      const sliders = Array.from({ length: 150 }, (_, index) => `<input type="range" aria-label="Volume ${index + 1}" min="0" max="100" value="50">`).join('');
-      const { snapshot, result } = await compressHtml(`<main>${sliders}</main>`);
-
-      expect(snapshot).toContain('Volume 150');
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-      expect(result.output).toContain('Volume 11');
-      expect(result.output).toContain('Volume 150');
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should preserve real Playwright combobox controls', async () => {
-      const selects = Array.from({ length: 150 }, (_, index) => [
-        `<select aria-label="Choice ${index + 1}">`,
-        '<option>One</option>',
-        '<option>Two</option>',
-        '</select>',
-      ].join('')).join('');
-      const { snapshot, result } = await compressHtml(`<main>${selects}</main>`);
-
-      expect(snapshot).toContain('Choice 150');
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-      expect(result.output).toContain('Choice 11');
-      expect(result.output).toContain('Choice 150');
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should preserve real Playwright actionable grid rows', async () => {
-      const rows = Array.from({ length: 150 }, (_, index) => [
-        `<div role="row" tabindex="0" aria-label="Order ${index + 1}">`,
-        `<span role="gridcell">Order ${index + 1}</span>`,
-        `<span role="gridcell">Status ${index + 1}</span>`,
-        '</div>',
-      ].join('')).join('');
-      const { snapshot, result } = await compressHtml(`<div role="grid">${rows}</div>`);
-
-      expect(snapshot).toContain('Order 150');
-      expect(result).toEqual({ output: snapshot, removed: 0 });
-      expect(result.output).toContain('Order 11');
-      expect(result.output).toContain('Order 150');
-    });
-
-    it.skipIf(!canRunAriaSnapshotIntegration)('should compress real Playwright plain table rows', async () => {
-      const rows = Array.from({ length: 150 }, (_, index) => [
-        '<tr>',
-        `<td>Order ${index + 1}</td>`,
-        `<td>Status ${index + 1}</td>`,
-        '</tr>',
-      ].join('')).join('');
-      const { snapshot, result } = await compressHtml(`<table><tbody>${rows}</tbody></table>`);
-
-      expect(snapshot).toContain('Order 150');
-      expect(result.removed).toBeGreaterThan(0);
-      expect(result.output).toContain('Order 10');
-      expect(result.output).not.toContain('Order 11');
-      expect(result.output).not.toContain('Order 150');
-      expect(result.output).toContain('playwright-compress:');
-    });
-
-    it('should compress unrelated repeated siblings under a shared parent with refs', () => {
-      const snapshot = [
-        '- document:',
-        '  - button "Save" [ref=save]',
-        ...Array.from({ length: 150 }, (_, index) => `  - text: Item ${index + 1}`),
-      ].join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result.removed).toBe(140);
-      expect(result.output).toContain('button "Save" [ref=save]');
-      expect(result.output).toContain('Item 10');
-      expect(result.output).not.toContain('Item 11');
-      expect(result.output).not.toContain('Item 150');
-      expect(result.output).toContain('# playwright-compress: 140 repeated ARIA nodes collapsed');
-    });
-
-    it('should not preserve non-interactive lines based on text content only', () => {
-      const snapshot = Array.from({ length: 150 }, (_, index) => `- text: Press the button ${index + 1}`).join('\n');
-
-      const result = compressAriaSnapshot(snapshot);
-
-      expect(result.removed).toBe(140);
-      expect(result.output).not.toContain('Press the button 11');
-      expect(result.output).not.toContain('Press the button 150');
-      expect(result.output).toContain('Press the button 10');
+      it.each([
+        { name: 'slider controls', html: `<main>${repeat(150, i => `<input type="range" aria-label="Volume ${i + 1}" min="0" max="100" value="50">`).join('')}</main>`, label: 'Volume' },
+        { name: 'combobox controls', html: `<main>${repeat(150, i => `<select aria-label="Choice ${i + 1}"><option>One</option><option>Two</option></select>`).join('')}</main>`, label: 'Choice' },
+        { name: 'actionable grid rows', html: `<div role="grid">${repeat(150, i => `<div role="row" tabindex="0" aria-label="Order ${i + 1}"><span role="gridcell">Order ${i + 1}</span><span role="gridcell">Status ${i + 1}</span></div>`).join('')}</div>`, label: 'Order' },
+      ])('preserves $name', async ({ html, label }) => {
+        const { snapshot, result } = await compressHtml(html);
+        expect(snapshot).toContain(`${label} 150`);
+        expect(result).toEqual({ output: snapshot, removed: 0 });
+        expect(result.output).toContain(`${label} 11`);
+        expect(result.output).toContain(`${label} 150`);
+      });
     });
   });
 });
-
-function repeatedListSnapshot(count: number): string {
-  return Array.from({ length: count }, (_, index) => `- listitem: Item ${index + 1}`).join('\n');
-}

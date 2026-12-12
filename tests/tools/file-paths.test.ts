@@ -26,7 +26,7 @@ import type { ModalState } from '../../src/browser/tab.js';
 import { outputFile, resolveConfig } from '../../src/config.js';
 import { Response } from '../../src/response.js';
 import screenshotTools from '../../src/tools/page/screenshot.js';
-import pdfTools from '../../src/tools/page/pdf.js';
+import { toolByName } from '../helpers/tool.js';
 import { quote } from '../../src/utils/codegen.js';
 import { writeJsonReport } from '../../src/tools/audits/report.js';
 
@@ -51,7 +51,7 @@ describe('output path rendering with real files', () => {
     try {
       const config = await resolveConfig({ outputDir, filePaths: 'absolute' });
       const context = outputContext(config, page);
-      const tool = pdfTools[0];
+      const tool = toolByName(screenshotTools, 'browser_pdf_save');
       await page.setContent('<h1>PDF output</h1>');
 
       const results: string[] = [];
@@ -90,7 +90,7 @@ describe('output path rendering with real files', () => {
         : filePaths === 'relative' ? path.relative(process.cwd(), path.resolve(file)) : file;
       try {
         await page.setContent('<h1>Path rendering</h1>');
-        for (const [tool, filename] of [[screenshotTools[0], 'shot.png'], [pdfTools[0], 'page.pdf']] as const) {
+        for (const [tool, filename] of [[toolByName(screenshotTools, 'browser_take_screenshot'), 'shot.png'], [toolByName(screenshotTools, 'browser_pdf_save'), 'page.pdf']] as const) {
           const response = new Response(context, tool.schema.name, {});
           await tool.prepare({ filename }).run(context, response);
           const file = path.join(path.dirname(reportPath), filename);

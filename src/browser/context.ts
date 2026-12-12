@@ -18,15 +18,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type * as playwright from 'playwright-core';
 
-import { logUnhandledError, testDebug } from '../utils/log.js';
-import { errorMessage } from '../utils/errors.js';
+import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createShortGuid } from '../utils/guid.js';
-import { Tab } from './tab.js';
+import { formatDownloadError, Tab } from './tab.js';
 import type { ToolInfo } from './tab.js';
 import { outputFile } from '../config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
-import { truncateDataUrls } from '../utils/dataUrl.js';
-import { truncateWithMarker } from '../utils/fileUtils.js';
 import { InputRecorder, recorderBufferMs } from './inputRecorder.js';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '../utils/timeout.js';
 
@@ -44,7 +41,6 @@ const idleResumeNotice = 'The browser connection was released after inactivity a
 const pageCloseTimeoutMs = 5_000;
 const pendingDownloadDrainTimeoutMs = 30_000;
 const maxRetainedDownloadErrors = 20;
-const maxDownloadErrorBytes = 2000;
 const pendingPageCloses = new WeakMap<playwright.Page, Promise<void>>();
 
 function pendingPageClose(page: playwright.Page): Promise<void> {
@@ -214,9 +210,7 @@ export class Context {
   private _downloadErrors: string[] = [];
   private _omittedDownloadErrors = 0;
   private _abortController = new AbortController();
-  private _removePageObserver: (() => void) | undefined;
-  private _inputRecorder: InputRecorder | undefined;
-  private _removeRecorderContext: (() => void) | undefined;
+  private _contextCleanups: (() => void)[] = [];
   private _recordingStartFinished: Promise<void> | undefined;
   private _recording: Recording | undefined;
   private _recordingStops = new Set<Promise<void>>();
@@ -459,8 +453,7 @@ export class Context {
     } finally {
       this._recordingStops.delete(stopFinished);
       finishStop();
-      this._lastActivityAt = Date.now();
-      this._scheduleIdleTimeout();
+      this._markActivity();
       this._closeBrowserContextAfterRecording();
     }
   }
@@ -576,7 +569,7 @@ export class Context {
     const settled = promise.catch(error => {
       if (this._downloadErrors.length < maxRetainedDownloadErrors) {
         const label = filename ? ` "${filename}"` : '';
-        this._downloadErrors.push(truncateWithMarker(truncateDataUrls(`Failed to save download${label}: ${errorMessage(error)}`), maxDownloadErrorBytes));
+        this._downloadErrors.push(formatDownloadError(`Failed to save download${label}: ${errorMessage(error)}`));
       } else {
         ++this._omittedDownloadErrors;
       }
@@ -586,8 +579,7 @@ export class Context {
     this._scheduleIdleTimeout();
     void settled.then(() => {
       this._pendingDownloads.delete(settled);
-      this._lastActivityAt = Date.now();
-      this._scheduleIdleTimeout();
+      this._markActivity();
     });
   }
 
@@ -636,8 +628,7 @@ export class Context {
       call.pages.clear();
       if (!recorderControlTools.has(name))
         this._lastToolCallEndedAt = Date.now();
-      this._lastActivityAt = Date.now();
-      this._scheduleIdleTimeout();
+      this._markActivity();
     });
     this._callsByRelease.set(release, call);
     return release;
@@ -666,8 +657,7 @@ export class Context {
       const index = this._runningTools.indexOf(hold);
       if (index !== -1)
         this._runningTools.splice(index, 1);
-      this._lastActivityAt = Date.now();
-      this._scheduleIdleTimeout();
+      this._markActivity();
     });
   }
 
@@ -715,8 +705,7 @@ export class Context {
     this._scheduleIdleTimeout();
     return releaseOnce(() => {
       this._sessionHolds--;
-      this._lastActivityAt = Date.now();
-      this._scheduleIdleTimeout();
+      this._markActivity();
     });
   }
 
@@ -727,6 +716,11 @@ export class Context {
     await this._ensureBrowserContext();
     this._idleClosePromise = undefined;
     return idleResumeNotice;
+  }
+
+  private _markActivity() {
+    this._lastActivityAt = Date.now();
+    this._scheduleIdleTimeout();
   }
 
   private _scheduleIdleTimeout() {
@@ -808,12 +802,8 @@ export class Context {
         idleGroups.delete(this._idleGroup.browserContext);
       this._idleGroup = undefined;
     }
-    this._removePageObserver?.();
-    this._removePageObserver = undefined;
-    this._removeRecorderContext?.();
-    this._removeRecorderContext = undefined;
-    this._inputRecorder?.dispose();
-    this._inputRecorder = undefined;
+    for (const cleanup of this._contextCleanups.splice(0))
+      cleanup();
     this._closeAfterRecording = false;
     for (const tab of this._tabs)
       tab.dispose();
@@ -849,20 +839,21 @@ export class Context {
     }
     group.contexts.add(this);
     this._idleGroup = group;
-    this._lastActivityAt = Date.now();
-    this._scheduleIdleTimeout();
+    this._markActivity();
     try {
       const { browserContext } = result;
       await ensureNetworkPolicyRoutes(this.config, browserContext);
-      this._removeRecorderContext = InputRecorder.attachContext(this, browserContext);
+      this._contextCleanups.push(InputRecorder.attachContext(this, browserContext));
       await this.resolveSessionLog();
-      if (this.sessionLog)
-        this._inputRecorder = await InputRecorder.create(this, browserContext);
+      if (this.sessionLog) {
+        const recorder = await InputRecorder.create(this, browserContext);
+        this._contextCleanups.push(() => recorder.dispose());
+      }
       for (const page of browserContext.pages())
         this._onPageCreated(page);
       const onPage = (page: playwright.Page) => this._onPageCreated(page);
       browserContext.on('page', onPage);
-      this._removePageObserver = () => browserContext.off('page', onPage);
+      this._contextCleanups.push(() => browserContext.off('page', onPage));
       if (this.config.saveTrace)
         await acquireTrace(browserContext);
     } catch (error) {

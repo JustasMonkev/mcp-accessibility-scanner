@@ -16,15 +16,12 @@
 
 import { z } from 'zod';
 
-import { Client } from '@modelcontextprotocol/client';
-
 import { ToolRelay } from './toolRelay.js';
-import { assertToolNotBlocked, isToolBlocked } from './toolPolicy.js';
+import { assertToolNotBlocked, isToolBlocked } from './server.js';
 import { logUnhandledError } from '../utils/log.js';
-import type { ToolPolicy } from './toolPolicy.js';
-import type { CallToolRequestContext, ServerBackend, ClientVersion, ServerBackendContext, Tool, CallToolResult, CallToolRequest } from './server.js';
+import type { CallToolRequestContext, ServerBackend, ClientVersion, ServerBackendContext, Tool, CallToolResult, CallToolRequest, ToolPolicy } from './server.js';
 import { ProxyClientOwner, type SharedClientSlot } from './sharedClientSlot.js';
-import type { Transport } from '@modelcontextprotocol/client';
+import type { Client, Transport } from '@modelcontextprotocol/client';
 
 export type MCPProvider = {
   name: string;
@@ -154,12 +151,6 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
   }
 
   private async _connectClient(factory: MCPProvider): Promise<Client> {
-    const client = new Client({ name: 'Playwright MCP Proxy', version: '0.0.0' });
-    client.setRequestHandler('ping', () => ({}));
-    this._relay.observe(client);
-
-    const transport = await factory.connect();
-    await client.connect(transport);
-    return client;
+    return await this._relay.connectClient({ name: 'Playwright MCP Proxy', version: '0.0.0' }, await factory.connect());
   }
 }

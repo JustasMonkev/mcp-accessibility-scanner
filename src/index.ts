@@ -19,7 +19,6 @@ import { BrowserServerBackend } from './browserServerBackend.js';
 import { resolveConfig } from './config.js';
 import { contextFactory } from './browser/browserContextFactory.js';
 import * as mcpServer from './mcp/server.js';
-import { loadBundledSkills } from './skills.js';
 import { serverInstructions } from './tools.js';
 import { packageJSON } from './utils/package.js';
 
@@ -43,5 +42,5 @@ export async function createConnection(userConfig: Config = {}, contextGetter?: 
       return { browserContext, close: () => browserContext.close() };
     },
   } : contextFactory(config);
-  return mcpServer.createServer('Playwright', packageJSON.version, new BrowserServerBackend(config, factory), false, { title: 'Accessibility Scanner', instructions: serverInstructions(config), redactUrlParams: config.redactUrlParams, skills: await loadBundledSkills() });
+  return mcpServer.createServer('Playwright', packageJSON.version, new BrowserServerBackend(config, factory), false, { title: 'Accessibility Scanner', instructions: serverInstructions(config), redactUrlParams: config.redactUrlParams, skills: await mcpServer.loadBundledSkills() });
 }

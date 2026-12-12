@@ -18,9 +18,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import RE2 from 're2';
 import { z } from 'zod';
-import { defineTabTool, defineTool } from '../tool.js';
+import { defineTabTool, defineTool, generateLocator, mouseButtonSchema, resolveLocator } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
-import { generateLocator } from '../utils.js';
 import { prepareUploadFiles } from './files.js';
 import { axeFilters, axeScanOptions, axeScanSchema, prepareAxeResults, runAxeScan, unscannedFrameLines } from '../audits/axe.js';
 import { stageScanFindings } from '../audits/scanFindings.js';
@@ -455,9 +454,22 @@ export const elementSchema = z.object({
   ref: z.string().describe('Exact target element reference from the page snapshot'),
 });
 
+async function runLocatorAction(
+  tab: Tab,
+  target: { element: string; ref: string },
+  response: Response,
+  formatCall: (code: string) => string,
+  action: (locator: playwright.Locator) => Promise<unknown>
+) {
+  response.setIncludeSnapshot();
+  const { locator, code } = await resolveLocator(tab, target);
+  response.addCode(`await ${formatCall(code)};`);
+  await tab.waitForCompletion(() => action(locator));
+}
+
 const clickSchema = elementSchema.extend({
   doubleClick: z.boolean().optional().describe('Whether to perform a double click instead of a single click'),
-  button: z.enum(['left', 'right', 'middle']).optional().describe('Button to click, defaults to left'),
+  button: mouseButtonSchema,
 });
 
 const click = defineTabTool({
@@ -471,15 +483,9 @@ const click = defineTabTool({
   },
 
   handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    const locator = await tab.refLocator(params);
     const button = params.button;
-    const buttonAttr = button ? `{ button: '${button}' }` : '';
     const method = params.doubleClick ? 'dblclick' : 'click';
-    response.addCode(`await page.${await generateLocator(locator)}.${method}(${buttonAttr});`);
-
-    await tab.waitForCompletion(() => locator[method]({ button }));
+    await runLocatorAction(tab, params, response, code => `${code}.${method}(${button ? `{ button: '${button}' }` : ''})`, locator => locator[method]({ button }));
   },
 });
 
@@ -532,8 +538,6 @@ const drop = defineTabTool({
   },
 
   handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
     const payload: { files?: string[], data?: Record<string, string> } = {};
     if (params.paths?.length)
       payload.files = params.paths;
@@ -541,10 +545,7 @@ const drop = defineTabTool({
       payload.data = params.data;
 
     const files = payload.files ? await prepareUploadFiles(tab.context.config, payload.files) : undefined;
-    const locator = await tab.refLocator(params);
-    response.addCode(`await page.${await generateLocator(locator)}.drop(${JSON.stringify(payload)});`);
-
-    await tab.waitForCompletion(() => locator.drop(files ? { ...payload, files } : payload));
+    await runLocatorAction(tab, params, response, code => `${code}.drop(${JSON.stringify(payload)})`, locator => locator.drop(files ? { ...payload, files } : payload));
   },
 });
 
@@ -558,14 +559,7 @@ const hover = defineTabTool({
     type: 'readOnly',
   },
 
-  handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    const locator = await tab.refLocator(params);
-    response.addCode(`await page.${await generateLocator(locator)}.hover();`);
-
-    await tab.waitForCompletion(() => locator.hover());
-  },
+  handle: (tab, params, response) => runLocatorAction(tab, params, response, code => `${code}.hover()`, locator => locator.hover()),
 });
 
 const selectOptionSchema = elementSchema.extend({
@@ -582,14 +576,7 @@ const selectOption = defineTabTool({
     type: 'destructive',
   },
 
-  handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    const locator = await tab.refLocator(params);
-    response.addCode(`await page.${await generateLocator(locator)}.selectOption(${javascript.formatObject(params.values)});`);
-
-    await tab.waitForCompletion(() => locator.selectOption(params.values));
-  },
+  handle: (tab, params, response) => runLocatorAction(tab, params, response, code => `${code}.selectOption(${javascript.formatObject(params.values)})`, locator => locator.selectOption(params.values)),
 });
 
 export default [

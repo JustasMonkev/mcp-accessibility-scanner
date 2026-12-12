@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import { logUnhandledError } from '../utils/log.js';
+
 export const VERSION = 2;
 export type ProtocolVersion = 2 | 3;
 export const EXTENSION_ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
@@ -25,6 +27,44 @@ export function parseExtensionProtocolVersion(raw: string | undefined): Protocol
   if (trimmed === '2' || trimmed === '3')
     return Number(trimmed) as ProtocolVersion;
   throw new Error(`Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION ${JSON.stringify(raw)}: supported versions are 2 and 3.`);
+}
+
+export type CDPMessage = {
+  id?: number;
+  sessionId?: string;
+  method?: string;
+  params?: any;
+  result?: any;
+  error?: { code?: number; message: string };
+};
+
+export type SendToCDPClient = (message: CDPMessage) => void;
+
+export abstract class ExtensionProtocolBase {
+  protected _sendToCDPClient: SendToCDPClient | null = null;
+  protected readonly _ready = Promise.withResolvers<void>();
+
+  constructor() {
+    void this._ready.promise.catch(logUnhandledError);
+  }
+
+  ready(): Promise<void> {
+    return this._ready.promise;
+  }
+
+  connectOverCDP(sendToCDPClient: SendToCDPClient): void {
+    this._sendToCDPClient = sendToCDPClient;
+  }
+
+  onExtensionConnect(): void {}
+
+  onExtensionDisconnect(reason: string): void {
+    this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
+  }
+
+  protected _emit(message: CDPMessage): void {
+    this._sendToCDPClient?.(message);
+  }
 }
 
 export type Debuggee = { tabId?: number; extensionId?: string; targetId?: string };

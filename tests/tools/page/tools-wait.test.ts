@@ -29,9 +29,15 @@ describe('browser_wait_for', () => {
     const waitFor = vi.fn().mockResolvedValue(undefined);
     const locator: Pick<Locator, 'waitFor'> = { waitFor };
     const getByText = (_text: string | RegExp) => ({ first: () => locator });
-    // SAFETY: the handler and Response only read this page stub and snapshot config.
     const context = { config: {}, currentTabOrDie: () => ({ page: { getByText } }) } as Context;
     return { context, waitFor, response: new Response(context, 'browser_wait_for', {}) };
+  }
+
+  function waitOptions(waitFor: ReturnType<typeof vi.fn>) {
+    return waitFor.mock.calls.map(([{ signal, ...options }]) => {
+      expect(signal).toBeInstanceOf(AbortSignal);
+      return options;
+    });
   }
 
   it.each([false, true])('cancels timed waits and removes their timer (already aborted: %s)', async alreadyAborted => {
@@ -39,8 +45,7 @@ describe('browser_wait_for', () => {
     const controller = new AbortController();
     if (alreadyAborted)
       controller.abort(new Error('Cancelled by caller'));
-    const outcome = waitTools[0].handle(context, { time: 30 }, response, controller.signal)
-        .then(() => undefined, error => error);
+    const outcome = waitTools[0].handle(context, { time: 30 }, response, controller.signal).then(() => undefined, error => error);
     if (!alreadyAborted)
       controller.abort(new Error('Cancelled by caller'));
     await vi.advanceTimersByTimeAsync(0);
@@ -54,7 +59,7 @@ describe('browser_wait_for', () => {
     await fc.assert(fc.asyncProperty(text, text, fc.integer({ min: 0, max: 65 }), fc.boolean(), fc.boolean(), async (ready, gone, seconds, hiddenWins, fail) => {
       const { context, response, waitFor } = setup();
       const winner = hiddenWins ? 'hidden' : 'visible';
-      const observed: { state: string, timeout?: number, signal: AbortSignal }[] = [];
+      const observed: { state: string; timeout?: number; signal: AbortSignal }[] = [];
       const runWait = (options: typeof observed[number]) => {
         observed.push(options);
         if (options.state === winner)
@@ -89,13 +94,9 @@ describe('browser_wait_for', () => {
     const controller = new AbortController();
     waitFor.mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise((_, reject) => {
       const timer = setTimeout(() => reject(new Error('Timed out')), 1000);
-      signal.addEventListener('abort', () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      }, { once: true });
+      signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
     }));
-    const outcome = waitTools[0].handle(context, { text: 'Ready', textGone: 'Loading' }, response, controller.signal)
-        .then(() => undefined, error => error);
+    const outcome = waitTools[0].handle(context, { text: 'Ready', textGone: 'Loading' }, response, controller.signal).then(() => undefined, error => error);
     controller.abort(new Error('Cancelled by caller'));
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
@@ -111,7 +112,6 @@ describe('browser_wait_for', () => {
       const { context, response } = setup();
       const done = vi.fn();
       const pending = waitTools[0].handle(context, { time: requested }, response).then(done);
-      // Node truncates the converted fractional millisecond interval.
       const elapsed = Math.floor(actual * 1000);
       await vi.advanceTimersByTimeAsync(elapsed - 1);
       expect(done).not.toHaveBeenCalled();
@@ -124,25 +124,14 @@ describe('browser_wait_for', () => {
     }), { numRuns: 24, examples: [[500], [30000], [31000], [70000]] });
   });
 
-  // Strip the per-call AbortSignal so option objects can be compared exactly.
-  function waitOptions(waitFor: ReturnType<typeof vi.fn>) {
-    return waitFor.mock.calls.map(([{ signal, ...options }]) => {
-      expect(signal).toBeInstanceOf(AbortSignal);
-      return options;
-    });
-  }
-
   it.each([undefined, 0, 70])('races text and textGone, using time %s as their timeout', async time => {
     const { context, response, waitFor } = setup();
     const pending = waitTools[0].handle(context, { time, text: 'Ready', textGone: 'Loading' }, response);
     await vi.runAllTimersAsync();
     await pending;
-    // A clamped time becomes the waitFor timeout; a missing/zero time leaves the default.
     const timeout = time ? { timeout: 30000 } : {};
     expect(waitOptions(waitFor)).toEqual([{ state: 'visible', ...timeout }, { state: 'hidden', ...timeout }]);
-    // Both stubs resolve immediately, so the appearance wait (first in the race) wins.
     expect(response.result()).toBe('Waited for Ready');
-    // The generated code replays the same cancelling race with the effective (capped) timeout.
     const options = time ? ', timeout: 30000' : '';
     expect(response.code()).toBe([
       '{',
@@ -155,31 +144,25 @@ describe('browser_wait_for', () => {
     ].join('\n'));
   });
 
-  it('waits for text to appear', async () => {
+  it.each([
+    { name: 'text to appear', params: { text: 'Ready' }, expectedOptions: [{ state: 'visible' }], result: 'Waited for Ready', code: `await page.getByText("Ready").first().waitFor({ state: 'visible' });` },
+    { name: 'text to disappear with timeout', params: { time: 2, textGone: 'Loading' }, expectedOptions: [{ state: 'hidden', timeout: 2000 }], result: 'Waited for Loading', code: `await page.getByText("Loading").first().waitFor({ state: 'hidden', timeout: 2000 });` },
+  ])('waits for $name', async ({ params, expectedOptions, result, code }) => {
     const { context, response, waitFor } = setup();
-    await waitTools[0].handle(context, { text: 'Ready' }, response);
-    expect(waitOptions(waitFor)).toEqual([{ state: 'visible' }]);
-    expect(response.result()).toBe('Waited for Ready');
-    expect(response.code()).toBe(`await page.getByText("Ready").first().waitFor({ state: 'visible' });`);
+    await waitTools[0].handle(context, params, response);
+    expect(waitOptions(waitFor)).toEqual(expectedOptions);
+    expect(response.result()).toBe(result);
+    expect(response.code()).toBe(code);
   });
 
-  it('waits for text to disappear with a timeout', async () => {
-    const { context, response, waitFor } = setup();
-    await waitTools[0].handle(context, { time: 2, textGone: 'Loading' }, response);
-    expect(waitOptions(waitFor)).toEqual([{ state: 'hidden', timeout: 2000 }]);
-    expect(response.result()).toBe('Waited for Loading');
-    expect(response.code()).toBe(`await page.getByText("Loading").first().waitFor({ state: 'hidden', timeout: 2000 });`);
-  });
-
-  it('rejects a negative time in the input schema', () => {
+  it('rejects negative time at the schema and missing conditions at runtime', async () => {
     const schema = waitTools[0].schema.inputSchema;
     expect(schema.safeParse({ time: -1, text: 'Ready' }).success).toBe(false);
     expect(schema.safeParse({ time: 0, text: 'Ready' }).success).toBe(true);
-  });
-
-  it.each([{}, { time: 0 }])('preserves missing-condition errors for %j', async params => {
-    const { context, response } = setup();
-    await expect(waitTools[0].handle(context, params, response)).rejects.toThrow('Either time, text or textGone must be provided');
-    expect(vi.getTimerCount()).toBe(0);
+    for (const params of [{}, { time: 0 }]) {
+      const { context, response } = setup();
+      await expect(waitTools[0].handle(context, params, response)).rejects.toThrow('Either time, text or textGone must be provided');
+      expect(vi.getTimerCount()).toBe(0);
+    }
   });
 });
