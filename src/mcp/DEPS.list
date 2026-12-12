@@ -8,6 +8,7 @@
 
 [server.ts]
 ../utils/log.js
+../utils/telemetry.js
 ../utils/url/urlRedaction.js
 
 [start.ts]

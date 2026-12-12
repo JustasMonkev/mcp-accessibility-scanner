@@ -14,201 +14,56 @@
  * limitations under the License.
  */
 
-import { randomBytes, randomUUID } from 'node:crypto';
-import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
-import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, isSpanContextValid, metrics, trace } from '@opentelemetry/api';
-import { resolveOutputDir } from './config.js';
+import { Session, TelemetryStorage } from './telemetryStorage.js';
 import { knownToolNames } from './tools.js';
-import { observations } from './utils/telemetry.js';
-import { rejectAfterTimeout, rejectOnAbort, settleWithin, sleep } from './utils/timeout.js';
+import { measure, observations, warnOnce } from './utils/telemetry.js';
+import { rejectAfterTimeout, rejectOnAbort, settleWithin } from './utils/timeout.js';
 
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Attributes, Span, SpanContext, Tracer } from '@opentelemetry/api';
 import type { FullConfig } from './config.js';
-import type { Observation, Phase } from './utils/telemetry.js';
+import type { PageEvidence, Screenshots, ToolEvent } from './telemetryStorage.js';
+import type { Findings, Observation, ObservedPage, Phase } from './utils/telemetry.js';
 
 const serviceName = 'mcp-accessibility-scanner';
 const impacts = ['critical', 'serious', 'moderate', 'minor', 'unknown'];
-const emptySummary = summarize(newSession());
-const mib = 1024 * 1024;
-const warned = new Set<string>();
+const emptySummary = new Session().summary();
 
-type Session = ReturnType<typeof newSession>;
+type ToolCall = {
+  root: { ids: SpanContext, end(failed: boolean, fields: Attributes): void };
+  session: Session;
+  event: ToolEvent;
+  images: Screenshots;
+  requestedImages: number;
+  labels: Attributes;
+  signal?: AbortSignal;
+  start: number;
+  finished: boolean;
+};
 
-function warnOnce(reason: string) {
-  if (warned.has(reason))
-    return;
-  warned.add(reason);
-  process.stderr.write(`[telemetry] ${reason}\n`);
+function bestEffort<T>(record: () => T) {
+  try {
+    return record();
+  } catch {
+    warnOnce('Telemetry unavailable. Continuing without this measurement.');
+  }
 }
 
-function newSession() {
-  return {
-    id: 'run-' + new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID(),
-    count: 0, bytes: 0, skipped: 0, dropped: 0, storage: 'healthy',
-    active: 0, last: Date.now(), calls: 0, pages: 0,
-    violations: {} as Record<string, number>,
-    tools: {} as Record<string, { calls: number, success: number, error: number, cancelled: number, timeout: number, totalMs: number, maxMs: number }>,
-    phases: {} as Record<string, number>,
-  };
-}
-
-function category(error: unknown) {
-  if (!(error instanceof Error))
-    return 'execution';
-  if (error.name === 'TimeoutError' || /timed out|timeout .*exceeded/i.test(error.message))
+function category(error: unknown, signal?: AbortSignal) {
+  const reason = signal?.aborted ? signal.reason : error;
+  if (reason instanceof Error && (reason.name === 'TimeoutError' || /timed out|timeout .*exceeded/i.test(reason.message)))
     return 'timeout';
-  if (error.name === 'AbortError')
+  if (signal?.aborted || (error instanceof Error && error.name === 'AbortError'))
     return 'cancelled';
-  return error.name === 'ZodError' || error.name === 'ProtocolError' ? 'request' : 'execution';
-}
-
-async function directory(dir: string) {
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  if (!(await fs.lstat(dir)).isDirectory())
-    throw new Error('Invalid telemetry directory');
-}
-
-function alive(pid: number) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
-}
-
-// Only files in an owner-marked run are candidates for expiry. Never follow
-// links or recursively delete an entire directory supplied by a user.
-async function inventory(root: string, retentionDays?: number) {
-  let total = 0;
-  for (const entry of await fs.readdir(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^run-[0-9T.Z-]+-[0-9a-f-]{36}$/.test(entry.name))
-      continue;
-    const dir = path.join(root, entry.name);
-    const shotsDir = path.join(dir, 'screenshots');
-    const files: string[] = [];
-    let pid = 0;
-    for (const item of await fs.readdir(dir, { withFileTypes: true })) {
-      if (item.isDirectory() && item.name === 'screenshots') {
-        for (const shot of await fs.readdir(shotsDir, { withFileTypes: true })) {
-          if (shot.isFile() && /^[0-9a-f-]{36}\.png$/.test(shot.name))
-            files.push(path.join(shotsDir, shot.name));
-        }
-      } else if (item.isFile() && /^(events\.jsonl|summary\.(md|json)|\.scanner-\d+)$/.test(item.name)) {
-        if (item.name.startsWith('.scanner-'))
-          pid = Number(item.name.slice(9));
-        files.push(path.join(dir, item.name));
-      }
-    }
-    if (!pid)
-      continue;
-    const stats = await Promise.all(files.map(file => fs.lstat(file)));
-    if (retentionDays && Date.now() - stats.reduce((max, st) => Math.max(max, st.mtimeMs), 0) > retentionDays * 86400000 && !alive(pid)) {
-      await Promise.all(files.map(file => fs.unlink(file)));
-      await fs.rmdir(shotsDir).catch(() => {});
-      await fs.rmdir(dir).catch(() => {});
-    } else {
-      total += stats.reduce((sum, st) => sum + st.size, 0);
-    }
-  }
-  return total;
-}
-
-// Directory lock + unique owner file prevents stale-lock recovery from
-// removing a live writer's lock. Never follow a lock symlink.
-async function withLock(root: string, fn: () => Promise<void>) {
-  const lock = path.join(root, '.write-lock');
-  const owner = path.join(lock, `${process.pid}-${randomUUID()}`);
-  for (let attempt = 0; ; ++attempt) {
-    try {
-      await fs.mkdir(lock, { mode: 0o700 });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 40)
-        throw error;
-      if (attempt === 1) {
-        try {
-          const stat = await fs.lstat(lock);
-          const entries = stat.isDirectory() ? await fs.readdir(lock) : undefined;
-          const match = entries?.length === 1 ? /^(\d+)-[a-f0-9-]{36}$/.exec(entries[0]) : null;
-          if (match && !alive(Number(match[1]))) {
-            await fs.unlink(path.join(lock, match[0]));
-            await fs.rmdir(lock);
-          } else if (entries && !entries.length && Date.now() - stat.mtimeMs > 60000) {
-            await fs.rmdir(lock);
-          }
-        } catch {}
-      }
-      await sleep(20);
-    }
-  }
-  try {
-    await fs.writeFile(owner, '', { flag: 'wx', mode: 0o600 });
-    await fn();
-  } finally {
-    await fs.unlink(owner).catch(() => {});
-    await fs.rmdir(lock).catch(() => {});
-  }
-}
-
-async function replace(dir: string, name: string, text: string) {
-  const temp = path.join(dir, '.' + randomUUID());
-  await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
-  await fs.rename(temp, path.join(dir, name)).catch(async error => {
-    await fs.unlink(temp).catch(() => {});
-    throw error;
-  });
-}
-
-// MCP resource boundary: never derive from a spread of an event so URLs,
-// artifacts and trace identifiers stay out of resources.
-function summarize(s: Session) {
-  const tools = Object.entries(s.tools)
-      .map(([tool, stats]) => ({ tool, ...stats, averageMs: Math.round(stats.totalMs / stats.calls) }))
-      .sort((a, b) => b.totalMs - a.totalMs);
-  const errors: { tool: string, error: number, cancelled: number, timeout: number }[] = [];
-  const insights = tools.length ? [`${tools[0].tool} used the most cumulative time (${tools[0].totalMs} ms).`] : [];
-  for (const t of tools) {
-    if (t.error || t.cancelled || t.timeout)
-      errors.push({ tool: t.tool, error: t.error, cancelled: t.cancelled, timeout: t.timeout });
-    if (t.error + t.timeout >= 2)
-      insights.push(`${t.tool} failed or timed out ${t.error + t.timeout} times in ${t.calls} calls.`);
-    if (t.maxMs >= 5000)
-      insights.push(`${t.tool} took up to ${t.maxMs} ms.`);
-  }
-  return { calls: s.calls, pagesScanned: s.pages, violations: s.violations, performance: { tools, phaseMs: s.phases, insights }, errors };
-}
-
-function renderSummary(s: Session, otlp: string) {
-  const summary = summarize(s);
-  const { dropped, storage, skipped } = s;
-  const { tools, insights, phaseMs } = summary.performance;
-  const markdown = [
-    '# Scanner performance', '',
-    `${summary.calls} calls · ${summary.pagesScanned} Axe page/variant scans`,
-    'Affected nodes by impact: ' + JSON.stringify(summary.violations), '',
-    '| Tool | Calls | Mean ms | Max ms | Errors | Timeouts | Cancelled |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
-    ...tools.map(t => `| ${t.tool} | ${t.calls} | ${t.averageMs} | ${t.maxMs} | ${t.error} | ${t.timeout} | ${t.cancelled} |`),
-    '', '## Insights', '', ...insights.map(line => '- ' + line),
-    '', '## Phases (nested durations can overlap)', '',
-    ...Object.entries(phaseMs).map(([name, ms]) => `- ${name}: ${ms} ms`),
-    '', '## Telemetry health', '', `Storage: ${storage}. Export: ${otlp}. Dropped events: ${dropped}. Skipped screenshots: ${skipped}.`, '',
-  ].join('\n');
-  return { json: JSON.stringify({ ...summary, health: { eventsDropped: dropped, screenshotsSkipped: skipped, storage, otlp } }, null, 2) + '\n', markdown };
+  return error instanceof Error && (error.name === 'ZodError' || error.name === 'ProtocolError') ? 'request' : 'execution';
 }
 
 export class Telemetry {
-  private _root: string;
+  private readonly _storage: TelemetryStorage;
   private _options: NonNullable<FullConfig['telemetry']>;
-  private _tail = Promise.resolve();
-  private _pending = 0;
-  private _buffers = 0;
-  private _full = false;
-  private _sessions = new WeakMap<object, Session>();
+  private _sessions = new WeakMap<WeakKey, Session>();
   private _browser: string;
   private _otlp = 'local';
   private _degraded = false;
@@ -217,7 +72,7 @@ export class Telemetry {
   private _shutdownOtel?: () => Promise<unknown>;
 
   constructor(config: FullConfig) {
-    this._root = path.resolve(resolveOutputDir(config), 'telemetry');
+    this._storage = new TelemetryStorage(config);
     this._options = config.telemetry ?? {};
     this._browser = ['chromium', 'firefox', 'webkit'].includes(config.browser.browserName) ? config.browser.browserName : 'unknown';
   }
@@ -227,45 +82,6 @@ export class Telemetry {
     warnOnce('OpenTelemetry provider or export failed. Local recording remains enabled.');
   }
 
-  private _canCapture(s: Session, bytes = 1) {
-    return !this._full && s.count < (this._options.maxScreenshots ?? 100) && s.bytes + bytes <= (this._options.maxStorageMb ?? 250) * mib;
-  }
-
-  private _queue(s: Session, write: (dir: string, remaining: number) => Promise<void>, bytes = 0) {
-    if (this._pending >= 256 || this._buffers + bytes > 32 * mib) {
-      warnOnce('Local telemetry queue full; dropping records.');
-      return false;
-    }
-    this._pending++;
-    this._buffers += bytes;
-    this._tail = this._tail.then(async () => {
-      await directory(this._root);
-      await withLock(this._root, async () => {
-        const remaining = (this._options.maxTotalStorageMb ?? 2048) * mib - await inventory(this._root, this._options.retentionDays);
-        this._full = remaining < 65536;
-        if (remaining <= 0)
-          throw new Error('Budget exhausted');
-        const dir = path.join(this._root, s.id);
-        await directory(dir);
-        await fs.writeFile(path.join(dir, '.scanner-' + process.pid), '', { flag: 'wx', mode: 0o600 }).catch(error => {
-          if (error.code !== 'EEXIST')
-            throw error;
-        });
-        await write(dir, remaining);
-      });
-    }).catch(() => {
-      s.storage = 'degraded';
-      bytes ? s.skipped++ : s.dropped++;
-      warnOnce('Local storage unavailable or budget exhausted. Check output permissions, free space and telemetry limits.');
-    }).finally(() => {
-      this._pending--;
-      this._buffers -= bytes;
-    });
-    return true;
-  }
-
-  // Private providers for the CLI. Never install a process-wide provider or
-  // attach our exporter to spans created by unrelated libraries.
   async initialize(programmatic = false) {
     try {
       let meter;
@@ -328,16 +144,16 @@ export class Telemetry {
   }
 
   async shutdown() {
-    await settleWithin(Promise.all([this._tail, this._shutdownOtel?.().catch(() => this._degrade())]), 3000);
+    await settleWithin(Promise.all([this._storage.flush(), this._shutdownOtel?.().catch(() => this._degrade())]), 3000);
   }
 
-  private _session(key: object) {
-    let s = this._sessions.get(key);
-    if (!s || (!s.active && Date.now() - s.last >= 30 * 60 * 1000)) {
-      s = newSession();
-      this._sessions.set(key, s);
+  private _session(key: WeakKey) {
+    let session = this._sessions.get(key);
+    if (!session || (!session.active && Date.now() - session.last >= 30 * 60 * 1000)) {
+      session = new Session();
+      this._sessions.set(key, session);
     }
-    return s;
+    return session;
   }
 
   private _startSpan(name: string, attributes: Attributes, parent?: SpanContext, traceparent?: unknown) {
@@ -349,7 +165,6 @@ export class Telemetry {
       if (match)
         ids = { traceId: match[1], spanId: match[2], traceFlags: parseInt(match[3], 16) & 1, isRemote: true };
       if (!ids || !isSpanContextValid(ids)) {
-        // Do not pass baggage, tracestate or arbitrary caller context to providers.
         const active = parent ?? (this._otlp === 'host' ? trace.getActiveSpan()?.spanContext() : undefined);
         ids = active && isSpanContextValid(active) ? { traceId: active.traceId, spanId: active.spanId, traceFlags: active.traceFlags, isRemote: active.isRemote } : undefined;
       }
@@ -383,8 +198,6 @@ export class Telemetry {
   }
 
   attach(mcp: McpServer, lookup?: (id: string) => object | undefined) {
-    // Each stateless HTTP request has a new Server. Only a verified, live
-    // browser context can bridge requests. Never key by a caller-provided ID.
     const resolve = (id: unknown) => {
       if (id === undefined)
         return mcp;
@@ -401,162 +214,146 @@ export class Telemetry {
       const uri = 'telemetry://current/' + key;
       mcp.registerResource('telemetry-' + key, uri, { mimeType: 'application/json', cacheHint: { ttlMs: 0, cacheScope: 'private' } }, (_url, ctx) => {
         const session = resolve(ctx.mcpReq._meta?.browserSessionId);
-        const data = session ? summarize(this._session(session)) : emptySummary;
+        const data = session ? this._session(session).summary() : emptySummary;
         return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(key === 'summary' ? data : data[key]) }] };
       });
     }
   }
 
-  async call<T>(session: object, name: string, work: () => Promise<T>, signal?: AbortSignal, traceparent?: unknown): Promise<T> {
-    const s = this._session(session);
+  async call<T>(key: WeakKey, name: string, work: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal, traceparent?: unknown): Promise<T> {
+    const call = bestEffort(() => this._begin(key, name, signal, traceparent));
+    if (!call)
+      return work(signal);
+
+    const scope = this._scope(call, call.root.ids);
+    ++call.session.active;
+    try {
+      const result = await observations.run(scope, work, signal);
+      if (!call.event.errorCategory && bestEffort(() => result && typeof result === 'object' && 'isError' in result && result.isError)) {
+        call.event.status = 'error';
+        call.event.errorCategory = 'execution';
+      }
+      return result;
+    } catch (error) {
+      scope.failure(error);
+      throw error;
+    } finally {
+      call.finished = true;
+      --call.session.active;
+      try {
+        call.session.skipped += call.requestedImages - call.images.size;
+        this._finish(call);
+      } catch {
+        this._storage.discard(call.session, call.images);
+        warnOnce('Could not finish telemetry for this call.');
+      }
+    }
+  }
+
+  private _begin(key: WeakKey, name: string, signal?: AbortSignal, traceparent?: unknown): ToolCall {
+    const session = this._session(key);
     const fallback = name.startsWith('webmcp_') ? 'webmcp' : 'unknown';
     const tool = knownToolNames.has(name) ? name : fallback;
     const labels = { 'mcp.method.name': 'tools/call', 'gen_ai.tool.name': tool, 'browser.engine': this._browser };
-    const root = this._startSpan('tools/call ' + tool, labels, undefined, traceparent);
-    const event = {
-      tool, timestamp: new Date().toISOString(), traceId: root.ids.traceId, spanId: root.ids.spanId, parentSpanId: root.parentSpanId,
-      browser: this._browser, status: 'success' as 'success' | 'error' | 'cancelled' | 'timeout',
-      errorCategory: undefined as string | undefined, durationMs: 0, pagesScanned: 0,
-      violations: {} as Record<string, number>,
-      pages: [] as { spanId: string, url?: string, screenshot?: string }[],
-      phases: [] as { name: Phase, spanId: string, parentSpanId: string, startMs: number, durationMs: number, failed: boolean }[],
-    };
     const start = performance.now();
-    const failure = (error: unknown) => {
-      event.errorCategory = category(error);
-      event.status = event.errorCategory === 'timeout' || event.errorCategory === 'cancelled' ? event.errorCategory : 'error';
+    const root = this._startSpan('tools/call ' + tool, labels, undefined, traceparent);
+    const event: ToolEvent = {
+      tool, browser: this._browser, timestamp: new Date().toISOString(),
+      traceId: root.ids.traceId, spanId: root.ids.spanId, parentSpanId: root.parentSpanId,
+      status: 'success', durationMs: 0, pagesScanned: 0, violations: {}, pages: [], phases: [],
     };
-    let finished = false;
-    const makeScope = (parent: SpanContext): Observation => {
-      const step = async <R>(phase: Phase, fn: () => Promise<R>, detailed = false): Promise<R> => {
-        if (finished || (detailed && this._options.detail !== 'detailed'))
-          return fn();
-        const child = this._startSpan(phase, labels, parent);
-        const before = performance.now();
-        let failed = true;
-        try {
-          const result = await observations.run(makeScope(child.ids), fn);
-          failed = false;
-          return result;
-        } finally {
-          if (!finished && event.phases.length < 4096) {
-            event.phases.push({
-              name: phase, spanId: child.ids.spanId, parentSpanId: parent.spanId,
-              startMs: Math.round(before - start), durationMs: Math.round(performance.now() - before), failed,
-            });
-          }
-          child.end(failed);
-        }
-      };
-      return {
-        failure,
-        step,
-        page: async (page, failed, findings) => {
-          if (finished || signal?.aborted)
-            return;
-          try {
-            if (findings) {
-              ++event.pagesScanned;
-              for (const impact of impacts) {
-                const count = findings.byImpact[impact];
-                if (Number.isSafeInteger(count) && count > 0)
-                  event.violations[impact] = (event.violations[impact] ?? 0) + count;
-              }
-            }
-            const parsed = URL.parse(page.url());
-            const record: typeof event.pages[number] = {
-              spanId: parent.spanId,
-              url: parsed && (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? (parsed.origin + parsed.pathname).slice(0, 2048) : undefined,
-            };
-            event.pages.push(record);
-            const mode = this._options.screenshots ?? 'audits';
-            const audit = tool.startsWith('audit_') || tool.startsWith('scan_page');
-            if (mode === 'off' || !(mode === 'all' || (mode === 'audits' && audit) || failed || findings?.totalRules))
-              return;
-            if (!this._canCapture(s) || page.isClosed()) {
-              ++s.skipped;
-              return;
-            }
-            const png = await step('screenshot', () =>
-              rejectOnAbort(() => rejectAfterTimeout(
-                  page.screenshot({ type: 'png', fullPage: false, scale: 'css', timeout: 1500 }), 1600, 'Telemetry screenshot timeout'), signal));
-            if (finished)
-              return;
-            if (png.length && this._canCapture(s, png.length) && this._queue(s, async (dir, remaining) => {
-              // Reserve space for events and summaries ahead of binary evidence.
-              if (png.length + 65536 > remaining) {
-                this._full = true;
-                s.skipped++;
-                return;
-              }
-              const name = 'screenshots/' + randomUUID() + '.png';
-              await directory(path.join(dir, 'screenshots'));
-              await fs.writeFile(path.join(dir, name), png, { flag: 'wx', mode: 0o600 });
-              record.screenshot = name;
-            }, png.length)) {
-              s.count++;
-              s.bytes += png.length;
-            } else {
-              s.skipped++;
-            }
-          } catch {
-            ++s.skipped;
-            warnOnce('Screenshot unavailable. Continuing without visual evidence.');
-          }
-        },
-      };
-    };
+    return { session, event, labels, signal, start, root, finished: false, images: new Map(), requestedImages: 0 };
+  }
 
-    ++s.active;
+  private _scope(call: ToolCall, parent: SpanContext): Observation {
+    const { event } = call;
+    return {
+      failure(error) {
+        if (call.finished)
+          return;
+        const reason = bestEffort(() => category(error, call.signal)) ?? 'execution';
+        event.errorCategory = reason;
+        event.status = reason === 'timeout' || reason === 'cancelled' ? reason : 'error';
+      },
+      step: (phase, work, detailed) => {
+        if (call.finished || (detailed && this._options.detail !== 'detailed'))
+          return work();
+        return this._step(call, parent, phase, work);
+      },
+      page: (...args) => this._page(call, parent.spanId, ...args),
+    };
+  }
+
+  private async _step<T>(call: ToolCall, parent: SpanContext, phase: Phase, work: () => Promise<T>) {
+    const start = bestEffort(() => performance.now());
+    if (start === undefined)
+      return work();
+    const child = this._startSpan(phase, call.labels, parent);
+    let failed = true;
     try {
-      const result = await observations.run(makeScope(root.ids), work);
-      if (result && typeof result === 'object' && 'isError' in result && result.isError && !event.errorCategory)
-        failure(undefined);
+      const result = await observations.run(this._scope(call, child.ids), work);
+      failed = false;
       return result;
-    } catch (error) {
-      failure(error);
-      throw error;
     } finally {
-      finished = true;
-      --s.active;
-      if (signal?.aborted) {
-        event.status = category(signal.reason) === 'timeout' ? 'timeout' : 'cancelled';
-        event.errorCategory = event.status;
+      child.end(failed);
+      if (!call.finished && call.event.phases.length < 4096) {
+        bestEffort(() => call.event.phases.push({
+          name: phase, spanId: child.ids.spanId, parentSpanId: parent.spanId,
+          startMs: Math.round(start - call.start), durationMs: Math.round(performance.now() - start), failed,
+        }));
       }
-      event.durationMs = Math.round(performance.now() - start);
-      const fields: Record<string, string> = { 'tool.status': event.status };
-      if (event.errorCategory)
-        fields['error.type'] = event.errorCategory;
-      root.end(event.status !== 'success', {
-        ...fields,
-        'audit.pages_scanned': event.pagesScanned,
-        ...Object.fromEntries(Object.entries(event.violations).map(([key, count]) => ['audit.violations.' + key, count])),
-      });
-      this._recordMetrics?.(event.durationMs, { ...labels, ...fields }, event.pagesScanned, event.violations);
-      s.last = Date.now();
-      ++s.calls;
-      const stats = s.tools[tool] ??= { calls: 0, success: 0, error: 0, cancelled: 0, timeout: 0, totalMs: 0, maxMs: 0 };
-      ++stats.calls;
-      ++stats[event.status];
-      stats.totalMs += event.durationMs;
-      stats.maxMs = Math.max(stats.maxMs, event.durationMs);
-      s.pages += event.pagesScanned;
-      for (const [impact, count] of Object.entries(event.violations))
-        s.violations[impact] = (s.violations[impact] ?? 0) + count;
-      for (const phase of event.phases)
-        s.phases[phase.name] = (s.phases[phase.name] ?? 0) + phase.durationMs;
-      if (!this._queue(s, async (dir, remaining) => {
-        const line = JSON.stringify(event) + '\n';
-        const { json, markdown } = renderSummary(s, this._degraded ? 'degraded' : this._otlp);
-        if (Buffer.byteLength(line) + Buffer.byteLength(json) + Buffer.byteLength(markdown) > remaining)
-          throw new Error('Budget exhausted');
-        await fs.appendFile(path.join(dir, 'events.jsonl'), line, {
-          flag: constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW, mode: 0o600,
-        });
-        await replace(dir, 'summary.json', json);
-        await replace(dir, 'summary.md', markdown);
-      }))
-        s.dropped++;
     }
+  }
+
+  private async _page(call: ToolCall, spanId: string, page: ObservedPage, failed: boolean, findings?: Findings) {
+    const { event, session, signal } = call;
+    if (call.finished || signal?.aborted)
+      return;
+    try {
+      if (findings) {
+        ++event.pagesScanned;
+        for (const impact of impacts) {
+          const count = findings.byImpact[impact];
+          if (Number.isSafeInteger(count) && count > 0)
+            event.violations[impact] = (event.violations[impact] ?? 0) + count;
+        }
+      }
+      const record: PageEvidence = { spanId };
+      const url = URL.parse(page.url());
+      if (url && (url.protocol === 'https:' || url.protocol === 'http:'))
+        record.url = (url.origin + url.pathname).slice(0, 2048);
+      event.pages.push(record);
+
+      const mode = this._options.screenshots ?? 'audits';
+      const audit = event.tool.startsWith('audit_') || event.tool.startsWith('scan_page');
+      const capture = mode === 'all' || (mode === 'audits' && audit) || failed || findings?.totalRules;
+      if (mode === 'off' || !capture)
+        return;
+      ++call.requestedImages;
+      if (!this._storage.canCapture(session) || page.isClosed())
+        return;
+      const png = await measure('screenshot', () => rejectOnAbort(() => rejectAfterTimeout(
+          page.screenshot({ type: 'png', fullPage: false, scale: 'css', timeout: 1500 }), 1600, 'Telemetry screenshot timeout'), signal));
+      if (!call.finished && this._storage.canCapture(session, png.length))
+        this._storage.buffer(call.images, record, png);
+    } catch {
+      warnOnce('Screenshot unavailable. Continuing without visual evidence.');
+    }
+  }
+
+  private _finish(call: ToolCall) {
+    const { event, session, labels, root } = call;
+    event.durationMs = Math.round(performance.now() - call.start);
+    const fields: Record<string, string> = { 'tool.status': event.status };
+    if (event.errorCategory)
+      fields['error.type'] = event.errorCategory;
+    root.end(event.status !== 'success', {
+      ...fields,
+      'audit.pages_scanned': event.pagesScanned,
+      ...Object.fromEntries(Object.entries(event.violations).map(([key, count]) => ['audit.violations.' + key, count])),
+    });
+    this._recordMetrics?.(event.durationMs, { ...labels, ...fields }, event.pagesScanned, event.violations);
+    session.record(event);
+    this._storage.enqueue(session, event, call.images, this._degraded ? 'degraded' : this._otlp);
   }
 }

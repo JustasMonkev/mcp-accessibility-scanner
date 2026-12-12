@@ -472,7 +472,7 @@ Clients on the MCP 2026-07-28 revision no longer send the `initialize` handshake
 
 ## Tool telemetry and OpenTelemetry
 
-Telemetry is **off by default** and independent of Playwright traces and session logging. Add `--otel` to your MCP server arguments and reconnect. No collector is required.
+Telemetry is **off by default** and independent of Playwright traces and session logging. No collector is required. For local-only recording, unset any inherited `OTEL_EXPORTER_OTLP_ENDPOINT` or set `OTEL_SDK_DISABLED=true` in the scanner environment before adding `--otel` and reconnecting.
 
 ```json
 {
@@ -516,6 +516,8 @@ For an explicit browser session, pass its live handle in `params._meta.browserSe
 Storage limits cover scanner telemetry, not ordinary reports. The scanner skips screenshots first, then drops records if necessary. Limits are per output directory, not machine-wide. Optional age-based cleanup runs during writes and only removes known telemetry files in expired runs whose owning process has exited. Use a local filesystem, not a directory shared between hosts. Persistence and export are best effort: bounded queues, deduplicated stderr warnings and a bounded shutdown flush protect scanning when a collector or disk is unavailable.
 
 ### Export traces and metrics
+
+When embedding the scanner, await `server.close()` on the server returned by `createConnection()` to give pending local writes up to three seconds to finish. Host providers stay running.
 
 To send CLI traces and metrics, enable `--otel` **and** set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP base URL (for example `http://127.0.0.1:4318`). The built-in exporters append `/v1/traces` and `/v1/metrics`. Without that variable the CLI stays local. Use HTTPS for remote collectors. The scanner does not start a collector. For programmatic use, `createConnection({ telemetry: { enabled: true, detail: 'detailed' } })` writes local artifacts and uses the host's registered OpenTelemetry providers; it never installs or shuts down global providers.
 

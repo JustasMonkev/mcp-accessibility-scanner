@@ -22,6 +22,7 @@ import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import { InProcessTransport } from './inProcessTransport.js';
 import { createUrlRedactor, redactToolResult } from '../utils/url/urlRedaction.js';
 import { logUnhandledError } from '../utils/log.js';
+import { observations } from '../utils/telemetry.js';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
 import type { SkillCatalog, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
@@ -153,6 +154,7 @@ export function createServer(name: string, version: string, backend: ServerBacke
     } catch (error) {
       if (ProtocolError.isInstance(error))
         throw error;
+      observations.getStore()?.failure(error);
       return redactToolResult({
         content: [{ type: 'text', text: '### Result\n' + String(error) }],
         isError: true,

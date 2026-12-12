@@ -234,6 +234,7 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
       const scanning = measure('variant.scan', () => scanVariant(tab, variant, original, params, scanSignal), true);
       inFlight = scanning;
       const scan = await dialog.guard(scanning, { variant: variant.name });
+      scanSignal.throwIfAborted();
       baseline ??= scan;
       compareWithBaseline(baseline, scan, params.maxNodesPerViolation);
       variantResults.push(scan.result);

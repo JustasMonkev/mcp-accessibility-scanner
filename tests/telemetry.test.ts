@@ -29,7 +29,6 @@ import { Telemetry } from '../src/telemetry.js';
 import { observations, measure } from '../src/utils/telemetry.js';
 
 import type { Config } from '../config.js';
-import type { Page } from 'playwright-core';
 
 let outputDir: string;
 const traceId = '1234567890abcdef1234567890abcdef';
@@ -38,7 +37,7 @@ const page = {
   url: () => 'https://user:SECRET@private.test/path?query=SECRET#SECRET',
   screenshot: async () => Buffer.from('PRIVATE_PNG'),
   isClosed: () => false,
-} as unknown as Page;
+};
 
 beforeEach(async () => {
   outputDir = await makeTempDir('scanner-telemetry-');
@@ -151,7 +150,8 @@ describe('scanner telemetry', () => {
     const signal = AbortSignal.abort();
     await telemetry.call(session, 'scan_page', async () => {
       clock.mockReturnValue(now + 1800001);
-      await telemetry.call(session, 'webmcp_SECRET', async () => ({}), signal);
+      const cancelled = telemetry.call(session, 'webmcp_SECRET', async request => request?.throwIfAborted(), signal);
+      await expect(cancelled).rejects.toBe(signal.reason);
     });
     clock.mockReturnValue(now + 3600002);
     const timeout = new DOMException('SECRET', 'TimeoutError');
@@ -165,10 +165,181 @@ describe('scanner telemetry', () => {
     expect(text).not.toContain('SECRET');
   });
 
+  it('passes the signal to work without changing a resolved result on late abort', async () => {
+    const telemetry = await start();
+    const controller = new AbortController();
+    const pending = telemetry.call({}, 'scan_page', async signal => signal, controller.signal);
+    controller.abort();
+    expect(await pending).toBe(controller.signal);
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).status).toBe('success');
+  });
+
+  it('records MCP cancellation even when the server translates a backend rejection into an error result', async () => {
+    const telemetry = await start();
+    const started = Promise.withResolvers<void>();
+    const client = await connectClient(createServer('scanner', '1', {
+      listTools: async () => [],
+      callTool: async (_name, _args, ctx) => {
+        started.resolve();
+        await new Promise(resolve => ctx?.signal.addEventListener('abort', resolve, { once: true }));
+        throw new Error('Wait interrupted');
+      },
+    }, false, { telemetry }));
+    const controller = new AbortController();
+    const pending = client.callTool({ name: 'browser_wait_for' }, { signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(Error);
+    await expect.poll(async () => (await summary(client)).calls).toBe(1);
+    await telemetry.shutdown();
+    expect((await summary(client)).errors).toEqual([{ tool: 'browser_wait_for', cancelled: 1, error: 0, timeout: 0 }]);
+  });
+
+  it('preserves the original result and thrown error if telemetry cannot finish', async () => {
+    const telemetry = await start();
+    const result = { get isError(): boolean { throw new Error('unreadable result'); } };
+    const error = new Error('tool error');
+    const clock = vi.spyOn(performance, 'now');
+    const failClock = () => clock.mockImplementationOnce(() => { throw new Error('clock failed'); });
+    const work = vi.fn(async () => {
+      failClock();
+      return result;
+    });
+    await expect(telemetry.call({}, 'scan_page', work)).resolves.toBe(result);
+    expect(work).toHaveBeenCalledOnce();
+    await expect(telemetry.call({}, 'scan_page', async () => {
+      failClock();
+      throw error;
+    })).rejects.toBe(error);
+    await telemetry.shutdown();
+  });
+
+  it('charges only saved images against the run limits, even when captures overlap', async () => {
+    const telemetry = await start({ maxTotalStorageMb: 1, maxStorageMb: 1, maxScreenshots: 1 });
+    const large = { ...page, screenshot: async () => Buffer.alloc(900 * 1024) };
+    const small = { ...page, screenshot: async () => Buffer.alloc(140 * 1024) };
+    const other = { ...page, url: () => 'https://private.test/' + 'x'.repeat(2048), isClosed: () => true };
+    await telemetry.call({}, 'scan_page', async () => {
+      const observer = observations.getStore();
+      await observer?.page(large, false);
+      await Promise.all([observer?.page(small, false), observer?.page(small, false)]);
+      for (let i = 0; i < 80; ++i)
+        await observer?.page(other, false);
+    });
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    const event = JSON.parse(await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8'));
+    expect(event.pages[0].screenshot).toBeUndefined();
+    const files = await fs.readdir(path.join(dir, 'screenshots'));
+    expect(files).toHaveLength(1);
+    expect(event.pages[1].screenshot).toBe('screenshots/' + files[0]);
+    expect(event.pages[2].screenshot).toBeUndefined();
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health.screenshotsSkipped).toBe(82);
+  });
+
+  it('keeps buffer space for a small image after oversized captures in the same crawl', async () => {
+    const telemetry = await start({ maxStorageMb: 1 });
+    const png = Buffer.alloc(2 * 1024 * 1024);
+    const oversized = { ...page, screenshot: async () => png };
+    await telemetry.call({}, 'audit_site', async () => {
+      const observer = observations.getStore();
+      for (let i = 0; i < 16; ++i)
+        await observer?.page(oversized, false);
+      await observer?.page(page, false);
+    });
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    const event = JSON.parse(await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8'));
+    expect(await fs.readFile(path.join(dir, event.pages[16].screenshot), 'utf8')).toBe('PRIVATE_PNG');
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health.screenshotsSkipped).toBe(16);
+  });
+
+  it('enforces cumulative screenshot bytes across calls and saves the next image that fits exactly', async () => {
+    const telemetry = await start({ maxStorageMb: 1 });
+    const session = {};
+    for (const kb of [640, 512, 384]) {
+      const capture = { ...page, screenshot: async () => Buffer.alloc(kb * 1024) };
+      await telemetry.call(session, 'scan_page', async () => observations.getStore()?.page(capture, false));
+    }
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    const files = (await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).pages[0].screenshot);
+    expect(files[1]).toBeUndefined();
+    expect((await fs.stat(path.join(dir, files[0]))).size).toBe(640 * 1024);
+    expect((await fs.stat(path.join(dir, files[2]))).size).toBe(384 * 1024);
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health.screenshotsSkipped).toBe(1);
+  });
+
+  it.each(['before', 'after'])('counts an unfinished screenshot once when it resolves %s shutdown and ignores late failures', async timing => {
+    const telemetry = await start();
+    const session = {};
+    const image = Promise.withResolvers<Buffer>();
+    const slow = { ...page, screenshot: () => image.promise };
+    const { observer, pending } = await telemetry.call(session, 'scan_page', async () => {
+      const observer = observations.getStore();
+      return { observer, pending: observer?.page(slow, false) };
+    });
+    observer?.failure(new Error('late'));
+    if (timing === 'after')
+      await telemetry.shutdown();
+    image.resolve(Buffer.from('late'));
+    await pending;
+    if (timing === 'before') {
+      await telemetry.call(session, 'scan_page', async () => {});
+      await telemetry.shutdown();
+    }
+    const [dir] = await runDirs();
+    const first = JSON.parse((await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).split('\n')[0]);
+    expect(first.status).toBe('success');
+    expect(first.pages[0].screenshot).toBeUndefined();
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health.screenshotsSkipped).toBe(1);
+  });
+
+  it.each(['off', 'failures'] as const)('drops an oversized event exactly once with screenshots set to %s', async screenshots => {
+    const telemetry = await start({ maxTotalStorageMb: 1, screenshots });
+    const session = {};
+    const long = { ...page, url: () => 'https://private.test/' + 'x'.repeat(2048) };
+    await telemetry.call(session, 'scan_page', async () => {
+      await observations.getStore()?.page(page, true);
+      for (let i = 0; i < 520; ++i)
+        await observations.getStore()?.page(long, false);
+    });
+    await telemetry.call(session, 'browser_close', async () => {});
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).tool).toBe('browser_close');
+    expect((await fs.readdir(dir, { recursive: true })).filter(file => file.endsWith('.png'))).toEqual([]);
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health).toMatchObject({ eventsDropped: 1, screenshotsSkipped: screenshots === 'off' ? 0 : 1, storage: 'degraded' });
+  });
+
+  it('reuses the screenshot budget after a failed image write', async () => {
+    const telemetry = await start({ maxScreenshots: 1 });
+    const session = {};
+    const write = fs.writeFile;
+    let failed = false;
+    vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+      if (!failed && Buffer.isBuffer(data)) {
+        failed = true;
+        throw new Error('disk full');
+      }
+      await write(file, data, options);
+    });
+    for (let i = 0; i < 2; ++i)
+      await telemetry.call(session, 'scan_page', async () => observations.getStore()?.page(page, false));
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    const [first, second] = (await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(first.pages[0].screenshot).toBeUndefined();
+    expect(await fs.readFile(path.join(dir, second.pages[0].screenshot), 'utf8')).toBe('PRIVATE_PNG');
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health.screenshotsSkipped).toBe(1);
+  });
+
   it('preserves the scan when screenshots or local persistence fail', async () => {
     await fs.writeFile(path.join(outputDir, 'telemetry'), 'not a directory');
     const telemetry = await start();
-    const broken = { ...page, screenshot: async () => { throw new Error('SECRET'); } } as Page;
+    const broken = { ...page, screenshot: async () => { throw new Error('SECRET'); } };
     const work = vi.fn(async () => {
       await observations.getStore()?.page(broken, false);
       return 'result';
@@ -180,8 +351,10 @@ describe('scanner telemetry', () => {
   });
 
   it('reserves the shared budget for events and summaries across concurrent writers', async () => {
+    const lock = path.join(outputDir, 'telemetry', '.write-lock');
+    await fs.mkdir(lock, { recursive: true });
     const writers = await Promise.all([start({ maxTotalStorageMb: 1 }), start({ maxTotalStorageMb: 1 })]);
-    const big = { ...page, screenshot: async () => Buffer.alloc(640 * 1024) } as Page;
+    const big = { ...page, screenshot: async () => Buffer.alloc(640 * 1024) };
     await Promise.all(writers.map(writer => writer.call({}, 'scan_page', async () => observations.getStore()?.page(big, false))));
     await Promise.all(writers.map(writer => writer.shutdown()));
     const dirs = await runDirs();
@@ -191,6 +364,50 @@ describe('scanner telemetry', () => {
     const summaries = await Promise.all(dirs.map(async dir => JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8'))));
     expect(summaries.map(item => item.health.screenshotsSkipped).sort()).toEqual([0, 1]);
     expect(summaries.map(item => item.calls)).toEqual([1, 1]);
+  });
+
+  it.each([
+    { position: 'first', prior: [] },
+    { position: 'second', prior: ['browser_session_open'] },
+  ])('recovers from a partial $position append without corrupting the log or leaking screenshots or temporary files', async ({ prior }) => {
+    const telemetry = await start({ maxScreenshots: 1, maxStorageMb: 1, screenshots: 'all' });
+    const session = {};
+    const write = fs.writeFile;
+    let failed = false;
+    vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+      if (!failed && typeof data === 'string' && data.startsWith('{')) {
+        failed = true;
+        await write(file, data.slice(0, 10), options);
+        throw new Error('incomplete summary');
+      }
+      return write(file, data, options);
+    });
+    const append = fs.appendFile;
+    const appendSpy = vi.spyOn(fs, 'appendFile');
+    for (const tool of prior) {
+      appendSpy.mockImplementationOnce(append);
+      await telemetry.call(session, tool, async () => {});
+    }
+    appendSpy.mockImplementationOnce(async (file, data, options) => {
+      await append(file, String(data).slice(0, 10), options);
+      throw new Error('incomplete event');
+    });
+    const full = { ...page, screenshot: async () => Buffer.alloc(1024 * 1024) };
+    await telemetry.call(session, 'scan_page', async () => observations.getStore()?.page(full, false));
+    await telemetry.call(session, 'browser_navigate', async () => observations.getStore()?.page(page, false));
+    await telemetry.call(session, 'browser_close', async () => {});
+    await telemetry.shutdown();
+    const [dir] = await runDirs();
+    expect(failed).toBe(true);
+    expect((await fs.readdir(dir)).filter(file => file.startsWith('.'))).toEqual(['.scanner-' + process.pid]);
+    const events = (await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(events.map(event => event.tool)).toEqual([...prior, 'browser_navigate', 'browser_close']);
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8')).health).toMatchObject({ eventsDropped: 1, screenshotsSkipped: 1 });
+    const files = await fs.readdir(path.join(dir, 'screenshots'));
+    expect(files).toHaveLength(1);
+    const screenshot = events[prior.length].pages[0].screenshot;
+    expect(screenshot).toBe('screenshots/' + files[0]);
+    expect(await fs.readFile(path.join(dir, screenshot), 'utf8')).toBe('PRIVATE_PNG');
   });
 
   it('expires only eligible files from inactive scanner-owned runs when requested', async () => {
@@ -238,6 +455,30 @@ describe('scanner telemetry', () => {
     }
   });
 
+  it('waits for pending local telemetry when closing a programmatic connection', async () => {
+    const server = await createConnection({ outputDir, telemetry: { enabled: true } });
+    const client = await connectClient(server);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const append = fs.appendFile;
+    vi.spyOn(fs, 'appendFile').mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await release.promise;
+      return append(...args);
+    });
+    await client.callTool({ name: 'browser_close' });
+    await started.promise;
+    const closed = vi.fn();
+    const closing = server.close().then(closed);
+    await new Promise(resolve => setImmediate(resolve));
+    expect.soft(closed).not.toHaveBeenCalled();
+    release.resolve();
+    await closing;
+    const [dir] = await runDirs();
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).tool).toBe('browser_close');
+    expect(await fs.readFile(path.join(dir, 'summary.md'), 'utf8')).toContain('browser_close');
+  });
+
   it.runIf(existsSync(chromium.executablePath()))('links real Axe findings, phases and local PNGs without exposing them as resources', async () => {
     const browser = await chromium.launch({ channel: 'chromium', headless: true });
     onTestFinished(() => browser.close());
@@ -245,7 +486,8 @@ describe('scanner telemetry', () => {
     await context.route('https://private.test/**', route => route.fulfill({
       contentType: 'text/html', body: '<title>Private demo</title><img><button></button>',
     }));
-    const client = await connectClient(await createConnection({ outputDir, telemetry: { enabled: true, detail: 'detailed' } }, async () => context));
+    const server = await createConnection({ outputDir, telemetry: { enabled: true, detail: 'detailed' } }, async () => context);
+    const client = await connectClient(server);
     await client.callTool({ name: 'browser_navigate', arguments: { url: 'https://private.test/?token=SECRET' } });
     await client.callTool({ name: 'scan_page' });
     const stats = await summary(client);
@@ -253,17 +495,16 @@ describe('scanner telemetry', () => {
     expect(stats.performance.phaseMs).toHaveProperty('axe.execute');
     expect(JSON.stringify(stats)).not.toMatch(/Private demo|screenshots|png/);
     await client.callTool({ name: 'get_scan_findings', arguments: { scanId: 'missing', ruleId: 'image-alt', outcome: 'violation' } });
-    await vi.waitFor(async () => {
-      const [dir] = await runDirs();
-      const events = await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8');
-      expect(events).not.toContain('SECRET');
-      const [, scan, lookup] = events.trim().split('\n').map(line => JSON.parse(line));
-      expect(lookup).toMatchObject({ tool: 'get_scan_findings', status: 'error', pages: [] });
-      expect(scan.status).toBe('success');
-      const buffer = await fs.readFile(path.join(dir, scan.pages[0].screenshot));
-      expect(buffer.subarray(1, 4).toString()).toBe('PNG');
-      expect(await fs.readFile(path.join(dir, 'summary.md'), 'utf8')).toContain('get_scan_findings');
-    });
+    await server.close();
+    const [dir] = await runDirs();
+    const events = await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8');
+    expect(events).not.toContain('SECRET');
+    const [, scan, lookup] = events.trim().split('\n').map(line => JSON.parse(line));
+    expect(lookup).toMatchObject({ tool: 'get_scan_findings', status: 'error', pages: [] });
+    expect(scan.status).toBe('success');
+    const buffer = await fs.readFile(path.join(dir, scan.pages[0].screenshot));
+    expect(buffer.subarray(1, 4).toString()).toBe('PNG');
+    expect(await fs.readFile(path.join(dir, 'summary.md'), 'utf8')).toContain('get_scan_findings');
   });
 
   it('exports only allowlisted traces and metrics to an explicit OTLP receiver', async () => {
@@ -278,6 +519,9 @@ describe('scanner telemetry', () => {
       });
     });
     vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', origin);
+    vi.stubEnv('OTEL_SDK_DISABLED', 'false');
+    for (const signal of ['', 'TRACES_', 'METRICS_'])
+      vi.stubEnv(`OTEL_EXPORTER_OTLP_${signal}COMPRESSION`, undefined);
     const telemetry = await start({ detail: 'detailed' });
     const client = await connect(telemetry);
     await client.callTool({ name: 'scan_page', arguments: { input: 'SECRET' }, _meta: { traceparent, baggage: 'SECRET' } });

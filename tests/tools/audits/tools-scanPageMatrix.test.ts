@@ -7,6 +7,7 @@ import { Context } from '../../../src/browser/context.js';
 import { Response } from '../../../src/response.js';
 import { renderModalStates, type Tab } from '../../../src/browser/tab.js';
 import * as axe from '../../../src/tools/audits/axe.js';
+import { observations } from '../../../src/utils/telemetry.js';
 import { createAxeResult as axeResult, createViolation } from './axeFixtures.js';
 
 const defaultMedia = {
@@ -326,6 +327,27 @@ describe('scan_page_matrix tool', () => {
     await writeCancel.response.cleanupFilesOnError();
     expect(writeCancel.response.resourceLinks().map(link => link.uri)).toEqual(['file:///tmp/unrelated.txt']);
     expect(rm).toHaveBeenCalledExactlyOnceWith(path, { force: true });
+  });
+
+  it('restores and releases the page without sending progress when canceled during telemetry capture', async () => {
+    const controller = new AbortController();
+    const sendNotification = vi.fn();
+    const { context, mockPage, response } = createMatrixHarness(undefined, { _meta: { progressToken: 1 }, sendNotification });
+    const release = vi.fn();
+    vi.spyOn(context, 'claimPage').mockReturnValue({ ...claimPage(), release });
+    vi.spyOn(axe, 'runAxeScan').mockResolvedValue(createAxeResult('https://example.com/page', []));
+    const params = tool.schema.inputSchema.parse({ variants: [{ name: 'zoomed', zoomPercent: 200 }] });
+    const pending = observations.run({
+      step: (_, work) => work(),
+      page: async () => controller.abort(new Error('cancel during capture')),
+      failure: vi.fn(),
+    }, () => tool.handle(response.context, params, response, controller.signal));
+
+    await expect(pending).rejects.toThrow('cancel during capture');
+    expect(sendNotification).not.toHaveBeenCalled();
+    expect(mockPage.evaluate).toHaveBeenLastCalledWith(expect.any(Function), '');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
   it('rejects viewport variants before changing a native viewport and reserves explicit reports up front', async () => {
