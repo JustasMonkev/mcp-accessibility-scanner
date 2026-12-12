@@ -27,6 +27,7 @@ import type * as mcpServer from './mcp/server.js';
 import { assertToolNotBlocked, type CallToolRequestContext, type ServerBackend } from './mcp/server.js';
 import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
 import type { WebMCPToolDefinition } from './webmcp.js';
+import { observations, measure } from './utils/telemetry.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
 
 import type { Tab } from './browser/tab.js';
@@ -190,7 +191,7 @@ export class BrowserServerBackend implements ServerBackend {
         context.currentTabOrDie();
         await tool.handle(params, response, requestContext?.signal);
         if (!requestContext?.signal.aborted)
-          await response.finish();
+          await measure('response.finish', () => response.finish(), true);
       },
       afterRun: async () => {
         const sessionLog = await this._sessionLogFor(context, id);
@@ -211,7 +212,7 @@ export class BrowserServerBackend implements ServerBackend {
     if (this._ephemeralDefaultContext && routedSessionId === undefined && name === 'scan_page' && parsedArguments.retainFindings)
       throw new Error('Stateless requests need an explicit browserSessionId to retain findings between calls.');
     const responseArguments = routedSessionId !== undefined ? { browserSessionId: routedSessionId, ...parsedArguments } : parsedArguments;
-    const closingSessionContext = name === 'browser_session_close' ? this._sessionContextOrUndefined(parsedArguments.browserSessionId) : undefined;
+    const closingSessionContext = name === 'browser_session_close' ? this.peekSession(parsedArguments.browserSessionId) : undefined;
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
     return await this._executeToolCall({
       context, name, exclusive: tool.exclusive, sessionId: routedSessionId, response,
@@ -223,9 +224,9 @@ export class BrowserServerBackend implements ServerBackend {
           if (idleNotice)
             response.addNotice(idleNotice);
         }
-        await run(context, response, requestContext?.signal);
+        await measure('tool.execute', () => run(context, response, requestContext?.signal));
         if (!tool.browserless)
-          await response.finish();
+          await measure('response.finish', () => response.finish(), true);
       },
       afterRun: async () => {
         if (name === 'browser_session_close') {
@@ -257,10 +258,18 @@ export class BrowserServerBackend implements ServerBackend {
       await options.context.runToolCall(endToolCall, options.run);
       beforePublish = await options.afterRun();
     } catch (error) {
+      observations.getStore()?.failure(error);
       if (options.cleanupOnError)
         await options.response.cleanupFilesOnError().catch(logUnhandledError);
       options.response.addError(options.formatError ? options.formatError(error) : String(error));
     } finally {
+      const observer = observations.getStore();
+      if (observer && endToolCall && options.refreshObserver) {
+        const tab = options.context.currentTab(endToolCall);
+        const failed = !!options.response.isError();
+        if (tab && (failed || !['scan_page', 'audit_site', 'scan_page_matrix'].includes(options.name)))
+          await observer.page(tab.page, failed);
+      }
       endToolCall?.();
       if (options.sessionId !== undefined)
         this._sessionRegistry?.touch(options.sessionId);
@@ -274,15 +283,7 @@ export class BrowserServerBackend implements ServerBackend {
     return browserSessionId === undefined ? this._ensureSessionLog() : context.resolveSessionLog();
   }
 
-  private _sessionContextOrUndefined(browserSessionId: unknown): Context | undefined {
-    if (typeof browserSessionId !== 'string')
-      return undefined;
-    try {
-      return this._sessionRegistry?.resolve(browserSessionId);
-    } catch {
-      return undefined;
-    }
-  }
+  readonly peekSession = (id: unknown) => typeof id === 'string' ? this._sessionRegistry?.peek(id) : undefined;
 
   private async _logClosedSession(closedContext: Context | undefined, response: Response): Promise<void> {
     for (const error of closedContext?.takeDownloadErrors() ?? [])

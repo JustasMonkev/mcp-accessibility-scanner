@@ -1,3 +1,4 @@
+import { observations, measure } from '../../utils/telemetry.js';
 import { createHash } from 'node:crypto';
 import { rejectOnAbort } from '../../utils/timeout.js';
 import RE2 from 're2';
@@ -660,13 +661,13 @@ const downloadSkipReason = 'The URL started a file download instead of loading a
 async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, scope: CrawlScope, params: AuditSiteParams, commitLinks: (links: string[]) => void, signal?: AbortSignal): Promise<PageFindings | null> {
   signal?.throwIfAborted();
   await rejectOnAbort(() => dialogWatch.ready(), signal);
-  const outcome = await rejectOnAbort(() => dialogWatch.guard(tab.navigate(item.url)), signal);
+  const outcome = await rejectOnAbort(() => dialogWatch.guard(measure('page.navigate', () => tab.navigate(item.url))), signal);
   if (outcome === 'download') {
     report.status = 'skipped';
     report.skipReason = downloadSkipReason;
     return null;
   }
-  await rejectOnAbort(() => dialogWatch.guard(tab.waitForTimeout(params.waitAfterNavigationMs)), signal);
+  await rejectOnAbort(() => dialogWatch.guard(measure('page.ready', () => tab.waitForTimeout(params.waitAfterNavigationMs), true)), signal);
 
   const reachedUrl = tab.url();
   if (!scope.admit(reachedUrl))
@@ -688,6 +689,7 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
   report.incomplete = incomplete?.trimmed ?? [];
   report.status = 'scanned';
   report.auditedUrl = axeResult.url;
+  await observations.getStore()?.page(tab.page, false, report.summary);
   return { violations: violations.deduped, incomplete: incomplete?.deduped ?? null };
 }
 
@@ -946,7 +948,7 @@ class SiteCrawl {
     const dialogWatch = watchForDialog(tab, item.url);
     let retry = false;
     try {
-      const findings = await scanCrawledPage({ tab, item, report, dialogWatch }, this._setup.scope, this._setup.params, commitLinks, this._setup.signal);
+      const findings = await measure('page.scan', () => scanCrawledPage({ tab, item, report, dialogWatch }, this._setup.scope, this._setup.params, commitLinks, this._setup.signal), true);
       if (findings)
         this._pageFindings.set(report, findings);
       else

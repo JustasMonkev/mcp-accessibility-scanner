@@ -1,3 +1,4 @@
+import { measure } from '../../utils/telemetry.js';
 import { z } from 'zod';
 import type { JSHandle, Page } from 'playwright-core';
 import { defineTabTool } from '../tool.js';
@@ -924,7 +925,7 @@ const auditKeyboard = defineTabTool({
     const reportPath = await reserveReportPath(tab.context, response, reportFile, 'audit-keyboard');
     const focusReader = createFocusReader(tab.page, auditOptions);
     const pressKey = async (key: PressableKey) => {
-      await tab.waitForCompletion(() => tab.page.keyboard.press(key), settleAfterKeyMs);
+      await tab.waitForCompletion(() => measure('keyboard.press', () => tab.page.keyboard.press(key), true), settleAfterKeyMs);
     };
     const captureScreenshot = (label: string): Promise<string> => tab.saveFullPageScreenshot(`${sanitizeForFilePath(label)}-${safeIsoTimestampForFileName()}.png`);
 
@@ -933,7 +934,7 @@ const auditKeyboard = defineTabTool({
       result = await runKeyboardFocusAudit(auditOptions, {
         pressKey,
         ...createSkipLinkNavigation(tab, pressKey),
-        getActiveElementInfo: focusReader.read,
+        getActiveElementInfo: () => measure('focus.read', focusReader.read, true),
         onStep: async stop => {
           await response.reportProgress({
             progress: stop.step,

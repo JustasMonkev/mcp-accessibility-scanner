@@ -67,7 +67,7 @@ export const allTools = [
 export type RegisteredTool = (typeof allTools)[number];
 
 type ToolName = RegisteredTool['schema']['name'];
-const knownNames = new Set<string>([...allTools.map(tool => tool.schema.name), 'browser_connect']);
+export const knownToolNames: ReadonlySet<string> = new Set([...allTools.map(tool => tool.schema.name), 'browser_connect']);
 
 export function validateToolPolicy(config: ToolPolicy): void {
   for (const option of ['allowedTools', 'blockedTools'] as const) {
@@ -77,7 +77,7 @@ export function validateToolPolicy(config: ToolPolicy): void {
     if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !name.trim()))
       throw new Error(`${option} must be an array of non-blank exact tool names. Use [] to clear the list.`);
     for (const name of names) {
-      if (knownNames.has(name))
+      if (knownToolNames.has(name))
         continue;
       throw new Error(name.startsWith('webmcp_')
         ? `Unknown tool in ${option}: ${name}. Page-registered WebMCP tool names are generated for each server run and registration, so they cannot be configured ahead of time.`

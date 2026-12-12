@@ -56,6 +56,9 @@ export class BrowserSessionRegistry {
       throw new Error(`Cannot open a separate browser session: ${sessionsUnsupportedReason}`);
   }
 
+  // Unlike resolve(), observing a session must not extend its lifetime.
+  readonly peek = (id: string) => this._sessions.get(id)?.context;
+
   resolve(id: string): Context {
     const entry = this._requireSession(id);
     entry.lastUsedAt = Date.now();

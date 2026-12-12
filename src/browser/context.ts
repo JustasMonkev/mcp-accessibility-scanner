@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { measure } from '../utils/telemetry.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type * as playwright from 'playwright-core';
@@ -260,7 +261,9 @@ export class Context {
     return this._tabs.map(tab => this._useTab(tab));
   }
 
-  currentTab(): Tab | undefined {
+  currentTab(forCall?: () => void): Tab | undefined {
+    if (forCall && this._currentTab && !this._callsByRelease.get(forCall)?.pages.has(this._currentTab.page))
+      return;
     return this._currentTab;
   }
 
@@ -825,7 +828,7 @@ export class Context {
     if (this._closeBrowserContextPromise)
       throw new Error('Another browser context is being closed.');
     assertNetworkPolicySupported(this.config, this._browserContextFactory.ownsBrowser === true);
-    const result = await this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession });
+    const result = await measure('browser.initialize', () => this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession }));
     const closingGroup = idleGroups.get(result.browserContext)?.closing;
     if (closingGroup) {
       await result.close();

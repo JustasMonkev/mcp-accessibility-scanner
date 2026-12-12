@@ -1,3 +1,4 @@
+import { measure } from '../../utils/telemetry.js';
 import { z } from 'zod';
 import { defineTabTool } from '../tool.js';
 import { measureScreenReaderElements } from './screenReaderMeasurement.js';
@@ -421,7 +422,7 @@ const auditScreenReader = defineTabTool({
 
   handle: async (tab, params, response) => {
     const reportPath = await reserveReportPath(tab.context, response, params.reportFile, 'audit-screen-reader');
-    const ariaNodes = parseAriaSnapshot(await tab.page.ariaSnapshot({ mode: 'ai' }));
+    const ariaNodes = parseAriaSnapshot(await measure('screenReader.inspect', () => tab.page.ariaSnapshot({ mode: 'ai' }), true));
 
     const measurement = await measureScreenReaderElements(tab.page, ariaNodes, {
       maxElements: params.maxElements,

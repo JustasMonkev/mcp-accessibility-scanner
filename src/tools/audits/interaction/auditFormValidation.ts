@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import { measure } from '../../../utils/telemetry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElementHandle, Page } from 'playwright-core';
 import { z } from 'zod';
@@ -208,7 +209,8 @@ const auditFormValidation = defineTabTool({
       if (observationMs < params.timeoutMs)
         incomplete.push('observation-window-truncated');
       await delay(observationMs, undefined, { signal: guard.signal });
-      const current = await readFeedback(page, params.expectedFeedback, bounded, feedbackReader, 'current');
+      const reader = feedbackReader;
+      const current = await measure('feedback.read', () => readFeedback(page, params.expectedFeedback, bounded, reader, 'current'), true);
       if (current.some(point => point.textTruncated) && !incomplete.includes('feedback-text-truncated'))
         incomplete.push('feedback-text-truncated');
       feedback = current.map(({ text, ...point }, index) => ({

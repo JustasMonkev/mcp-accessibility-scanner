@@ -1,3 +1,4 @@
+import { observations, measure } from '../../utils/telemetry.js';
 import { rejectOnAbort } from '../../utils/timeout.js';
 import { z } from 'zod';
 import type * as playwright from 'playwright-core';
@@ -230,7 +231,7 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
   let restoredInCall = false;
   try {
     for (const [index, variant] of variants.entries()) {
-      const scanning = scanVariant(tab, variant, original, params, scanSignal);
+      const scanning = measure('variant.scan', () => scanVariant(tab, variant, original, params, scanSignal), true);
       inFlight = scanning;
       const scan = await dialog.guard(scanning, { variant: variant.name });
       baseline ??= scan;
@@ -271,13 +272,14 @@ async function scanVariant(tab: Tab, variant: Variant, original: PageState, para
     media,
     zoom: variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom,
   }, signal, params.reloadBetweenVariants);
-  await rejectOnAbort(() => tab.waitForTimeout(params.waitAfterApplyMs), signal);
+  await rejectOnAbort(() => measure('page.ready', () => tab.waitForTimeout(params.waitAfterApplyMs), true), signal);
 
   signal?.throwIfAborted();
   const axeResult = await runAxeScan(tab.page, axeScanOptions(params));
   signal?.throwIfAborted();
   const violations = prepareAxeResults(axeResult.violations, params.maxNodesPerViolation);
   const summary = summarizeAxeViolations(violations.deduped);
+  await observations.getStore()?.page(tab.page, false, summary);
   return {
     // JSON preserves frame and shadow boundaries; HTML belongs to node counts, not path identity.
     targetKeysByRule: new Map(violations.deduped.map(({ id, nodes }) => [

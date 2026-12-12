@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { measure } from '../../../utils/telemetry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { Page } from 'playwright-core';
@@ -171,7 +172,7 @@ const auditKeyboardOperation = defineTabTool({
         current.status = 'incomplete';
         phase = 'Keyboard action';
         if ('key' in step) {
-          await bounded(() => page.keyboard.press(step.key));
+          await bounded(() => measure('keyboard.press', () => page.keyboard.press(step.key), true));
         } else {
           const focused = await bounded(() => page.evaluateHandle(() => {
             let element = document.activeElement;
@@ -191,7 +192,7 @@ const auditKeyboardOperation = defineTabTool({
         phase = 'Expectation measurement';
         if (params.timeoutMs > 0)
           await delay(params.timeoutMs, undefined, { signal: guard.signal });
-        const measurement = await observeStep(page, step.expect, guard);
+        const measurement = await measure('focus.read', () => observeStep(page, step.expect, guard), true);
         if (measurement.error) {
           reason = measurement.error;
           throw new Error(measurement.error);
