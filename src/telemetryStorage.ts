@@ -18,7 +18,6 @@ import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { resolveOutputDir } from './config.js';
 import { logUnhandledError } from './utils/log.js';
 import { sleep } from './utils/timeout.js';
 import { warnOnce } from './utils/telemetry.js';
@@ -27,7 +26,13 @@ import type { FullConfig } from './config.js';
 import type { Phase } from './utils/telemetry.js';
 
 const mib = 1024 * 1024;
-export type Screenshots = Map<PageEvidence, Buffer>;
+type Usage = { count: number, bytes: number };
+export type Recording = {
+  session: Session;
+  event: ToolEvent;
+  images: Map<PageEvidence, Buffer>;
+  requestedImages: number;
+};
 export type PageEvidence = { spanId: string, url?: string, screenshot?: string };
 export type ToolEvent = {
   tool: string;
@@ -47,35 +52,33 @@ export type ToolEvent = {
 
 export class TelemetryStorage {
   private readonly _root: string;
-  private readonly _options: NonNullable<FullConfig['telemetry']>;
   private _buffered = 0;
   private _pending = 0;
   private _tail = Promise.resolve();
 
-  constructor(config: FullConfig) {
-    this._root = path.resolve(resolveOutputDir(config), 'telemetry');
-    this._options = config.telemetry ?? {};
+  constructor(outputDir: string, private readonly _options: NonNullable<FullConfig['telemetry']>) {
+    this._root = path.resolve(outputDir, 'telemetry');
   }
 
   flush() {
     return this._tail;
   }
 
-  canCapture(usage: Pick<Session, 'count' | 'bytes'>, bytes = 1) {
+  canCapture(usage: Usage, bytes = 1) {
     return usage.count < (this._options.maxScreenshots ?? 100) &&
         usage.bytes + bytes <= (this._options.maxStorageMb ?? 250) * mib;
   }
 
-  buffer(images: Screenshots, page: PageEvidence, png: Buffer) {
-    if (!png.length || this._buffered + png.length > 32 * mib)
+  buffer({ session, images }: Recording, page: PageEvidence, png: Buffer) {
+    if (!png.length || this._buffered + png.length > 32 * mib || !this.canCapture(session.usage, png.length))
       return;
     images.set(page, png);
     this._buffered += png.length;
   }
 
-  enqueue(session: Session, event: ToolEvent, images: Screenshots, exportStatus: string) {
+  enqueue(record: Recording, exportStatus: string) {
     if (this._pending >= 256) {
-      this.discard(session, images);
+      this.release(record);
       warnOnce('Local telemetry queue full; dropping records.');
       return;
     }
@@ -85,32 +88,33 @@ export class TelemetryStorage {
       await withLock(this._root, async () => {
         const used = await inventory(this._root, this._options.retentionDays);
         const remaining = (this._options.maxTotalStorageMb ?? 2048) * mib - used;
-        await this._write(session, event, images, exportStatus, remaining);
+        await this._write(record, exportStatus, remaining);
       });
     }).catch(() => {
-      session.storage = 'degraded';
-      this.discard(session, images);
+      record.session.storage = 'degraded';
+      this.release(record);
       warnOnce('Local storage unavailable or budget exhausted. Check output permissions, free space and telemetry limits.');
     }).finally(() => --this._pending);
   }
 
-  discard(session: Session, images: Screenshots) {
-    ++session.dropped;
-    session.skipped += images.size;
-    this._release(images);
-  }
-
-  private _release(images: Screenshots) {
+  release({ session, images, requestedImages }: Recording, saved?: Usage) {
     for (const png of images.values())
       this._buffered -= png.length;
     images.clear();
+    const captured = saved ? saved.count - session.usage.count : 0;
+    session.skipped += requestedImages - captured;
+    if (saved)
+      session.usage = saved;
+    else
+      ++session.dropped;
   }
 
-  private async _write(session: Session, event: ToolEvent, images: Screenshots, exportStatus: string, remaining: number) {
+  private async _write(record: Recording, exportStatus: string, remaining: number) {
+    const { session, event, images } = record;
     const dir = path.join(this._root, session.id);
     const summary = session.summary();
     const render = (skipped: number) => renderSummary(summary, session, exportStatus, skipped);
-    const reserved = render(session.skipped + images.size);
+    const reserved = render(session.skipped + record.requestedImages);
     remaining -= Buffer.byteLength(JSON.stringify(event)) + 1;
     if (remaining < reserved.bytes)
       throw new Error('Budget exhausted');
@@ -121,25 +125,8 @@ export class TelemetryStorage {
         throw error;
     });
 
-    const usage = { count: session.count, bytes: session.bytes };
-    for (const [page, png] of images) {
-      const name = 'screenshots/' + randomUUID() + '.png';
-      const size = png.length + Buffer.byteLength(`,"screenshot":"${name}"`);
-      if (size + reserved.bytes > remaining || !this.canCapture(usage, png.length))
-        continue;
-      try {
-        await directory(path.join(dir, 'screenshots'));
-        await writeNew(path.join(dir, name), png);
-        page.screenshot = name;
-        ++usage.count;
-        usage.bytes += png.length;
-        remaining -= size;
-      } catch {
-        session.storage = 'degraded';
-        warnOnce('Could not write telemetry screenshot.');
-      }
-    }
-
+    const usage = { ...session.usage };
+    remaining -= await this._writeImages(dir, record, usage, remaining - reserved.bytes);
     try {
       await appendEvent(dir, event);
     } catch (error) {
@@ -149,20 +136,39 @@ export class TelemetryStorage {
       }
       throw error;
     }
-    session.skipped += images.size - (usage.count - session.count);
-    session.count = usage.count;
-    session.bytes = usage.bytes;
-    this._release(images);
+    this.release(record, usage);
     try {
       const { json, markdown, bytes } = render(session.skipped);
       if (bytes > remaining)
         throw new Error('Summary exceeds storage budget');
-      await replace(dir, 'summary.json', json);
-      await replace(dir, 'summary.md', markdown);
+      await writeArtifact(path.join(dir, 'summary.json'), json, true);
+      await writeArtifact(path.join(dir, 'summary.md'), markdown, true);
     } catch {
       session.storage = 'degraded';
       warnOnce('Could not update telemetry summaries.');
     }
+  }
+
+  private async _writeImages(dir: string, { images, session }: Recording, usage: Usage, budget: number) {
+    let written = 0;
+    for (const [page, png] of images) {
+      const name = 'screenshots/' + randomUUID() + '.png';
+      const size = png.length + Buffer.byteLength(`,"screenshot":"${name}"`);
+      if (written + size > budget || !this.canCapture(usage, png.length))
+        continue;
+      try {
+        await directory(path.join(dir, 'screenshots'));
+        await writeArtifact(path.join(dir, name), png);
+        page.screenshot = name;
+        ++usage.count;
+        usage.bytes += png.length;
+        written += size;
+      } catch {
+        session.storage = 'degraded';
+        warnOnce('Could not write telemetry screenshot.');
+      }
+    }
+    return written;
   }
 }
 
@@ -191,14 +197,13 @@ async function recoverLock(lock: string) {
 async function withLock(root: string, write: () => Promise<void>) {
   const lock = path.join(root, '.write-lock');
   const owner = `${process.pid}-${randomUUID()}`;
-  const staging = await fs.mkdtemp(path.join(root, '.writer-'));
-  let held = false;
+  let dir = await fs.mkdtemp(path.join(root, '.writer-'));
   try {
-    await fs.writeFile(path.join(staging, owner), '', { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(path.join(dir, owner), '', { flag: 'wx', mode: 0o600 });
     for (let attempt = 0; ; ++attempt) {
       try {
-        await fs.rename(staging, lock);
-        held = true;
+        await fs.rename(dir, lock);
+        dir = lock;
         break;
       } catch (error) {
         if (attempt >= 40 || !isContention(error))
@@ -210,30 +215,23 @@ async function withLock(root: string, write: () => Promise<void>) {
     }
     await write();
   } finally {
-    const dir = held ? lock : staging;
     await fs.rm(path.join(dir, owner), { force: true }).catch(logUnhandledError);
     await fs.rmdir(dir).catch(logUnhandledError);
   }
 }
 
-async function writeNew(file: string, data: string | Buffer) {
-  const handle = await fs.open(file, 'wx', 0o600);
+async function writeArtifact(file: string, data: string | Buffer, replace = false) {
+  const target = replace ? path.join(path.dirname(file), '.' + randomUUID()) : file;
+  const handle = await fs.open(target, 'wx', 0o600);
   try {
     await using created = handle;
     await fs.writeFile(created, data);
+    if (replace)
+      await fs.rename(target, file);
   } catch (error) {
-    await fs.unlink(file);
+    await fs.unlink(target);
     throw error;
   }
-}
-
-async function replace(dir: string, name: string, text: string) {
-  const temp = path.join(dir, '.' + randomUUID());
-  await writeNew(temp, text);
-  await fs.rename(temp, path.join(dir, name)).catch(async error => {
-    await fs.unlink(temp);
-    throw error;
-  });
 }
 
 async function appendEvent(dir: string, event: ToolEvent) {
@@ -269,25 +267,25 @@ async function inventory(root: string, retentionDays?: number) {
       continue;
     const dir = path.join(root, entry.name);
     const shotsDir = path.join(dir, 'screenshots');
-    const files: string[] = [];
-    let pid = 0;
-    for (const item of await fs.readdir(dir, { withFileTypes: true })) {
-      if (item.isDirectory() && item.name === 'screenshots') {
-        for (const shot of await fs.readdir(shotsDir, { withFileTypes: true })) {
-          if (shot.isFile() && /^[0-9a-f-]{36}\.png$/.test(shot.name))
-            files.push(path.join(shotsDir, shot.name));
-        }
-      } else if (item.isFile() && /^(events\.jsonl|summary\.(md|json)|\.scanner-\d+)$/.test(item.name)) {
-        if (item.name.startsWith('.scanner-'))
-          pid = Number(item.name.slice(9));
-        files.push(path.join(dir, item.name));
+    const items = await fs.readdir(dir, { withFileTypes: true });
+    const owners = items.filter(item => item.isFile() && /^\.scanner-\d+$/.test(item.name));
+    if (!owners.length)
+      continue;
+    const markers = owners.map(owner => path.join(dir, owner.name));
+    const files = items.filter(item => item.isFile() && /^(events\.jsonl|summary\.(md|json))$/.test(item.name))
+        .map(item => path.join(dir, item.name));
+    if (items.some(item => item.isDirectory() && item.name === 'screenshots')) {
+      for (const shot of await fs.readdir(shotsDir, { withFileTypes: true })) {
+        if (shot.isFile() && /^[0-9a-f-]{36}\.png$/.test(shot.name))
+          files.push(path.join(shotsDir, shot.name));
       }
     }
-    if (!pid)
-      continue;
-    const stats = await Promise.all(files.map(file => fs.lstat(file)));
-    if (retentionDays && Date.now() - stats.reduce((max, st) => Math.max(max, st.mtimeMs), 0) > retentionDays * 86400000 && !alive(pid)) {
-      await Promise.all(files.map(file => fs.unlink(file)));
+    const stats = await Promise.all([...files, ...markers].map(file => fs.lstat(file)));
+    const cutoff = retentionDays && Date.now() - retentionDays * 86400000;
+    if (cutoff && owners.length === 1 && stats.every(st => st.mtimeMs < cutoff) && !alive(Number(owners[0].name.slice(9)))) {
+      for (const file of files)
+        await fs.unlink(file);
+      await fs.unlink(markers[0]);
       await fs.rmdir(shotsDir).catch(logUnhandledError);
       await fs.rmdir(dir).catch(logUnhandledError);
     } else {
@@ -299,14 +297,11 @@ async function inventory(root: string, retentionDays?: number) {
 
 export class Session {
   readonly id = 'run-' + new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID();
-  count = 0;
-  bytes = 0;
+  usage = { count: 0, bytes: 0 };
   skipped = 0;
   dropped = 0;
   storage = 'healthy';
-  active = 0;
   last = Date.now();
-  private _calls = 0;
   private _pages = 0;
   private _violations: Record<string, number> = {};
   private _phases: Record<string, number> = {};
@@ -314,7 +309,6 @@ export class Session {
 
   record(event: ToolEvent) {
     this.last = Date.now();
-    ++this._calls;
     const stats = this._tools[event.tool] ??= { calls: 0, success: 0, error: 0, cancelled: 0, timeout: 0, totalMs: 0, maxMs: 0 };
     ++stats.calls;
     ++stats[event.status];
@@ -341,7 +335,8 @@ export class Session {
       if (t.maxMs >= 5000)
         insights.push(`${t.tool} took up to ${t.maxMs} ms.`);
     }
-    return { calls: this._calls, pagesScanned: this._pages, violations: { ...this._violations }, performance: { tools, phaseMs: { ...this._phases }, insights }, errors };
+    const calls = tools.reduce((total, tool) => total + tool.calls, 0);
+    return { calls, pagesScanned: this._pages, violations: { ...this._violations }, performance: { tools, phaseMs: { ...this._phases }, insights }, errors };
   }
 }
 

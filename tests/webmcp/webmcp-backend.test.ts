@@ -81,6 +81,7 @@ function contextHarness(label: string) {
   };
   const context = {
     config: {}, currentTab: () => tab,
+    toolSignal: (signal = new AbortController().signal) => signal,
     beginToolCall: () => { ++busy; return () => --busy; },
     runToolCall: (_endToolCall: () => void, work: () => Promise<unknown>) => work(),
     currentTabOrDie: () => tab,

@@ -322,8 +322,11 @@ export class Context {
     }
   }
 
-  async manageExistingTab(action: 'select' | 'close', index: number | undefined, signal?: AbortSignal): Promise<string | undefined> {
-    const actionSignal = signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal;
+  toolSignal(signal?: AbortSignal) {
+    return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal;
+  }
+
+  async manageExistingTab(action: 'select' | 'close', index: number | undefined, actionSignal = this._abortController.signal): Promise<string | undefined> {
     actionSignal.throwIfAborted();
     if (index === undefined) {
       if (action === 'select')
@@ -783,7 +786,7 @@ export class Context {
   }
 
   async dispose() {
-    this._abortController.abort('MCP context disposed');
+    this._abortController.abort(new DOMException('MCP context disposed', 'AbortError'));
     await this.closeBrowserContext();
     liveContexts.delete(this);
   }

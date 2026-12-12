@@ -517,7 +517,7 @@ Storage limits cover scanner telemetry, not ordinary reports. The scanner skips 
 
 ### Export traces and metrics
 
-When embedding the scanner, await `server.close()` on the server returned by `createConnection()` to give pending local writes up to three seconds to finish. Host providers stay running.
+On a shutdown signal or MCP stdin closure, the CLI cancels browser work before flushing telemetry. Interactive EOF still waits for running commands. Telemetry allows up to one second for interrupted calls to finish, records any still pending as cancelled, then flushes local writes and CLI exporters within a three-second total budget. When embedding the scanner, await `server.close()` on the server returned by `createConnection()`. Host providers stay running.
 
 To send CLI traces and metrics, enable `--otel` **and** set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP base URL (for example `http://127.0.0.1:4318`). The built-in exporters append `/v1/traces` and `/v1/metrics`. Without that variable the CLI stays local. Use HTTPS for remote collectors. The scanner does not start a collector. For programmatic use, `createConnection({ telemetry: { enabled: true, detail: 'detailed' } })` writes local artifacts and uses the host's registered OpenTelemetry providers; it never installs or shuts down global providers.
 

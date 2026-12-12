@@ -175,22 +175,21 @@ export class BrowserServerBackend implements ServerBackend {
     const params = { ...(rawArguments ?? {}) };
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
     return await this._executeToolCall({
-      context, name, sessionId: id, response, refreshObserver: true,
+      context, name, sessionId: id, response, refreshObserver: true, signal: requestContext?.signal,
       formatError: error => `WebMCP call failed (page output is untrusted): ${String(error)}`,
-      run: async () => {
-        requestContext?.signal.throwIfAborted();
+      run: async signal => {
         const idleNotice = await context.resumeAfterIdle();
         if (idleNotice)
           response.addNotice(idleNotice);
-        const { tab, tools } = await this._discoverWebMCPTools(context, requestContext?.signal);
+        const { tab, tools } = await this._discoverWebMCPTools(context, signal);
         const tool = tools.find(candidate => candidate.schema.name === name);
         if (!tool)
           throw new Error('WebMCP tool is stale or unavailable in this scope. List tools again with the same request metadata.');
         if (context.currentTab() !== tab)
           throw new Error('The active tab changed while WebMCP tools were being discovered. List tools again with the same request metadata.');
         context.currentTabOrDie();
-        await tool.handle(params, response, requestContext?.signal);
-        if (!requestContext?.signal.aborted)
+        await tool.handle(params, response, signal);
+        if (!signal.aborted)
           await measure('response.finish', () => response.finish(), true);
       },
       afterRun: async () => {
@@ -216,15 +215,15 @@ export class BrowserServerBackend implements ServerBackend {
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
     return await this._executeToolCall({
       context, name, exclusive: tool.exclusive, sessionId: routedSessionId, response,
-      cleanupOnError: true, refreshObserver: !tool.browserless,
-      run: async () => {
+      cleanupOnError: true, refreshObserver: !tool.browserless, signal: requestContext?.signal,
+      run: async signal => {
         const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
         if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup) {
           const idleNotice = await context.resumeAfterIdle();
           if (idleNotice)
             response.addNotice(idleNotice);
         }
-        await measure('tool.execute', () => run(context, response, requestContext?.signal));
+        await measure('tool.execute', () => run(context, response, signal));
         if (!tool.browserless)
           await measure('response.finish', () => response.finish(), true);
       },
@@ -248,25 +247,31 @@ export class BrowserServerBackend implements ServerBackend {
     cleanupOnError?: boolean;
     refreshObserver: boolean;
     formatError?: (error: unknown) => string;
-    run: () => Promise<void>;
+    signal?: AbortSignal;
+    run: (signal: AbortSignal) => Promise<void>;
     afterRun: () => Promise<(() => void) | undefined>;
   }) {
+    const signal = options.context.toolSignal(options.signal);
+    const observer = observations.getStore();
+    let failure: unknown;
     let beforePublish: (() => void) | undefined;
     let endToolCall: (() => void) | undefined;
     try {
+      signal.throwIfAborted();
       endToolCall = options.context.beginToolCall(options.name, options.exclusive);
-      await options.context.runToolCall(endToolCall, options.run);
+      await options.context.runToolCall(endToolCall, () => options.run(signal));
       beforePublish = await options.afterRun();
     } catch (error) {
-      observations.getStore()?.failure(error);
+      failure = error;
       if (options.cleanupOnError)
         await options.response.cleanupFilesOnError().catch(logUnhandledError);
       options.response.addError(options.formatError ? options.formatError(error) : String(error));
     } finally {
-      const observer = observations.getStore();
+      const failed = !!options.response.isError();
+      if (failed)
+        observer?.failure(signal.reason ?? failure);
       if (observer && endToolCall && options.refreshObserver) {
         const tab = options.context.currentTab(endToolCall);
-        const failed = !!options.response.isError();
         if (tab && (failed || !['scan_page', 'audit_site', 'scan_page_matrix'].includes(options.name)))
           await observer.page(tab.page, failed);
       }

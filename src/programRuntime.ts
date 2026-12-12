@@ -39,7 +39,6 @@ import { runVSCodeTools } from './vscode/host.js';
 import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
 import type { CLIOptions, FullConfig } from './config.js';
 import type { BrowserContextFactory } from './browser/browserContextFactory.js';
-import type { Telemetry } from './telemetry.js';
 
 export type ProgramOptions = CLIOptions & { connectTool?: boolean; vscode?: boolean };
 
@@ -116,17 +115,14 @@ const startTelemetry = async (config: FullConfig) =>
   config.telemetry?.enabled ? new (await import('./telemetry.js')).Telemetry(config).initialize() : undefined;
 
 export async function runServer(options: ProgramOptions): Promise<void> {
-  let telemetry: Telemetry | undefined = undefined;
   const exitCleanups: Array<() => Promise<void>> = [];
-  setupExitWatchdog(async () => {
-    for (const cleanup of exitCleanups)
-      await cleanup().catch(logUnhandledError);
-    await Promise.all([Context.disposeAll(), telemetry?.shutdown()]);
-  });
+  setupExitWatchdog(exitCleanups);
 
   const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(options);
 
-  telemetry = await startTelemetry(config);
+  const telemetry = await startTelemetry(config);
+  if (telemetry)
+    exitCleanups.push(() => telemetry.shutdown());
   const skills = await mcpServer.loadBundledSkills();
   if (options.vscode) {
     await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);
@@ -193,7 +189,7 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
   // Signals and Ctrl+C cancel: shutdown starts at once, without waiting
   // for running calls. Only the natural end of input waits for them (below).
   const telemetry = await startTelemetry(config);
-  const handleExit = setupExitWatchdog(() => Promise.all([Context.disposeAll(), telemetry?.shutdown()]), { exitOnStdinClose: false });
+  const handleExit = setupExitWatchdog([async () => telemetry?.shutdown()], { exitOnStdinClose: false });
   await backend.initialize(
       { notifyToolListChanged: async () => {} },
       { name: 'interactive-cli', version: packageJSON.version },
@@ -267,14 +263,17 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
 // races running calls.
 const exitWatchdogMs = Number(process.env.PWMCP_EXIT_WATCHDOG_MS_FOR_TEST) || 15000;
 
-function setupExitWatchdog(cleanup: () => Promise<unknown>, { exitOnStdinClose = true } = {}) {
+function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdinClose = true } = {}) {
   let isExiting = false;
   const handleExit = async () => {
     if (isExiting)
       return;
     isExiting = true;
     setTimeout(() => process.exit(0), exitWatchdogMs);
-    await Promise.resolve().then(cleanup).catch(logUnhandledError);
+    process.stdin.pause();
+    const disposing = Context.disposeAll().catch(logUnhandledError);
+    await Promise.all(cleanups.map(cleanup => cleanup().catch(logUnhandledError)));
+    await disposing;
     // Session recording batches its writes; persist the final batch and
     // its snapshot files before the process exits.
     await SessionLog.flushAll().catch(logUnhandledError);

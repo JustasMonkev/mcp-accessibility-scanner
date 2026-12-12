@@ -16,38 +16,32 @@
 
 import { randomBytes } from 'node:crypto';
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, isSpanContextValid, metrics, trace } from '@opentelemetry/api';
+import { resolveOutputDir, type FullConfig } from './config.js';
 import { Session, TelemetryStorage } from './telemetryStorage.js';
 import { knownToolNames } from './tools.js';
 import { measure, observations, warnOnce } from './utils/telemetry.js';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from './utils/timeout.js';
 
 import type { McpServer } from '@modelcontextprotocol/server';
-import type { Attributes, Span, SpanContext, Tracer } from '@opentelemetry/api';
-import type { FullConfig } from './config.js';
-import type { PageEvidence, Screenshots, ToolEvent } from './telemetryStorage.js';
+import type { Attributes, SpanContext, Tracer } from '@opentelemetry/api';
+import type { PageEvidence, Recording, ToolEvent } from './telemetryStorage.js';
 import type { Findings, Observation, ObservedPage, Phase } from './utils/telemetry.js';
 
 const serviceName = 'mcp-accessibility-scanner';
 const impacts = ['critical', 'serious', 'moderate', 'minor', 'unknown'];
 const emptySummary = new Session().summary();
 
-type ToolCall = {
-  root: { ids: SpanContext, end(failed: boolean, fields: Attributes): void };
-  session: Session;
-  event: ToolEvent;
-  images: Screenshots;
-  requestedImages: number;
+type ToolCall = Recording & {
+  root: { ids: SpanContext, start: number, end(failed: boolean, fields: Attributes): void };
   labels: Attributes;
   signal?: AbortSignal;
-  start: number;
-  finished: boolean;
 };
 
-function bestEffort<T>(record: () => T) {
+function bestEffort<T>(record: () => T, onError = () => warnOnce('Telemetry unavailable. Continuing without this measurement.')) {
   try {
     return record();
   } catch {
-    warnOnce('Telemetry unavailable. Continuing without this measurement.');
+    onError();
   }
 }
 
@@ -62,138 +56,139 @@ function category(error: unknown, signal?: AbortSignal) {
 
 export class Telemetry {
   private readonly _storage: TelemetryStorage;
-  private _options: NonNullable<FullConfig['telemetry']>;
+  private readonly _options: NonNullable<FullConfig['telemetry']>;
   private _sessions = new WeakMap<WeakKey, Session>();
+  private _active = new Set<ToolCall>();
+  private _idle = Promise.withResolvers<void>();
+  private _shutdown?: Promise<void>;
   private _browser: string;
   private _otlp = 'local';
   private _degraded = false;
   private _tracer?: Tracer;
-  private _recordMetrics?: (durationMs: number, attr: Attributes, pages: number, violations: Record<string, number>) => void;
+  private _recordMetrics?: (event: ToolEvent, attributes: Attributes) => void;
   private _shutdownOtel?: () => Promise<unknown>;
 
   constructor(config: FullConfig) {
-    this._storage = new TelemetryStorage(config);
     this._options = config.telemetry ?? {};
+    this._storage = new TelemetryStorage(resolveOutputDir(config), this._options);
     this._browser = ['chromium', 'firefox', 'webkit'].includes(config.browser.browserName) ? config.browser.browserName : 'unknown';
   }
 
-  private _degrade() {
+  private _degrade = () => {
     this._degraded = true;
     warnOnce('OpenTelemetry provider or export failed. Local recording remains enabled.');
-  }
+  };
 
   async initialize(programmatic = false) {
     try {
-      let meter;
-      if (programmatic) {
-        this._otlp = 'host';
-        this._tracer = trace.getTracer(serviceName);
-        meter = metrics.getMeter(serviceName);
-      } else {
-        const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
-        if (!endpoint || process.env.OTEL_SDK_DISABLED === 'true')
-          return this;
-        const url = new URL(endpoint);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
-          throw new Error('Invalid OTLP endpoint');
-        const base = url.href.replace(/\/$/, '');
-        const [{ TracerProvider, BatchSpanProcessor }, { MeterProvider, PeriodicExportingMetricReader }, { resourceFromAttributes }, { OTLPTraceExporter }, { OTLPMetricExporter }] = await Promise.all([
-          import('@opentelemetry/sdk-trace'), import('@opentelemetry/sdk-metrics'), import('@opentelemetry/resources'),
-          import('@opentelemetry/exporter-trace-otlp-http'), import('@opentelemetry/exporter-metrics-otlp-http'),
-        ]);
-        const wrap = <T, R extends { code: number }>(exporter: { export(items: T, done: (r: R) => void): void }) => {
-          const send = exporter.export.bind(exporter);
-          exporter.export = (items, done) => send(items, r => {
-            if (r.code !== 0)
-              this._degrade();
-            done(r);
-          });
-        };
-        const resource = resourceFromAttributes({ 'service.name': serviceName });
-        const spans = new OTLPTraceExporter({ url: base + '/v1/traces', timeoutMillis: 1500 });
-        const measurements = new OTLPMetricExporter({ url: base + '/v1/metrics', timeoutMillis: 1500 });
-        wrap(spans);
-        wrap(measurements);
-        const traces = new TracerProvider({ resource, spanProcessors: [new BatchSpanProcessor({ exporter: spans, maxQueueSize: 1024, maxExportBatchSize: 128, exportTimeoutMillis: 2000 })] });
-        const meters = new MeterProvider({ resource, readers: [new PeriodicExportingMetricReader({ exporter: measurements, exportIntervalMillis: 10000, exportTimeoutMillis: 2000 })] });
-        this._tracer = traces.getTracer(serviceName);
-        meter = meters.getMeter(serviceName);
-        this._otlp = 'configured';
-        this._shutdownOtel = () => Promise.all([traces.shutdown(), meters.shutdown()]);
-      }
+      const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() ?? '';
+      if (!programmatic && (!endpoint || process.env.OTEL_SDK_DISABLED === 'true'))
+        return this;
+      const { traces, meters } = programmatic ? { traces: trace, meters: metrics } : await this._exporters(endpoint);
+      this._otlp = programmatic ? 'host' : 'configured';
+      this._tracer = traces.getTracer(serviceName);
+      const meter = meters.getMeter(serviceName);
       const duration = meter.createHistogram('mcp.server.operation.duration', { unit: 's' });
       const calls = meter.createCounter('scanner.tool.calls');
       const pages = meter.createCounter('scanner.pages.scanned');
       const violations = meter.createCounter('scanner.violations');
-      this._recordMetrics = (ms, attr, scanned, byImpact) => {
-        try {
-          duration.record(ms / 1000, attr, ROOT_CONTEXT);
-          calls.add(1, attr, ROOT_CONTEXT);
-          if (scanned)
-            pages.add(scanned, attr, ROOT_CONTEXT);
-          for (const [severity, count] of Object.entries(byImpact))
-            violations.add(count, { ...attr, severity }, ROOT_CONTEXT);
-        } catch {
-          this._degrade();
-        }
-      };
+      this._recordMetrics = (event, attr) => bestEffort(() => {
+        duration.record(event.durationMs / 1000, attr, ROOT_CONTEXT);
+        calls.add(1, attr, ROOT_CONTEXT);
+        if (event.pagesScanned)
+          pages.add(event.pagesScanned, attr, ROOT_CONTEXT);
+        for (const [severity, count] of Object.entries(event.violations))
+          violations.add(count, { ...attr, severity }, ROOT_CONTEXT);
+      }, this._degrade);
     } catch {
       this._degrade();
     }
     return this;
   }
 
-  async shutdown() {
-    await settleWithin(Promise.all([this._storage.flush(), this._shutdownOtel?.().catch(() => this._degrade())]), 3000);
+  private async _exporters(endpoint: string) {
+    const url = new URL(endpoint);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+      throw new Error('Invalid OTLP endpoint');
+    const base = url.href.replace(/\/$/, '');
+    const [{ TracerProvider, BatchSpanProcessor }, { MeterProvider, PeriodicExportingMetricReader }, { resourceFromAttributes }, { OTLPTraceExporter }, { OTLPMetricExporter }] = await Promise.all([
+      import('@opentelemetry/sdk-trace'), import('@opentelemetry/sdk-metrics'), import('@opentelemetry/resources'),
+      import('@opentelemetry/exporter-trace-otlp-http'), import('@opentelemetry/exporter-metrics-otlp-http'),
+    ]);
+    const wrap = <T, R extends { code: number }>(exporter: { export(items: T, done: (r: R) => void): void }) => {
+      const send = exporter.export.bind(exporter);
+      exporter.export = (items, done) => send(items, r => {
+        if (r.code !== 0)
+          this._degrade();
+        done(r);
+      });
+    };
+    const resource = resourceFromAttributes({ 'service.name': serviceName });
+    const spans = new OTLPTraceExporter({ url: base + '/v1/traces', timeoutMillis: 1500 });
+    const measurements = new OTLPMetricExporter({ url: base + '/v1/metrics', timeoutMillis: 1500 });
+    wrap(spans);
+    wrap(measurements);
+    const traces = new TracerProvider({ resource, spanProcessors: [new BatchSpanProcessor({ exporter: spans, maxQueueSize: 1024, maxExportBatchSize: 128, exportTimeoutMillis: 2000 })] });
+    const meters = new MeterProvider({ resource, readers: [new PeriodicExportingMetricReader({ exporter: measurements, exportIntervalMillis: 10000, exportTimeoutMillis: 2000 })] });
+    this._shutdownOtel = () => Promise.all([traces.shutdown(), meters.shutdown()]);
+    return { traces, meters };
+  }
+
+  shutdown() {
+    return this._shutdown ??= settleWithin(this._drain(), 3000);
+  }
+
+  private async _drain() {
+    if (this._active.size) {
+      await settleWithin(this._idle.promise, 1000);
+      for (const call of this._active) {
+        call.event.errorCategory = 'cancelled';
+        this._finish(call);
+      }
+    }
+    await Promise.all([this._storage.flush(), this._shutdownOtel?.().catch(this._degrade)]);
   }
 
   private _session(key: WeakKey) {
     let session = this._sessions.get(key);
-    if (!session || (!session.active && Date.now() - session.last >= 30 * 60 * 1000)) {
+    if (!session || (Date.now() - session.last >= 30 * 60 * 1000 && !this._active.values().some(call => call.session === session))) {
       session = new Session();
       this._sessions.set(key, session);
     }
     return session;
   }
 
-  private _startSpan(name: string, attributes: Attributes, parent?: SpanContext, traceparent?: unknown) {
-    let span: Span | undefined;
-    let ids: SpanContext | undefined;
-    let parentSpanId: string | undefined;
-    try {
-      const match = typeof traceparent === 'string' && /^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/.exec(traceparent);
-      if (match)
-        ids = { traceId: match[1], spanId: match[2], traceFlags: parseInt(match[3], 16) & 1, isRemote: true };
-      if (!ids || !isSpanContextValid(ids)) {
-        const active = parent ?? (this._otlp === 'host' ? trace.getActiveSpan()?.spanContext() : undefined);
-        ids = active && isSpanContextValid(active) ? { traceId: active.traceId, spanId: active.spanId, traceFlags: active.traceFlags, isRemote: active.isRemote } : undefined;
-      }
-      parentSpanId = ids?.spanId;
-      span = this._tracer?.startSpan(name, { attributes, kind: parent ? SpanKind.INTERNAL : SpanKind.SERVER }, ids ? trace.setSpanContext(ROOT_CONTEXT, ids) : ROOT_CONTEXT);
-      const actual = span?.spanContext();
-      if (actual && isSpanContextValid(actual) && actual.spanId !== ids?.spanId)
-        ids = actual;
-      else
-        span = undefined;
-    } catch {
-      this._degrade();
+  private _parent(traceparent: unknown): SpanContext | undefined {
+    const match = typeof traceparent === 'string' && /^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/.exec(traceparent);
+    if (match) {
+      const remote = { traceId: match[1], spanId: match[2], traceFlags: parseInt(match[3], 16) & 1, isRemote: true };
+      if (isSpanContextValid(remote))
+        return remote;
     }
+    const active = this._otlp === 'host' && trace.getActiveSpan()?.spanContext();
+    if (active && isSpanContextValid(active))
+      return { traceId: active.traceId, spanId: active.spanId, traceFlags: active.traceFlags, isRemote: active.isRemote };
+  }
+
+  private _startSpan(name: string, attributes: Attributes, parent?: SpanContext, kind = SpanKind.INTERNAL) {
+    const start = performance.now();
+    const span = bestEffort(() => {
+      const context = parent ? trace.setSpanContext(ROOT_CONTEXT, parent) : ROOT_CONTEXT;
+      const handle = this._tracer?.startSpan(name, { attributes, kind }, context);
+      const ids = handle?.spanContext();
+      if (handle && ids && isSpanContextValid(ids) && ids.spanId !== parent?.spanId)
+        return { handle, ids };
+    }, this._degrade);
     return {
-      parentSpanId,
-      ids: span && ids ? ids : { traceId: ids?.traceId ?? randomBytes(16).toString('hex'), spanId: randomBytes(8).toString('hex'), traceFlags: ids?.traceFlags ?? 1 },
-      end: (failed: boolean, fields?: Attributes) => {
-        if (!span)
-          return;
-        try {
-          if (fields)
-            span.setAttributes(fields);
-          if (failed)
-            span.setStatus({ code: SpanStatusCode.ERROR });
-          span.end();
-        } catch {
-          this._degrade();
-        }
-      },
+      start,
+      ids: span?.ids ?? { traceId: parent?.traceId ?? randomBytes(16).toString('hex'), spanId: randomBytes(8).toString('hex'), traceFlags: parent?.traceFlags ?? 1 },
+      end: (failed: boolean, fields?: Attributes) => bestEffort(() => {
+        if (fields)
+          span?.handle.setAttributes(fields);
+        if (failed)
+          span?.handle.setStatus({ code: SpanStatusCode.ERROR });
+        span?.handle.end();
+      }, this._degrade),
     };
   }
 
@@ -221,32 +216,22 @@ export class Telemetry {
   }
 
   async call<T>(key: WeakKey, name: string, work: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal, traceparent?: unknown): Promise<T> {
-    const call = bestEffort(() => this._begin(key, name, signal, traceparent));
+    const call = !this._shutdown && bestEffort(() => this._begin(key, name, signal, traceparent));
     if (!call)
       return work(signal);
 
     const scope = this._scope(call, call.root.ids);
-    ++call.session.active;
+    this._active.add(call);
     try {
       const result = await observations.run(scope, work, signal);
-      if (!call.event.errorCategory && bestEffort(() => result && typeof result === 'object' && 'isError' in result && result.isError)) {
-        call.event.status = 'error';
-        call.event.errorCategory = 'execution';
-      }
+      if (bestEffort(() => result && typeof result === 'object' && 'isError' in result && result.isError))
+        call.event.errorCategory ??= 'execution';
       return result;
     } catch (error) {
       scope.failure(error);
       throw error;
     } finally {
-      call.finished = true;
-      --call.session.active;
-      try {
-        call.session.skipped += call.requestedImages - call.images.size;
-        this._finish(call);
-      } catch {
-        this._storage.discard(call.session, call.images);
-        warnOnce('Could not finish telemetry for this call.');
-      }
+      this._finish(call);
     }
   }
 
@@ -255,40 +240,34 @@ export class Telemetry {
     const fallback = name.startsWith('webmcp_') ? 'webmcp' : 'unknown';
     const tool = knownToolNames.has(name) ? name : fallback;
     const labels = { 'mcp.method.name': 'tools/call', 'gen_ai.tool.name': tool, 'browser.engine': this._browser };
-    const start = performance.now();
-    const root = this._startSpan('tools/call ' + tool, labels, undefined, traceparent);
+    const parent = bestEffort(() => this._parent(traceparent), this._degrade);
+    const root = this._startSpan('tools/call ' + tool, labels, parent, SpanKind.SERVER);
     const event: ToolEvent = {
       tool, browser: this._browser, timestamp: new Date().toISOString(),
-      traceId: root.ids.traceId, spanId: root.ids.spanId, parentSpanId: root.parentSpanId,
+      traceId: root.ids.traceId, spanId: root.ids.spanId, parentSpanId: parent?.spanId,
       status: 'success', durationMs: 0, pagesScanned: 0, violations: {}, pages: [], phases: [],
     };
-    return { session, event, labels, signal, start, root, finished: false, images: new Map(), requestedImages: 0 };
+    return { session, event, labels, signal, root, images: new Map(), requestedImages: 0 };
   }
 
   private _scope(call: ToolCall, parent: SpanContext): Observation {
     const { event } = call;
     return {
-      failure(error) {
-        if (call.finished)
-          return;
-        const reason = bestEffort(() => category(error, call.signal)) ?? 'execution';
-        event.errorCategory = reason;
-        event.status = reason === 'timeout' || reason === 'cancelled' ? reason : 'error';
+      failure: error => {
+        if (this._active.has(call))
+          event.errorCategory = bestEffort(() => category(error, call.signal)) ?? 'execution';
       },
-      step: (phase, work, detailed) => {
-        if (call.finished || (detailed && this._options.detail !== 'detailed'))
-          return work();
-        return this._step(call, parent, phase, work);
-      },
+      step: (phase, work, detailed) => this._step(call, parent, phase, work, detailed),
       page: (...args) => this._page(call, parent.spanId, ...args),
     };
   }
 
-  private async _step<T>(call: ToolCall, parent: SpanContext, phase: Phase, work: () => Promise<T>) {
-    const start = bestEffort(() => performance.now());
-    if (start === undefined)
+  private async _step<T>(call: ToolCall, parent: SpanContext, phase: Phase, work: () => Promise<T>, detailed = false) {
+    if (!this._active.has(call) || (detailed && this._options.detail !== 'detailed'))
       return work();
-    const child = this._startSpan(phase, call.labels, parent);
+    const child = bestEffort(() => this._startSpan(phase, call.labels, parent));
+    if (!child)
+      return work();
     let failed = true;
     try {
       const result = await observations.run(this._scope(call, child.ids), work);
@@ -296,10 +275,10 @@ export class Telemetry {
       return result;
     } finally {
       child.end(failed);
-      if (!call.finished && call.event.phases.length < 4096) {
+      if (this._active.has(call) && call.event.phases.length < 4096) {
         bestEffort(() => call.event.phases.push({
           name: phase, spanId: child.ids.spanId, parentSpanId: parent.spanId,
-          startMs: Math.round(start - call.start), durationMs: Math.round(performance.now() - start), failed,
+          startMs: Math.round(child.start - call.root.start), durationMs: Math.round(performance.now() - child.start), failed,
         }));
       }
     }
@@ -307,7 +286,7 @@ export class Telemetry {
 
   private async _page(call: ToolCall, spanId: string, page: ObservedPage, failed: boolean, findings?: Findings) {
     const { event, session, signal } = call;
-    if (call.finished || signal?.aborted)
+    if (!this._active.has(call) || signal?.aborted)
       return;
     try {
       if (findings) {
@@ -330,30 +309,43 @@ export class Telemetry {
       if (mode === 'off' || !capture)
         return;
       ++call.requestedImages;
-      if (!this._storage.canCapture(session) || page.isClosed())
+      if (!this._storage.canCapture(session.usage) || page.isClosed())
         return;
       const png = await measure('screenshot', () => rejectOnAbort(() => rejectAfterTimeout(
           page.screenshot({ type: 'png', fullPage: false, scale: 'css', timeout: 1500 }), 1600, 'Telemetry screenshot timeout'), signal));
-      if (!call.finished && this._storage.canCapture(session, png.length))
-        this._storage.buffer(call.images, record, png);
+      if (this._active.has(call))
+        this._storage.buffer(call, record, png);
     } catch {
       warnOnce('Screenshot unavailable. Continuing without visual evidence.');
     }
   }
 
   private _finish(call: ToolCall) {
-    const { event, session, labels, root } = call;
-    event.durationMs = Math.round(performance.now() - call.start);
-    const fields: Record<string, string> = { 'tool.status': event.status };
-    if (event.errorCategory)
-      fields['error.type'] = event.errorCategory;
-    root.end(event.status !== 'success', {
-      ...fields,
-      'audit.pages_scanned': event.pagesScanned,
-      ...Object.fromEntries(Object.entries(event.violations).map(([key, count]) => ['audit.violations.' + key, count])),
+    if (!this._active.delete(call))
+      return;
+    bestEffort(() => this._record(call), () => {
+      this._storage.release(call);
+      warnOnce('Could not finish telemetry for this call.');
     });
-    this._recordMetrics?.(event.durationMs, { ...labels, ...fields }, event.pagesScanned, event.violations);
+    if (this._shutdown && !this._active.size)
+      this._idle.resolve();
+  }
+
+  private _record(call: ToolCall) {
+    const { event, session, labels, root } = call;
+    event.durationMs = Math.round(performance.now() - root.start);
+    const reason = event.errorCategory;
+    if (reason)
+      event.status = reason === 'timeout' || reason === 'cancelled' ? reason : 'error';
+    const fields: Attributes = { 'tool.status': event.status };
+    if (reason)
+      fields['error.type'] = reason;
+    const audit: Attributes = { 'audit.pages_scanned': event.pagesScanned };
+    for (const [impact, count] of Object.entries(event.violations))
+      audit['audit.violations.' + impact] = count;
+    root.end(event.status !== 'success', { ...fields, ...audit });
+    this._recordMetrics?.(event, { ...labels, ...fields });
     session.record(event);
-    this._storage.enqueue(session, event, call.images, this._degraded ? 'degraded' : this._otlp);
+    this._storage.enqueue(call, this._degraded ? 'degraded' : this._otlp);
   }
 }
