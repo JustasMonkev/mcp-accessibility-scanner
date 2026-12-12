@@ -547,6 +547,45 @@ describe('scanner telemetry', () => {
     expect(persisted).toMatchObject({ calls: 1, errors: [{ cancelled: 1 }] });
   });
 
+  it.each(['root', 'child'])('tracks a split run when the batch containing its %s span fails', async failed => {
+    const { OTLPTraceExporter } = await import('@opentelemetry/exporter-trace-otlp-http');
+    const { OTLPMetricExporter } = await import('@opentelemetry/exporter-metrics-otlp-http');
+    vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://127.0.0.1:4318');
+    vi.stubEnv('OTEL_SDK_DISABLED', 'false');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const release = Promise.withResolvers<void>();
+    const traces = vi.spyOn(OTLPTraceExporter.prototype, 'export')
+        .mockImplementationOnce((_batch, done) => { void release.promise.then(() => done({ code: 0 })); })
+        .mockImplementationOnce((_batch, done) => done({ code: failed === 'child' ? 1 : 0 }))
+        .mockImplementation((_batch, done) => done({ code: failed === 'root' ? 1 : 0 }));
+    const metrics = vi.spyOn(OTLPMetricExporter.prototype, 'export').mockImplementation((_batch, done) => done({ code: 0 }));
+    const telemetry = await start();
+    const call = (tool: string, phases: number) => telemetry.call({}, tool, async () => {
+      for (let i = 0; i < phases; ++i)
+        await measure('tool.execute', async () => {});
+    });
+    // Hold the first 128 spans in flight. Of the next 129, the last call's
+    // child fits in batch two, but its root must wait for shutdown.
+    await call('browser_close', 127);
+    await call('browser_navigate', 126);
+    await call('browser_wait_for', 1);
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(metrics).toHaveBeenCalledOnce();
+    expect(traces.mock.calls.map(([batch]) => batch.length)).toEqual([128, 128]);
+    await telemetry.shutdown();
+    expect(traces.mock.calls[2][0].map(span => span.name)).toEqual(['tools/call browser_wait_for']);
+    const runs = await Promise.all((await runDirs()).map(readRun));
+    expect(runs).toHaveLength(3);
+    for (const { dir, events, health } of runs) {
+      const affected = events[0].tool === 'browser_wait_for' || (failed === 'child' && events[0].tool === 'browser_navigate');
+      const expected = affected ? 'degraded' : 'configured';
+      expect(health.otlp).toBe(expected);
+      expect(await fs.readFile(path.join(dir, 'summary.md'), 'utf8')).toContain(`Export: ${expected}.`);
+    }
+  });
+
   it.each(['/v1/traces', '/v1/metrics'])('persists a rejected final %s batch in both summaries without duplicating events', async endpoint => {
     const { origin } = await startHttpServer((request, response) => {
       request.resume();

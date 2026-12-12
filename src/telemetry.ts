@@ -67,7 +67,9 @@ export class Telemetry {
   private _tracer?: Tracer;
   private _recordMetrics?: (event: ToolEvent, attributes: Attributes) => void;
   private _shutdownOtel?: () => Promise<unknown>;
-  private _pendingExports = { traces: new Set<Session>(), metrics: new Set<Session>() };
+  private _spanSessions = new WeakMap<object, Session>();
+  private _metricSessions = new Set<Session>();
+  private _pendingExports = new Set<Set<Session>>();
 
   constructor(config: FullConfig) {
     this._options = config.telemetry ?? {};
@@ -116,20 +118,17 @@ export class Telemetry {
       import('@opentelemetry/sdk-trace'), import('@opentelemetry/sdk-metrics'), import('@opentelemetry/resources'),
       import('@opentelemetry/exporter-trace-otlp-http'), import('@opentelemetry/exporter-metrics-otlp-http'),
     ]);
-    const wrap = <T, R extends { code: number }>(signal: 'traces' | 'metrics', exporter: { export(items: T, done: (r: R) => void): void }) => {
+    const wrap = <T, R extends { code: number }>(exporter: { export(items: T, done: (r: R) => void): void }, sessionsFor: (items: T) => Set<Session>) => {
       const send = exporter.export.bind(exporter);
       exporter.export = (items, done) => {
-        // Rotate on periodic exports so long-lived HTTP servers only retain pending runs.
-        // During shutdown keep the whole final batch, including provider-level failures.
-        const batch = this._pendingExports[signal];
-        if (!this._shutdown && !this._degraded)
-          this._pendingExports[signal] = new Set();
+        const batch = sessionsFor(items);
+        if (batch.size)
+          this._pendingExports.add(batch);
         send(items, r => {
-          if (r.code !== 0) {
+          if (r.code === 0)
+            this._pendingExports.delete(batch);
+          else
             this._degrade();
-            if (batch !== this._pendingExports[signal])
-              this._pendingExports[signal] = this._pendingExports[signal].union(batch);
-          }
           done(r);
         });
       };
@@ -137,8 +136,22 @@ export class Telemetry {
     const resource = resourceFromAttributes({ 'service.name': serviceName });
     const spans = new OTLPTraceExporter({ url: base + '/v1/traces', timeoutMillis: 1500 });
     const measurements = new OTLPMetricExporter({ url: base + '/v1/metrics', timeoutMillis: 1500 });
-    wrap('traces', spans);
-    wrap('metrics', measurements);
+    wrap(spans, items => {
+      // The SDK queues the span objects themselves. A session can have spans
+      // in several batches, and a dropped span must not keep its session alive.
+      const sessions = new Set<Session>();
+      for (const span of items) {
+        const session = this._spanSessions.get(span);
+        if (session)
+          sessions.add(session);
+      }
+      return sessions;
+    });
+    wrap(measurements, () => {
+      const sessions = this._metricSessions;
+      this._metricSessions = new Set();
+      return sessions;
+    });
     const traces = new TracerProvider({ resource, spanProcessors: [new BatchSpanProcessor({ exporter: spans, maxQueueSize: 1024, maxExportBatchSize: 128, exportTimeoutMillis: 2000 })] });
     const meters = new MeterProvider({ resource, readers: [new PeriodicExportingMetricReader({ exporter: measurements, exportIntervalMillis: 10000, exportTimeoutMillis: 2000 })] });
     this._shutdownOtel = () => Promise.all([traces.shutdown().catch(this._degrade), meters.shutdown().catch(this._degrade)]);
@@ -159,8 +172,12 @@ export class Telemetry {
     }
     await Promise.all([this._storage.flush(), this._shutdownOtel?.()]);
     if (this._degraded) {
-      const { traces, metrics } = this._pendingExports;
-      await this._storage.reconcileExportFailure(traces.union(metrics));
+      const sessions = new Set(this._metricSessions);
+      for (const batch of this._pendingExports) {
+        for (const session of batch)
+          sessions.add(session);
+      }
+      await this._storage.reconcileExportFailure(sessions);
     }
   }
 
@@ -185,14 +202,17 @@ export class Telemetry {
       return { traceId: active.traceId, spanId: active.spanId, traceFlags: active.traceFlags, isRemote: active.isRemote };
   }
 
-  private _startSpan(name: string, attributes: Attributes, parent?: SpanContext, kind = SpanKind.INTERNAL) {
+  private _startSpan(session: Session, name: string, attributes: Attributes, parent?: SpanContext, kind = SpanKind.INTERNAL) {
     const start = performance.now();
     const span = bestEffort(() => {
       const context = parent ? trace.setSpanContext(ROOT_CONTEXT, parent) : ROOT_CONTEXT;
       const handle = this._tracer?.startSpan(name, { attributes, kind }, context);
       const ids = handle?.spanContext();
-      if (handle && ids && isSpanContextValid(ids) && ids.spanId !== parent?.spanId)
+      if (handle && ids && isSpanContextValid(ids) && ids.spanId !== parent?.spanId) {
+        if (this._otlp === 'configured' && !this._degraded)
+          this._spanSessions.set(handle, session);
         return { handle, ids };
+      }
     }, this._degrade);
     return {
       start,
@@ -256,7 +276,7 @@ export class Telemetry {
     const tool = knownToolNames.has(name) ? name : fallback;
     const labels = { 'mcp.method.name': 'tools/call', 'gen_ai.tool.name': tool, 'browser.engine': this._browser };
     const parent = bestEffort(() => this._parent(traceparent), this._degrade);
-    const root = this._startSpan('tools/call ' + tool, labels, parent, SpanKind.SERVER);
+    const root = this._startSpan(session, 'tools/call ' + tool, labels, parent, SpanKind.SERVER);
     const event: ToolEvent = {
       tool, browser: this._browser, timestamp: new Date().toISOString(),
       traceId: root.ids.traceId, spanId: root.ids.spanId, parentSpanId: parent?.spanId,
@@ -280,7 +300,7 @@ export class Telemetry {
   private async _step<T>(call: ToolCall, parent: SpanContext, phase: Phase, work: () => Promise<T>, detailed = false) {
     if (!this._active.has(call) || (detailed && this._options.detail !== 'detailed'))
       return work();
-    const child = bestEffort(() => this._startSpan(phase, call.labels, parent));
+    const child = bestEffort(() => this._startSpan(call.session, phase, call.labels, parent));
     if (!child)
       return work();
     let failed = true;
@@ -358,11 +378,8 @@ export class Telemetry {
     const audit: Attributes = { 'audit.pages_scanned': event.pagesScanned };
     for (const [impact, count] of Object.entries(event.violations))
       audit['audit.violations.' + impact] = count;
-    if (this._otlp === 'configured' && !this._degraded) {
-      if (root.ids.traceFlags & 1)
-        this._pendingExports.traces.add(session);
-      this._pendingExports.metrics.add(session);
-    }
+    if (this._otlp === 'configured' && !this._degraded)
+      this._metricSessions.add(session);
     root.end(event.status !== 'success', { ...fields, ...audit });
     this._recordMetrics?.(event, { ...labels, ...fields });
     session.record(event);
