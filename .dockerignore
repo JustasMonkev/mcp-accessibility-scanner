@@ -3,6 +3,8 @@
 .idea
 .claude
 .codex
+.mcpregistry_github_token
+.mcpregistry_registry_token
 node_modules
 coverage
 output

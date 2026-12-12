@@ -9,6 +9,10 @@ yarn-error.log*
 /.pnp
 .pnp.js
 
+# MCP Registry credentials
+.mcpregistry_github_token
+.mcpregistry_registry_token
+
 .vscode/*
 
 # Playwright
