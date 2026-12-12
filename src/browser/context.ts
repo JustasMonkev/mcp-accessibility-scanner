@@ -262,9 +262,13 @@ export class Context {
   }
 
   currentTab(forCall?: () => void): Tab | undefined {
-    if (forCall && this._currentTab && !this._callsByRelease.get(forCall)?.pages.has(this._currentTab.page))
-      return;
-    return this._currentTab;
+    if (!forCall)
+      return this._currentTab;
+    const pages = this._callsByRelease.get(forCall)?.pages;
+    const open = this._tabs.filter(tab => pages?.has(tab.page) && !tab.page.isClosed());
+    if (this._currentTab && open.includes(this._currentTab))
+      return this._currentTab;
+    return open.length === 1 ? open[0] : undefined;
   }
 
   tabForPage(page: playwright.Page): Tab | undefined {

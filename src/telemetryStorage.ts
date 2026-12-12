@@ -26,6 +26,7 @@ import type { FullConfig } from './config.js';
 import type { Phase } from './utils/telemetry.js';
 
 const mib = 1024 * 1024;
+const temporarySummary = /^\.scanner-summary-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
 type Usage = { count: number, bytes: number };
 export type Recording = {
   session: Session;
@@ -62,6 +63,32 @@ export class TelemetryStorage {
 
   flush() {
     return this._tail;
+  }
+
+  async reconcileExportFailure(sessions: Set<Session>) {
+    if (!sessions.size)
+      return;
+    try {
+      await directory(this._root);
+      await withLock(this._root, async () => {
+        const limit = (this._options.maxTotalStorageMb ?? 2048) * mib;
+        let remaining = 0;
+        for (const session of sessions) {
+          const dir = path.join(this._root, session.id);
+          if (!(await fs.lstat(dir).catch(() => undefined))?.isDirectory() ||
+              !(await fs.lstat(path.join(dir, '.scanner-' + process.pid)).catch(() => undefined))?.isFile())
+            continue;
+          const summary = renderSummary(session.summary(), session, 'degraded', session.skipped);
+          // Recount only when we need to reclaim space from prior replacements.
+          if (remaining < summary.bytes)
+            remaining = limit - await inventory(this._root);
+          await writeSummaries(dir, session, summary, remaining);
+          remaining -= summary.bytes;
+        }
+      });
+    } catch {
+      warnOnce('Could not update telemetry summaries.');
+    }
   }
 
   canCapture(usage: Usage, bytes = 1) {
@@ -137,16 +164,7 @@ export class TelemetryStorage {
       throw error;
     }
     this.release(record, usage);
-    try {
-      const { json, markdown, bytes } = render(session.skipped);
-      if (bytes > remaining)
-        throw new Error('Summary exceeds storage budget');
-      await writeArtifact(path.join(dir, 'summary.json'), json, true);
-      await writeArtifact(path.join(dir, 'summary.md'), markdown, true);
-    } catch {
-      session.storage = 'degraded';
-      warnOnce('Could not update telemetry summaries.');
-    }
+    await writeSummaries(dir, session, render(session.skipped), remaining);
   }
 
   private async _writeImages(dir: string, { images, session }: Recording, usage: Usage, budget: number) {
@@ -220,8 +238,20 @@ async function withLock(root: string, write: () => Promise<void>) {
   }
 }
 
+async function writeSummaries(dir: string, session: Session, { json, markdown, bytes }: ReturnType<typeof renderSummary>, remaining: number) {
+  try {
+    if (bytes > remaining)
+      throw new Error('Summary exceeds storage budget');
+    await writeArtifact(path.join(dir, 'summary.json'), json, true);
+    await writeArtifact(path.join(dir, 'summary.md'), markdown, true);
+  } catch {
+    session.storage = 'degraded';
+    warnOnce('Could not update telemetry summaries.');
+  }
+}
+
 async function writeArtifact(file: string, data: string | Buffer, replace = false) {
-  const target = replace ? path.join(path.dirname(file), '.' + randomUUID()) : file;
+  const target = replace ? path.join(path.dirname(file), `.scanner-summary-${randomUUID()}.tmp`) : file;
   const handle = await fs.open(target, 'wx', 0o600);
   try {
     await using created = handle;
@@ -272,7 +302,7 @@ async function inventory(root: string, retentionDays?: number) {
     if (!owners.length)
       continue;
     const markers = owners.map(owner => path.join(dir, owner.name));
-    const files = items.filter(item => item.isFile() && /^(events\.jsonl|summary\.(md|json))$/.test(item.name))
+    const files = items.filter(item => item.isFile() && (/^(events\.jsonl|summary\.(md|json))$/.test(item.name) || temporarySummary.test(item.name)))
         .map(item => path.join(dir, item.name));
     if (items.some(item => item.isDirectory() && item.name === 'screenshots')) {
       for (const shot of await fs.readdir(shotsDir, { withFileTypes: true })) {

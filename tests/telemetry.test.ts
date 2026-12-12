@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
@@ -420,15 +421,21 @@ describe('scanner telemetry', () => {
     const { dir } = await finishRun(old);
     const saved = path.join(dir, 'my-report.md');
     await fs.writeFile(saved, 'user file');
+    const unrelated = '.scanner-summary-not-a-uuid.tmp';
+    await fs.writeFile(path.join(dir, unrelated), 'user file');
+    const temporary = path.join(dir, `.scanner-summary-${randomUUID()}.tmp`);
+    await fs.writeFile(temporary, Buffer.alloc(1024 * 1024));
     const stamp = new Date(Date.now() - 3 * 86400000);
     for (const file of await fs.readdir(dir, { recursive: true }))
       await fs.utimes(path.join(dir, file), stamp, stamp);
     const writeRun = async (retentionDays?: number) => {
-      const writer = await start({ retentionDays });
+      const writer = await start({ retentionDays, maxTotalStorageMb: 1 });
       await writer.call({}, 'scan_page', async () => ({}));
       await writer.shutdown();
     };
     await writeRun(1);
+    expect(await runDirs()).toEqual([dir]);
+    expect(existsSync(temporary)).toBe(true);
     expect(await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')).toContain('scan_page');
     const active = path.join(dir, '.scanner-' + process.pid);
     await fs.link(active, path.join(dir, '.scanner-1000000000'));
@@ -443,7 +450,8 @@ describe('scanner telemetry', () => {
     expect(await fs.readdir(dir)).toContain('.scanner-1000000000');
     vi.mocked(fs.unlink).mockRestore();
     await writeRun(1);
-    expect(await fs.readdir(dir)).toEqual(['my-report.md']);
+    expect((await fs.readdir(dir)).sort()).toEqual([unrelated, 'my-report.md']);
+    expect(await runDirs()).toHaveLength(2);
     expect(await fs.readFile(saved, 'utf8')).toBe('user file');
   });
 
@@ -539,6 +547,28 @@ describe('scanner telemetry', () => {
     expect(persisted).toMatchObject({ calls: 1, errors: [{ cancelled: 1 }] });
   });
 
+  it.each(['/v1/traces', '/v1/metrics'])('persists a rejected final %s batch in both summaries without duplicating events', async endpoint => {
+    const { origin } = await startHttpServer((request, response) => {
+      request.resume();
+      response.writeHead(request.url === endpoint ? 400 : 200, { 'content-type': 'application/json' });
+      response.end('{}');
+    });
+    vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', origin);
+    vi.stubEnv('OTEL_SDK_DISABLED', 'false');
+    const telemetry = await start();
+    for (let i = 0; i < 2; ++i)
+      await telemetry.call({}, 'browser_close', async () => {});
+    await expect.poll(async () => (await runDirs()).filter(dir => existsSync(path.join(dir, 'summary.md')))).toHaveLength(2);
+    await telemetry.shutdown();
+    for (const dir of await runDirs()) {
+      const { summary, events, health } = await readRun(dir);
+      expect(events).toHaveLength(1);
+      expect(summary.calls).toBe(1);
+      expect(health.otlp).toBe('degraded');
+      expect(await fs.readFile(path.join(dir, 'summary.md'), 'utf8')).toContain('Export: degraded.');
+    }
+  });
+
   it('exports only allowlisted traces and metrics including calls interrupted during shutdown', async () => {
     const received = new Map<string, string>();
     const { origin } = await startHttpServer((request, response) => {
@@ -568,6 +598,10 @@ describe('scanner telemetry', () => {
     await expect(call).rejects.toBe(error);
     await shutdown;
     const runs = await Promise.all((await runDirs()).map(readRun));
+    for (const run of runs) {
+      expect(run.health.otlp).toBe('configured');
+      expect(await fs.readFile(path.join(run.dir, 'summary.md'), 'utf8')).toContain('Export: configured.');
+    }
     expect(runs.flatMap(run => run.events).filter(event => event.tool === 'browser_wait_for')).toMatchObject([
       { status: 'error', errorCategory: 'execution' },
     ]);

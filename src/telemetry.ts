@@ -67,6 +67,7 @@ export class Telemetry {
   private _tracer?: Tracer;
   private _recordMetrics?: (event: ToolEvent, attributes: Attributes) => void;
   private _shutdownOtel?: () => Promise<unknown>;
+  private _pendingExports = { traces: new Set<Session>(), metrics: new Set<Session>() };
 
   constructor(config: FullConfig) {
     this._options = config.telemetry ?? {};
@@ -115,22 +116,32 @@ export class Telemetry {
       import('@opentelemetry/sdk-trace'), import('@opentelemetry/sdk-metrics'), import('@opentelemetry/resources'),
       import('@opentelemetry/exporter-trace-otlp-http'), import('@opentelemetry/exporter-metrics-otlp-http'),
     ]);
-    const wrap = <T, R extends { code: number }>(exporter: { export(items: T, done: (r: R) => void): void }) => {
+    const wrap = <T, R extends { code: number }>(signal: 'traces' | 'metrics', exporter: { export(items: T, done: (r: R) => void): void }) => {
       const send = exporter.export.bind(exporter);
-      exporter.export = (items, done) => send(items, r => {
-        if (r.code !== 0)
-          this._degrade();
-        done(r);
-      });
+      exporter.export = (items, done) => {
+        // Rotate on periodic exports so long-lived HTTP servers only retain pending runs.
+        // During shutdown keep the whole final batch, including provider-level failures.
+        const batch = this._pendingExports[signal];
+        if (!this._shutdown && !this._degraded)
+          this._pendingExports[signal] = new Set();
+        send(items, r => {
+          if (r.code !== 0) {
+            this._degrade();
+            if (batch !== this._pendingExports[signal])
+              this._pendingExports[signal] = this._pendingExports[signal].union(batch);
+          }
+          done(r);
+        });
+      };
     };
     const resource = resourceFromAttributes({ 'service.name': serviceName });
     const spans = new OTLPTraceExporter({ url: base + '/v1/traces', timeoutMillis: 1500 });
     const measurements = new OTLPMetricExporter({ url: base + '/v1/metrics', timeoutMillis: 1500 });
-    wrap(spans);
-    wrap(measurements);
+    wrap('traces', spans);
+    wrap('metrics', measurements);
     const traces = new TracerProvider({ resource, spanProcessors: [new BatchSpanProcessor({ exporter: spans, maxQueueSize: 1024, maxExportBatchSize: 128, exportTimeoutMillis: 2000 })] });
     const meters = new MeterProvider({ resource, readers: [new PeriodicExportingMetricReader({ exporter: measurements, exportIntervalMillis: 10000, exportTimeoutMillis: 2000 })] });
-    this._shutdownOtel = () => Promise.all([traces.shutdown(), meters.shutdown()]);
+    this._shutdownOtel = () => Promise.all([traces.shutdown().catch(this._degrade), meters.shutdown().catch(this._degrade)]);
     return { traces, meters };
   }
 
@@ -146,7 +157,11 @@ export class Telemetry {
         this._finish(call);
       }
     }
-    await Promise.all([this._storage.flush(), this._shutdownOtel?.().catch(this._degrade)]);
+    await Promise.all([this._storage.flush(), this._shutdownOtel?.()]);
+    if (this._degraded) {
+      const { traces, metrics } = this._pendingExports;
+      await this._storage.reconcileExportFailure(traces.union(metrics));
+    }
   }
 
   private _session(key: WeakKey) {
@@ -343,6 +358,11 @@ export class Telemetry {
     const audit: Attributes = { 'audit.pages_scanned': event.pagesScanned };
     for (const [impact, count] of Object.entries(event.violations))
       audit['audit.violations.' + impact] = count;
+    if (this._otlp === 'configured' && !this._degraded) {
+      if (root.ids.traceFlags & 1)
+        this._pendingExports.traces.add(session);
+      this._pendingExports.metrics.add(session);
+    }
     root.end(event.status !== 'success', { ...fields, ...audit });
     this._recordMetrics?.(event, { ...labels, ...fields });
     session.record(event);

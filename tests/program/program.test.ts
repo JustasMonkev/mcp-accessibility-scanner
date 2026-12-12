@@ -303,6 +303,16 @@ describe('CLI server startup, stdio clients and process lifecycle', () => {
     expect(stderr).toContain('"Authorization": "Bearer <YOUR_AUTH_TOKEN>"');
   });
 
+  it('survives a telemetry warning when the stderr reader is already gone', async () => {
+    const child = spawn(process.execPath, [...cliArgs, '--otel', 'interactive'], {
+      env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid', OTEL_SDK_DISABLED: 'false' },
+      timeout: 15_000,
+    });
+    child.stderr.destroy();
+    child.stdin.end();
+    expect(await new Promise(resolve => child.once('exit', resolve))).toBe(0);
+  });
+
   it('exits cleanly on SIGTERM when the stdout reader is already gone', async () => {
     // Flushing stdout at exit must not turn a closed pipe (EPIPE) into a crash.
     const child = spawn(process.execPath, [...cliArgs, '--host', '127.0.0.1', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });

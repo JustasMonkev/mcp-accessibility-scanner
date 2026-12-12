@@ -15,7 +15,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { logUnhandledError } from './log.js';
+import { printToStderr } from './terminal.js';
 
 import type { Page } from 'playwright-core';
 
@@ -44,8 +44,9 @@ export function warnOnce(reason: string) {
     return;
   warned.add(reason);
   try {
-    process.stderr.write(`[telemetry] ${reason}\n`);
-  } catch (error) {
-    logUnhandledError(error);
+    // Node's console handles asynchronous stream errors (e.g. a closed pipe).
+    printToStderr(`[telemetry] ${reason}`);
+  } catch {
+    // A throwing console must not change the result of a tool call.
   }
 }

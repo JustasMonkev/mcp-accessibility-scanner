@@ -472,7 +472,7 @@ Clients on the MCP 2026-07-28 revision no longer send the `initialize` handshake
 
 ## Tool telemetry and OpenTelemetry
 
-Telemetry is **off by default** and independent of Playwright traces and session logging. No collector is required. For local-only recording, unset any inherited `OTEL_EXPORTER_OTLP_ENDPOINT` or set `OTEL_SDK_DISABLED=true` in the scanner environment before adding `--otel` and reconnecting.
+Telemetry is **off by default** and independent of Playwright traces and session logging. No collector is required. For local-only recording, unset any inherited `OTEL_EXPORTER_OTLP_ENDPOINT` or set `OTEL_SDK_DISABLED=true` in the scanner environment. Add `--otel`, restart the scanner with the updated settings, then reconnect. Reconnecting to a running HTTP server does not reload its arguments or environment.
 
 ```json
 {
@@ -497,7 +497,7 @@ Telemetry is **off by default** and independent of Playwright traces and session
 | `--otel-max-total-storage-mb` | `PLAYWRIGHT_MCP_OTEL_MAX_TOTAL_STORAGE_MB` | `maxTotalStorageMb` | 2048 MiB per output directory |
 | `--otel-retention-days` | `PLAYWRIGHT_MCP_OTEL_RETENTION_DAYS` | `retentionDays` | unset: no automatic deletion |
 
-CLI overrides environment, then config file, per field. Numeric limits must be positive integers. The screenshot policy affects only telemetry images, not screenshots requested by tools. `failures` captures failed calls with an available page and Axe scans with violations. A scan that finds violations still counts as a successful execution. Screenshots take time; their separate phase is included in elapsed wall time.
+CLI overrides environment, then config file, per field. Numeric limits must be positive integers. The screenshot policy affects only telemetry images, not screenshots requested by tools. `failures` captures failed calls and Axe scans with violations. For a failed call, the scanner uses the current tab if the call used it. Otherwise, it takes a screenshot only if exactly one tab used by that call is still open. A scan that finds violations still counts as a successful execution. Screenshots take time; their separate phase is included in elapsed wall time.
 
 ### Inspect a run
 
@@ -513,11 +513,11 @@ Read these session-scoped, uncached MCP resources while the scanner runs:
 
 For an explicit browser session, pass its live handle in `params._meta.browserSessionId` on resource reads. Without a handle, only the connection's default run is visible. Resources never serve screenshots, URLs or historical files. The bundled `telemetry-analysis` skill explains how to compare authorized local runs without repeating scans.
 
-Storage limits cover scanner telemetry, not ordinary reports. The scanner skips screenshots first, then drops records if necessary. Limits are per output directory, not machine-wide. Optional age-based cleanup runs during writes and only removes known telemetry files in expired runs whose owning process has exited. Use a local filesystem, not a directory shared between hosts. Persistence and export are best effort: bounded queues, deduplicated stderr warnings and a bounded shutdown flush protect scanning when a collector or disk is unavailable.
+Storage limits cover scanner telemetry, not ordinary reports. The scanner skips screenshots first, then drops records if necessary. Limits are per output directory, not machine-wide. Temporary summary files left by an interrupted write count toward the limit. Optional age-based cleanup runs during writes and only removes known telemetry files in expired runs whose owning process has exited. Use a local filesystem, not a directory shared between hosts. Persistence and export are best effort: bounded queues, deduplicated stderr warnings and a bounded shutdown flush protect scanning when a collector or disk is unavailable.
 
 ### Export traces and metrics
 
-On a shutdown signal or MCP stdin closure, the CLI cancels browser work before flushing telemetry. Interactive EOF still waits for running commands. Telemetry allows up to one second for interrupted calls to finish, records any still pending as cancelled, then flushes local writes and CLI exporters within a three-second total budget. When embedding the scanner, await `server.close()` on the server returned by `createConnection()`. Host providers stay running.
+On a shutdown signal or MCP stdin closure, the CLI cancels browser work before flushing telemetry. Interactive EOF still waits for running commands. Telemetry allows up to one second for interrupted calls to finish, records any still pending as cancelled, then flushes local writes and CLI exporters within a three-second total budget. If the collector rejects the final batch, the scanner updates export health in both local summaries from `configured` to `degraded` within that budget. When embedding the scanner, await `server.close()` on the server returned by `createConnection()`. Host providers stay running.
 
 To send CLI traces and metrics, enable `--otel` **and** set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP base URL (for example `http://127.0.0.1:4318`). The built-in exporters append `/v1/traces` and `/v1/metrics`. Without that variable the CLI stays local. Use HTTPS for remote collectors. The scanner does not start a collector. For programmatic use, `createConnection({ telemetry: { enabled: true, detail: 'detailed' } })` writes local artifacts and uses the host's registered OpenTelemetry providers; it never installs or shuts down global providers.
 
