@@ -17,8 +17,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as mcpServer from '../mcp/server.js';
 import { BrowserServerBackend } from '../browserServerBackend.js';
-import { VSCodeBrowserContextFactory } from './browserContextFactory.js';
-import { validateBrowserConnectConnectionString, validateBrowserConnectLib } from './validation.js';
+import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from './browserContextFactory.js';
 import type { FullConfig } from '../config.js';
 import { printToStderr } from '../utils/terminal.js';
 

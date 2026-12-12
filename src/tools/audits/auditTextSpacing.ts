@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { defineTabTool } from '../tool.js';
-import { fileResource, reserveReportPath, writeJsonReport } from './report.js';
+import { fileResource, renderCheckSummaryTable, reserveReportPath, writeJsonReport } from './report.js';
 import { withConcurrency } from './axe.js';
 import {
   applyTextSpacing,
@@ -16,6 +16,7 @@ import {
   textSpacingOverrides,
 } from './textSpacingMeasurement.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
+import { errorMessage } from '../../utils/log.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 import { rejectAfterTimeout, settleWithin } from '../../utils/timeout.js';
 
@@ -71,8 +72,12 @@ function stoppedByDescription(stoppedBy: NonNullable<TextSpacingFrameMeasurement
   return stoppedBy === 'time-limit' ? 'in-page time budget reached' : `more than ${maxDiscoveryNodes} elements`;
 }
 
-function errorMessage(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).split('\n')[0];
+function firstErrorLine(error: unknown): string {
+  return errorMessage(error).split('\n')[0];
+}
+
+function frameTimeoutMs(frame: Frame): number {
+  return frame.parentFrame() === null ? mainFrameTimeoutMs : childFrameTimeoutMs;
 }
 
 function clipperDescription(clipper: TextSpacingClipper): string {
@@ -148,7 +153,7 @@ async function cleanupFrame(frame: Frame): Promise<boolean> {
 async function measureFrame(frame: Frame, maxElements: number, layerName: string): Promise<FrameOutcome> {
   const frameUrl = frameLabel(frame);
   const isMain = frame.parentFrame() === null;
-  const timeoutMs = isMain ? mainFrameTimeoutMs : childFrameTimeoutMs;
+  const timeoutMs = frameTimeoutMs(frame);
   const evaluation = frame.evaluate(measureTextSpacing, {
     layerName,
     maxElements,
@@ -161,7 +166,7 @@ async function measureFrame(frame: Frame, maxElements: number, layerName: string
     const measurement = await rejectAfterTimeout(evaluation, timeoutMs, `timed out after ${timeoutMs}ms`);
     return { frame, frameUrl, measurement, error: null, evaluation };
   } catch (error) {
-    return { frame, frameUrl, measurement: null, error: errorMessage(error), evaluation };
+    return { frame, frameUrl, measurement: null, error: firstErrorLine(error), evaluation };
   }
 }
 
@@ -188,18 +193,16 @@ async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerNam
   try {
     const applied = await Promise.all(styled.map(frame => rejectAfterTimeout(
         frame.evaluate(applyTextSpacing, { layerName, overrides: textSpacingOverrides }),
-        frame.parentFrame() === null ? mainFrameTimeoutMs : childFrameTimeoutMs,
+        frameTimeoutMs(frame),
         'timed out',
     ).then(() => true, () => false)));
     const unstyled = styled.flatMap((frame, index) => applied[index] ? [] : [frameLabel(frame) ?? 'main frame']);
     if (unstyled.length) {
       error = `the overrides could not be re-applied to ${unstyled.join(', ')}`;
     } else {
-      const { context, page } = tab;
-      const file = await context.outputFile(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`);
-      await page.screenshot({ path: file, fullPage: true }).then(
-          () => { path = file; },
-          captureError => { error = `the screenshot could not be captured (${errorMessage(captureError)})`; },
+      await tab.saveFullPageScreenshot(`audit-text-spacing-${safeIsoTimestampForFileName()}.png`).then(
+          file => { path = file; },
+          captureError => { error = `the screenshot could not be captured (${firstErrorLine(captureError)})`; },
       );
     }
   } finally {
@@ -254,7 +257,9 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   if (!main?.measurement)
     throw new Error(`Text spacing could not be measured in the main frame (${main?.error ?? 'frame not found'}); nothing was evaluated.${reloadWarning}`);
 
-  const measured = outcomes.reduce((sum, outcome) => sum + (outcome.measurement?.measured ?? 0), 0);
+  const sum = (key: 'candidates' | 'measured' | 'truncated' | 'stale' | 'overlapLinesTruncated' | 'paragraphsTruncated') =>
+    outcomes.reduce((total, outcome) => total + (outcome.measurement?.[key] ?? 0), 0);
+  const measured = sum('measured');
   const partialFrames = outcomes.flatMap(outcome => outcome.measurement?.stoppedEarly
     ? [{ frameUrl: outcome.frameUrl ?? 'main frame', stoppedBy: outcome.measurement.stoppedEarly }]
     : []);
@@ -276,12 +281,12 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   const blocked: (TextSpacingBlocked & { frameUrl: string | null })[] = outcomes.flatMap(outcome => (outcome.measurement?.blocked ?? []).map(entry => ({ ...entry, frameUrl: outcome.frameUrl })));
   const unmeasuredFrames = outcomes.flatMap(outcome => outcome.error === null ? [] : [{ frameUrl: outcome.frameUrl ?? 'main frame', error: outcome.error }]);
   const totals = {
-    candidates: outcomes.reduce((sum, outcome) => sum + (outcome.measurement?.candidates ?? 0), 0),
+    candidates: sum('candidates'),
     measured,
-    truncated: outcomes.reduce((sum, outcome) => sum + (outcome.measurement?.truncated ?? 0), 0),
-    stale: outcomes.reduce((sum, outcome) => sum + (outcome.measurement?.stale ?? 0), 0),
-    overlapLinesTruncated: outcomes.reduce((sum, outcome) => sum + (outcome.measurement?.overlapLinesTruncated ?? 0), 0),
-    paragraphsTruncated: outcomes.reduce((sum, outcome) => sum + (outcome.measurement?.paragraphsTruncated ?? 0), 0),
+    truncated: sum('truncated'),
+    stale: sum('stale'),
+    overlapLinesTruncated: sum('overlapLinesTruncated'),
+    paragraphsTruncated: sum('paragraphsTruncated'),
   };
 
   const { path: screenshotPath, error: screenshotError } = params.screenshot
@@ -355,11 +360,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
     ...(blocked.length ? [`WARNING: the overrides did not take effect on ${blocked.length} element(s) (the page's own styles, e.g. inline !important, won the cascade over this tool's author-level stylesheet), so the audit did not cover the full text spacing there. A user stylesheet's !important rules outrank author !important, so this is a coverage gap, not proof that users cannot adjust spacing:`, ...blocked.slice(0, maxBlockedSamples).map(entry => `- ${entry.selector}${entry.frameUrl ? ` [frame ${entry.frameUrl}]` : ''}: ${entry.properties.join(', ')}${entry.inlineImportant.length ? ` (inline !important: ${entry.inlineImportant.join(', ')})` : ''}`), ...(blocked.length > maxBlockedSamples ? [`- ... ${blocked.length - maxBlockedSamples} more in the JSON report`] : [])] : []),
     ...(screenshotError ? [`WARNING: no screenshot was saved: ${screenshotError}.`] : []),
     ...(cleanupFailures.length ? [`WARNING: the spacing overrides could not be removed from ${cleanupFailures.join(', ')}; reload the page before further testing.`] : []),
-    `Findings: ${totalFindings}`,
-    'Check | Findings',
-    '--- | ---',
-    ...Object.entries(countByCheck).map(([check, count]) => `${check} | ${count}`),
-    ...(truncatedChecks.length ? ['', `Showing at most ${params.maxFindingsPerCheck} findings per check; truncated: ${truncatedChecks.join(', ')}`] : []),
+    ...renderCheckSummaryTable(totalFindings, countByCheck, truncatedChecks, params.maxFindingsPerCheck),
     '',
     ...(listedFindings.length
       ? listedFindings.map(finding => `- [${finding.check}] WCAG ${finding.wcag} — ${finding.problem}\n  Fix: ${finding.fix}\n  Selector: ${finding.selector}${finding.frameUrl ? `\n  Frame: ${finding.frameUrl}` : ''}`)

@@ -14,22 +14,15 @@
  * limitations under the License.
  */
 
-import { isToolBlocked } from './mcp/toolPolicy.js';
-import type { ToolPolicy } from './mcp/toolPolicy.js';
+import { isToolBlocked, type ToolPolicy } from './mcp/server.js';
 import common from './tools/session/common.js';
-import console from './tools/page/console.js';
 import dialogs from './tools/page/dialogs.js';
 import evaluate from './tools/page/evaluate.js';
 import files from './tools/page/files.js';
-import form from './tools/page/form.js';
 import install from './tools/session/install.js';
 import keyboard from './tools/page/keyboard.js';
 import mouse from './tools/page/mouse.js';
-import navigate from './tools/session/navigate.js';
 import network from './tools/page/network.js';
-import pdf from './tools/page/pdf.js';
-import recorder from './tools/session/recorder.js';
-import session from './tools/session/session.js';
 import snapshot from './tools/page/snapshot.js';
 import tabs from './tools/session/tabs.js';
 import screenshot from './tools/page/screenshot.js';
@@ -49,20 +42,14 @@ import type { FullConfig } from './config.js';
 /** @public */
 export const allTools = [
   ...common,
-  ...console,
   ...dialogs,
   ...evaluate,
   ...files,
-  ...form,
   ...install,
   ...keyboard,
-  ...navigate,
   ...network,
   ...mouse,
-  ...pdf,
-  ...recorder,
   ...screenshot,
-  ...session,
   ...snapshot,
   ...tabs,
   ...wait,

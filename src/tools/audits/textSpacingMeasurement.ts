@@ -164,16 +164,12 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
   };
   collect(document);
 
-  const htmlOverflowVisible = () => {
-    const style = getComputedStyle(document.documentElement);
-    return style.overflowX === 'visible' && style.overflowY === 'visible';
-  };
   const clips = (value: string) => value === 'hidden' || value === 'clip';
   const paintContains = (style: CSSStyleDeclaration) => /\b(paint|strict|content)\b/.test(style.contain) || (style.contentVisibility ?? 'visible') !== 'visible';
   const unclippableDisplays = new Set(['contents', 'inline', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'table-column', 'table-column-group']);
   const scrolls = (value: string) => value === 'auto' || value === 'scroll';
   let regionCache = new Map<Element, Region | null>();
-  let bodyPropagates = htmlOverflowVisible();
+  let bodyPropagates = false;
   const regionOf = (current: Element): Region | null => {
     const cached = regionCache.get(current);
     if (cached !== undefined)
@@ -231,7 +227,8 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
   };
   const startPhase = () => {
     regionCache = new Map();
-    bodyPropagates = htmlOverflowVisible();
+    const htmlStyle = getComputedStyle(document.documentElement);
+    bodyPropagates = htmlStyle.overflowX === 'visible' && htmlStyle.overflowY === 'visible';
   };
   const lineBoxes = (element: HTMLElement): Box[] => {
     const boxes: Box[] = [];

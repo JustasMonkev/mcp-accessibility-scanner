@@ -16,98 +16,48 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { toolByName } from '../../helpers/tool.js';
-import navigateTools from '../../../src/tools/session/navigate.js';
+import navigateTools from '../../../src/tools/session/common.js';
 import { Response } from '../../../src/response.js';
 import type { Context } from '../../../src/browser/context.js';
 import type { Tab } from '../../../src/browser/tab.js';
 
 describe('Navigate Tools', () => {
+  const navigateTool = toolByName(navigateTools, 'browser_navigate');
+  const backTool = toolByName(navigateTools, 'browser_navigate_back');
   let mockContext: Context;
   let mockTab: Tab;
   let mockPage: any;
   let response: Response;
 
   beforeEach(() => {
-    mockPage = {
-      url: () => 'https://example.com',
-      goBack: vi.fn().mockResolvedValue(null),
-    };
-
+    mockPage = { url: () => 'https://example.com', goBack: vi.fn().mockResolvedValue(null) };
     mockTab = {
       page: mockPage,
       navigate: vi.fn().mockResolvedValue(undefined),
-      goBackReturningOnDialog: vi.fn(async options => {
-        await mockPage.goBack(options);
-        return [];
-      }),
+      goBackReturningOnDialog: vi.fn(async options => { await mockPage.goBack(options); return []; }),
       modalStates: vi.fn().mockReturnValue([]),
     } as any;
-
-    mockContext = {
-      currentTabOrDie: () => mockTab,
-      ensureTab: vi.fn().mockResolvedValue(mockTab),
-      config: {},
-    } as any;
-
+    mockContext = { currentTabOrDie: () => mockTab, ensureTab: vi.fn().mockResolvedValue(mockTab), config: {} } as any;
     response = new Response(mockContext, 'test_tool', {});
   });
 
-  describe('browser_navigate tool', () => {
-    const navigateTool = toolByName(navigateTools, 'browser_navigate');
-
-    it('should have correct schema', () => {
-      expect(navigateTool.schema.title).toBe('Navigate to a URL');
-      expect(navigateTool.schema.type).toBe('destructive');
-    });
-
-    it('should navigate to URL', async () => {
-      await navigateTool.handle(mockContext, { url: 'https://example.com' }, response);
-
-      expect(mockContext.ensureTab).toHaveBeenCalled();
-      expect(mockTab.navigate).toHaveBeenCalledWith('https://example.com', { returnOnDialog: true });
-    });
-
-    it('should include snapshot after navigation', async () => {
-      const setIncludeSnapshotSpy = vi.spyOn(response, 'setIncludeSnapshot');
-
-      await navigateTool.handle(mockContext, { url: 'https://example.com' }, response);
-
-      expect(setIncludeSnapshotSpy).toHaveBeenCalled();
-    });
+  it('browser_navigate navigates with returnOnDialog, includes snapshot, and exposes schema/capability', async () => {
+    expect(navigateTool.capability).toBe('core');
+    expect(navigateTool.schema).toMatchObject({ title: 'Navigate to a URL', type: 'destructive' });
+    const snapshotSpy = vi.spyOn(response, 'setIncludeSnapshot');
+    await navigateTool.handle(mockContext, { url: 'https://example.com' }, response);
+    expect(mockContext.ensureTab).toHaveBeenCalled();
+    expect(mockTab.navigate).toHaveBeenCalledWith('https://example.com', { returnOnDialog: true });
+    expect(snapshotSpy).toHaveBeenCalled();
   });
 
-  describe('browser_navigate_back tool', () => {
-    const backTool = toolByName(navigateTools, 'browser_navigate_back');
-
-    it('should have correct schema', () => {
-      expect(backTool.schema.title).toBe('Go back');
-      expect(backTool.schema.type).toBe('readOnly');
-    });
-
-    it('should wait for commit to avoid bfcache timeouts', async () => {
-      await backTool.handle(mockContext, {}, response);
-
-      expect(mockPage.goBack).toHaveBeenCalledWith({ waitUntil: 'commit' });
-    });
-
-    it('should include snapshot after navigation', async () => {
-      const setIncludeSnapshotSpy = vi.spyOn(response, 'setIncludeSnapshot');
-
-      await backTool.handle(mockContext, {}, response);
-
-      expect(setIncludeSnapshotSpy).toHaveBeenCalled();
-    });
-
-    it('should generate back navigation code', async () => {
-      await backTool.handle(mockContext, {}, response);
-
-      expect(response.code()).toContain('page.goBack');
-    });
-  });
-
-  it('should all have core capability', () => {
-    navigateTools.forEach(tool => {
-      expect(tool.capability).toBe('core');
-    });
+  it('browser_navigate_back waits for commit, emits code, includes snapshot, and exposes schema/capability', async () => {
+    expect(backTool.capability).toBe('core');
+    expect(backTool.schema).toMatchObject({ title: 'Go back', type: 'readOnly' });
+    const snapshotSpy = vi.spyOn(response, 'setIncludeSnapshot');
+    await backTool.handle(mockContext, {}, response);
+    expect(mockPage.goBack).toHaveBeenCalledWith({ waitUntil: 'commit' });
+    expect(snapshotSpy).toHaveBeenCalled();
+    expect(response.code()).toContain('page.goBack');
   });
 });

@@ -152,8 +152,13 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
       return true;
     if ((style.position === 'absolute' || style.position === 'fixed') && style.clip === 'rect(0px, 0px, 0px, 0px)')
       return true;
+    if (insetClipsEverything(style.clipPath, element, style))
+      return true;
     return null;
   };
+  const outOfFlow = (style: CSSStyleDeclaration): 'absolute' | 'fixed' | null =>
+    style.position === 'absolute' || style.position === 'fixed' ? style.position : null;
+  const isContainingBlock = (style: CSSStyleDeclaration) => style.position !== 'static' || style.transform !== 'none';
   const collapsedClippingBox = (style: CSSStyleDeclaration, element: Element): boolean => {
     if (style.overflow === 'visible')
       return false;
@@ -162,12 +167,7 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
   };
   const subtreeHidden = (element: Element) => {
     const style = getStyle(element);
-    const decided = nonGeometricHidden(element, style);
-    if (decided !== null)
-      return decided;
-    if (insetClipsEverything(style.clipPath, element, style))
-      return true;
-    return collapsedClippingBox(style, element);
+    return nonGeometricHidden(element, style) ?? collapsedClippingBox(style, element);
   };
   const visibilityHidden = (element: Element) => {
     const visibility = getStyle(element).visibility;
@@ -182,8 +182,6 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
     return root instanceof ShadowRoot ? root.host : null;
   }
   const ancestorSubtreeHidden = (element: Element): boolean => {
-    const outOfFlow = (style: CSSStyleDeclaration): 'absolute' | 'fixed' | null =>
-      style.position === 'absolute' || style.position === 'fixed' ? style.position : null;
     let escapingPosition = outOfFlow(getStyle(element));
     const trail: [Map<Element, boolean>, Element][] = [];
     let hidden = false;
@@ -202,13 +200,8 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
         break;
       }
       if (decided === null) {
-        if (insetClipsEverything(style.clipPath, node, style)) {
-          hidden = true;
-          break;
-        }
-        const containingBlock = style.position !== 'static' || style.transform !== 'none';
         const fixedContainingBlock = style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none';
-        const bindsEscape = escapingPosition === 'fixed' ? fixedContainingBlock : containingBlock;
+        const bindsEscape = escapingPosition === 'fixed' ? fixedContainingBlock : isContainingBlock(style);
         if (collapsedClippingBox(style, node) && (!escapingPosition || bindsEscape)) {
           hidden = true;
           break;
@@ -252,12 +245,9 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
         continue;
       let childState = clipState;
       if (decided === null) {
-        if (insetClipsEverything(style.clipPath, childElement, style))
-          continue;
-        const outOfFlow = style.position === 'absolute' || style.position === 'fixed';
-        const containingBlock = style.position !== 'static' || style.transform !== 'none';
+        const containingBlock = isContainingBlock(style);
         if (clipState === 'escapable') {
-          if (outOfFlow)
+          if (outOfFlow(style))
             childState = 'none';
           else if (containingBlock)
             continue;

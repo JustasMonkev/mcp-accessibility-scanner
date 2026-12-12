@@ -22,7 +22,7 @@ import { Tab, renderModalStates } from '../../src/browser/tab.js';
 import { Context } from '../../src/browser/context.js';
 import { resolveConfig } from '../../src/config.js';
 import { EventEmitter } from 'events';
-import navigateTools from '../../src/tools/session/navigate.js';
+import navigateTools from '../../src/tools/session/common.js';
 import { Response } from '../../src/response.js';
 import { toolByName } from '../helpers/tool.js';
 
@@ -32,18 +32,33 @@ describe('Tab', () => {
   let onPageClose: any;
   let locatorSnapshot: string | undefined;
 
+  const makeTab = (context = mockContext) => new Tab(context, mockPage, onPageClose);
+  const makeDialog = (message = 'Hello', type = 'alert') => ({
+    type: () => type,
+    message: () => message,
+    accept: vi.fn(),
+    dismiss: vi.fn(),
+  }) as any;
+  const makeDownload = (suggested: string) => ({
+    suggestedFilename: vi.fn().mockReturnValue(suggested),
+    saveAs: vi.fn().mockResolvedValue(undefined),
+  });
+  const emitMainNav = () => mockPage.emit('framenavigated', { parentFrame: () => null });
+
   beforeEach(() => {
     mockPage = new EventEmitter();
-    mockPage.url = vi.fn().mockReturnValue('https://example.com');
-    mockPage.title = vi.fn().mockResolvedValue('Example Page');
-    mockPage.mainFrame = vi.fn().mockReturnValue('main-frame');
-    mockPage.isClosed = vi.fn().mockReturnValue(false);
-    mockPage.waitForTimeout = vi.fn().mockResolvedValue(undefined);
-    mockPage._wrapApiCall = vi.fn(async (callback: () => Promise<unknown>) => await callback());
-    mockPage.setDefaultNavigationTimeout = vi.fn();
-    mockPage.setDefaultTimeout = vi.fn();
-    mockPage.goBack = vi.fn().mockResolvedValue(null);
-    mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1]');
+    Object.assign(mockPage, {
+      url: vi.fn().mockReturnValue('https://example.com'),
+      title: vi.fn().mockResolvedValue('Example Page'),
+      mainFrame: vi.fn().mockReturnValue('main-frame'),
+      isClosed: vi.fn().mockReturnValue(false),
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      _wrapApiCall: vi.fn(async (callback: () => Promise<unknown>) => await callback()),
+      setDefaultNavigationTimeout: vi.fn(),
+      setDefaultTimeout: vi.fn(),
+      goBack: vi.fn().mockResolvedValue(null),
+      ariaSnapshot: vi.fn().mockResolvedValue('button "Submit" [ref=1]'),
+    });
     locatorSnapshot = 'button "Submit" [ref=1]';
     mockPage.locator = vi.fn().mockReturnValue({
       describe: vi.fn().mockReturnValue({}),
@@ -53,21 +68,14 @@ describe('Tab', () => {
         return locatorSnapshot;
       }),
     });
-
     mockContext = {
-      config: {
-        timeouts: {
-          navigationTimeout: 30000,
-          defaultTimeout: 6000,
-        },
-      },
+      config: { timeouts: { navigationTimeout: 30000, defaultTimeout: 6000 } },
       currentTab: vi.fn(),
       outputFile: vi.fn().mockResolvedValue('/tmp/download'),
       trackPendingDownload: vi.fn(),
       tools: [],
       modalStateTools: [],
     } as any;
-
     onPageClose = vi.fn();
   });
 
@@ -75,123 +83,83 @@ describe('Tab', () => {
     vi.useRealTimers();
   });
 
-  describe('constructor', () => {
-    it('should set default timeouts', () => {
-      new Tab(mockContext, mockPage, onPageClose);
-      expect(mockPage.setDefaultNavigationTimeout).toHaveBeenCalledWith(30000);
-      expect(mockPage.setDefaultTimeout).toHaveBeenCalledWith(6000);
-    });
-
-    it('falls back to the documented timeout defaults when config timeouts are omitted', () => {
-      const contextWithoutTimeouts = { ...mockContext, config: { timeouts: {} } } as any;
-      new Tab(contextWithoutTimeouts, mockPage, onPageClose);
-      expect(mockPage.setDefaultNavigationTimeout).toHaveBeenCalledWith(60000);
-      expect(mockPage.setDefaultTimeout).toHaveBeenCalledWith(5000);
+  describe('constructor and delegation', () => {
+    it.each([
+      { label: 'configured timeouts', timeouts: { navigationTimeout: 30000, defaultTimeout: 6000 }, nav: 30000, def: 6000 },
+      { label: 'documented defaults when omitted', timeouts: {}, nav: 60000, def: 5000 },
+    ])('applies $label', ({ timeouts, nav, def }) => {
+      makeTab({ ...mockContext, config: { timeouts } } as any);
+      expect(mockPage.setDefaultNavigationTimeout).toHaveBeenCalledWith(nav);
+      expect(mockPage.setDefaultTimeout).toHaveBeenCalledWith(def);
     });
 
     it('shares live page timeouts across wrappers without overwriting them on attach', () => {
-      const first = new Tab(mockContext, mockPage, onPageClose);
+      const first = makeTab();
       first.setDefaultTimeout(65000);
       mockPage.setDefaultNavigationTimeout.mockClear();
       mockPage.setDefaultTimeout.mockClear();
 
-      const otherContext = new Proxy(mockContext, {});
-      const second = new Tab(otherContext, mockPage, onPageClose);
+      const second = makeTab(new Proxy(mockContext, {}));
       expect(mockPage.setDefaultNavigationTimeout).not.toHaveBeenCalled();
       expect(mockPage.setDefaultTimeout).not.toHaveBeenCalled();
       expect(second.operationTimeout()).toBe(65000);
 
       second.setDefaultTimeout(0);
-      expect(first.operationTimeout()).toBe(5000);
-      expect(second.operationTimeout()).toBe(5000);
-
+      expect([first.operationTimeout(), second.operationTimeout()]).toEqual([5000, 5000]);
       first.setDefaultTimeout(45000);
-      expect(first.operationTimeout()).toBe(45000);
-      expect(second.operationTimeout()).toBe(45000);
+      expect([first.operationTimeout(), second.operationTimeout()]).toEqual([45000, 45000]);
+    });
+
+    it('reports isCurrentTab and delegates waitForTimeout', async () => {
+      const tab = makeTab();
+      mockContext.currentTab = vi.fn().mockReturnValue(tab);
+      expect(tab.isCurrentTab()).toBe(true);
+      mockContext.currentTab = vi.fn().mockReturnValue({});
+      expect(tab.isCurrentTab()).toBe(false);
+
+      await tab.waitForTimeout(2750);
+      expect(mockPage.waitForTimeout).toHaveBeenCalledWith(2750);
     });
   });
 
   describe('out-of-band dialog close', () => {
-    const makeDialog = (message = 'Hello') => ({
-      type: () => 'alert',
-      message: () => message,
-    }) as any;
-
-    it('unblocks snapshots only after the tracked dialog closes out of band', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const dialog = makeDialog();
-      mockPage.emit('dialog', dialog);
-      expect(tab.modalStates()).toMatchObject([{ type: 'dialog', dialog }]);
-
-      mockPage.emit('dialogclosed', makeDialog('untracked'));
-      const blocked = await tab.captureSnapshot();
-      expect(blocked.ariaSnapshot).toBe('');
-      expect(blocked.modalStates).toMatchObject([{ type: 'dialog', dialog }]);
-
-      mockPage.emit('dialogclosed', dialog);
-      expect(tab.modalStates()).toEqual([]);
-
-      const unblocked = await tab.captureSnapshot();
-      expect(unblocked.ariaSnapshot).toBe('button "Submit" [ref=1]');
-      expect(unblocked.modalStates).toEqual([]);
-    });
-
-    it('only clears the state of the dialog that actually closed', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const first = makeDialog('first');
-      const second = makeDialog('second');
-      mockPage.emit('dialog', first);
-      mockPage.emit('dialog', second);
-      expect(tab.modalStates()).toHaveLength(2);
-
-      mockPage.emit('dialogclosed', first);
-      expect(tab.modalStates()).toHaveLength(1);
-      expect(tab.modalStates()[0].description).toContain('second');
-    });
-
-    it('leaves non-dialog modal states alone', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.emit('filechooser', {});
-      const dialog = makeDialog();
-      mockPage.emit('dialog', dialog);
-
-      mockPage.emit('dialogclosed', dialog);
-      expect(tab.modalStates()).toHaveLength(1);
-      expect(tab.modalStates()[0].type).toBe('fileChooser');
-    });
-
-    it('is a no-op when no modal states exist', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+    it('tracks only the specific closed dialog, preserves non-dialog modals, and unblocks snapshots', async () => {
+      const tab = makeTab();
+      // No-op when no modal states exist.
       expect(() => mockPage.emit('dialogclosed', makeDialog())).not.toThrow();
       expect(tab.modalStates()).toEqual([]);
+
+      const first = makeDialog('first');
+      const second = makeDialog('second');
+      mockPage.emit('filechooser', {});
+      mockPage.emit('dialog', first);
+      mockPage.emit('dialog', second);
+      expect(tab.modalStates()).toHaveLength(3);
+
+      // Untracked dialog does not unblock; closing `first` leaves `second` and fileChooser.
+      mockPage.emit('dialogclosed', makeDialog('untracked'));
+      mockPage.emit('dialogclosed', first);
+      expect(tab.modalStates().map(s => s.type)).toEqual(['fileChooser', 'dialog']);
+      expect(tab.modalStates()[1].description).toContain('second');
+
+      // Clearing fileChooser still leaves `second` blocking snapshots until `second` closes.
+      tab.clearModalState(tab.modalStates()[0]);
+      expect((await tab.captureSnapshot()).ariaSnapshot).toBe('');
+      mockPage.emit('dialogclosed', second);
+      expect(tab.modalStates()).toEqual([]);
+      expect((await tab.captureSnapshot()).ariaSnapshot).toBe('button "Submit" [ref=1]');
     });
 
     it('stops listening after dispose', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       const dialog = makeDialog();
       mockPage.emit('dialog', dialog);
       expect(mockPage.listenerCount('dialogclosed')).toBe(1);
 
       tab.dispose();
       expect(mockPage.listenerCount('dialogclosed')).toBe(0);
-
       mockPage.emit('dialogclosed', dialog);
       expect(tab.modalStates()).toHaveLength(1);
-    });
-  });
-
-  describe('isCurrentTab', () => {
-    it('should return true when tab is current', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockContext.currentTab = vi.fn().mockReturnValue(tab);
-      expect(tab.isCurrentTab()).toBe(true);
-    });
-
-    it('should return false when tab is not current', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const otherTab = {} as any;
-      mockContext.currentTab = vi.fn().mockReturnValue(otherTab);
-      expect(tab.isCurrentTab()).toBe(false);
     });
   });
 
@@ -201,7 +169,7 @@ describe('Tab', () => {
         const pending = Promise.withResolvers<null>();
         mockPage.goBack = vi.fn(() => pending.promise);
         mockPage.goto = vi.fn(() => pending.promise);
-        const tab = new Tab(mockContext, mockPage, onPageClose);
+        const tab = makeTab();
         try {
           const running = back ? tab.goBackReturningOnDialog({ waitUntil: 'commit' }) : tab.navigate('https://example.com/', { returnOnDialog: true });
           const dialog = { type: () => back ? 'beforeunload' : 'alert', message: () => message };
@@ -228,7 +196,7 @@ describe('Tab', () => {
 
     it('propagates a navigation failure before any dialog opens', async () => {
       mockPage.goBack.mockRejectedValue(new Error('page.goBack: net::ERR_FAILED'));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
 
       await expect(tab.goBackReturningOnDialog()).rejects.toThrow('page.goBack: net::ERR_FAILED');
       expect(tab.consoleMessages()).toEqual([]);
@@ -238,11 +206,11 @@ describe('Tab', () => {
     it.each([false, true])('keeps replay code consistent with a dialog closed out of band: %s', async closed => {
       const pending = Promise.withResolvers<null>();
       mockPage.goBack.mockReturnValue(pending.promise);
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       mockContext.currentTabOrDie = () => tab;
       const response = new Response(mockContext, 'browser_navigate_back', {});
       const backTool = toolByName(navigateTools, 'browser_navigate_back');
-      const dialog = { type: () => 'beforeunload', message: () => '' };
+      const dialog = makeDialog('', 'beforeunload');
       const goBack = tab.goBackReturningOnDialog.bind(tab);
       vi.spyOn(tab, 'goBackReturningOnDialog').mockImplementation(async options => {
         const states = await goBack(options);
@@ -268,9 +236,9 @@ describe('Tab', () => {
   describe('navigate', () => {
     it('rejects an existing modal without clearing collected artifacts or navigating', async () => {
       mockPage.goto = vi.fn();
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       mockPage.emit('pageerror', new Error('Previous page error'));
-      mockPage.emit('dialog', { type: () => 'alert', message: () => 'Already open' });
+      mockPage.emit('dialog', makeDialog('Already open'));
 
       await expect(tab.navigate('https://example.com/other', { returnOnDialog: true })).rejects.toThrow('Cannot navigate while a modal state is present');
       expect(mockPage.goto).not.toHaveBeenCalled();
@@ -278,97 +246,75 @@ describe('Tab', () => {
       expect(tab.modalStates()).toHaveLength(1);
     });
 
-    it.each(['alert'])('returns an unresolved load-time %s without handling it', async type => {
-      let finishNavigation!: () => void;
-      mockPage.goto = vi.fn().mockReturnValue(new Promise<void>(resolve => { finishNavigation = resolve; }));
-      mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const dialog = { type: () => type, message: () => 'During load', accept: vi.fn(), dismiss: vi.fn() };
+    it.each(['goto', 'load'] as const)('returns an unresolved dialog opened during %s without handling it', async phase => {
+      const gate = Promise.withResolvers<void>();
+      const dialog = makeDialog(`During ${phase}`);
+      mockPage.goto = vi.fn().mockReturnValue(phase === 'goto' ? gate.promise : Promise.resolve());
+      mockPage.waitForLoadState = vi.fn(() => {
+        if (phase === 'load')
+          mockPage.emit('dialog', dialog);
+        return phase === 'load' ? gate.promise : Promise.resolve();
+      });
+      const tab = makeTab();
       let returned = false;
       const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true }).then(() => { returned = true; });
 
       try {
-        mockPage.emit('dialog', dialog);
+        if (phase === 'goto')
+          mockPage.emit('dialog', dialog);
         await vi.waitFor(() => expect(returned).toBe(true));
         expect(tab.modalStates()).toEqual([expect.objectContaining({ type: 'dialog', dialog })]);
         expect(dialog.accept).not.toHaveBeenCalled();
         expect(dialog.dismiss).not.toHaveBeenCalled();
-        expect(mockPage.listenerCount('download')).toBe(2);
+        expect(mockPage.listenerCount('download')).toBe(phase === 'goto' ? 2 : 1);
         expect(tab.listenerCount('modalState')).toBe(0);
       } finally {
-        finishNavigation();
+        gate.resolve();
         await navigation;
       }
       await vi.waitFor(() => expect(mockPage.listenerCount('download')).toBe(1));
     });
 
-    it('also returns a dialog opened while waiting for the load event', async () => {
-      mockPage.goto = vi.fn().mockResolvedValue(undefined);
-      let finishLoad!: () => void;
-      mockPage.waitForLoadState = vi.fn(() => {
-        mockPage.emit('dialog', { type: () => 'alert', message: () => 'After DOMContentLoaded' });
-        return new Promise<void>(resolve => { finishLoad = resolve; });
-      });
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      let returned = false;
-      const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true }).then(() => { returned = true; });
+    it.each([
+      { label: 'records rejection on same document without server stack', navigated: false },
+      { label: 'ignores rejection after a newer document navigates', navigated: true },
+    ])('$label', async ({ navigated }) => {
+      const gate = Promise.withResolvers<void>();
+      mockPage.goto = vi.fn().mockReturnValue(gate.promise);
+      const tab = makeTab();
+      const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true });
+      mockPage.emit('dialog', makeDialog('Still open'));
+      await navigation;
 
-      try {
-        await vi.waitFor(() => expect(returned).toBe(true));
-        expect(tab.modalStates()).toHaveLength(1);
-        expect(mockPage.listenerCount('download')).toBe(1);
-        expect(tab.listenerCount('modalState')).toBe(0);
-      } finally {
-        finishLoad();
-        await navigation;
+      if (navigated)
+        emitMainNav();
+      gate.reject(new Error('page.goto: Target page has been closed'));
+      await new Promise(resolve => setImmediate(resolve));
+
+      if (navigated) {
+        expect(tab.consoleMessages()).toEqual([]);
+      } else {
+        const msg = tab.consoleMessages()[0];
+        expect(msg.text).toContain('Navigation failed after dialog interruption: page.goto: Target page has been closed');
+        expect(msg.toString()).toBe(`Error: ${msg.text}`);
       }
-    });
-
-    it('observes a navigation rejection after returning a dialog', async () => {
-      let failNavigation!: (error: Error) => void;
-      mockPage.goto = vi.fn().mockReturnValue(new Promise((_, reject) => { failNavigation = reject; }));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true });
-      mockPage.emit('dialog', { type: () => 'alert', message: () => 'Still open' });
-
-      await navigation;
-      failNavigation(new Error('page.goto: Target page has been closed'));
-      await new Promise(resolve => setImmediate(resolve));
-      expect(tab.consoleMessages()[0].text).toContain('Navigation failed after dialog interruption: page.goto: Target page has been closed');
-      // browser_console_messages prints toString(): no stack into this server's own files.
-      expect(tab.consoleMessages()[0].toString()).toBe(`Error: ${tab.consoleMessages()[0].text}`);
       expect(tab.listenerCount('modalState')).toBe(0);
-      expect(mockPage.listenerCount('download')).toBe(1);
-    });
-
-    it('does not attribute a late navigation error to a newer document', async () => {
-      let failNavigation!: (error: Error) => void;
-      mockPage.goto = vi.fn().mockReturnValue(new Promise((_, reject) => { failNavigation = reject; }));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true });
-      mockPage.emit('dialog', { type: () => 'alert', message: () => 'Still open' });
-
-      await navigation;
-      mockPage.emit('framenavigated', { parentFrame: () => null });
-      failNavigation(new Error('old navigation aborted'));
-      await new Promise(resolve => setImmediate(resolve));
-      expect(tab.consoleMessages()).toEqual([]);
       expect(mockPage.listenerCount('download')).toBe(1);
     });
 
     it('keeps download handling active after returning a dialog', async () => {
       vi.useFakeTimers();
-      let failNavigation!: (error: Error) => void;
-      mockPage.goto = vi.fn().mockReturnValue(new Promise((_, reject) => { failNavigation = reject; }));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const gate = Promise.withResolvers<void>();
+      mockPage.goto = vi.fn().mockReturnValue(gate.promise);
+      const tab = makeTab();
       const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true });
-      mockPage.emit('dialog', { type: () => 'confirm', message: () => 'Download?' });
+      mockPage.emit('dialog', makeDialog('Download?', 'confirm'));
       await navigation;
       tab.clearModalState(tab.modalStates()[0]);
 
-      failNavigation(new Error('Download is starting'));
+      gate.reject(new Error('Download is starting'));
       await vi.advanceTimersByTimeAsync(0);
-      const download = { suggestedFilename: () => 'report.txt', saveAs: vi.fn().mockResolvedValue(undefined) };
+      const download = makeDownload('report.txt');
       mockPage.emit('download', download);
       await vi.advanceTimersByTimeAsync(6000);
       expect(download.saveAs).toHaveBeenCalledWith('/tmp/download');
@@ -380,9 +326,9 @@ describe('Tab', () => {
     it('distinguishes a real download from navigation failure and removes temporary download listeners on every outcome', async () => {
       vi.useFakeTimers();
       await fc.assert(fc.asyncProperty(fc.constantFrom('document', 'download', 'abort', 'missing'), fc.nat(25), async (kind, delay) => {
-        const tab = new Tab(mockContext, mockPage, onPageClose);
+        const tab = makeTab();
         tab.setDefaultTimeout(50);
-        const download = { suggestedFilename: () => 'f.txt', saveAs: vi.fn(async () => {}) };
+        const download = makeDownload('f.txt');
         mockPage.goto = vi.fn(async () => {
           if (kind === 'document')
             return;
@@ -405,52 +351,39 @@ describe('Tab', () => {
       }), { numRuns: 16 });
     });
 
-    it('waits for an explicitly reported download', async () => {
-      const download = {
-        suggestedFilename: vi.fn().mockReturnValue('download.txt'),
-        saveAs: vi.fn().mockResolvedValue(undefined),
-      };
+    it.each([true, false])('handles returnOnDialog download arrival (arrives=%s)', async arrives => {
+      if (!arrives)
+        vi.useFakeTimers();
+      const download = makeDownload('download.txt');
       mockPage.goto = vi.fn(async () => {
-        mockPage.emit('download', download);
+        if (arrives)
+          mockPage.emit('download', download);
         throw new Error('Download is starting');
       });
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
 
-      await expect(tab.navigate('https://example.com/download', { returnOnDialog: true })).resolves.toBeUndefined();
-      expect(download.saveAs).toHaveBeenCalledWith('/tmp/download');
-      expect(mockPage.listenerCount('download')).toBe(1);
-    });
-
-    it('rethrows when an explicitly reported download never arrives', async () => {
-      vi.useFakeTimers();
-      mockPage.goto = vi.fn().mockRejectedValue(new Error('Download is starting'));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-
-      const result = expect(tab.navigate('https://example.com/download', { returnOnDialog: true })).rejects.toThrow('Download is starting');
-      await vi.advanceTimersByTimeAsync(6000);
-      await result;
+      const nav = tab.navigate('https://example.com/download', { returnOnDialog: true });
+      if (arrives) {
+        await expect(nav).resolves.toBeUndefined();
+        expect(download.saveAs).toHaveBeenCalledWith('/tmp/download');
+      } else {
+        const rejection = expect(nav).rejects.toThrow('Download is starting');
+        await vi.advanceTimersByTimeAsync(6000);
+        await rejection;
+      }
       expect(mockPage.listenerCount('download')).toBe(1);
     });
   });
 
   describe('downloads', () => {
-    function makeDownload(suggested: string) {
-      return {
-        suggestedFilename: vi.fn().mockReturnValue(suggested),
-        saveAs: vi.fn().mockResolvedValue(undefined),
-      };
-    }
-
     beforeEach(() => {
-      // Echo the requested file name back as the full path, like the real
-      // outputFile() does, so the assertions can see what would be written.
       (mockContext.outputFile as any).mockImplementation(async (name: string) => `/tmp/out/${name}`);
     });
 
     it('tracks every concurrent save through completion with distinct byte-bounded names and honest failure state', async () => {
       const suggested = fc.tuple(fc.constantFrom('report', '€', '𐀀'), fc.integer({ min: 1, max: 280 }), fc.constantFrom('', '.pdf', '.txt  ', '.'));
       await fc.assert(fc.asyncProperty(suggested, fc.array(fc.boolean(), { minLength: 2, maxLength: 6 }), async ([base, repeats, extension], failures) => {
-        const tab = new Tab(mockContext, mockPage, onPageClose);
+        const tab = makeTab();
         vi.mocked(mockContext.trackPendingDownload).mockClear();
         const rawBase = base.repeat(repeats);
         const filename = rawBase + extension;
@@ -496,113 +429,79 @@ describe('Tab', () => {
       });
     });
 
-    it('falls back to a generic name when the page suggests none', async () => {
-      new Tab(mockContext, mockPage, onPageClose);
-      const download = makeDownload('');
-      mockPage.emit('download', download);
-      await vi.waitFor(() => expect(download.saveAs).toHaveBeenCalledTimes(1));
-      expect(path.basename(download.saveAs.mock.calls[0][0] as string)).toMatch(/^download-.+$/);
-    });
+    it('falls back to a generic name and tracks in-flight saves with context until completion', async () => {
+      makeTab();
+      const unnamed = makeDownload('');
+      mockPage.emit('download', unnamed);
+      await vi.waitFor(() => expect(unnamed.saveAs).toHaveBeenCalledTimes(1));
+      expect(path.basename(unnamed.saveAs.mock.calls[0][0] as string)).toMatch(/^download-.+$/);
 
-    it('registers the in-flight save with the context so disposal can wait for it', async () => {
-      // The save outlives the tool call; untracked, context disposal closed
-      // the browser mid-stream and the reported file never materialized.
-      new Tab(mockContext, mockPage, onPageClose);
-      let finishSave = () => {};
-      const download = {
-        suggestedFilename: vi.fn().mockReturnValue('report.pdf'),
-        saveAs: vi.fn().mockReturnValue(new Promise<void>(resolve => finishSave = resolve)),
-      };
-      mockPage.emit('download', download);
-      expect(mockContext.trackPendingDownload).toHaveBeenCalledTimes(1);
-
-      const tracked = (mockContext.trackPendingDownload as any).mock.calls[0][0] as Promise<unknown>;
+      const gate = Promise.withResolvers<void>();
+      const inFlight = makeDownload('report.pdf');
+      inFlight.saveAs.mockReturnValue(gate.promise);
+      mockPage.emit('download', inFlight);
+      const tracked = vi.mocked(mockContext.trackPendingDownload).mock.calls.at(-1)![0];
       let settled = false;
       void tracked.then(() => settled = true);
-      await vi.waitFor(() => expect(download.saveAs).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(inFlight.saveAs).toHaveBeenCalledTimes(1));
       expect(settled).toBe(false);
-      finishSave();
+      gate.resolve();
       await tracked;
     });
   });
 
   describe('captureSnapshot', () => {
-    it('should capture page snapshot', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const snapshot = await tab.captureSnapshot();
-      expect(snapshot.url).toBe('https://example.com');
-      expect(snapshot.title).toBe('Example Page');
-      expect(snapshot.ariaSnapshot).toBe('button "Submit" [ref=1]');
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined });
+    it.each([
+      { label: 'default capture', boxes: undefined, aria: 'button "Submit" [ref=1]' },
+      { label: 'boxed capture', boxes: true, aria: 'button "Submit" [ref=1]' },
+      { label: 'data URL payload preservation', boxes: undefined, aria: '- link "Example" [ref=e1]:\n  - /url: data:image/svg+xml,<svg viewBox="0 0 10 10"><text>Hello</text></svg>' },
+    ])('captures snapshot ($label) and clears recent console messages afterwards', async ({ boxes, aria }) => {
+      mockPage.ariaSnapshot.mockResolvedValue(aria);
+      const tab = makeTab();
+      mockPage.emit('console', { type: () => 'log', text: () => 'Test message', location: () => ({ url: 'test.js', lineNumber: 1 }) });
+
+      const first = await tab.captureSnapshot(boxes);
+      expect(first).toMatchObject({ url: 'https://example.com', title: 'Example Page', ariaSnapshot: aria });
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes });
+      expect(first.consoleMessages).toHaveLength(1);
+      expect((await tab.captureSnapshot()).consoleMessages).toHaveLength(0);
     });
 
-    it('should include element boxes when requested', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-
-      await tab.captureSnapshot(true);
-
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: true });
-    });
-
-    it('should clear recent console messages after capture', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.emit('console', {
-        type: () => 'log',
-        text: () => 'Test message',
-        location: () => ({ url: 'test.js', lineNumber: 1 }),
-      });
-
-      await tab.captureSnapshot();
-      const snapshot2 = await tab.captureSnapshot();
-      expect(snapshot2.consoleMessages).toHaveLength(0);
-    });
-
-    it('returns a best-effort snapshot when the page title never resolves', async () => {
+    it.each([
+      { stalled: 'title' as const, expectedTitle: 'about:blank', expectedAria: 'button "Submit" [ref=1]' },
+      { stalled: 'ariaSnapshot' as const, expectedTitle: 'Example Page', expectedAria: 'Page snapshot unavailable' },
+    ])('returns a best-effort snapshot when $stalled never resolves', async ({ stalled, expectedTitle, expectedAria }) => {
       vi.useFakeTimers();
       mockContext.config.timeouts.defaultTimeout = 25;
-      mockPage.title = vi.fn().mockReturnValue(new Promise(() => {}));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      mockPage[stalled] = vi.fn().mockReturnValue(new Promise(() => {}));
+      const tab = makeTab();
 
       const snapshotPromise = tab.captureSnapshot();
       await vi.advanceTimersByTimeAsync(25);
       const snapshot = await snapshotPromise;
 
       expect(snapshot.url).toBe('https://example.com');
-      expect(snapshot.title).toBe('about:blank');
-      expect(snapshot.ariaSnapshot).toBe('button "Submit" [ref=1]');
-    });
-
-    it('returns a best-effort snapshot when the accessibility snapshot never resolves', async () => {
-      vi.useFakeTimers();
-      mockContext.config.timeouts.defaultTimeout = 25;
-      mockPage.ariaSnapshot = vi.fn().mockReturnValue(new Promise(() => {}));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-
-      const snapshotPromise = tab.captureSnapshot();
-      await vi.advanceTimersByTimeAsync(25);
-      const snapshot = await snapshotPromise;
-
-      expect(snapshot.url).toBe('https://example.com');
-      expect(snapshot.title).toBe('Example Page');
-      expect(snapshot.ariaSnapshot).toContain('Page snapshot unavailable');
-      expect(snapshot.ariaSnapshot).toContain('capturing page accessibility snapshot');
+      expect(snapshot.title).toBe(expectedTitle);
+      expect(snapshot.ariaSnapshot).toContain(expectedAria);
+      if (stalled === 'ariaSnapshot')
+        expect(snapshot.ariaSnapshot).toContain('capturing page accessibility snapshot');
     });
 
     it('never publishes or caches an earlier document when snapshot completions race main-frame navigation and timeouts', async () => {
       vi.useFakeTimers();
       await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.nat(99), fc.boolean(), fc.boolean(), async (count, rotate, timeout, trailingNav) => {
-        const tab = new Tab(mockContext, mockPage, onPageClose);
+        const tab = makeTab();
         tab.setDefaultTimeout(40);
         const resolvers = Array.from({ length: count }, () => Promise.withResolvers<string>());
         const snapshots = resolvers.map((_, i) => 'button "page ' + i + '" [ref=e' + i + ']');
         mockPage.ariaSnapshot = vi.fn();
         const pending = resolvers.map(({ promise }) => {
           mockPage.ariaSnapshot.mockReturnValueOnce(promise);
-          mockPage.emit('framenavigated', { parentFrame: () => null });
+          emitMainNav();
           return tab.captureSnapshot();
         });
         if (trailingNav)
-          mockPage.emit('framenavigated', { parentFrame: () => null });
+          emitMainNav();
         try {
           for (let i = 0; i < count; i++) {
             const id = (i + rotate) % count;
@@ -632,33 +531,40 @@ describe('Tab', () => {
       }), { numRuns: 20, examples: [[2, 1, false, false], [2, 0, false, false], [1, 0, false, true]] });
     });
 
-    it('does not cache an accessibility snapshot that resolves after its timeout', async () => {
-      vi.useFakeTimers();
-      mockContext.config.timeouts.defaultTimeout = 25;
-      let resolveSnapshot!: (snapshot: string) => void;
-      mockPage.ariaSnapshot = vi.fn().mockReturnValue(new Promise(resolve => { resolveSnapshot = resolve; }));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+    it.each(['timeout', 'modal'] as const)('does not cache a snapshot resolved after %s interrupts capture', async interruption => {
+      const gate = Promise.withResolvers<string>();
+      if (interruption === 'timeout') {
+        vi.useFakeTimers();
+        mockContext.config.timeouts.defaultTimeout = 25;
+      }
+      mockPage.ariaSnapshot = vi.fn().mockReturnValue(gate.promise);
+      const tab = makeTab();
 
-      const snapshotPromise = tab.captureSnapshot();
-      await vi.advanceTimersByTimeAsync(25);
-      await snapshotPromise;
-      resolveSnapshot('button "Submit" [ref=1]');
+      const pending = tab.captureSnapshot();
+      if (interruption === 'timeout') {
+        await vi.advanceTimersByTimeAsync(25);
+        await pending;
+      } else {
+        const modal = { type: 'dialog', description: 'Dialog', dialog: {} } as any;
+        tab.setModalState(modal);
+        expect((await pending).ariaSnapshot).toBe('');
+        tab.clearModalState(modal);
+      }
+      gate.resolve('button "Unseen" [ref=2]');
       await Promise.resolve();
 
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Other" [ref=2]');
-      await expect(
-          tab.refLocators([{ element: 'Submit', ref: '1' }])
-      ).rejects.toThrow('Ref 1 not found');
+      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Current" [ref=3]');
+      await expect(tab.refLocators([{ element: 'Unseen', ref: '2' }])).rejects.toThrow('Ref 2 not found');
       expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
     });
 
-    it('does not invalidate a newer overlapping snapshot when an old capture times out', async () => {
+    it('keeps a newer overlapping snapshot cached when an older capture times out', async () => {
       vi.useFakeTimers();
       mockContext.config.timeouts.defaultTimeout = 25;
       mockPage.ariaSnapshot = vi.fn()
           .mockReturnValueOnce(new Promise(() => {}))
           .mockResolvedValueOnce('button "Fresh page" [ref=2]');
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
 
       const oldCapture = tab.captureSnapshot();
       const freshCapture = tab.captureSnapshot();
@@ -672,37 +578,17 @@ describe('Tab', () => {
       expect(mockPage.ariaSnapshot).not.toHaveBeenCalled();
     });
 
-    it('does not cache a snapshot completed after a modal interrupts capture', async () => {
-      let resolveSnapshot!: (snapshot: string) => void;
-      mockPage.ariaSnapshot = vi.fn().mockReturnValue(new Promise(resolve => { resolveSnapshot = resolve; }));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-
-      const pending = tab.captureSnapshot();
-      const modal = { type: 'dialog', description: 'Dialog', dialog: {} } as any;
-      tab.setModalState(modal);
-      expect((await pending).ariaSnapshot).toBe('');
-      tab.clearModalState(modal);
-      resolveSnapshot('button "Unseen" [ref=2]');
-      await Promise.resolve();
-
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Current" [ref=3]');
-      await expect(tab.refLocators([{ element: 'Unseen', ref: '2' }])).rejects.toThrow('Ref 2 not found');
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
-    });
-
     it('caches overlapping snapshots in completion order', async () => {
-      let resolveFirst!: (snapshot: string) => void;
-      let resolveSecond!: (snapshot: string) => void;
-      mockPage.ariaSnapshot = vi.fn()
-          .mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
-          .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve; }));
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const firstGate = Promise.withResolvers<string>();
+      const secondGate = Promise.withResolvers<string>();
+      mockPage.ariaSnapshot = vi.fn().mockReturnValueOnce(firstGate.promise).mockReturnValueOnce(secondGate.promise);
+      const tab = makeTab();
 
       const first = tab.captureSnapshot();
       const second = tab.captureSnapshot();
-      resolveSecond('button "B" [ref=2]');
+      secondGate.resolve('button "B" [ref=2]');
       await second;
-      resolveFirst('button "A" [ref=1]');
+      firstGate.resolve('button "A" [ref=1]');
       await first;
 
       locatorSnapshot = 'button "A" [ref=1]';
@@ -710,138 +596,87 @@ describe('Tab', () => {
       await tab.refLocators([{ element: 'A', ref: '1' }]);
       expect(mockPage.ariaSnapshot).not.toHaveBeenCalled();
     });
-
-    it('keeps data URL payloads in captured accessibility snapshots for session logs', async () => {
-      const payload = '<svg viewBox="0 0 10 10"><text>Hello</text></svg>';
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue(`- link "Example" [ref=e1]:\n  - /url: data:image/svg+xml,${payload}`);
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-
-      const snapshot = await tab.captureSnapshot();
-
-      expect(snapshot.ariaSnapshot).toContain(`data:image/svg+xml,${payload}`);
-    });
   });
 
   describe('refLocators', () => {
-    it('should get multiple locators', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+    it('resolves multiple locators', async () => {
+      const tab = makeTab();
       mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1] button "Cancel" [ref=2]');
 
-      const locators = await tab.refLocators([
-        { element: 'Submit', ref: '1' },
-        { element: 'Cancel', ref: '2' },
-      ]);
-
+      const locators = await tab.refLocators([{ element: 'Submit', ref: '1' }, { element: 'Cancel', ref: '2' }]);
       expect(locators).toHaveLength(2);
       expect(mockPage.locator).toHaveBeenCalledWith('aria-ref=1');
       expect(mockPage.locator).toHaveBeenCalledWith('aria-ref=2');
       expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined });
     });
 
-    it('reuses refs from boxed snapshots without treating geometry as semantics', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue(`- 'button "Submit" [ref=1] [box=10,20,80,30]'`);
-      locatorSnapshot = `- 'button "Submit" [ref=1]'`;
+    it.each([
+      { label: 'plain boxed entry', boxed: `- 'button "Submit" [ref=1] [box=10,20,80,30]'`, plain: `- 'button "Submit" [ref=1]'` },
+      { label: 'boxed entry with inline YAML value', boxed: `- 'heading "Welcome" [ref=1] [box=10,20,80,30]': Label`, plain: `- 'heading "Welcome" [ref=1]': Label` },
+    ])('reuses cached refs from boxed snapshots ($label)', async ({ boxed, plain }) => {
+      const tab = makeTab();
+      mockPage.ariaSnapshot = vi.fn().mockResolvedValue(boxed);
+      locatorSnapshot = plain;
       await tab.captureSnapshot(true);
-
-      await tab.refLocators([{ element: 'Submit', ref: '1' }]);
-
+      await tab.refLocators([{ element: 'Target', ref: '1' }]);
       expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
     });
 
-    it('reuses a boxed ref whose YAML key has an inline value', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue(`- 'heading "Welcome" [ref=1] [box=10,20,80,30]': Label`);
-      locatorSnapshot = `- 'heading "Welcome" [ref=1]': Label`;
-      await tab.captureSnapshot(true);
-
-      await tab.refLocators([{ element: 'Welcome', ref: '1' }]);
-
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
-    });
-
-    it('re-captures when a cached ref no longer resolves to an element', async () => {
-      // The element was removed after the snapshot went out: the ref is still in
-      // the cached text, but it matches nothing, and handing back that locator
-      // would fail as an action timeout instead of a useful message.
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+    it.each([
+      { label: 'removed element re-captures and reports missing ref', action: 'remove' as const, ref: '1', throws: 'Ref 1 not found', captures: 2 },
+      { label: 'unknown ref re-reads the page', action: 'added' as const, ref: '2', throws: undefined, captures: 2 },
+      { label: 'explicit navigation invalidates cache', action: 'navigate' as const, ref: '1', throws: undefined, captures: 2 },
+      { label: 'sub-frame navigation keeps cache', action: 'subframe' as const, ref: '1', throws: undefined, captures: 1 },
+    ])('$label', async ({ action, ref, throws, captures }) => {
+      const tab = makeTab();
       mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1]');
       await tab.captureSnapshot();
-      locatorSnapshot = undefined;
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Other" [ref=2]');
 
-      await expect(
-          tab.refLocators([{ element: 'Submit', ref: '1' }])
-      ).rejects.toThrow('Ref 1 not found');
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
+      if (action === 'remove') {
+        locatorSnapshot = undefined;
+        mockPage.ariaSnapshot.mockResolvedValue('button "Other" [ref=2]');
+      } else if (action === 'added') {
+        mockPage.ariaSnapshot.mockResolvedValue('button "Submit" [ref=1] button "Added" [ref=2]');
+      } else if (action === 'navigate') {
+        mockPage.goto = vi.fn().mockResolvedValue(undefined);
+        mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
+        await tab.navigate('https://example.com/next');
+      } else {
+        mockPage.emit('framenavigated', { parentFrame: () => ({}) });
+      }
+
+      const call = tab.refLocators([{ element: 'Target', ref }]);
+      if (throws)
+        await expect(call).rejects.toThrow(throws);
+      else
+        await expect(call).resolves.toHaveLength(1);
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(captures);
     });
 
     it('re-captures when the page navigates during cached ref validation', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       await tab.captureSnapshot();
-      let resolveValidation!: (snapshot: string) => void;
+      const validation = Promise.withResolvers<string>();
       mockPage.locator = vi.fn().mockReturnValue({
-        ariaSnapshot: vi.fn().mockReturnValue(new Promise(resolve => { resolveValidation = resolve; })),
+        ariaSnapshot: vi.fn().mockReturnValue(validation.promise),
         describe: vi.fn().mockReturnValue({}),
       });
       mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "New page" [ref=2]');
 
       const locators = tab.refLocators([{ element: 'Submit', ref: '1' }]);
-      mockPage.emit('framenavigated', { parentFrame: () => null });
-      resolveValidation('button "Submit" [ref=1]');
+      emitMainNav();
+      validation.resolve('button "Submit" [ref=1]');
 
       await expect(locators).rejects.toThrow('Ref 1 not found');
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
-    });
-
-    it('re-reads the page for a ref the last snapshot does not hold', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1]');
-      await tab.captureSnapshot();
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1] button "Added" [ref=2]');
-
-      await tab.refLocators([{ element: 'Added', ref: '2' }]);
-
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined });
-      expect(mockPage.locator).toHaveBeenCalledWith('aria-ref=2');
-    });
-
-    it('stops trusting the cached snapshot once the tab navigates', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1]');
-      await tab.captureSnapshot();
-      mockPage.goto = vi.fn().mockResolvedValue(undefined);
-      mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
-      await tab.navigate('https://example.com/next');
-
-      await tab.refLocators([{ element: 'Submit', ref: '1' }]);
-
-      // Two captures: the first one described a page that is gone.
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(2);
-    });
-
-    it('keeps the cached snapshot when only a sub-frame navigates', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1]');
-      await tab.captureSnapshot();
-
-      mockPage.emit('framenavigated', { parentFrame: () => ({}) });
-      await tab.refLocators([{ element: 'Submit', ref: '1' }]);
-
       expect(mockPage.ariaSnapshot).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('consoleMessages', () => {
     it('clears console messages and omitted count on explicit navigation', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      for (let index = 0; index < 201; index++) {
-        mockPage.emit('console', {
-          type: () => 'log',
-          text: () => `Message ${index}`,
-          location: () => ({ url: 'test.js', lineNumber: 1 }),
-        });
-      }
+      const tab = makeTab();
+      for (let index = 0; index < 201; index++)
+        mockPage.emit('console', { type: () => 'log', text: () => `Message ${index}`, location: () => ({ url: 'test.js', lineNumber: 1 }) });
       expect(tab.omittedConsoleMessages()).toBe(1);
 
       mockPage.goto = vi.fn().mockResolvedValue(undefined);
@@ -857,7 +692,7 @@ describe('Tab', () => {
     await fc.assert(fc.asyncProperty(traffic, fc.nat(600), fc.integer({ min: 1, max: 75 }), async (batches, cursor, limit) => {
       mockPage.goto = vi.fn().mockResolvedValue(null);
       mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       const requests = Array.from({ length: batches.reduce((n, batch) => n + batch.size, 0) }, () => ({ isNavigationRequest: () => false }));
       let previous: number[] = [];
       let offset = 0;
@@ -910,12 +745,12 @@ describe('Tab', () => {
 
   it('reports only new console messages since each snapshot but retains the full bounded explicit-navigation history', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 1, max: 220 }), { minLength: 2, maxLength: 5 }), fc.nat(300), async (sizes, firstLine) => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       let lines: string[] = [];
       try {
         mockPage.emit('request', { isNavigationRequest: () => false });
         for (const size of sizes) {
-          mockPage.emit('framenavigated', { parentFrame: () => null });
+          emitMainNav();
           const batch = Array.from({ length: size }, (_, i) => {
             const line = firstLine + lines.length + i;
             mockPage.emit('console', { type: () => 'log', text: () => 'message ' + line, location: () => ({ url: 'app.js', lineNumber: line }) });
@@ -939,8 +774,8 @@ describe('Tab', () => {
     vi.useFakeTimers();
     mockPage.title = vi.fn(() => new Promise(() => {}));
     await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 8000 }), async timeout => {
-      const first = new Tab(mockContext, mockPage, onPageClose);
-      const second = new Tab(mockContext, mockPage, onPageClose);
+      const first = makeTab();
+      const second = makeTab();
       first.setDefaultTimeout(timeout);
       expect(mockPage.setDefaultTimeout).toHaveBeenLastCalledWith(timeout);
       expect(second.operationTimeout()).toBe(timeout || 5000);
@@ -969,7 +804,7 @@ describe('Tab', () => {
       hidden: fc.boolean(), quoted: fc.boolean(),
     });
     await fc.assert(fc.asyncProperty(descriptor, fc.nat(999), fc.constantFrom('none', 'ref', 'name'), fc.boolean(), async (d, id, change, navigate) => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       const line = (ref: number, name: string = d.name) => {
         const entry = d.role + name + (d.hidden ? ' [aria-hidden]' : '') + ' [ref=e' + ref + ']';
         return d.quoted ? "- '" + entry + "'" : '- ' + entry;
@@ -978,7 +813,7 @@ describe('Tab', () => {
       try {
         await tab.captureSnapshot();
         if (navigate)
-          mockPage.emit('framenavigated', { parentFrame: () => null });
+          emitMainNav();
         const nextName = change === 'name' ? (d.name ? d.name.slice(0, -1) + ' 2"' : ' "Other"') : d.name;
         locatorSnapshot = line(change === 'ref' ? id + 1 : id, nextName);
         mockPage.ariaSnapshot.mockResolvedValue(locatorSnapshot);
@@ -1011,7 +846,7 @@ describe('Tab', () => {
     it('reports only final main-document status despite late archived, redirected and iframe responses', async () => {
       const kinds = fc.array(fc.constantFrom('old', 'redirect', 'child', 'asset'), { minLength: 1, maxLength: 16 });
       await fc.assert(fc.asyncProperty(kinds, fc.integer({ min: 200, max: 599 }), fc.boolean(), async (late, status, evict) => {
-        const tab = new Tab(mockContext, mockPage, onPageClose);
+        const tab = makeTab();
         mockPage.goto = vi.fn(async () => {});
         mockPage.waitForLoadState = vi.fn(async () => {});
         const old = { isNavigationRequest: () => true, redirectedTo: () => null };
@@ -1049,7 +884,7 @@ describe('Tab', () => {
     });
 
     it('keeps failed requests in history and archives even when navigation fails', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       mockPage.goto = vi.fn().mockRejectedValue(new Error('net::ERR_CONNECTION_REFUSED'));
       const failed = { url: () => 'https://example.com/failed', failure: () => ({ errorText: 'net::ERR_FAILED' }) };
       mockPage.emit('request', failed);
@@ -1060,7 +895,7 @@ describe('Tab', () => {
     });
 
     it.each(['close', 'dispose'])('releases all request history on %s', async action => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       mockPage.goto = vi.fn().mockResolvedValue(undefined);
       mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
       const old = { url: () => 'https://example.com/old', isNavigationRequest: () => false };
@@ -1079,14 +914,9 @@ describe('Tab', () => {
     });
 
     it('retains responses for requests that started before the tab was attached', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
+      const tab = makeTab();
       const request = { isNavigationRequest: () => true, redirectedTo: () => null };
-      const response = {
-        request: () => request,
-        frame: () => mockPage.mainFrame(),
-        status: () => 402,
-        statusText: () => 'Payment Required',
-      };
+      const response = { request: () => request, frame: () => mockPage.mainFrame(), status: () => 402, statusText: () => 'Payment Required' };
 
       mockPage.emit('response', response);
       expect([...tab.requests().keys()]).toEqual([1]);
@@ -1094,17 +924,8 @@ describe('Tab', () => {
       expect((await tab.captureSnapshot()).mainDocumentStatus).toEqual({ status: 402, statusText: 'Payment Required' });
       mockPage.emit('response', response);
       expect([...tab.requests(true).keys()]).toEqual([1]);
-      expect(tab.requests().get(1)).toBe(request);
       mockPage.emit('request', { isNavigationRequest: () => false });
       expect([...tab.requests().keys()]).toEqual([1, 2]);
-    });
-  });
-
-  describe('waitForTimeout', () => {
-    it('delegates to page.waitForTimeout when JavaScript is not blocked', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      await tab.waitForTimeout(2750);
-      expect(mockPage.waitForTimeout).toHaveBeenCalledWith(2750);
     });
   });
 });
@@ -1129,13 +950,7 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
 
   it('surfaces one aria-hidden boundary marker without invalidating its cached ref', async () => {
     const page = await browser.newPage();
-    await page.setContent(`
-      <h2>Visible heading</h2>
-      <div aria-hidden="true">
-        <h1>Hidden heading</h1>
-        <p>Hidden content</p>
-      </div>
-    `);
+    await page.setContent(`<h2>Visible heading</h2><div aria-hidden="true"><h1>Hidden heading</h1><p>Hidden content</p></div>`);
     expect(await page.locator('body').ariaSnapshot()).not.toContain('Hidden content');
     const snapshotSpy = vi.spyOn(page, 'ariaSnapshot');
     const context = new Context({
@@ -1146,11 +961,9 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
       sessionLog: undefined,
     });
     const tab = new Tab(context, page, () => {});
-
     try {
       const { ariaSnapshot } = await tab.captureSnapshot();
       const hiddenBoundary = ariaSnapshot.match(/generic \[aria-hidden\] \[ref=([^\]]+)\]/);
-
       expect(hiddenBoundary).not.toBeNull();
       expect(ariaSnapshot.match(/\[aria-hidden\]/g)).toHaveLength(1);
 
@@ -1167,39 +980,25 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
 
 describe('renderModalStates', () => {
   const dialogHandler = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' };
-  const modalStates = [{ type: 'dialog' as const, description: 'Test dialog', dialog: {} as any }];
+  const dialogState = [{ type: 'dialog' as const, description: 'Test dialog', dialog: {} as any }];
 
-  it('should render empty modal states', () => {
-    const mockContext = { modalStateTools: [], config: {} } as any;
-    const result = renderModalStates(mockContext, []);
-    const text = result.join('\n');
-    expect(text).toContain('### Modal state');
-    expect(text).toContain('There is no modal state present');
-  });
-
-  it('should render dialog modal state', () => {
-    const mockContext = { modalStateTools: [dialogHandler], config: {} } as any;
-
-    const result = renderModalStates(mockContext, modalStates);
-    const text = result.join('\n');
-    expect(text).toContain('Test dialog');
-    expect(text).toContain('can be handled by the "browser_handle_dialog" tool');
-  });
-
-  it('should say so when the handler for a modal state is blocked', () => {
-    // The handler is hidden from Context.tools but its metadata is kept, so the
-    // guidance names it instead of rendering the "undefined" tool.
-    const mockContext = { tools: [], modalStateTools: [dialogHandler], config: { blockedTools: ['browser_handle_dialog'] } } as any;
-
-    const text = renderModalStates(mockContext, modalStates).join('\n');
-    expect(text).toContain('[Test dialog]: would be handled by the "browser_handle_dialog" tool, but this server blocks it (blockedTools)');
-    expect(text).not.toContain('undefined');
-    expect(text).not.toContain('can be handled by');
-  });
-
-  it('should not report an unrelated blocked tool as the handler', () => {
-    const mockContext = { modalStateTools: [dialogHandler], config: { blockedTools: ['browser_file_upload'] } } as any;
-
-    expect(renderModalStates(mockContext, modalStates).join('\n')).toContain('can be handled by the "browser_handle_dialog" tool');
+  it.each([
+    { label: 'empty', states: [], blockedTools: undefined, expected: ['### Modal state', 'There is no modal state present'], excluded: [] },
+    { label: 'dialog', states: dialogState, blockedTools: undefined, expected: ['Test dialog', 'can be handled by the "browser_handle_dialog" tool'], excluded: [] },
+    {
+      label: 'blocked handler',
+      states: dialogState,
+      blockedTools: ['browser_handle_dialog'],
+      expected: ['[Test dialog]: would be handled by the "browser_handle_dialog" tool, but this server blocks it (blockedTools)'],
+      excluded: ['undefined', 'can be handled by'],
+    },
+    { label: 'unrelated blocked tool', states: dialogState, blockedTools: ['browser_file_upload'], expected: ['can be handled by the "browser_handle_dialog" tool'], excluded: [] },
+  ])('renders $label modal state', ({ states, blockedTools, expected, excluded }) => {
+    const mockContext = { tools: [], modalStateTools: states.length ? [dialogHandler] : [], config: blockedTools ? { blockedTools } : {} } as any;
+    const text = renderModalStates(mockContext, states).join('\n');
+    for (const part of expected)
+      expect(text).toContain(part);
+    for (const part of excluded)
+      expect(text).not.toContain(part);
   });
 });

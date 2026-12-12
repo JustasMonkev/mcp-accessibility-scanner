@@ -22,8 +22,7 @@ import path from 'node:path';
 import * as playwright from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 
-import { logUnhandledError, testDebug } from '../utils/log.js';
-import { errorMessage } from '../utils/errors.js';
+import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createGuid, createHash, createShortGuid } from '../utils/guid.js';
 import { outputFile } from '../config.js';
 import { ensureNetworkPolicyRoutes } from '../networkPolicy.js';
@@ -155,9 +154,17 @@ async function navigateReplacementPages(replaced: ReplacedPage[]): Promise<void>
   }));
 }
 
-export function assertReusedContextStorageStateSupported(config: FullConfig): void {
+function assertReusedContextStorageStateSupported(config: FullConfig): void {
   if (config.browser.contextOptions?.storageState)
     throw new Error('Cannot apply --storage-state to an existing browser context: on Playwright 1.63.0 its rollback snapshot ran service-worker-served scripts and altered storage, and imports into existing contexts stay disabled until revalidated. Use a fresh context (for CDP, add --isolated), or omit --storage-state and sign in interactively. No storage snapshot or reset was attempted.');
+}
+
+export async function existingOrNewBrowserContext(browser: playwright.Browser, config: FullConfig, reuseExisting = true): Promise<playwright.BrowserContext> {
+  const existing = reuseExisting ? browser.contexts()[0] : undefined;
+  if (!existing)
+    return await browser.newContext(config.browser.contextOptions);
+  assertReusedContextStorageStateSupported(config);
+  return existing;
 }
 
 function createContextFactory(config: FullConfig): BrowserContextFactory {
@@ -408,7 +415,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     return this.config.browser.isolated === true;
   }
 
-  private _pinnedPortLaunch: { closing: boolean, exited: Promise<void> } | undefined;
+  private readonly _pinnedPortSlot = new ExclusiveSlot();
 
   constructor(readonly config: FullConfig) {}
 
@@ -430,18 +437,18 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     if (!Number.isFinite(startupTimeoutMs) || startupTimeoutMs <= 0)
       throw new Error(`Invalid CDP launch startup timeout ${startupTimeoutMs}: expected a positive number of milliseconds. No application was launched.`);
     if (cdpLaunch.port !== undefined) {
-      if (this._pinnedPortLaunch?.closing)
-        await settleWithin(this._pinnedPortLaunch.exited, startupTimeoutMs);
-      if (this._pinnedPortLaunch)
+      if (this._pinnedPortSlot.current?.closing)
+        await settleWithin(this._pinnedPortSlot.current.released, startupTimeoutMs);
+      if (this._pinnedPortSlot.current)
         throw new Error(`The pinned --cdp-launch-port ${cdpLaunch.port} already serves a launched application from another live browser context, and a second launch on the same port would silently attach to that application instead of its own. Close the other context first, or drop --cdp-launch-port so each context launches on its own free port.`);
     }
-    const port = cdpLaunch.port ?? await findFreePort({ reserve: true });
-    const allocatedPort = cdpLaunch.port === undefined ? port : undefined;
+    const reserved = cdpLaunch.port === undefined ? await reserveFreePort() : undefined;
+    const port = cdpLaunch.port ?? (reserved ? reserved.port : 0);
     const endpoint = `http://127.0.0.1:${port}`;
     const args = (cdpLaunch.args ?? []).map(arg => arg.replaceAll('{port}', String(port)));
     let browser: playwright.Browser;
     let childProcess: ReturnType<typeof spawn>;
-    let pinnedLaunch: NonNullable<CdpLaunchContextFactory['_pinnedPortLaunch']> | undefined;
+    let pinnedLaunch: SlotClaim | undefined;
     try {
       childProcess = spawn(cdpLaunch.command, args, {
         cwd: cdpLaunch.cwd,
@@ -452,8 +459,11 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
         stdio: ['ignore', 'ignore', 'pipe'],
       });
       const launchFailure = watchLaunchFailure(childProcess, cdpLaunch.command, endpoint);
-      if (cdpLaunch.port !== undefined)
-        pinnedLaunch = this._trackPinnedPortChild(childProcess);
+      if (cdpLaunch.port !== undefined) {
+        pinnedLaunch = this._pinnedPortSlot.claim();
+        childProcess.once('exit', pinnedLaunch.release);
+        childProcess.once('error', pinnedLaunch.release);
+      }
 
       childProcess.stderr?.on('data', data => {
         testDebug(`cdp-launch stderr: ${String(data).trimEnd()}`);
@@ -465,8 +475,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
         pinnedLaunch.closing = true;
       throw error;
     } finally {
-      if (allocatedPort !== undefined)
-        reservedPorts.delete(allocatedPort);
+      reserved?.release();
     }
     const closeLaunchedApp = async () => {
       if (pinnedLaunch)
@@ -475,33 +484,11 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
       childProcess.kill('SIGTERM');
     };
     try {
-      return { browserContext: await this._contextFor(browser), close: closeLaunchedApp };
+      return { browserContext: await existingOrNewBrowserContext(browser, this.config, !this.config.browser.isolated), close: closeLaunchedApp };
     } catch (error) {
       await closeLaunchedApp();
       throw error;
     }
-  }
-
-  private async _contextFor(browser: playwright.Browser): Promise<playwright.BrowserContext> {
-    const existing = this.config.browser.isolated ? undefined : browser.contexts()[0];
-    if (!existing)
-      return await browser.newContext(this.config.browser.contextOptions);
-    assertReusedContextStorageStateSupported(this.config);
-    return existing;
-  }
-
-  private _trackPinnedPortChild(childProcess: ReturnType<typeof spawn>): NonNullable<CdpLaunchContextFactory['_pinnedPortLaunch']> {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const launch = { closing: false, exited: promise };
-    const done = () => {
-      if (this._pinnedPortLaunch === launch)
-        this._pinnedPortLaunch = undefined;
-      resolve();
-    };
-    childProcess.once('exit', done);
-    childProcess.once('error', done);
-    this._pinnedPortLaunch = launch;
-    return launch;
   }
 
   private async _waitForBrowser(endpoint: string, clientInfo: ClientInfo, childProcess: ReturnType<typeof spawn>, startupTimeoutMs: number, launchFailure: AbortSignal): Promise<playwright.Browser> {
@@ -574,11 +561,30 @@ function watchLaunchFailure(childProcess: ReturnType<typeof spawn>, command: str
   return controller.signal;
 }
 
-type StableProfileClaim = {
+type SlotClaim = {
   closing: boolean;
   released: Promise<void>;
   release: () => void;
 };
+
+class ExclusiveSlot {
+  current: SlotClaim | undefined;
+
+  claim(): SlotClaim {
+    const { promise: released, resolve } = Promise.withResolvers<void>();
+    const claim: SlotClaim = {
+      closing: false,
+      released,
+      release: () => {
+        if (this.current === claim)
+          this.current = undefined;
+        resolve();
+      },
+    };
+    this.current = claim;
+    return claim;
+  }
+}
 
 function disposableProfileSuffix(hasStorageState: boolean, browserSession: boolean): string {
   if (hasStorageState)
@@ -588,7 +594,7 @@ function disposableProfileSuffix(hasStorageState: boolean, browserSession: boole
   return '';
 }
 
-function releasingClaimOnClose(result: ContextHandle, claim: StableProfileClaim): ContextHandle {
+function releasingClaimOnClose(result: ContextHandle, claim: SlotClaim): ContextHandle {
   return {
     browserContext: result.browserContext,
     closeStarting: () => { claim.closing = true; },
@@ -608,22 +614,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
   readonly ownsBrowser = true;
   readonly appliesStorageState = true;
 
-  private _stableProfileClaim: StableProfileClaim | undefined;
-
-  private _claimStableProfile(): StableProfileClaim {
-    const { promise: released, resolve: resolveReleased } = Promise.withResolvers<void>();
-    const claim = {
-      closing: false,
-      released,
-      release: () => {
-        if (this._stableProfileClaim === claim)
-          this._stableProfileClaim = undefined;
-        resolveReleased();
-      },
-    };
-    this._stableProfileClaim = claim;
-    return claim;
-  }
+  private readonly _stableProfileSlot = new ExclusiveSlot();
 
   constructor(readonly config: FullConfig) {}
 
@@ -639,7 +630,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
     assertStorageStateDoesNotResetUserProfile(this.config, persistentProfileConflictRemedy);
     const tracesDir = await startTraceServer(this.config);
     const { cdpPortOptions, releaseCdpPort } = await allocateCdpPort(this.config.browser);
-    let claim: StableProfileClaim | undefined;
+    let claim: SlotClaim | undefined;
     let userDataDir: string | undefined;
     let disposableProfile = false;
     try {
@@ -670,15 +661,15 @@ export class PersistentContextFactory implements BrowserContextFactory {
     }
   }
 
-  private async _reserveProfile(suffix: string): Promise<{ suffix: string, claim?: StableProfileClaim }> {
+  private async _reserveProfile(suffix: string): Promise<{ suffix: string, claim?: SlotClaim }> {
     if (suffix || this.config.browser.userDataDir)
       return { suffix };
-    if (this._stableProfileClaim?.closing) {
+    if (this._stableProfileSlot.current?.closing) {
       testDebug('stable persistent profile holder is closing; waiting for its release');
-      await this._stableProfileClaim.released;
+      await this._stableProfileSlot.current.released;
     }
-    if (!this._stableProfileClaim)
-      return { suffix, claim: this._claimStableProfile() };
+    if (!this._stableProfileSlot.current)
+      return { suffix, claim: this._stableProfileSlot.claim() };
     testDebug('stable persistent profile is in use by a concurrent context; falling back to a disposable profile');
     return { suffix: `-concurrent-${createGuid()}` };
   }
@@ -742,8 +733,8 @@ export class PersistentContextFactory implements BrowserContextFactory {
 async function allocateCdpPort(browserConfig: FullConfig['browser']): Promise<{ cdpPortOptions: { cdpPort?: number }, releaseCdpPort: () => void }> {
   if (browserConfig.browserName !== 'chromium')
     return { cdpPortOptions: {}, releaseCdpPort: () => {} };
-  const cdpPort = await findFreePort({ reserve: true });
-  return { cdpPortOptions: { cdpPort }, releaseCdpPort: () => reservedPorts.delete(cdpPort) };
+  const { port: cdpPort, release } = await reserveFreePort();
+  return { cdpPortOptions: { cdpPort }, releaseCdpPort: release };
 }
 
 function cdpConnectHeaders(clientInfo: ClientInfo, browserConfig: FullConfig['browser']): Record<string, string> | undefined {
@@ -763,7 +754,7 @@ function isCdpAttachTimeout(error: unknown): error is Error {
 
 const reservedPorts = new Set<number>();
 
-async function findFreePort(options?: { reserve?: boolean }): Promise<number> {
+async function reserveFreePort(): Promise<{ port: number, release: () => void }> {
   for (;;) {
     const port = await new Promise<number>((resolve, reject) => {
       const server = net.createServer();
@@ -775,9 +766,8 @@ async function findFreePort(options?: { reserve?: boolean }): Promise<number> {
     });
     if (reservedPorts.has(port))
       continue;
-    if (options?.reserve)
-      reservedPorts.add(port);
-    return port;
+    reservedPorts.add(port);
+    return { port, release: () => { reservedPorts.delete(port); } };
   }
 }
 

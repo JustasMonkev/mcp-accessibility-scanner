@@ -18,7 +18,7 @@ import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
 import { canLaunchBundledChromium } from '../helpers/chromium.js';
-import { generateLocator } from '../../src/tools/utils.js';
+import { generateLocator } from '../../src/tools/tool.js';
 import { callOnPageNoTrace, waitForCompletion } from '../../src/browser/tab.js';
 import type { Tab } from '../../src/browser/tab.js';
 import { EventEmitter } from 'events';

@@ -15,6 +15,7 @@
  */
 
 import { z } from 'zod';
+import type * as playwright from 'playwright-core';
 import type { Context } from '../browser/context.js';
 import type { ToolCapability } from '../../config.js';
 import type { ModalState, Tab } from '../browser/tab.js';
@@ -81,4 +82,28 @@ function modalStateMismatchError<Input extends ToolInputSchema>(tool: TabTool<In
   if (tool.clearsModalState !== 'dialog' && openModalTypes.some(type => type !== tool.clearsModalState))
     return `Error: Tool "${tool.schema.name}" does not handle the modal state.`;
   return undefined;
+}
+
+export async function generateLocator(locator: playwright.Locator): Promise<string> {
+  try {
+    return (await locator.normalize()).toString();
+  } catch {
+    const locatorText = String(locator);
+    return locatorText === '[object Object]' ? `locator('<unresolved>')` : locatorText;
+  }
+}
+
+export async function resolveLocator(tab: Tab, target: { element: string; ref: string }): Promise<{ locator: playwright.Locator; code: string }> {
+  const locator = await tab.refLocator(target);
+  return { locator, code: `page.${await generateLocator(locator)}` };
+}
+
+export const fieldTypeSchema = z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']);
+export const mouseButtonSchema = z.enum(['left', 'right', 'middle']).optional().describe('Button to click, defaults to left');
+
+export function withElementRefPair<S extends z.ZodType<{ element?: string; ref?: string }>>(schema: S) {
+  return schema.refine(data => !!data.element === !!data.ref, {
+    message: 'Both element and ref must be provided or neither.',
+    path: ['ref', 'element'],
+  });
 }

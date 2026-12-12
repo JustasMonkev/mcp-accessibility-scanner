@@ -15,12 +15,11 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool } from '../tool.js';
+import { defineTabTool, mouseButtonSchema } from '../tool.js';
+import { elementSchema as refElementSchema } from './snapshot.js';
 import * as javascript from '../../utils/codegen.js';
 
-const elementSchema = z.object({
-  element: z.string().describe('Human-readable element description used to obtain permission to interact with the element'),
-});
+const elementSchema = refElementSchema.pick({ element: true });
 
 const positionSchema = elementSchema.extend({
   x: z.number().describe('X coordinate'),
@@ -52,7 +51,7 @@ const mouseClick = defineTabTool({
     title: 'Click',
     description: 'Click mouse button at a given position',
     inputSchema: positionSchema.extend({
-      button: z.enum(['left', 'right', 'middle']).optional().describe('Button to click, defaults to left'),
+      button: mouseButtonSchema,
       clickCount: z.number().min(1).optional().describe('Number of clicks, defaults to 1'),
       delay: z.number().min(0).optional().describe('Time to wait between mouse down and mouse up in milliseconds, defaults to 0'),
     }),

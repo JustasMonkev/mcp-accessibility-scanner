@@ -19,8 +19,7 @@ import { z } from 'zod';
 import type { Page } from 'playwright-core';
 import { defineTabTool } from '../../tool.js';
 import { reserveReportPath, writeJsonReport } from '../report.js';
-import { typeIntoFocusedElement } from './keyboardInput.js';
-import { scenarioGuard, type Interruption, type ScenarioGuard } from './scenarioGuard.js';
+import { scenarioGuard, typeIntoFocusedElement, type Interruption, type ScenarioGuard } from './scenarioGuard.js';
 
 const expectationSchema = z.strictObject({
   selector: z.string().min(1).max(500).describe('CSS selector in the main frame, including open shadow roots; must resolve to at most one element. May target a future element.'),

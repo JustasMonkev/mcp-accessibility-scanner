@@ -15,24 +15,20 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import fc from 'fast-check';
+import { makeTempDirSync } from '../helpers/fixtures.js';
 import { verifyScreenReader } from '../../bench/screen-reader.mjs';
 
-const temporaryDirectories: string[] = [];
-
-afterEach(() => {
-  for (const directory of temporaryDirectories.splice(0))
-    fs.rmSync(directory, { recursive: true, force: true });
-});
+const repoRoot = path.resolve(import.meta.dirname, '../..');
+const runScript = (script: string, args: string[], options?: Partial<SpawnSyncOptionsWithStringEncoding>) =>
+  spawnSync(process.execPath, [script, ...args], { cwd: repoRoot, encoding: 'utf8', ...options });
 
 it('compares totals over only the shared end-to-end scenarios', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
-  temporaryDirectories.push(directory);
+  const directory = makeTempDirSync('mcp-bench-test-');
   const before = path.join(directory, 'before.json');
   const after = path.join(directory, 'after.json');
   const row = fc.record({
@@ -54,9 +50,7 @@ it('compares totals over only the shared end-to-end scenarios', () => {
     }
     fs.writeFileSync(before, JSON.stringify({ label: 'before', totalMedianMs: 9000, scenarios: old }));
     fs.writeFileSync(after, JSON.stringify({ label: 'after', totalMedianMs: 8000, scenarios: next.reverse() }));
-    const output = execFileSync(process.execPath, ['bench/mcp-bench.mjs', '--compare', before, after], {
-      cwd: path.resolve(import.meta.dirname, '../..'), encoding: 'utf8',
-    });
+    const output = execFileSync(process.execPath, ['bench/mcp-bench.mjs', '--compare', before, after], { cwd: repoRoot, encoding: 'utf8' });
     const cells = output.split('\n').filter(line => line.startsWith('|')).map(line => line.split('|').map(cell => cell.trim()));
     expect(cells.map(c => c[1]).slice(2, -1).sort()).toEqual(['shared', ...rows.flatMap((r, i) => r.inBoth ? ['case-' + i] : [])].sort());
     expect(cells.at(-1)?.slice(1, 4)).toEqual(['TOTAL (end-to-end tool calls)', beforeSum.toFixed(1), afterSum.toFixed(1)]);
@@ -65,39 +59,27 @@ it('compares totals over only the shared end-to-end scenarios', () => {
   }), { numRuns: 12 });
 });
 
-it.each(['--server', '--lib'])('rejects an unpaired %s override', flag => {
-  const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '/tmp/revision'], {
-    cwd: path.resolve(import.meta.dirname, '../..'),
-    encoding: 'utf8',
-  });
-
+it.each([
+  { name: 'unpaired --server', args: ['--server', '/tmp/revision'], stderr: '--server and --lib must be provided together.' },
+  { name: 'unpaired --lib', args: ['--lib', '/tmp/revision'], stderr: '--server and --lib must be provided together.' },
+  { name: 'blank --out', args: ['--out', '  '], stderr: 'needs a value' },
+  { name: 'blank --only', args: ['--only', '  '], stderr: 'needs a value' },
+  { name: 'unmatched --only', args: ['--only', 'not-a-scenario', '--server', '/missing/cli.js', '--lib', '/missing/lib'], stderr: 'No scenarios match --only not-a-scenario', forbid: 'MODULE_NOT_FOUND' },
+])('rejects CLI option error: $name', ({ args, stderr, forbid }) => {
+  const result = runScript('bench/mcp-bench.mjs', args, { timeout: 5000 });
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('--server and --lib must be provided together.');
-});
-
-it.each(['--out', '--only'])('rejects a blank %s value', flag => {
-  const result = spawnSync(process.execPath, ['bench/mcp-bench.mjs', flag, '  '], {
-    cwd: path.resolve(import.meta.dirname, '../..'),
-    encoding: 'utf8',
-  });
-
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('needs a value');
+  expect(result.stderr).toContain(stderr);
+  if (forbid)
+    expect(result.stderr).not.toContain(forbid);
 });
 
 it('preserves interaction benchmark evidence when the output directory is reused', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-interaction-bench-test-'));
-  temporaryDirectories.push(directory);
+  const directory = makeTempDirSync('mcp-interaction-bench-test-');
   const summary = path.join(directory, 'summary.json');
   fs.writeFileSync(summary, '{"observations":3}');
-  const result = spawnSync(process.execPath, [
-    'bench/interaction-audits.mjs', '--server-root', directory, '--fixtures', directory,
-    '--manifest', path.join(directory, 'missing.json'), '--output', directory,
-  ], {
-    cwd: path.resolve(import.meta.dirname, '../..'),
-    encoding: 'utf8',
-  });
-
+  const result = runScript('bench/interaction-audits.mjs', [
+    '--server-root', directory, '--fixtures', directory, '--manifest', path.join(directory, 'missing.json'), '--output', directory,
+  ]);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('EEXIST');
   expect(fs.readdirSync(directory)).toEqual(['summary.json']);
@@ -109,18 +91,12 @@ it.each([
   { target: 'file/report.json', diagnostic: '--out parent must be a directory' },
   { target: 'directory', diagnostic: '--out must name a file' },
 ])('rejects report target $target before starting any benchmark work', ({ target, diagnostic }) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
-  temporaryDirectories.push(directory);
+  const directory = makeTempDirSync('mcp-bench-test-');
   fs.mkdirSync(path.join(directory, 'directory'));
   fs.writeFileSync(path.join(directory, 'file'), 'preserve');
-  const result = spawnSync(process.execPath, [
-    'bench/mcp-bench.mjs', '--out', path.join(directory, target),
-    '--server', path.join(directory, 'missing-server'), '--lib', directory,
-  ], {
-    cwd: path.resolve(import.meta.dirname, '../..'), encoding: 'utf8',
-    // Allocating a benchmark workspace before validation must not mask the report error.
-    env: { ...process.env, TMPDIR: path.join(directory, 'absent-workspace') },
-  });
+  const result = runScript('bench/mcp-bench.mjs', [
+    '--out', path.join(directory, target), '--server', path.join(directory, 'missing-server'), '--lib', directory,
+  ], { env: { ...process.env, TMPDIR: path.join(directory, 'absent-workspace') } });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(diagnostic);
   expect(result.stderr).toContain(path.join(directory, target.split('/')[0]));
@@ -128,24 +104,8 @@ it.each([
   expect(fs.readFileSync(path.join(directory, 'file'), 'utf8')).toBe('preserve');
 });
 
-it('rejects an unmatched scenario prefix without launching the MCP server', () => {
-  const result = spawnSync(process.execPath, [
-    'bench/mcp-bench.mjs', '--only', 'not-a-scenario',
-    '--server', '/missing/cli.js', '--lib', '/missing/lib',
-  ], {
-    cwd: path.resolve(import.meta.dirname, '../..'),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('No scenarios match --only not-a-scenario');
-  expect(result.stderr).not.toContain('MODULE_NOT_FOUND');
-});
-
 function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-test-'));
-  temporaryDirectories.push(directory);
-  const reportPath = path.join(directory, 'screen-reader.json');
+  const reportPath = path.join(makeTempDirSync('mcp-bench-test-'), 'screen-reader.json');
   const reportUri = pathToFileURL(reportPath).href;
   const fixture = {
     path: '/screen-reader.html',
@@ -175,24 +135,19 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
       page: { url: `${origin}${fixture.path}` },
       report: { uri: reportUri, mimeType: 'application/json' },
       reportUri,
-      summary: {
-        elementsTotal: 4, elementsAnalyzed: 4, elementsUnresolved: 0,
-        elementsWithoutMeasuredName: 0, elementsTruncated: 0,
-        totalFindings, countByCheck, truncatedChecks,
-      },
+      summary: { elementsTotal: 4, elementsAnalyzed: 4, elementsUnresolved: 0, elementsWithoutMeasuredName: 0, elementsTruncated: 0, totalFindings, countByCheck, truncatedChecks },
       findings,
     },
   };
   return { result, report, reportPath, fixture, origin };
 }
 
-it.each([true, false])('verifies full coverage, capped findings and persisted report with names %s', checkNames => {
-  const { result, fixture, origin } = screenReaderRun(checkNames);
-  expect(() => verifyScreenReader(result, fixture, origin)).not.toThrow();
-});
-
-it('verifies reading-order findings independently of name checks', () => {
-  const { result, fixture, origin } = screenReaderRun(false, 'reading-order-mismatch');
+it.each([
+  [true, 'missing-accessible-name'],
+  [false, 'missing-accessible-name'],
+  [false, 'reading-order-mismatch'],
+] as const)('verifies screen reader run (checkNames=%s, check=%s)', (checkNames, check) => {
+  const { result, fixture, origin } = screenReaderRun(checkNames, check);
   expect(() => verifyScreenReader(result, fixture, origin)).not.toThrow();
 });
 
@@ -201,21 +156,13 @@ it.each([
   ['dropped capped findings', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings.pop(); }],
   ['wrong finding target', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[0].selector = 'button#wrong'; }],
   ['duplicate ref', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[1].ref = 'a'; }],
+  ['persisted report disagreement', (run: ReturnType<typeof screenReaderRun>) => {
+    run.report.elements.analyzed = 3;
+    fs.writeFileSync(run.reportPath, JSON.stringify(run.report));
+  }],
+  ['missing report file', (run: ReturnType<typeof screenReaderRun>) => { fs.unlinkSync(run.reportPath); }],
 ])('rejects %s instead of recording an apparent speedup', (_, mutate) => {
   const run = screenReaderRun();
   mutate(run);
   expect(() => verifyScreenReader(run.result, run.fixture, run.origin)).toThrow();
-});
-
-it('rejects persisted report contents that disagree with the MCP result', () => {
-  const { result, fixture, origin, report, reportPath } = screenReaderRun();
-  report.elements.analyzed = 3;
-  fs.writeFileSync(reportPath, JSON.stringify(report));
-  expect(() => verifyScreenReader(result, fixture, origin)).toThrow();
-});
-
-it('rejects missing report files', () => {
-  const { result, fixture, origin, reportPath } = screenReaderRun();
-  fs.unlinkSync(reportPath);
-  expect(() => verifyScreenReader(result, fixture, origin)).toThrow();
 });

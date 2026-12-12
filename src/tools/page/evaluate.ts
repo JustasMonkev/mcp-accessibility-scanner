@@ -18,21 +18,15 @@ import { inspect } from 'util';
 
 import { z } from 'zod';
 
-import { defineTabTool } from '../tool.js';
-import { generateLocator } from '../utils.js';
+import { defineTabTool, resolveLocator, withElementRefPair } from '../tool.js';
 import { quote } from '../../utils/codegen.js';
 import { isFunctionSource } from '../../utils/jsSource.js';
 
-const evaluateSchema = z.object({
+const evaluateSchema = withElementRefPair(z.object({
   function: z.string().describe('() => { /* code */ } or (element) => { /* code */ } when element is provided. A bare expression such as document.title, or element.textContent when element is provided, is also accepted.'),
   element: z.string().optional().describe('Human-readable element description used to obtain permission to interact with the element'),
   ref: z.string().optional().describe('Exact target element reference from the page snapshot'),
-}).refine(data => {
-  return !!data.element === !!data.ref;
-}, {
-  message: 'Both element and ref must be provided or neither.',
-  path: ['ref', 'element'],
-});
+}));
 
 const evaluate = defineTabTool({
   capability: 'core',
@@ -47,20 +41,14 @@ const evaluate = defineTabTool({
   handle: async (tab, params, response) => {
     response.setIncludeSnapshot();
 
-    const locator = params.ref && params.element ? await tab.refLocator({ ref: params.ref, element: params.element }) : undefined;
+    const resolved = params.ref && params.element ? await resolveLocator(tab, { ref: params.ref, element: params.element }) : undefined;
     // The newline keeps a trailing line comment from swallowing the closing parenthesis.
-    const expression = `(${toFunctionSource(params.function, !!locator)}\n)`;
-    const target = locator ? `page.${await generateLocator(locator)}` : 'page';
-    // Replay hands Playwright the same function the tool does: one whose
-    // toString() is the source, so the browser evaluates and calls it exactly
-    // as in the live call. A Node function literal would run parts of the
-    // source, such as `.bind(document)`, outside the browser, and an in-page
-    // eval wrapper would add an eval call the page can observe.
-    response.addCode(`await ${target}.evaluate(Object.assign(() => {}, { toString: () => ${quote(expression)} }));`);
+    const expression = `(${toFunctionSource(params.function, !!resolved)}\n)`;
+    response.addCode(`await ${resolved ? resolved.code : 'page'}.evaluate(Object.assign(() => {}, { toString: () => ${quote(expression)} }));`);
 
     await tab.waitForCompletion(async () => {
       const func = Object.assign(() => {}, { toString: () => expression });
-      const result = locator ? await locator.evaluate(func) : await tab.page.evaluate(func);
+      const result = resolved ? await resolved.locator.evaluate(func) : await tab.page.evaluate(func);
       response.addResult(formatEvaluationResult(result));
     });
   },

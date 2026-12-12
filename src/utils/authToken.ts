@@ -14,7 +14,15 @@
  * limitations under the License.
  */
 
+import { timingSafeEqual } from 'node:crypto';
+
 export function validateAuthToken(token: string | undefined): void {
   if (token !== undefined && (typeof token !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(token)))
     throw new Error('server.authToken must be a non-blank Bearer token without whitespace.');
+}
+
+export function timingSafeTokenEqual(provided: string, expected: string): boolean {
+  const providedBuffer = Buffer.from(provided);
+  const expectedBuffer = Buffer.from(expected);
+  return providedBuffer.length === expectedBuffer.length && timingSafeEqual(providedBuffer, expectedBuffer);
 }

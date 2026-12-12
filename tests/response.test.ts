@@ -22,29 +22,34 @@ import { Response } from '../src/response.js';
 import { Context } from '../src/browser/context.js';
 import type { Tab, TabSnapshot } from '../src/browser/tab.js';
 import type { Download } from 'playwright-core';
-import type { ContentBlock, ImageContent, ResourceLink, TextContent } from '@modelcontextprotocol/server';
+import { textOf } from './helpers/fixtures.js';
 
-function expectTextContent(content: ContentBlock): TextContent {
-  if (content.type !== 'text')
-    throw new Error('Expected text content');
-  return content;
-}
-
-function expectImageContent(content: ContentBlock): ImageContent {
-  if (content.type !== 'image')
-    throw new Error('Expected image content');
-  return content;
-}
-
-function expectResourceLink(content: ContentBlock): ResourceLink {
-  if (content.type !== 'resource_link')
-    throw new Error('Expected resource link');
-  return content;
-}
+const repeatedListSnapshot = (count: number) =>
+  Array.from({ length: count }, (_, index) => `- listitem: Item ${index + 1}`).join('\n');
 
 describe('Response', () => {
   let mockContext: Context;
   let mockTab: Tab;
+
+  const baseSnapshot = (overrides: Partial<TabSnapshot> = {}): TabSnapshot => ({
+    url: 'https://example.com',
+    title: 'Example Page',
+    ariaSnapshot: 'button "Submit"',
+    modalStates: [],
+    consoleMessages: [],
+    downloads: [],
+    ...overrides,
+  });
+
+  async function renderSnapshot(overrides: Partial<TabSnapshot> = {}, options?: { compress?: boolean; boxes?: boolean; result?: string }) {
+    vi.mocked(mockTab.captureSnapshot).mockResolvedValue(baseSnapshot(overrides));
+    const response = new Response(mockContext, 'test_tool', {});
+    if (options?.result)
+      response.addResult(options.result);
+    response.setIncludeSnapshot(options?.compress, options?.boxes);
+    await response.finish();
+    return { response, text: textOf(response.serialize()) };
+  }
 
   beforeEach(() => {
     mockTab = {
@@ -52,14 +57,7 @@ describe('Response', () => {
       lastTitle: () => 'Example Page',
       isCurrentTab: () => true,
       modalStates: () => [],
-      captureSnapshot: vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: 'button "Submit"',
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [],
-      }),
+      captureSnapshot: vi.fn().mockResolvedValue(baseSnapshot()),
       updateTitle: vi.fn().mockResolvedValue(undefined),
     } as any;
 
@@ -71,9 +69,7 @@ describe('Response', () => {
       tabListing: Context.prototype.tabListing,
       updateTabTitles: Context.prototype.updateTabTitles,
       takeDownloadErrors: vi.fn().mockReturnValue([]),
-      config: {
-        imageResponses: 'allow',
-      },
+      config: { imageResponses: 'allow' },
     } as any;
   });
 
@@ -96,7 +92,7 @@ describe('Response', () => {
           await response.finish();
           vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce(lateFailure ? ['failed to download'] : []);
           const serialized = response.serialize();
-          const text = serialized.content.filter(item => item.type === 'text').map(item => item.text).join('');
+          const text = textOf(serialized);
           const expectText = mode !== 'only' || !captures.length || notice || lateFailure;
           expect(text.includes('capture result')).toBe(withResult && (mode !== 'only' || !captures.length || lateFailure));
           expect(text.includes('browser reopened')).toBe(notice);
@@ -152,11 +148,10 @@ describe('Response', () => {
 
   it('refreshes only titles not already captured and preserves the raw snapshot used by the session log', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.nat(7), fc.boolean(), fc.uint8Array({ minLength: 3 }), async (size, slot, tabsRequested, bytes) => {
-      const payload = Buffer.from(bytes).toString('base64');
-      const uri = 'data:image/png;base64,' + payload;
+      const uri = 'data:image/png;base64,' + Buffer.from(bytes).toString('base64');
       const tabs = Array.from({ length: size }, (_, i) => ({
         ...mockTab, lastTitle: () => uri, updateTitle: vi.fn(i % 2 ? async () => {} : async () => { throw new Error('busy'); }),
-        captureSnapshot: vi.fn(async () => ({ title: uri, url: 'https://example.com/', modalStates: [], ariaSnapshot: '- img "' + uri + '" [ref=e1]', downloads: [], consoleMessages: [] })),
+        captureSnapshot: vi.fn(async () => baseSnapshot({ title: uri, url: 'https://example.com/', ariaSnapshot: `- img "${uri}" [ref=e1]` })),
       }));
       const current = slot % size;
       const context = { ...mockContext, _tabs: tabs, currentTab: () => tabs[current] } as unknown as Context;
@@ -167,9 +162,8 @@ describe('Response', () => {
       await response.finish();
       for (const [i, tab] of tabs.entries())
         expect(tab.updateTitle).toHaveBeenCalledTimes(tabsRequested && i !== current ? 1 : 0);
-      const text = response.serialize().content[0];
-      expect(text).toMatchObject({ type: 'text', text: expect.stringContaining('- img "data:image/png;base64,..." [ref=e1]') });
-      expect(response.tabSnapshot()?.ariaSnapshot).toBe('- img "' + uri + '" [ref=e1]');
+      expect(response.serialize().content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('- img "data:image/png;base64,..." [ref=e1]') });
+      expect(response.tabSnapshot()?.ariaSnapshot).toBe(`- img "${uri}" [ref=e1]`);
     }), {
       numRuns: 32,
       examples: [
@@ -183,7 +177,7 @@ describe('Response', () => {
     const disposition = fc.constantFrom('delete', 'fail once', 'retain');
     await fc.assert(fc.asyncProperty(fc.array(disposition, { minLength: 1, maxLength: 16 }), async dispositions => {
       const result = new Response(mockContext, 'test', {});
-      const files = dispositions.map((_, i) => 'file #' + i + '.txt');
+      const files = dispositions.map((_, i) => `file #${i}.txt`);
       for (const [i, file] of files.entries()) {
         result.addFileResourceLink(file);
         if (dispositions[i] !== 'retain')
@@ -212,6 +206,21 @@ describe('Response', () => {
     }), { examples: [[['delete', 'fail once', 'retain']]] });
   });
 
+  it('preserves falsy progress tokens, skips absent tokens and tolerates transport failures', async () => {
+    await fc.assert(fc.asyncProperty(fc.oneof(fc.string(), fc.integer(), fc.constant(undefined)), fc.nat(80), fc.boolean(), async (progressToken, progress, fails) => {
+      const sendNotification = vi.fn(async () => {
+        if (fails)
+          throw new Error('disconnected');
+      });
+      const update = { progress, total: progress + 1, message: 'work' };
+      const result = new Response(mockContext, 'test', {}, {
+        _meta: { progressToken }, sendNotification, requestId: 1, signal: new AbortController().signal,
+      });
+      await result.reportProgress(update);
+      expect(sendNotification.mock.calls).toEqual(progressToken === undefined ? [] : [[{ method: 'notifications/progress', params: { progressToken, ...update } }]]);
+    }), { examples: [[0, 1, false], ['', 0, true], [undefined, 1, false], ['progress-1', 2, false]] });
+  });
+
   it.each([undefined, 'relative', 'absolute'] as const)('renders completed downloads with policy %s without changing stored paths', async filePaths => {
     mockContext.config.filePaths = filePaths;
     const storedPaths = ['downloads/file #1.txt', path.resolve('downloads/file #2.txt')];
@@ -220,379 +229,149 @@ describe('Response', () => {
       // SAFETY: rendering only reads suggestedFilename from the download objects.
       download: { suggestedFilename: () => 'file.txt' } as Download,
     }));
-    vi.mocked(mockTab.captureSnapshot).mockResolvedValue({
-      url: 'https://example.com', title: 'Example', ariaSnapshot: '',
-      modalStates: [], consoleMessages: [], downloads,
-    });
-    const response = new Response(mockContext, 'test', {});
-    response.setIncludeSnapshot();
-    await response.finish();
-    const text = expectTextContent(response.serialize().content[0]);
+    const { text } = await renderSnapshot({ title: 'Example', ariaSnapshot: '', downloads });
     for (const stored of storedPaths) {
       const rendered = filePaths === 'absolute' ? path.resolve(stored)
         : filePaths === 'relative' ? path.relative(process.cwd(), stored) : stored;
-      expect(text.text.split('\n')).toContain(`- Downloaded file file.txt to ${rendered}`);
+      expect(text.split('\n')).toContain(`- Downloaded file file.txt to ${rendered}`);
     }
     expect(downloads.map(entry => entry.outputFile)).toEqual(storedPaths);
   });
 
   it('renders failed download history without claiming a saved artifact or ongoing download', async () => {
-    mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-      url: 'https://fixture.local/', title: '', ariaSnapshot: '', modalStates: [], consoleMessages: [],
-      downloads: [{ download: { suggestedFilename: () => 'report.txt' }, finished: false, outputFile: '/tmp/absent.txt', error: 'disk full' }],
+    const { text } = await renderSnapshot({
+      url: 'https://fixture.local/', title: '', ariaSnapshot: '',
+      downloads: [{ download: { suggestedFilename: () => 'report.txt' } as Download, finished: false, outputFile: '/tmp/absent.txt', error: 'disk full' }],
     });
-    const response = new Response(mockContext, 'browser_snapshot', {});
-    response.setIncludeSnapshot();
-    await response.finish();
-    const text = expectTextContent(response.serialize().content[0]).text;
     expect(text).toContain('Failed to download report.txt: disk full');
     expect(text).not.toContain('Downloading file');
     expect(text).not.toContain('Downloaded file');
     expect(text).not.toContain('/tmp/absent.txt');
   });
 
-  describe('addResult', () => {
-    it('should concatenate multiple results', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addResult('Result 1');
-      response.addResult('Result 2');
-      expect(response.result()).toBe('Result 1\nResult 2');
+  it('accumulates results, errors, code, resource links and images in expected order', () => {
+    const response = new Response(mockContext, 'test_tool', {});
+    expect(response.isError()).toBeUndefined();
+    expect(response.tabSnapshot()).toBeUndefined();
+    response.addResult('Result 1');
+    response.addResult('Result 2');
+    expect(response.result()).toBe('Result 1\nResult 2');
+
+    response.addCode('await page.click("button")');
+    response.addCode('await page.type("input", "text")');
+    expect(response.code()).toBe('await page.click("button")\nawait page.type("input", "text")');
+
+    response.addFileResourceLink('/tmp/report.json', {
+      name: 'audit-site-report',
+      title: 'Audit site JSON report',
+      mimeType: 'application/json',
     });
+    response.addImage({ contentType: 'image/png', data: Buffer.from('test') });
+    const serialized = response.serialize();
+    expect(serialized.content).toHaveLength(3);
+    expect(textOf(serialized)).toContain('Ran Playwright code');
+    expect(textOf(serialized)).toContain('await page.click("button")');
+    expect(serialized.content[1]).toMatchObject({ type: 'resource_link', uri: 'file:///tmp/report.json', name: 'audit-site-report', mimeType: 'application/json' });
+    expect(serialized.content[2]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+
+    const errorResponse = new Response(mockContext, 'test_tool', {});
+    errorResponse.addError('Error occurred');
+    expect(errorResponse.result()).toBe('Error occurred');
+    expect(errorResponse.isError()).toBe(true);
   });
 
-  describe('addError', () => {
-    it('should add error text', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addError('Error occurred');
-      expect(response.result()).toBe('Error occurred');
-    });
+  it('updates current tab title or all tab titles on finish without a snapshot', async () => {
+    const otherTab = {
+      page: { url: () => 'https://other.example.com' },
+      lastTitle: () => 'Other Page',
+      isCurrentTab: () => false,
+      updateTitle: vi.fn().mockResolvedValue(undefined),
+    } as any;
+    Object.assign(mockContext, { _tabs: [mockTab, otherTab] });
 
-    it('should mark response as error', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      expect(response.isError()).toBeUndefined();
-      response.addError('Error occurred');
-      expect(response.isError()).toBe(true);
-    });
+    await new Response(mockContext, 'test_tool', {}).finish();
+    expect(mockTab.updateTitle).toHaveBeenCalledTimes(1);
+    expect(otherTab.updateTitle).not.toHaveBeenCalled();
+
+    const withTabs = new Response(mockContext, 'test_tool', {});
+    withTabs.setIncludeTabs();
+    await withTabs.finish();
+    expect(mockTab.updateTitle).toHaveBeenCalledTimes(2);
+    expect(otherTab.updateTitle).toHaveBeenCalledTimes(1);
   });
 
-  describe('addCode', () => {
-    it('should concatenate multiple code snippets', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addCode('await page.click("button")');
-      response.addCode('await page.type("input", "text")');
-      expect(response.code()).toBe('await page.click("button")\nawait page.type("input", "text")');
-    });
+  it('renders snapshots with exact formatting, box config, HTTP status, compression and console messages', async () => {
+    mockContext.config.snapshot = { boxes: true };
+    const { text: formatted } = await renderSnapshot({}, { result: 'Ready' });
+    expect(mockTab.captureSnapshot).toHaveBeenLastCalledWith(true);
+    expect(formatted).toBe([
+      '### Result', 'Ready', '',
+      '### Page state', '- Page URL: https://example.com', '- Page Title: Example Page',
+      '- Page Snapshot:', '```yaml', 'button "Submit"', '```', '',
+    ].join('\n'));
+
+    await renderSnapshot({}, { boxes: false });
+    expect(mockTab.captureSnapshot).toHaveBeenLastCalledWith(false);
+
+    // Non-2xx HTTP status appears in page state; 200 does not.
+    const { text: non2xx } = await renderSnapshot({ url: 'https://example.com/locked', title: 'Payment Required', mainDocumentStatus: { status: 402, statusText: 'Payment Required' } });
+    expect(non2xx).toContain('- HTTP status: 402 Payment Required');
+    const { text: ok } = await renderSnapshot({ mainDocumentStatus: { status: 200, statusText: 'OK' } });
+    expect(ok).not.toContain('HTTP status');
+
+    // Snapshot compression on vs off preserves raw tabSnapshot().
+    const large = repeatedListSnapshot(150);
+    const { response: compressedResp, text: compressed } = await renderSnapshot({ ariaSnapshot: large }, { compress: true });
+    expect(compressedResp.tabSnapshot()?.ariaSnapshot).toContain('Item 150');
+    expect(compressed).toContain('Item 10');
+    expect(compressed).not.toContain('Item 11');
+    expect(compressed).not.toContain('Item 150');
+    expect(compressed).toContain('playwright-compress:');
+    expect(compressed).toContain('browser_evaluate()');
+
+    const { text: uncompressed } = await renderSnapshot({ ariaSnapshot: large }, { compress: false });
+    expect(uncompressed).toContain('Item 150');
+    expect(uncompressed).not.toContain('playwright-compress:');
+
+    // Console messages and omitted count.
+    const msg = { type: 'log' as const, text: 'Test message', toString: () => '[LOG] Test message' };
+    const { text: withLogs } = await renderSnapshot({ ariaSnapshot: '', consoleMessages: [msg] });
+    expect(withLogs).toContain('New console messages');
+    expect(withLogs).toContain('Test message');
+    const { text: withOmitted } = await renderSnapshot({ ariaSnapshot: '', consoleMessages: [msg], omittedConsoleMessages: 5 });
+    expect(withOmitted).toContain('### New console messages\n- 5 earlier console messages omitted\n- [LOG] Test message');
   });
 
-  describe('setIncludeSnapshot', () => {
-    it('uses configured boxes unless the tool explicitly disables them', async () => {
-      mockContext.config.snapshot = { boxes: true };
-      const configured = new Response(mockContext, 'test_tool', {});
-      configured.setIncludeSnapshot();
-      await configured.finish();
-      expect(mockTab.captureSnapshot).toHaveBeenLastCalledWith(true);
+  it('truncates data URL payloads in tab titles, snapshots and modals', async () => {
+    const payload = Buffer.from('<p>hello</p>').toString('base64');
+    const dataUrl = `data:text/html;base64,${payload}`;
 
-      const disabled = new Response(mockContext, 'test_tool', {});
-      disabled.setIncludeSnapshot(undefined, false);
-      await disabled.finish();
-      expect(mockTab.captureSnapshot).toHaveBeenLastCalledWith(false);
+    mockTab.lastTitle = () => dataUrl;
+    const tabsResp = new Response(mockContext, 'test_tool', {});
+    tabsResp.setIncludeTabs();
+    const tabsText = textOf(tabsResp.serialize());
+    expect(tabsText).toContain('### Open tabs');
+    expect(tabsText).toContain('[data:text/html;base64,...]');
+    expect(tabsText).not.toContain(payload);
+
+    const embeddedUrl = `https://example.com/upload?src=${dataUrl}&id=123`;
+    mockTab.page.url = () => embeddedUrl;
+    const { text: snapText } = await renderSnapshot({
+      url: embeddedUrl,
+      title: dataUrl,
+      ariaSnapshot: `- link "Example" [ref=e1]:\n  - /url: ${dataUrl}`,
+      consoleMessages: [{ type: 'log', text: 'Test message', toString: () => `[LOG] Test @ ${dataUrl}:1` } as any],
     });
+    expect(snapText).toContain('- Page Title: data:text/html;base64,...');
+    expect(snapText).toContain('https://example.com/upload?src=data:text/html;base64,...&id=123');
+    expect(snapText).not.toContain(payload);
 
-    it('renders non-2xx HTTP status in page state only', async () => {
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com/locked',
-        title: 'Payment Required',
-        mainDocumentStatus: { status: 402, statusText: 'Payment Required' },
-        ariaSnapshot: 'text "Pay up"',
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [],
-      });
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-
-      await response.finish();
-
-      expect(expectTextContent(response.serialize().content[0]).text).toContain('- HTTP status: 402 Payment Required');
-
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        mainDocumentStatus: { status: 200, statusText: 'OK' },
-        ariaSnapshot: 'button "Submit"',
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [],
-      });
-      const okResponse = new Response(mockContext, 'test_tool', {});
-      okResponse.setIncludeSnapshot();
-      await okResponse.finish();
-
-      expect(expectTextContent(okResponse.serialize().content[0]).text).not.toContain('HTTP status');
+    mockContext.modalStateTools.push({ schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any);
+    const { text: modalText } = await renderSnapshot({
+      ariaSnapshot: '',
+      modalStates: [{ type: 'dialog', description: `Alert ${dataUrl}`, dialog: {} as any }],
     });
-  });
-
-  describe('setIncludeTabs', () => {
-    it('should truncate data URL payloads in tab titles', () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      mockTab.lastTitle = () => `data:text/html;base64,${payload}`;
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeTabs();
-
-      const serialized = response.serialize();
-      const text = expectTextContent(serialized.content[0]).text;
-
-      expect(text).toContain('### Open tabs');
-      expect(text).toContain('[data:text/html;base64,...]');
-      expect(text).not.toContain(payload);
-    });
-  });
-
-  describe('finish', () => {
-    it('should update the current tab title when no snapshot is requested', async () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      await response.finish();
-      expect(mockTab.updateTitle).toHaveBeenCalled();
-    });
-
-    it('should update all tab titles when rendering the tab list without a snapshot', async () => {
-      const otherTab = {
-        page: { url: () => 'https://other.example.com' },
-        lastTitle: () => 'Other Page',
-        isCurrentTab: () => false,
-        updateTitle: vi.fn().mockResolvedValue(undefined),
-      } as any;
-      Object.assign(mockContext, { _tabs: [mockTab, otherTab] });
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeTabs();
-
-      await response.finish();
-
-      expect(mockTab.updateTitle).toHaveBeenCalled();
-      expect(otherTab.updateTitle).toHaveBeenCalled();
-    });
-  });
-
-  describe('reportProgress', () => {
-    it('preserves falsy progress tokens, skips absent tokens and tolerates transport failures', async () => {
-      await fc.assert(fc.asyncProperty(fc.oneof(fc.string(), fc.integer(), fc.constant(undefined)), fc.nat(80), fc.boolean(), async (progressToken, progress, fails) => {
-        const sendNotification = vi.fn(async () => {
-          if (fails)
-            throw new Error('disconnected');
-        });
-        const update = { progress, total: progress + 1, message: 'work' };
-        const result = new Response(mockContext, 'test', {}, {
-          _meta: { progressToken }, sendNotification, requestId: 1, signal: new AbortController().signal,
-        });
-        await result.reportProgress(update);
-        expect(sendNotification.mock.calls).toEqual(progressToken === undefined ? [] : [[{ method: 'notifications/progress', params: { progressToken, ...update } }]]);
-      }), { examples: [[0, 1, false], ['', 0, true], [undefined, 1, false], ['progress-1', 2, false]] });
-    });
-  });
-
-  describe('serialize', () => {
-    it('should include code section when code is added', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addCode('await page.click("button")');
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-      expect(textContent.text).toContain('Ran Playwright code');
-      expect(textContent.text).toContain('await page.click("button")');
-    });
-
-    it('should include resource links before image attachments', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addFileResourceLink('/tmp/report.json', {
-        name: 'audit-site-report',
-        title: 'Audit site JSON report',
-        mimeType: 'application/json',
-      });
-      response.addImage({ contentType: 'image/png', data: Buffer.from('test') });
-
-      const serialized = response.serialize();
-
-      expect(serialized.content).toHaveLength(3);
-      const resourceLink = expectResourceLink(serialized.content[1]);
-      expect(resourceLink.uri).toBe('file:///tmp/report.json');
-      expect(resourceLink.name).toBe('audit-site-report');
-      expect(resourceLink.mimeType).toBe('application/json');
-      const imageContent = expectImageContent(serialized.content[2]);
-      expect(imageContent.mimeType).toBe('image/png');
-    });
-
-    it('should include snapshot when captured', async () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      response.addResult('Ready');
-      response.setIncludeSnapshot();
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-      expect(textContent.text).toBe([
-        '### Result',
-        'Ready',
-        '',
-        '### Page state',
-        '- Page URL: https://example.com',
-        '- Page Title: Example Page',
-        '- Page Snapshot:',
-        '```yaml',
-        'button "Submit"',
-        '```',
-        '',
-      ].join('\n'));
-    });
-
-    it('should compress rendered snapshot output when requested', async () => {
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: repeatedListSnapshot(150),
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot(true);
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-
-      expect(response.tabSnapshot()?.ariaSnapshot).toContain('Item 150');
-      expect(textContent.text).toContain('Item 10');
-      expect(textContent.text).not.toContain('Item 11');
-      expect(textContent.text).not.toContain('Item 150');
-      expect(textContent.text).toContain('playwright-compress:');
-      expect(textContent.text).toContain('browser_evaluate()');
-    });
-
-    it('should leave rendered snapshot output uncompressed when disabled', async () => {
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: repeatedListSnapshot(150),
-        modalStates: [],
-        consoleMessages: [],
-        downloads: [],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot(false);
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-
-      expect(textContent.text).toContain('Item 150');
-      expect(textContent.text).not.toContain('playwright-compress:');
-    });
-
-    it('should truncate data URL payloads in rendered snapshot output', async () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      const dataUrl = `data:text/html;base64,${payload}`;
-      const embeddedUrl = `https://example.com/upload?src=${dataUrl}&id=123`;
-      mockTab.page.url = () => embeddedUrl;
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: embeddedUrl,
-        title: dataUrl,
-        ariaSnapshot: `- link "Example" [ref=e1]:\n  - /url: ${dataUrl}`,
-        modalStates: [],
-        consoleMessages: [
-          { type: 'log', text: 'Test message', toString: () => `[LOG] Test @ ${dataUrl}:1` }
-        ],
-        downloads: [],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-
-      expect(textContent.text).toContain('- Page Title: data:text/html;base64,...');
-      expect(textContent.text).toContain('https://example.com/upload?src=data:text/html;base64,...&id=123');
-      expect(textContent.text).not.toContain(payload);
-    });
-
-    it('should truncate data URL payloads in modal snapshot output', async () => {
-      const payload = Buffer.from('<p>hello</p>').toString('base64');
-      const dataUrl = `data:text/html;base64,${payload}`;
-      mockContext.modalStateTools.push({
-        schema: { name: 'browser_handle_dialog' },
-        clearsModalState: 'dialog',
-      });
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: '',
-        modalStates: [{
-          type: 'dialog',
-          description: `Alert ${dataUrl}`,
-          dialog: {} as any,
-        }],
-        consoleMessages: [],
-        downloads: [],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-
-      expect(textContent.text).toContain('Alert data:text/html;base64,...');
-      expect(textContent.text).not.toContain(payload);
-    });
-
-    it('should include console messages in snapshot', async () => {
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: '',
-        modalStates: [],
-        consoleMessages: [
-          { type: 'log', text: 'Test message', toString: () => '[LOG] Test message' }
-        ],
-        downloads: [],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      await response.finish();
-      const serialized = response.serialize();
-      const textContent = expectTextContent(serialized.content[0]);
-      expect(textContent.text).toContain('New console messages');
-      expect(textContent.text).toContain('Test message');
-    });
-
-    it('says how many console messages since the last snapshot were omitted', async () => {
-      mockTab.captureSnapshot = vi.fn().mockResolvedValue({
-        url: 'https://example.com',
-        title: 'Example Page',
-        ariaSnapshot: '',
-        modalStates: [],
-        consoleMessages: [
-          { type: 'log', text: 'Test message', toString: () => '[LOG] Test message' }
-        ],
-        omittedConsoleMessages: 5,
-        downloads: [],
-      });
-
-      const response = new Response(mockContext, 'test_tool', {});
-      response.setIncludeSnapshot();
-      await response.finish();
-      const textContent = expectTextContent(response.serialize().content[0]);
-      expect(textContent.text).toContain('### New console messages\n- 5 earlier console messages omitted\n- [LOG] Test message');
-    });
-  });
-
-  describe('tabSnapshot', () => {
-    it('should return undefined before finish', () => {
-      const response = new Response(mockContext, 'test_tool', {});
-      expect(response.tabSnapshot()).toBeUndefined();
-    });
+    expect(modalText).toContain('Alert data:text/html;base64,...');
+    expect(modalText).not.toContain(payload);
   });
 });
-
-function repeatedListSnapshot(count: number): string {
-  return Array.from({ length: count }, (_, index) => `- listitem: Item ${index + 1}`).join('\n');
-}

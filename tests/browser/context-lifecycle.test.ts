@@ -32,10 +32,18 @@ describe('Context', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await Context.disposeAll();
   });
 
   describe('opening tabs', () => {
+    function setupDeferredPage(close = vi.fn().mockResolvedValue(undefined)) {
+      const opened = Promise.withResolvers<any>();
+      mockBrowserContext.newPage = vi.fn(() => opened.promise);
+      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
+      return { opened, close, context: openContext() };
+    }
+
     it('returns each newly requested tab when page requests resolve together', async () => {
       const context = openContext();
       const pages = Array.from({ length: 2 }, () => Object.assign(new EventEmitter(), {
@@ -50,7 +58,6 @@ describe('Context', () => {
       });
 
       const tabs = await Promise.all([context.newTab(), context.newTab()]);
-
       expect(tabs.map(tab => tab.page)).toEqual(pages);
       expect(context.currentTab()).toBe(tabs[1]);
     });
@@ -76,7 +83,7 @@ describe('Context', () => {
     });
 
     it('does not open a page for a caller cancelled during attachment', async () => {
-      const attached = Promise.withResolvers<{ browserContext: any, close: () => Promise<void> }>();
+      const attached = Promise.withResolvers<{ browserContext: any; close: () => Promise<void> }>();
       vi.mocked(mockBrowserContextFactory.createContext).mockReturnValue(attached.promise);
       const context = openContext();
       const controller = new AbortController();
@@ -88,16 +95,13 @@ describe('Context', () => {
     });
 
     it.each(['ensureTab', 'newTab'] as const)('%s closes a page that finishes opening after disposal began, before releasing the browser', async method => {
-      const opened = Promise.withResolvers<{ close: () => Promise<void>, isClosed: () => boolean }>();
-      const close = vi.fn().mockResolvedValue(undefined);
-      mockBrowserContext.newPage = vi.fn(() => opened.promise);
-      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-      const context = openContext();
+      const { opened, close, context } = setupDeferredPage();
       const pending = context[method]();
       await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalled());
       const disposed = context.dispose();
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(close).not.toHaveBeenCalled();
+
       const page = { close: vi.fn().mockResolvedValue(undefined), isClosed: () => true };
       opened.resolve(page);
       await expect(pending).rejects.toThrow('closed while a tab was being opened');
@@ -109,136 +113,88 @@ describe('Context', () => {
 
     it.each(['ensureTab', 'newTab'] as const)('%s confirms a late target closed before releasing a shared browser', async method => {
       vi.useFakeTimers();
-      try {
-        let closed = false;
-        let closedAtRelease = false;
-        const opened = Promise.withResolvers<{ close: () => Promise<void>, isClosed: () => boolean }>();
-        const closing = Promise.withResolvers<void>();
-        const page = {
-          close: vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
-            await closing.promise;
-            closed = true;
-          }),
-          isClosed: () => closed,
-        };
-        const close = vi.fn(async () => { closedAtRelease = closed; });
-        mockBrowserContext.newPage = vi.fn(() => opened.promise);
-        vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = openContext();
-        const pending = expect(context[method]()).rejects.toThrow('closed while a tab was being opened');
-        await vi.advanceTimersByTimeAsync(0);
-        const disposed = context.dispose();
-        opened.resolve(page);
-        await vi.advanceTimersByTimeAsync(0);
-        closing.resolve();
-        await pending;
-        await disposed;
-        expect(closedAtRelease).toBe(true);
-        expect(page.close).toHaveBeenCalledTimes(2);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it.each(['ensureTab', 'newTab'] as const)('%s bounds cleanup when a late target never answers close', async method => {
-      vi.useFakeTimers();
-      try {
-        const opened = Promise.withResolvers<{ close: () => Promise<void>, isClosed: () => boolean }>();
-        const page = { close: vi.fn(() => new Promise<void>(() => {})), isClosed: () => false };
-        const close = vi.fn().mockResolvedValue(undefined);
-        mockBrowserContext.newPage = vi.fn(() => opened.promise);
-        vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = openContext();
-        let settled = false;
-        let openingError: unknown;
-        const pending = context[method]().then(
-            () => { settled = true; },
-            error => { settled = true; openingError = error; },
-        );
-        await vi.advanceTimersByTimeAsync(0);
-        const disposed = context.dispose();
-        opened.resolve(page);
-        await vi.advanceTimersByTimeAsync(4_999);
-        expect(close).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        await disposed;
-        expect(settled).toBe(true);
-        await pending;
-        expect(openingError).toMatchObject({ message: 'The browser context closed while a tab was being opened.' });
-        expect(close).toHaveBeenCalledTimes(1);
-        expect(page.close).toHaveBeenCalledTimes(1);
-        expect(vi.getTimerCount()).toBe(0);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
-
-    it('shares one page request and closes it when every waiting caller was cancelled', async () => {
-      const opened = Promise.withResolvers<{ close: () => Promise<void>, isClosed: () => boolean }>();
-      mockBrowserContext.newPage = vi.fn(() => opened.promise);
-      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close: vi.fn().mockResolvedValue(undefined) });
-      const context = openContext();
-      const first = new AbortController();
-      const second = new AbortController();
-      const settled = Promise.allSettled([context.ensureTab(first.signal), context.ensureTab(second.signal)]);
-      await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalled());
-      first.abort(new Error('first cancelled'));
-      second.abort(new Error('second cancelled'));
       let closed = false;
+      let closedAtRelease = false;
+      const closing = Promise.withResolvers<void>();
       const page = {
-        close: vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { closed = true; }),
+        close: vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { await closing.promise; closed = true; }),
         isClosed: () => closed,
       };
+      const { opened, context } = setupDeferredPage(vi.fn(async () => { closedAtRelease = closed; }));
+      const pending = expect(context[method]()).rejects.toThrow('closed while a tab was being opened');
+      await vi.advanceTimersByTimeAsync(0);
+      const disposed = context.dispose();
       opened.resolve(page);
-      const [a, b] = await settled;
-      expect(a.status === 'rejected' && a.reason.message).toBe('first cancelled');
-      expect(b.status === 'rejected' && b.reason.message).toBe('second cancelled');
-      expect(mockBrowserContext.newPage).toHaveBeenCalledTimes(1);
-      expect(closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      closing.resolve();
+      await pending;
+      await disposed;
+      expect(closedAtRelease).toBe(true);
       expect(page.close).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps a shared page for a caller that is still waiting', async () => {
-      const opened = Promise.withResolvers<any>();
-      mockBrowserContext.newPage = vi.fn(() => opened.promise);
-      vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close: vi.fn().mockResolvedValue(undefined) });
-      const context = openContext();
-      const cancelled = new AbortController();
-      const pending = Promise.allSettled([context.ensureTab(cancelled.signal), context.ensureTab()]);
-      await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalled());
-      cancelled.abort(new Error('cancelled'));
-      const page = Object.assign(createMockPage(), { close: vi.fn().mockResolvedValue(undefined) });
-      // Playwright announces the page before newPage() resolves; that registers its tab.
-      mockBrowserContext.emit('page', page);
-      opened.resolve(page);
-      const [, waiting] = await pending;
-      expect(waiting.status).toBe('fulfilled');
-      expect(mockBrowserContext.newPage).toHaveBeenCalledTimes(1);
-      expect(page.close).not.toHaveBeenCalled();
+    it.each([
+      { method: 'ensureTab' as const, hungClose: true },
+      { method: 'newTab' as const, hungClose: true },
+      { method: 'ensureTab' as const, hungClose: false },
+      { method: 'newTab' as const, hungClose: false },
+    ])('$method bounds disposal when late page hangs (hungClose=$hungClose)', async ({ method, hungClose }) => {
+      vi.useFakeTimers();
+      const { opened, close, context } = setupDeferredPage();
+      if (!hungClose)
+        close.mockImplementation(async () => opened.reject(new Error('Target closed')));
+      let settled = false;
+      let openingError: unknown;
+      const pending = context[method]().then(() => { settled = true; }, error => { settled = true; openingError = error; });
+      await vi.advanceTimersByTimeAsync(0);
+      const disposed = context.dispose();
+      const page = { close: vi.fn(() => new Promise<void>(() => {})), isClosed: () => false };
+      if (hungClose)
+        opened.resolve(page);
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await disposed;
+      await pending;
+      expect(settled).toBe(true);
+      expect(openingError).toMatchObject({ message: hungClose ? 'The browser context closed while a tab was being opened.' : 'Target closed' });
+      expect(close).toHaveBeenCalledTimes(1);
+      if (hungClose) {
+        expect(page.close).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+      }
     });
 
-    it.each(['ensureTab', 'newTab'] as const)('%s does not let a page request the browser never answers hold the close', async method => {
-      vi.useFakeTimers();
-      try {
-        const opened = Promise.withResolvers<{ close: () => Promise<void> }>();
-        // Closing the connection is what fails an unanswered newPage().
-        const close = vi.fn(async () => opened.reject(new Error('Target closed')));
-        mockBrowserContext.newPage = vi.fn(() => opened.promise);
-        vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = openContext();
-        const pending = expect(context[method]()).rejects.toThrow('Target closed');
-        await vi.advanceTimersByTimeAsync(0);
-        expect(mockBrowserContext.newPage).toHaveBeenCalled();
-        const disposed = context.dispose();
-        await vi.advanceTimersByTimeAsync(4_999);
-        expect(close).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(close).toHaveBeenCalledTimes(1);
-        await disposed;
-        await pending;
-      } finally {
-        vi.useRealTimers();
+    it.each(['allCancelled', 'oneWaiting'] as const)('shares one page request across callers (%s)', async mode => {
+      const { opened, context } = setupDeferredPage();
+      const first = new AbortController();
+      const second = new AbortController();
+      const settled = Promise.allSettled([
+        context.ensureTab(first.signal),
+        context.ensureTab(mode === 'allCancelled' ? second.signal : undefined),
+      ]);
+      await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalled());
+      first.abort(new Error('first cancelled'));
+      if (mode === 'allCancelled') {
+        second.abort(new Error('second cancelled'));
+        let closed = false;
+        const page = { close: vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { closed = true; }), isClosed: () => closed };
+        opened.resolve(page);
+        const [a, b] = await settled;
+        expect(a.status === 'rejected' && a.reason.message).toBe('first cancelled');
+        expect(b.status === 'rejected' && b.reason.message).toBe('second cancelled');
+        expect(closed).toBe(true);
+        expect(page.close).toHaveBeenCalledTimes(2);
+      } else {
+        const page = Object.assign(createMockPage(), { close: vi.fn().mockResolvedValue(undefined) });
+        mockBrowserContext.emit('page', page);
+        opened.resolve(page);
+        const [, waiting] = await settled;
+        expect(waiting.status).toBe('fulfilled');
+        expect(page.close).not.toHaveBeenCalled();
       }
+      expect(mockBrowserContext.newPage).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -250,8 +206,6 @@ describe('Context', () => {
       close.mockReset().mockResolvedValue(undefined);
       vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
     });
-
-    afterEach(() => vi.useRealTimers());
 
     const createContext = async (idle = 1000, browserSession = false) => openContext({
       config: await resolveConfig({ timeouts: { idle } }),
@@ -312,23 +266,37 @@ describe('Context', () => {
       expect(close).toHaveBeenCalledOnce();
     });
 
-    it('waits for idle cleanup before reopening and returns the navigation notice once', async () => {
+    it('waits for idle cleanup before reopening, retries failed relaunch, and clears notice on explicit close', async () => {
       const context = await createContext();
       const cleanup = Promise.withResolvers<void>();
       close.mockReturnValueOnce(cleanup.promise);
       await context.ensureTab();
       await vi.advanceTimersByTimeAsync(1000);
       expect(close).toHaveBeenCalledOnce();
+
       const endTool = context.beginToolCall('browser_snapshot');
-      const resume = context.resumeAfterIdle();
+      vi.mocked(mockBrowserContextFactory.createContext).mockRejectedValueOnce(new Error('launch failed'));
+      const failedResume = context.resumeAfterIdle();
       await vi.advanceTimersByTimeAsync(5000);
       expect(mockBrowserContextFactory.createContext).toHaveBeenCalledOnce();
       cleanup.resolve();
-      await expect(resume).resolves.toContain('Use browser_navigate');
-      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(2);
+      await expect(failedResume).rejects.toThrow('launch failed');
+      expect(vi.getTimerCount()).toBe(0);
+
+      await expect(context.resumeAfterIdle()).resolves.toContain('Use browser_navigate');
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(3);
       await expect(context.resumeAfterIdle()).resolves.toBeUndefined();
       endTool();
-      await context.dispose();
+
+      // Explicit close waits for idle cleanup and clears the relaunch notice.
+      const secondCleanup = Promise.withResolvers<void>();
+      close.mockReturnValueOnce(secondCleanup.promise);
+      await vi.advanceTimersByTimeAsync(1000);
+      const explicitClose = context.closeBrowserContext();
+      secondCleanup.resolve();
+      await explicitClose;
+      await expect(context.resumeAfterIdle()).resolves.toBeUndefined();
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(3);
       expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -345,9 +313,7 @@ describe('Context', () => {
     });
 
     it('waits for every shared client cleanup before resuming or attaching a new client', async () => {
-      const first = await createContext();
-      const second = await createContext();
-      const newcomer = await createContext();
+      const [first, second, newcomer] = await Promise.all([createContext(), createContext(), createContext()]);
       await first.ensureTab();
       await second.ensureTab();
       const siblingCleanup = Promise.withResolvers<void>();
@@ -358,8 +324,6 @@ describe('Context', () => {
       const resumed = first.resumeAfterIdle();
       const attached = newcomer.ensureTab();
       await vi.advanceTimersByTimeAsync(0);
-      // The new acquisition releases its lease, then both callers wait for
-      // the sibling's cleanup instead of reviving the closing context.
       expect(close).toHaveBeenCalledTimes(3);
       expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(3);
       expect(mockBrowserContext.listenerCount('page')).toBe(0);
@@ -371,22 +335,12 @@ describe('Context', () => {
       endNewcomer();
     });
 
-    it('allows retry after a failed idle relaunch without leaking a timer', async () => {
-      const context = await createContext();
-      await context.ensureTab();
-      await vi.advanceTimersByTimeAsync(1000);
-      vi.mocked(mockBrowserContextFactory.createContext).mockRejectedValueOnce(new Error('launch failed'));
-      await expect(context.resumeAfterIdle()).rejects.toThrow('launch failed');
-      expect(vi.getTimerCount()).toBe(0);
-      await expect(context.resumeAfterIdle()).resolves.toContain('Use browser_navigate');
-      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(3);
-    });
-
-    it('holds the shared group while a new client is still setting up its context', async () => {
-      const first = await createContext();
+    it('holds the shared group while a new client is setting up, and finalizes shared traces once', async () => {
+      const config = await resolveConfig({ timeouts: { idle: 1000 }, saveTrace: true });
+      const first = openContext({ config });
       await first.ensureTab();
       const sessionLog = Promise.withResolvers<undefined>();
-      const newcomer = openContext({ config: first.config, sessionLog: () => sessionLog.promise });
+      const newcomer = openContext({ config, sessionLog: () => sessionLog.promise });
       const endTool = newcomer.beginToolCall('browser_navigate');
       const setup = newcomer.ensureTab();
       await vi.advanceTimersByTimeAsync(10_000);
@@ -395,21 +349,19 @@ describe('Context', () => {
       await setup;
       endTool();
       await vi.advanceTimersByTimeAsync(1000);
+      expect(mockBrowserContext.tracing.stop).toHaveBeenCalledOnce();
       expect(close).toHaveBeenCalledTimes(2);
     });
 
     it('keeps explicit recordings alive and rearms after the recorder stops', async () => {
-      const page = new EventEmitter() as any;
-      page.setDefaultNavigationTimeout = vi.fn();
-      page.setDefaultTimeout = vi.fn();
-      page.bringToFront = vi.fn().mockResolvedValue(undefined);
-      page.url = () => 'about:blank';
+      const page = Object.assign(createMockPage(), { bringToFront: vi.fn().mockResolvedValue(undefined) });
       mockBrowserContext.pages.mockReturnValue([page]);
       mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const context = await createContext();
       await context.startRecordingOnCurrentTab();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(close).not.toHaveBeenCalled();
+
       const stopping = context.stopRecording();
       await vi.advanceTimersByTimeAsync(499);
       expect(close).not.toHaveBeenCalled();
@@ -417,34 +369,12 @@ describe('Context', () => {
       await stopping;
       expect(mockBrowserContext._stopRecording).toHaveBeenCalledOnce();
       expect(context.recordingActivityAt()).toBeUndefined();
+
       await vi.advanceTimersByTimeAsync(999);
       expect(close).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(close).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('explicit close waits for idle cleanup and clears the relaunch notice', async () => {
-      const context = await createContext();
-      const cleanup = Promise.withResolvers<void>();
-      close.mockReturnValueOnce(cleanup.promise);
-      await context.ensureTab();
-      await vi.advanceTimersByTimeAsync(1000);
-      const explicitClose = context.closeBrowserContext();
-      cleanup.resolve();
-      await explicitClose;
-      await expect(context.resumeAfterIdle()).resolves.toBeUndefined();
-      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledOnce();
-    });
-
-    it('finalizes the trace once before releasing shared clients', async () => {
-      const config = await resolveConfig({ timeouts: { idle: 1000 }, saveTrace: true });
-      const contexts = [0, 1].map(() => openContext({ config }));
-      for (const context of contexts)
-        await context.ensureTab();
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(mockBrowserContext.tracing.stop).toHaveBeenCalledOnce();
-      expect(close).toHaveBeenCalledTimes(2);
     });
   });
 });

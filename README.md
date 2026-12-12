@@ -369,7 +369,7 @@ Create a `config.json` file with the following options:
 
 - `browser.browserName`: Browser to use (`chromium`, `firefox`, `webkit`)
 
-  An open `<details>` nested inside a closed `<details>` stays hidden from `browser_snapshot`, `browser_find`, `browser_verify_element_visible` and `browser_verify_text_visible` until the outer `<details>` is opened, in Chromium, Firefox and WebKit on the pinned Playwright 1.65.0. With WebKit on Playwright 1.63.0 its contents counted as visible ([upstream fix](https://github.com/microsoft/playwright/pull/42951)); `tests/tools/page/details-visibility.integration.test.ts` checks each engine. See the [verification notes](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/issue-verification-2026-09.md#webkit-nested-details-visibility-246).
+  An open `<details>` nested inside a closed `<details>` stays hidden from `browser_snapshot`, `browser_find`, `browser_verify_element_visible` and `browser_verify_text_visible` until the outer `<details>` is opened, in Chromium, Firefox and WebKit on the pinned Playwright 1.65.0. With WebKit on Playwright 1.63.0 its contents counted as visible ([upstream fix](https://github.com/microsoft/playwright/pull/42951)); `tests/tools/page/details-visibility.integration.test.ts` checks each engine.
 - `browser.allowedUploadDirs`: Restrict files sent by `browser_file_upload` and `browser_drop` to regular files inside these directories, including resolved symlink targets. Restricted uploads and drops use a checked file handle and accept up to 50 MiB total per call. Unset allows any path; `[]` denies all file uploads and drops (text-only drops still work). Blank list entries are rejected. CLI: `--allowed-upload-dirs` (semicolon-separated; `""` denies all), env: `PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS` (empty string denies all).
 
   The list must be an array, not `null`. Roots must exist at startup: their canonical paths are resolved once and retained for the server's lifetime, so retargeting a configured symlink does not grant access to a new tree. Non-empty upload allowlists require macOS or Linux with `/proc/self/fd` available. macOS blocks ancestor symlinks during the file open; Linux checks the opened descriptor's path. Other platforms reject restricted file uploads and drops rather than rely on race-prone pathname checks. Unrestricted uploads, deny-all lists, and text-only drops keep working on all platforms.
@@ -433,9 +433,9 @@ CLI equivalents are also available: `--cdp-launch-command`, `--cdp-launch-args`,
 
 If CDP attachment times out after the WebSocket connects, an existing tab may be blocking Playwright initialization ([upstream report](https://github.com/microsoft/playwright/issues/42730)). The pinned Playwright 1.65.0 fixes the crashed-renderer attach hang and omits crashed tabs, as `tests/browser/cdp/cdp-attach.integration.test.ts` verifies. A genuine native proactive-discarded tab is different: attachment completes and healthy tabs remain usable, but the discarded tab is still exposed. The strict headed gate in `tests/browser/cdp/cdp-discard.integration.test.ts` records that unresolved omission requirement without reloading the tab or changing its native discard state.
 
-For `--cdp-endpoint`, use an explicit positive `--cdp-timeout` to bound initialization; `0` disables it and attachment can wait forever. `--cdp-launch-startup-timeout` bounds the whole launched-application attempt, with each attachment also bounded by `--cdp-timeout`. Waiting for already-open tabs to finish initializing during CDP attach is capped at `10000` ms per connection (or `--cdp-timeout` when shorter): healthy tabs become usable immediately and any busy tab appears once its renderer unblocks. On failure, launch mode stops only its own application. `noDefaults` and `--isolated` do not skip initialization of existing tabs. If a tab still blocks attachment, reload or close it yourself, or attach to a separate disposable browser; the server does not close or reload browser-owned tabs to repair attachment. See the [verification notes](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/issue-verification-2026-09.md#cdp-attach-and-numpad-keys-244).
+For `--cdp-endpoint`, use an explicit positive `--cdp-timeout` to bound initialization; `0` disables it and attachment can wait forever. `--cdp-launch-startup-timeout` bounds the whole launched-application attempt, with each attachment also bounded by `--cdp-timeout`. Waiting for already-open tabs to finish initializing during CDP attach is capped at `10000` ms per connection (or `--cdp-timeout` when shorter): healthy tabs become usable immediately and any busy tab appears once its renderer unblocks. On failure, launch mode stops only its own application. `noDefaults` and `--isolated` do not skip initialization of existing tabs. If a tab still blocks attachment, reload or close it yourself, or attach to a separate disposable browser; the server does not close or reload browser-owned tabs to repair attachment.
 
-Playwright does not support back/forward-cache (BFCache) restoration: an attached browser with BFCache enabled can return unusable references and omit iframe contents after back navigation. This was reproduced with full Chromium, Chrome, and Edge on Playwright 1.63.0, and again with full Chromium 158 on the pinned Playwright 1.65.0 (`MCP_TEST_ENABLE_BFCACHE=1`). For a browser you launch yourself, include `--disable-back-forward-cache` before attaching, or use the server's normal browser launch mode, which retains Playwright's default flag. The server does not change an attached browser's flags or replace back navigation with a reload. See the [upstream maintainer's explanation](https://github.com/microsoft/playwright/issues/42777#issuecomment-5739095543), [Playwright's BFCache limitation](https://playwright.dev/docs/navigations#backforward-cache-bfcache), and the [verification and reproduction command](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/issue-verification-2026-09.md#history-references-231).
+Playwright does not support back/forward-cache (BFCache) restoration: an attached browser with BFCache enabled can return unusable references and omit iframe contents after back navigation. This was reproduced with full Chromium, Chrome, and Edge on Playwright 1.63.0, and again with full Chromium 158 on the pinned Playwright 1.65.0 (`MCP_TEST_ENABLE_BFCACHE=1`). For a browser you launch yourself, include `--disable-back-forward-cache` before attaching, or use the server's normal browser launch mode, which retains Playwright's default flag. The server does not change an attached browser's flags or replace back navigation with a reload. See the [upstream maintainer's explanation](https://github.com/microsoft/playwright/issues/42777#issuecomment-5739095543) and [Playwright's BFCache limitation](https://playwright.dev/docs/navigations#backforward-cache-bfcache).
 
 CDP attachment excludes unsupported `shared_worker` targets from Playwright's browser-level auto-attach. Chromium 158 can otherwise crash when another inspector retains a terminated shared worker. Application shared workers keep running; `tests/browser/cdp/cdp-worker.integration.test.ts` checks live-worker messages, healthy-tab state and follow-up browsing in both bundled headless shell and full Chromium. A nonce-protected loopback relay retains Playwright's standard URL-based remote file-upload behavior. Channel lookup, HTTP discovery and the upstream WebSocket transport reuse exported internals from the pinned Playwright version, so dependency updates must revalidate these contracts.
 
@@ -454,7 +454,7 @@ Unexpected HTTP request setup failures, including stateful initialization, retur
 
 Caller-supplied screenshot, PDF, find-result, scan-page-matrix, and audit report filenames use a no-clobber policy: an existing file causes the tool call to fail instead of being overwritten. Windows-reserved basenames and names ending in a dot or space are rejected on every platform so configured names behave consistently across hosts.
 
-Failed download saves are reported as tool errors in the current or next response, including after the tab closes; failed entries do not advertise a saved file or an ongoing download. The server retains up to 20 bounded error messages between responses and reports any omitted count. Full Chromium-family browsers on Playwright 1.63.0 had [verified native crashes after persistent-profile relaunch](https://github.com/JustasMonkev/mcp-accessibility-scanner/blob/main/docs/issue-verification-2026-09.md#persistent-profile-downloads-230). On the pinned Playwright 1.65.0, bundled Chromium 158 relaunched and saved downloads on Linux; Chrome for Testing 153.0.8010.12, a build already on that crash list, still crashed. Branded Chrome and Edge are checked by the Windows CI matrix. Error reporting does not fix a native crash. The explicit `--isolated` control passed, but does not preserve a profile between launches; use recorded storage state when needed for authentication. Existing profiles and browser defaults are preserved.
+Failed download saves are reported as tool errors in the current or next response, including after the tab closes; failed entries do not advertise a saved file or an ongoing download. The server retains up to 20 bounded error messages between responses and reports any omitted count. Full Chromium-family browsers on Playwright 1.63.0 had native crashes after persistent-profile relaunch. On the pinned Playwright 1.65.0, bundled Chromium 158 relaunched and saved downloads on Linux; Chrome for Testing 153.0.8010.12, a build already on that crash list, still crashed. Branded Chrome and Edge are checked by the Windows CI matrix. Error reporting does not fix a native crash. The explicit `--isolated` control passed, but does not preserve a profile between launches; use recorded storage state when needed for authentication. Existing profiles and browser defaults are preserved.
 
 Use `--timeout-settle` or `PLAYWRIGHT_MCP_TIMEOUT_SETTLE` to override the post-action settle delay. CLI values take precedence over environment and file configuration, including `0`. Empty or whitespace-only numeric timeout environment variables are ignored, preserving file configuration or defaults. The default remains `500` ms. Zero skips the settle delay and briefly allows pending browser events to arrive. The server still waits for observed requests and main-frame navigations, but can return before delayed page updates.
 
@@ -1319,8 +1319,7 @@ versions, runtime imports declared in `dependencies`, and the module boundaries 
 `npm run test:scripts` tests those check scripts. `npm install`
 enables a pre-commit hook (`.githooks/pre-commit`) that runs `npm run check` and asks
 for `ALLOW_LOCKFILE_CHANGE=1` before a `package-lock.json` change is committed.
-`node bench/checks-history.mjs` replays the checks over `main`'s history; see the
-[checks benchmark](docs/checks-benchmark-2026-11.md).
+`node bench/checks-history.mjs` replays the checks over `main`'s history.
 
 `npm run test:coverage` enforces 90% statements, branches, functions and lines
 using Vitest's `coverage.thresholds`. It exits nonzero when any target is missed,
@@ -1424,8 +1423,7 @@ below remain characterized on 1.65.0.
 
 ### Newly reported browser limitations (#251)
 
-The September 28, 2026 validation measured these on Playwright **1.63.0**; see the
-[platform results and rerun commands](docs/browser-upgrade-validation-251.md).
+The September 28, 2026 validation measured these on Playwright **1.63.0**.
 The macOS CI jobs run on `macos-15` (hosted `macos-14` jobs are now cancelled
 before they start) and expect fixed behavior unless an entry says otherwise; the
 macOS 14 WebKit entry therefore has no CI coverage.
@@ -1508,14 +1506,6 @@ roles remain in the logs; they do not count as tool failures. Recovered Codex
 connection retries are accepted only when the turn completes successfully.
 Canceling the run exits with status 130.
 
-### Benchmarking interaction audits
-
-See [the before/after benchmark report](bench/interaction-audits/RESULTS.md) for pinned external fixtures, GPT-6 Luna scenarios, measured results, exclusions, and reproduction commands. These bounded checks do not establish human-level accessibility accuracy or actual screen-reader interoperability.
-
-### Benchmarking runtime utilities
-
-Build both checkouts, then run `node bench/all-utils.mjs ../baseline .` from the candidate checkout. Add `--callbacks` for a separate replay with nested callback timings. See the [complete utility benchmark report](docs/performance/2026-11-19-all-utils.md) for fixtures, timings, and browser setup.
-
 ### Benchmarking tool latency
 
 To check whether a utility change speeds up an MCP call, run the same scenario against both builds, alternate their launch order, and compare per-launch medians. For an example that isolated a console slowdown to one file, see [the investigation in PR #360](https://github.com/JustasMonkev/mcp-accessibility-scanner/pull/360).
@@ -1552,9 +1542,6 @@ Reports retain individual timing samples, warmup counts, browser inputs and
 runtime/machine metadata. The total is a sum of scenario medians, not a measured
 user workflow.
 
-See the [scanner refactor measurements](docs/performance/2026-12-11-scanner.md)
-for separate comparisons of real MCP calls, CLI startup and internal operations.
-
 The two `audit_site` scenarios verify that 5 and 11 pages were scanned. Their
 crawl caps are still 6 and 12; the depth limits of 2 and 5 stop the crawl first.
 `bench:compare` matches the old 6- and 12-page labels to the corrected labels.
@@ -1580,52 +1567,10 @@ npm run bench -- --only "$scenario" --out keyboard-after.json --label after
 npm run bench:compare -- keyboard-before.json keyboard-after.json
 ```
 
-To compare screen-reader measurement with a stale ref, run:
-
-```bash
-node bench/screen-reader-measurement-bench.mjs /tmp/baseline/lib lib
-```
-
-The probe takes the first 200 button refs from a fresh heavy-page snapshot and
-removes one button before timing `measureScreenReaderElements` with name checks
-off. It verifies 199 resolved refs and one unresolved ref, and alternates builds
-for 2 warmups and 10 timed samples per build. Set `CHROME_HEADLESS_SHELL` to use
-a specific local Chromium binary. The timing includes Playwright ref resolution
-and browser measurement, but excludes page setup, snapshot capture and parsing,
-and MCP transport.
-
 The screen-reader scenarios cover a small page, 400 and 2,000 elements with
 name checks enabled and disabled, 30 shared ancestors, and three same-origin
 frames. Each sample verifies complete measurement, expected findings and the
 saved JSON report after timing; incomplete audits fail the benchmark.
-
-To time the reading-order analyzer alone, build both revisions and run:
-
-```bash
-node bench/reading-order-bench.mjs /tmp/baseline/lib/tools/audits/auditScreenReader.js lib/tools/audits/auditScreenReader.js
-```
-
-For a baseline built before the `tools/audits/` move, pass
-`/tmp/baseline/lib/tools/auditScreenReader.js` instead.
-
-This checks identical results on fixed 400- and 2,000-sibling sorted, reversed,
-late-inversion, diagonal, fully overlapping and dense-cluster-with-outlier layouts,
-then alternates revisions for 10 warmups and 20 timed samples per layout.
-Inversion detection is linear; band counting deduplicates identical axis
-intervals but can still take quadratic work on dense, distinct intervals.
-These function timings exclude browser measurement and MCP latency.
-
-To compare data-URL text processing, including malformed prefixes and long valid
-metadata, run:
-
-```bash
-node bench/data-url-bench.mjs /tmp/baseline/lib/utils/dataUrl.js lib/utils/dataUrl.js
-```
-
-This asserts identical expected output and alternates builds for 5 warmups and
-20 samples. Its synthetic parser timings do not measure accessibility scans.
-See the [October 28 measurements and raw samples](docs/performance/2026-10-28.md)
-for the measured gains, normal-workload results and validation limits.
 
 ### Releasing
 

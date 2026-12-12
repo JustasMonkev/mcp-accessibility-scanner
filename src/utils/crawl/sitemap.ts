@@ -15,7 +15,7 @@
  */
 
 import { SaxesParser } from '@rubensworks/saxes';
-import { errorMessage } from '../errors.js';
+import { errorMessage } from '../log.js';
 
 const maxRequests = 64;
 const maxBytes = 10 * 1024 * 1024;

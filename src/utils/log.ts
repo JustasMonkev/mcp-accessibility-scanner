@@ -23,3 +23,7 @@ export function logUnhandledError(error: unknown) {
 }
 
 export const testDebug = debug('pw:mcp:test');
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

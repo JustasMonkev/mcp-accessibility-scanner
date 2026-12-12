@@ -26,7 +26,6 @@ import { ProxyBackend } from './mcp/proxyBackend.js';
 import { SharedClientSlot } from './mcp/sharedClientSlot.js';
 import { BrowserServerBackend } from './browserServerBackend.js';
 import { SessionLog } from './browser/sessionLog.js';
-import { loadBundledSkills } from './skills.js';
 import { BrowserSessionRegistry } from './browser/browserSessions.js';
 import { assertNetworkPolicySupported } from './networkPolicy.js';
 import { ExtensionContextFactory } from './extension/extensionContextFactory.js';
@@ -121,17 +120,7 @@ export async function runServer(options: ProgramOptions): Promise<void> {
 
   const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(options);
 
-  const skills = await loadBundledSkills();
-  if (options.extension) {
-    await start(browserBackendFactory(config, extensionContextFactory, {
-      name: 'Playwright w/ extension',
-      title: 'Accessibility Scanner (browser extension)',
-      nameInConfig: 'playwright-extension',
-      skills,
-    }), config.server);
-    return;
-  }
-
+  const skills = await mcpServer.loadBundledSkills();
   if (options.vscode) {
     await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills);
     return;
@@ -170,7 +159,13 @@ export async function runServer(options: ProgramOptions): Promise<void> {
     return;
   }
 
-  await start(browserBackendFactory(config, browserContextFactory, {
+  const factory = options.extension ? extensionContextFactory : browserContextFactory;
+  await start(browserBackendFactory(config, factory, options.extension ? {
+    name: 'Playwright w/ extension',
+    title: 'Accessibility Scanner (browser extension)',
+    nameInConfig: 'playwright-extension',
+    skills,
+  } : {
     name: 'Playwright',
     title: 'Accessibility Scanner',
     nameInConfig: 'playwright',
@@ -211,36 +206,32 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
   prompt();
 
   const handleLine = async (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      prompt();
-      return;
-    }
-
-    const { toolName, json: jsonStr } = parseInteractiveLine(trimmed);
-
-    let args: Record<string, unknown>;
     try {
-      args = JSON.parse(jsonStr) as Record<string, unknown>;
-    } catch {
-      printToStderr(`Invalid JSON: ${jsonStr}`);
-      prompt();
-      return;
-    }
+      const trimmed = line.trim();
+      if (!trimmed)
+        return;
 
-    try {
-      const result = redactToolResult(await backend.callTool(toolName, args), redactSecrets);
-      if (result.content) {
-        for (const item of result.content) {
+      const { toolName, json: jsonStr } = parseInteractiveLine(trimmed);
+      let args: Record<string, unknown>;
+      try {
+        args = JSON.parse(jsonStr) as Record<string, unknown>;
+      } catch {
+        printToStderr(`Invalid JSON: ${jsonStr}`);
+        return;
+      }
+
+      try {
+        const result = redactToolResult(await backend.callTool(toolName, args), redactSecrets);
+        for (const item of result.content ?? []) {
           if (item.type === 'text')
             printToStdout(item.text);
         }
+      } catch (error) {
+        printToStderr(`Error: ${String(error)}`);
       }
-    } catch (error) {
-      printToStderr(`Error: ${String(error)}`);
+    } finally {
+      prompt();
     }
-
-    prompt();
   };
   rl.on('line', line => {
     const handled = handleLine(line).catch(logUnhandledError);
@@ -276,18 +267,10 @@ function setupExitWatchdog(cleanup: () => Promise<void> = () => Context.disposeA
       return;
     isExiting = true;
     setTimeout(() => process.exit(0), exitWatchdogMs);
-    try {
-      await cleanup();
-    } catch (error) {
-      logUnhandledError(error);
-    }
-    try {
-      // Session recording batches its writes; persist the final batch and
-      // its snapshot files before the process exits.
-      await SessionLog.flushAll();
-    } catch (error) {
-      logUnhandledError(error);
-    }
+    await Promise.resolve().then(cleanup).catch(logUnhandledError);
+    // Session recording batches its writes; persist the final batch and
+    // its snapshot files before the process exits.
+    await SessionLog.flushAll().catch(logUnhandledError);
     // Printed output may still sit in the stream buffers of a piped stdout or
     // stderr whose reader is slow; process.exit() would drop it. The watchdog
     // above bounds this wait.
@@ -298,9 +281,8 @@ function setupExitWatchdog(cleanup: () => Promise<void> = () => Context.disposeA
   const onExit = () => { void handleExit(); };
   if (exitOnStdinClose)
     process.stdin.on('close', onExit);
-  process.on('SIGINT', onExit);
-  process.on('SIGTERM', onExit);
-  process.on('SIGHUP', onExit);
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    process.on(signal, onExit);
   return handleExit;
 }
 

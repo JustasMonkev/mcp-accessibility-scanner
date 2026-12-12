@@ -16,10 +16,12 @@
 
 import { z } from 'zod';
 
-import { defineTabTool } from '../tool.js';
+import { defineTabTool, fieldTypeSchema, resolveLocator } from '../tool.js';
 import { elementSchema } from './snapshot.js';
-import { generateLocator } from '../utils.js';
 import * as javascript from '../../utils/codegen.js';
+
+import type { Locator } from 'playwright-core';
+import type { Response } from '../../response.js';
 
 const pressKey = defineTabTool({
   capability: 'core',
@@ -59,8 +61,8 @@ const type = defineTabTool({
   },
 
   handle: async (tab, params, response) => {
-    const locator = await tab.refLocator(params);
-    const locatorSource = `await page.${await generateLocator(locator)}`;
+    const { locator, code } = await resolveLocator(tab, params);
+    const locatorSource = `await ${code}`;
     // A dialog opened while typing returns this call early; the typing finishes
     // only once the dialog is answered, and must not then submit the field.
     let callerStoppedWaiting = false;
@@ -82,7 +84,68 @@ const type = defineTabTool({
   },
 });
 
+const fillForm = defineTabTool({
+  capability: 'core',
+  schema: {
+    name: 'browser_fill_form',
+    title: 'Fill form',
+    description: 'Fill multiple form fields',
+    inputSchema: z.object({
+      fields: z.array(z.object({
+        name: z.string().describe('Human-readable field name'),
+        type: fieldTypeSchema.describe('Type of the field'),
+        ref: z.string().describe('Exact target field reference from the page snapshot'),
+        value: z.string().describe('Value to fill in the field. If the field is a checkbox, the value should be `true` or `false`. If the field is a combobox, the value should be the text of the option.'),
+      })).describe('Fields to fill in'),
+    }),
+    type: 'destructive',
+  },
+  handle: async (tab, params, response) => {
+    let callerStoppedWaiting = false;
+    let attempted = 0;
+    const mustStop = () => callerStoppedWaiting || tab.modalStates().length > 0;
+    await tab.waitForCompletion(async () => {
+      for (const field of params.fields) {
+        if (mustStop())
+          break;
+        const { locator, code } = await resolveLocator(tab, { element: field.name, ref: field.ref });
+        if (mustStop())
+          break;
+        attempted++;
+        await fillField(locator, `await ${code}`, field, response);
+      }
+    });
+    callerStoppedWaiting = true;
+    if (tab.modalStates().length) {
+      response.setIncludeSnapshot();
+      response.addResult(`Form stopped because a modal opened; ${params.fields.length - attempted} remaining field(s) were not filled. Handle the modal, then retry the remaining fields.`);
+    }
+  },
+});
+
+type FormField = z.output<typeof fillForm.schema.inputSchema>['fields'][number];
+
+async function fillField(locator: Locator, locatorSource: string, field: FormField, response: Response): Promise<void> {
+  switch (field.type) {
+    case 'textbox':
+    case 'slider':
+      response.addCode(`${locatorSource}.fill(${javascript.quote(field.value)});`);
+      await locator.fill(field.value);
+      return;
+    case 'checkbox':
+    case 'radio':
+      response.addCode(`${locatorSource}.setChecked(${field.value === 'true'});`);
+      await locator.setChecked(field.value === 'true');
+      return;
+    case 'combobox':
+      response.addCode(`${locatorSource}.selectOption({ label: ${javascript.quote(field.value)} });`);
+      await locator.selectOption({ label: field.value });
+      return;
+  }
+}
+
 export default [
   pressKey,
   type,
+  fillForm,
 ];

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import { truncateDataUrls } from '../../utils/dataUrl.js';
+import { rejectAfterTimeout } from '../../utils/timeout.js';
 
 import type { ElementHandle, Frame, JSHandle, Page } from 'playwright-core';
 
@@ -261,18 +262,8 @@ export async function injectAxeForNames(frame: Frame): Promise<boolean> {
   return frame.evaluate(axeForNamesSource).then(() => true, () => false);
 }
 
-export async function withFrameTimeout<T>(work: Promise<T>, fallback: T, timeoutMs = childFrameInjectionTimeoutMs): Promise<T> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work.catch(() => fallback),
-      new Promise<T>(resolve => {
-        timeoutId = setTimeout(() => resolve(fallback), timeoutMs);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timeoutId);
-  }
+export function withFrameTimeout<T>(work: Promise<T>, fallback: T, timeoutMs = childFrameInjectionTimeoutMs): Promise<T> {
+  return rejectAfterTimeout(work, timeoutMs, 'timeout').catch(() => fallback);
 }
 
 export async function withConcurrency<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
@@ -418,9 +409,7 @@ async function isFrameInScope(
     ));
     if (!matches)
       return true;
-    if (matches.hidden)
-      return false;
-    if (matches.excluded)
+    if (matches.hidden || matches.excluded)
       return false;
     includeMatched ||= matches.included;
     current = parent;

@@ -139,26 +139,23 @@ class PageAttachLimiter {
         this._trackPendingSessionMessage(sessionId, message);
       return true;
     }
-    if (message.method === 'Target.detachedFromTarget' && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
-      const detachedSessionId = message.params.sessionId;
-      if (this._suppressedDetachEvents.delete(detachedSessionId))
-        return false;
-      if (this._bufferedSessions.delete(detachedSessionId))
-        return false;
-      if (this._connecting)
-        this._pendingPages.delete(detachedSessionId);
-      return true;
-    }
-    if (message.method === 'Target.attachedToTarget' && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
-      const attachedSessionId = message.params.sessionId;
-      this._suppressedSessions.delete(attachedSessionId);
-      this._suppressedDetachEvents.delete(attachedSessionId);
+    if ((message.method === 'Target.detachedFromTarget' || message.method === 'Target.attachedToTarget') && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
+      const targetSessionId = message.params.sessionId;
+      if (message.method === 'Target.detachedFromTarget') {
+        if (this._suppressedDetachEvents.delete(targetSessionId) || this._bufferedSessions.delete(targetSessionId))
+          return false;
+        if (this._connecting)
+          this._pendingPages.delete(targetSessionId);
+        return true;
+      }
+      this._suppressedSessions.delete(targetSessionId);
+      this._suppressedDetachEvents.delete(targetSessionId);
       if (this._connecting && isAttachablePageTarget(message.params.targetInfo)) {
         if (this._budgetExpired) {
-          this._bufferedSessions.set(attachedSessionId, [message]);
+          this._bufferedSessions.set(targetSessionId, [message]);
           return false;
         }
-        this._pendingPages.set(attachedSessionId, {
+        this._pendingPages.set(targetSessionId, {
           targetId: message.params.targetInfo.targetId,
           pendingIds: new Set(),
           frameTreeResolved: false,
@@ -209,19 +206,16 @@ class PageAttachLimiter {
         if (url !== '' && url !== ':')
           entry.navigationCommitted = true;
       }
-      if (entry.runIfWaitingSent && entry.pendingIds.size === 0 && entry.navigationCommitted)
-        this._pendingPages.delete(sessionId);
-      return;
-    }
-    if (message.method === 'Inspector.targetCrashed') {
+    } else if (message.method === 'Inspector.targetCrashed') {
       this._pendingPages.delete(sessionId);
       return;
-    }
-    if (message.method === 'Page.frameNavigated' && entry.frameTreeResolved) {
+    } else if (message.method === 'Page.frameNavigated' && entry.frameTreeResolved) {
       entry.navigationCommitted = true;
-      if (entry.runIfWaitingSent && entry.pendingIds.size === 0)
-        this._pendingPages.delete(sessionId);
+    } else {
+      return;
     }
+    if (entry.runIfWaitingSent && entry.pendingIds.size === 0 && entry.navigationCommitted)
+      this._pendingPages.delete(sessionId);
   }
 
   private _deferPendingPages() {
@@ -258,12 +252,10 @@ class PageAttachLimiter {
 
 /** @internal */
 export function filterAutoAttach(message: Record<string, unknown>): Record<string, unknown> {
-  if (!('method' in message) || message.method !== 'Target.setAutoAttach' || 'sessionId' in message && message.sessionId)
+  if (message.method !== 'Target.setAutoAttach' || message.sessionId || !isCdpMessage(message.params) || message.params.autoAttach !== true)
     return message;
-  if (!('params' in message) || !message.params || typeof message.params !== 'object' || !('autoAttach' in message.params) || message.params.autoAttach !== true)
-    return message;
-  const params = message.params;
-  const filter = 'filter' in params && Array.isArray(params.filter) ? params.filter : [
+  const { params } = message;
+  const filter = Array.isArray(params.filter) ? params.filter : [
     { type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {},
   ];
   return { ...message, params: { ...params, filter: [{ type: 'shared_worker', exclude: true }, ...filter] } };
@@ -308,7 +300,7 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
     throw error;
   }
   const result: unknown = JSON.parse(body);
-  if (!result || typeof result !== 'object' || !('webSocketDebuggerUrl' in result) || typeof result.webSocketDebuggerUrl !== 'string')
+  if (!isCdpMessage(result) || typeof result.webSocketDebuggerUrl !== 'string')
     throw new Error('CDP endpoint did not provide a browser WebSocket URL.');
   return result.webSocketDebuggerUrl;
 }
@@ -396,8 +388,7 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
       remote.onmessage = message => {
         if (pageAttachLimiter && isCdpMessage(message) && !pageAttachLimiter.onUpstreamMessage(message))
           return;
-        if (peer.readyState === WebSocket.OPEN)
-          peer.send(JSON.stringify(message));
+        sendPeer(message as CdpMessage);
       };
       remote.onclose = () => { void dispose(); };
       peer.on('message', data => {

@@ -15,7 +15,6 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -23,8 +22,9 @@ import debug from 'debug';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { httpAddressToString, parseAuthority } from '../mcp/http.js';
-import { logUnhandledError } from '../utils/log.js';
-import { errorMessage } from '../utils/errors.js';
+import { timingSafeTokenEqual } from '../utils/authToken.js';
+import { truncateToUtf8Bytes } from '../utils/fileUtils.js';
+import { errorMessage, logUnhandledError } from '../utils/log.js';
 import { rejectAfterTimeout, rejectOnAbort } from '../utils/timeout.js';
 import { isHttpUrl } from '../utils/url/httpUrl.js';
 import { ExtensionProtocolV2 } from './cdpRelayV2.js';
@@ -34,8 +34,7 @@ import * as protocol from './protocol.js';
 import type { Duplex } from 'node:stream';
 import type websocket from 'ws';
 import type { ClientInfo } from '../browser/browserContextFactory.js';
-import type { CDPMessage } from './cdpRelayV2.js';
-import type { ExtensionCommandV2, ExtensionEventsV2 } from './protocol.js';
+import type { CDPMessage, ExtensionCommandV2, ExtensionEventsV2 } from './protocol.js';
 
 const { registry } = coreBundle.registry;
 
@@ -47,8 +46,6 @@ type CDPCommand = {
   method: string;
   params?: any;
 };
-
-type CDPResponse = CDPMessage;
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '::1', '127.0.0.1']);
 const EXTENSION_CONNECT_TIMEOUT_MESSAGE = 'Playwright extension did not connect within 30s after opening the connect page. Make sure the extension is installed in the selected Chrome profile and PLAYWRIGHT_MCP_EXTENSION_TOKEN matches its token.';
@@ -136,9 +133,7 @@ export class CDPRelayServer {
     const url = new URL(`http://localhost${request.url}`);
     if (url.pathname !== this._cdpPath)
       return;
-    const provided = Buffer.from(url.searchParams.get('token') ?? '');
-    const expectedBuffer = Buffer.from(this._cdpToken);
-    if (provided.length !== expectedBuffer.length || !timingSafeEqual(provided, expectedBuffer))
+    if (!timingSafeTokenEqual(url.searchParams.get('token') ?? '', this._cdpToken))
       return { statusCode: 401, message: 'Unauthorized' };
   }
 
@@ -168,11 +163,7 @@ export class CDPRelayServer {
 
   private async _connectBrowser(clientInfo: ClientInfo, abortSignal: AbortSignal) {
     const url = new URL(this._connectPagePrefix);
-    const client = {
-      name: clientInfo.name,
-      version: clientInfo.version,
-    };
-    url.searchParams.set('client', JSON.stringify(client));
+    url.searchParams.set('client', JSON.stringify({ name: clientInfo.name, version: clientInfo.version }));
     url.searchParams.set('protocolVersion', this._protocolVersion.toString());
     if (this._browser.tabGroup === false)
       url.searchParams.set('tabGroup', 'false');
@@ -332,7 +323,7 @@ export class CDPRelayServer {
 
   private _closePlaywrightConnection(reason: string) {
     if (this._playwrightConnection?.readyState === WebSocket.OPEN)
-      this._playwrightConnection.close(1000, fitCloseReason(reason));
+      this._playwrightConnection.close(1000, truncateToUtf8Bytes(reason, 123));
     this._playwrightConnection = null;
   }
 
@@ -354,8 +345,7 @@ export class CDPRelayServer {
       this._resetExtensionConnection();
     });
     this._extensionConnection = connection;
-    if (handler instanceof ExtensionProtocolV3)
-      handler.onExtensionConnect();
+    handler.onExtensionConnect();
     this._extensionConnected.resolve();
   }
 
@@ -381,7 +371,7 @@ export class CDPRelayServer {
     }
   }
 
-  private _sendToPlaywright(message: CDPResponse): void {
+  private _sendToPlaywright(message: CDPMessage): void {
     debugLogger('→ Playwright:', `${message.method ?? `response(id=${message.id})`}`);
     if (this._playwrightConnection?.readyState === WebSocket.OPEN)
       this._playwrightConnection.send(JSON.stringify(message));
@@ -414,13 +404,8 @@ async function isExtensionInstalledInProfile(userDataDir: string, profile: strin
   return installed;
 }
 
-async function pathExists(p: string): Promise<boolean> {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
+function pathExists(p: string): Promise<boolean> {
+  return fs.access(p).then(() => true, () => false);
 }
 
 function profileOrder(profileDirName: string): number {
@@ -491,7 +476,7 @@ class ExtensionConnection {
   close(message: string) {
     debugLogger('closing extension connection:', message);
     if (this._ws.readyState === WebSocket.OPEN)
-      this._ws.close(1000, fitCloseReason(message));
+      this._ws.close(1000, truncateToUtf8Bytes(message, 123));
   }
 
   private _onMessage(event: websocket.RawData) {
@@ -556,17 +541,4 @@ class ExtensionConnection {
       callback.reject(new Error('WebSocket closed'));
     this._callbacks.clear();
   }
-}
-
-// A WebSocket close reason may be at most 123 UTF-8 bytes; ws throws on longer ones.
-function fitCloseReason(reason: string): string {
-  let fitted = '';
-  let bytes = 0;
-  for (const char of reason) {
-    bytes += Buffer.byteLength(char);
-    if (bytes > 123)
-      break;
-    fitted += char;
-  }
-  return fitted;
 }

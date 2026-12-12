@@ -15,10 +15,8 @@
  */
 
 import fc from 'fast-check';
-import { makeInnerBackend, mockProvider, refusingTransport } from '../helpers/proxy.js';
-import { mockContextHandle } from '../browser/contextHarness.js';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserServerBackend } from '../../src/browserServerBackend.js';
 import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
 import { outputFile, resolveConfig } from '../../src/config.js';
@@ -26,11 +24,14 @@ import { Context } from '../../src/browser/context.js';
 import { SharedClientSlot } from '../../src/mcp/sharedClientSlot.js';
 import { wrapInProcess } from '../../src/mcp/server.js';
 import { VSCodeProxyBackend } from '../../src/vscode/host.js';
+import { mockContextHandle } from '../browser/contextHarness.js';
+import { textOf } from '../helpers/fixtures.js';
+import { makeInnerBackend, mockProvider, refusingTransport } from '../helpers/proxy.js';
 
-function makeFakeContextFactory(sessionsUnsupportedReason?: string) {
-  const createContext = vi.fn(async () => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) }));
-  return { createContext, sessionsUnsupportedReason };
-}
+const makeFakeContextFactory = (sessionsUnsupportedReason?: string) => ({
+  createContext: vi.fn(async () => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) })),
+  sessionsUnsupportedReason,
+});
 
 describe('VSCodeProxyBackend', () => {
   const connectArgs = { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' };
@@ -41,109 +42,89 @@ describe('VSCodeProxyBackend', () => {
     await Context.disposeAll();
   });
 
+  async function makeBackend(toolName = 'tool_default') {
+    const defaults: ReturnType<typeof makeInnerBackend>[] = [];
+    const defaultTransportFactory = vi.fn(async () => {
+      const inner = makeInnerBackend(toolName);
+      defaults.push(inner);
+      return wrapInProcess(inner);
+    });
+    const backend = new VSCodeProxyBackend(await resolveConfig({}), defaultTransportFactory);
+    const context = { notifyToolListChanged: vi.fn(async () => undefined) };
+    await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
+    onTestFinished(() => backend.serverClosed?.());
+    return { backend, defaultInner: defaults[0], defaults, defaultTransportFactory, context };
+  }
+
   it('notifies clients when the exposed tool list changes after switching clients', async () => {
-    const defaultInner = makeInnerBackend('scan_page');
+    const { backend, defaultInner, context } = await makeBackend('scan_page');
     const child = makeInnerBackend('audit_site');
     const defaultListTools = vi.spyOn(defaultInner, 'listTools');
     const childListTools = vi.spyOn(child, 'listTools');
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => wrapInProcess(defaultInner));
-    const context = { notifyToolListChanged: vi.fn(async () => undefined) };
-    await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
     vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => wrapInProcess(child));
 
-    const switched = await backend.callTool('browser_connect', connectArgs);
-
-    expect(switched.isError).not.toBe(true);
+    expect((await backend.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
     expect(defaultInner.closed).toBe(1);
     expect(defaultListTools).not.toHaveBeenCalled();
     expect(childListTools).not.toHaveBeenCalled();
     expect(context.notifyToolListChanged).toHaveBeenCalledTimes(1);
-    backend.serverClosed?.();
   });
 
-  // A switch connects the replacement before publishing it and only then
-  // closes the provider it replaced: a failed handshake must not strand the
-  // connection without the provider that was working.
   describe('switching the per-connection provider', () => {
-    async function makeBackend() {
-      const defaultInner = makeInnerBackend('tool_default');
-      const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => wrapInProcess(defaultInner));
-      const context = { notifyToolListChanged: vi.fn(async () => undefined) };
-      await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
-      return { backend, defaultInner, context };
-    }
-
     it('keeps the working provider when the replacement handshake fails', async () => {
       const { backend, defaultInner, context } = await makeBackend();
       vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => refusingTransport());
 
       await expect(backend.callTool('browser_connect', connectArgs)).rejects.toThrow('handshake refused');
-
       expect(defaultInner.closed).toBe(0);
       expect(context.notifyToolListChanged).not.toHaveBeenCalled();
-      const after = await backend.callTool('tool_default', {});
-      expect((after.content?.[0] as any).text).toBe('tool_default');
+      expect(textOf(await backend.callTool('tool_default', {}))).toBe('tool_default');
       expect(defaultInner.calls).toEqual(['tool_default']);
       backend.serverClosed?.();
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
     });
 
     it('lets a call routed to the working provider finish when the replacement handshake completes first, then closes it', async () => {
-      // An owned provider was published without a lease, so the replacement
-      // closed it the moment its handshake finished, failing a scan that had
-      // been routed to it while the handshake was pending.
-      let releaseCall!: () => void;
-      const callGate = new Promise<void>(resolve => { releaseCall = resolve; });
+      const callGate = Promise.withResolvers<void>();
       let callStarted = false;
       const defaultInner = {
         closed: 0,
         listTools: async () => [{ name: 'tool_default', description: 'd', inputSchema: { type: 'object' as const, properties: {} } }],
         callTool: async () => {
           callStarted = true;
-          await callGate;
+          await callGate.promise;
           return { content: [{ type: 'text' as const, text: 'late result' }] };
         },
-        serverClosed: () => {
-          defaultInner.closed++;
-        },
+        serverClosed: () => { defaultInner.closed++; },
       };
       const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => wrapInProcess(defaultInner));
       await backend.initialize({ notifyToolListChanged: vi.fn(async () => undefined) }, { name: 'vitest', version: '1.0.0' });
       const child = makeInnerBackend('tool_child');
-      let releaseHandshake!: () => void;
-      const handshakeGate = new Promise<void>(resolve => { releaseHandshake = resolve; });
+      const handshakeGate = Promise.withResolvers<void>();
       const childTransport = await wrapInProcess(child);
       const start = childTransport.start.bind(childTransport);
-      childTransport.start = async () => {
-        await handshakeGate;
-        await start();
-      };
+      childTransport.start = async () => { await handshakeGate.promise; await start(); };
       vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => childTransport);
 
       const switching = backend.callTool('browser_connect', connectArgs);
       const inFlight = backend.callTool('tool_default', {});
       await vi.waitFor(() => expect(callStarted).toBe(true));
 
-      releaseHandshake();
+      handshakeGate.resolve();
       expect((await switching).isError).not.toBe(true);
-      const fresh = await backend.callTool('tool_child', {});
-      expect((fresh.content?.[0] as any).text).toBe('tool_child');
+      expect(textOf(await backend.callTool('tool_child', {}))).toBe('tool_child');
       expect(defaultInner.closed).toBe(0);
 
-      releaseCall();
+      callGate.resolve();
       const result = await inFlight;
       expect(result.isError).not.toBe(true);
-      expect((result.content?.[0] as any).text).toBe('late result');
+      expect(textOf(result)).toBe('late result');
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
       backend.serverClosed?.();
       await vi.waitFor(() => expect(child.closed).toBe(1));
     });
 
     it('neither creates nor publishes a replacement once the connection closes', async () => {
-      // The switch used to create the transport before queueing behind the
-      // owned slot, so serverClosed() disposed the slot first and the
-      // replacement was then connected and published into it: the switch
-      // reported success and the new child outlived the connection.
       const { backend, defaultInner } = await makeBackend();
       const children: ReturnType<typeof makeInnerBackend>[] = [];
       vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
@@ -154,35 +135,28 @@ describe('VSCodeProxyBackend', () => {
 
       const switching = backend.callTool('browser_connect', connectArgs);
       backend.serverClosed?.();
-
       await expect(switching).rejects.toThrow('disposed before the replacement could be published');
       expect(children).toHaveLength(0);
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
     });
   });
 
-  it('serializes the resolved fallback output dir into the spawned provider config', async () => {
-    // A JSON round trip loses the fallback directory memoized on the parent config.
+  it('serializes the resolved fallback output dir into the spawned provider config without leaking authToken', async () => {
     const config = await resolveConfig({ server: { authToken: 'child-argv-secret' } });
     const parentFile = await outputFile(config, 'parent.txt');
-
     const backend = new VSCodeProxyBackend(config, vi.fn(async () => ({ id: 'default-transport' } as any)));
     const createSwitchTransport = vi.spyOn(backend as any, '_createSwitchTransport');
     vi.spyOn(backend as any, '_connectClient').mockResolvedValue(undefined);
-    vi.spyOn(backend as any, '_setCurrentClient').mockImplementation(async (connect: any) => {
-      await connect();
-    });
+    vi.spyOn(backend as any, '_setCurrentClient').mockImplementation(async (connect: any) => { await connect(); });
 
     await backend.callTool('browser_connect', connectArgs);
-
     expect(createSwitchTransport).toHaveBeenCalledTimes(1);
     const transport = await createSwitchTransport.mock.results[0].value;
     const childConfig = JSON.parse(transport._serverParams.args[1]);
     expect(childConfig.outputDir).toBe(path.dirname(parentFile));
     expect(childConfig.server?.authToken).toBeUndefined();
     expect(JSON.stringify(transport._serverParams.args)).not.toContain('child-argv-secret');
-    const childFile = await outputFile(childConfig, 'child.txt');
-    expect(path.dirname(childFile)).toBe(path.dirname(parentFile));
+    expect(path.dirname(await outputFile(childConfig, 'child.txt'))).toBe(path.dirname(parentFile));
   });
 
   it.each(['1', '', undefined])('passes remote opt-in %s to the real child without leaking other settings', async optIn => {
@@ -190,7 +164,6 @@ describe('VSCodeProxyBackend', () => {
     vi.stubEnv('PLAYWRIGHT_MCP_AUTH_TOKEN', 'parent-only-secret');
     const backend = new VSCodeProxyBackend(await resolveConfig({}), vi.fn());
     const transport = await (backend as any)._createSwitchTransport('ws://localhost:1234/', 'playwright');
-    // Probe the real transport's child environment without starting a browser.
     transport._serverParams.args = ['-e', `console.log(JSON.stringify({jsonrpc:'2.0',id:1,result:{optIn:process.env.PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE,secret:process.env.PLAYWRIGHT_MCP_AUTH_TOKEN}}))`];
     const message = new Promise(resolve => { transport.onmessage = resolve; });
     try {
@@ -202,30 +175,16 @@ describe('VSCodeProxyBackend', () => {
   });
 
   it('rejects a profile-conflicted browser_connect without tearing down the working provider', async () => {
-    // The child's factory would only surface the --storage-state plus
-    // --user-data-dir contradiction on its first browser operation — after
-    // the working provider was already closed, stranding the session on a
-    // provider that can never create a context.
-    const config = {
-      browser: {
-        userDataDir: '/home/user/my-profile',
-        contextOptions: { storageState: '/tmp/auth.json' },
-      },
-    };
-    const backend = new VSCodeProxyBackend(config as any, vi.fn(async () => ({ id: 'default-transport' } as any)));
-
+    const backend = new VSCodeProxyBackend({
+      browser: { userDataDir: '/home/user/my-profile', contextOptions: { storageState: '/tmp/auth.json' } },
+    } as any, vi.fn(async () => ({ id: 'default-transport' } as any)));
     const close = vi.fn(async () => undefined);
     const callTool = vi.fn(async () => ({ content: [] }));
-    (backend as any)._currentClient = {
-      listTools: vi.fn(async () => ({ tools: [{ name: 'scan_page' }] })),
-      callTool,
-      close,
-    };
+    (backend as any)._currentClient = { listTools: vi.fn(async () => ({ tools: [{ name: 'scan_page' }] })), callTool, close };
 
     const result = await backend.callTool('browser_connect', connectArgs);
-
     expect(result.isError).toBe(true);
-    expect(String((result.content as any[])[0].text)).toContain('contradict each other');
+    expect(textOf(result)).toContain('contradict each other');
     expect(close).not.toHaveBeenCalled();
     await backend.callTool('scan_page', {});
     expect(callTool).toHaveBeenCalledTimes(1);
@@ -238,166 +197,93 @@ describe('VSCodeProxyBackend', () => {
     (backend as any)._currentClient = { close };
 
     await expect(backend.callTool('browser_connect', args)).rejects.toThrow(/^Invalid input for tool "browser_connect":\n/);
-
     expect(close).not.toHaveBeenCalled();
     expect(defaultTransportFactory).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { connectionString: 'ws://127.0.0.1:1234/' },
-    { lib: 'playwright' },
-    { connectionString: '', lib: 'playwright' },
-    { connectionString: 'ws://127.0.0.1:1234/', lib: '' },
-    { connectionString: '   ', lib: 'playwright' },
-    { connectionString: 'ws://127.0.0.1:1234/', lib: ' \t' },
-    { connectionString: ' ', lib: ' ' },
-  ])('rejects partial or blank browser_connect arguments %o and keeps the working provider', async args => {
-    const defaultInner = makeInnerBackend('tool_default');
-    const defaultTransportFactory = vi.fn(async () => wrapInProcess(defaultInner));
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), defaultTransportFactory);
-    const context = { notifyToolListChanged: vi.fn(async () => undefined) };
-    await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
+  it.each<[Record<string, unknown>, string]>([
+    [{ connectionString: 'ws://127.0.0.1:1234/' }, 'needs both `connectionString` and `lib`'],
+    [{ lib: 'playwright' }, 'needs both `connectionString` and `lib`'],
+    [{ connectionString: '', lib: 'playwright' }, 'needs both `connectionString` and `lib`'],
+    [{ connectionString: 'ws://127.0.0.1:1234/', lib: '' }, 'needs both `connectionString` and `lib`'],
+    [{ connectionString: '   ', lib: 'playwright' }, 'needs both `connectionString` and `lib`'],
+    [{ connectionString: 'ws://127.0.0.1:1234/', lib: ' \t' }, 'needs both `connectionString` and `lib`'],
+    [{ connectionString: ' ', lib: ' ' }, 'needs both `connectionString` and `lib`'],
+    [{ name: 'extension' }, '`name`'],
+  ])('rejects invalid non-empty browser_connect arguments %o and keeps the working provider', async (args, expectedText) => {
+    const { backend, defaultInner, defaultTransportFactory, context } = await makeBackend();
     const createSwitchTransport = vi.spyOn(backend as any, '_createSwitchTransport');
 
     const result = await backend.callTool('browser_connect', args);
-
     expect(result.isError).toBe(true);
-    expect((result.content?.[0] as any).text).toContain('needs both `connectionString` and `lib`');
-    expect((result.content?.[0] as any).text).not.toContain('disconnected');
+    expect(textOf(result)).toContain(expectedText);
+    expect(textOf(result)).not.toContain('disconnected');
     expect(defaultTransportFactory).toHaveBeenCalledTimes(1);
     expect(createSwitchTransport).not.toHaveBeenCalled();
     expect(context.notifyToolListChanged).not.toHaveBeenCalled();
     expect(defaultInner.closed).toBe(0);
-    const after = await backend.callTool('tool_default', {});
-    expect((after.content?.[0] as any).text).toBe('tool_default');
-    backend.serverClosed?.();
+    expect(textOf(await backend.callTool('tool_default', {}))).toBe('tool_default');
   });
 
   it('keeps the current provider for every non-empty incomplete connect request', async () => {
-    const defaultInner = makeInnerBackend('tool_default');
-    const connectDefault = vi.fn(async () => wrapInProcess(defaultInner));
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), connectDefault);
-    const host = { notifyToolListChanged: vi.fn(async () => {}) };
-    await backend.initialize(host, { name: 'test', version: '1' });
+    const { backend, defaultInner, defaultTransportFactory, context } = await makeBackend();
     const blank = fc.array(fc.constantFrom(' ', '\t', '\n'), { maxLength: 8 }).map(chars => chars.join(''));
     const args = fc.oneof(
         blank.map(lib => ({ connectionString: 'ws://localhost:9222', lib })),
         blank.map(connectionString => ({ lib: 'playwright', connectionString })),
         fc.stringMatching(/^extra[a-z]{1,12}$/).map(key => ({ [key]: 'extension' })),
     );
-    try {
-      await fc.assert(fc.asyncProperty(args, async fields => {
-        const result = await backend.callTool('browser_connect', fields);
-        expect(result.isError).toBe(true);
-        const live = await backend.callTool('tool_default', {});
-        expect(live.content?.[0]).toMatchObject({ text: 'tool_default' });
-        expect(connectDefault).toHaveBeenCalledTimes(1);
-        expect(defaultInner.closed).toBe(0);
-        expect(host.notifyToolListChanged).not.toHaveBeenCalled();
-      }), { numRuns: 24, examples: [[{ name: 'extension' }], [{ lib: 'playwright' }]] });
-    } finally {
-      backend.serverClosed?.();
-    }
+    await fc.assert(fc.asyncProperty(args, async fields => {
+      const result = await backend.callTool('browser_connect', fields);
+      expect(result.isError).toBe(true);
+      expect(textOf(await backend.callTool('tool_default', {}))).toBe('tool_default');
+      expect(defaultTransportFactory).toHaveBeenCalledTimes(1);
+      expect(defaultInner.closed).toBe(0);
+      expect(context.notifyToolListChanged).not.toHaveBeenCalled();
+    }), { numRuns: 24, examples: [[{ name: 'extension' }], [{ lib: 'playwright' }]] });
   });
 
   it('treats an empty browser_connect request as an intentional disconnect', async () => {
-    const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => {
-      const inner = makeInnerBackend('tool_default');
-      defaults.push(inner);
-      return wrapInProcess(inner);
-    });
-    await backend.initialize({ notifyToolListChanged: vi.fn(async () => undefined) }, { name: 'vitest', version: '1.0.0' });
-
+    const { backend, defaults } = await makeBackend();
     const result = await backend.callTool('browser_connect', {});
-
     expect(result.isError).not.toBe(true);
-    expect((result.content?.[0] as any).text).toContain('Successfully disconnected');
+    expect(textOf(result)).toContain('Successfully disconnected');
     expect(defaults).toHaveLength(2);
     expect(defaults[0].closed).toBe(1);
-    backend.serverClosed?.();
-  });
-
-  it('rejects a browser_connect request with only unknown fields instead of disconnecting', async () => {
-    // Parsing strips unknown keys, so `{ name: 'extension' }` used to reach
-    // the empty-request branch as `{}` and disconnect the working provider
-    // while reporting success.
-    const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => {
-      const inner = makeInnerBackend('tool_default');
-      defaults.push(inner);
-      return wrapInProcess(inner);
-    });
-    const context = { notifyToolListChanged: vi.fn(async () => undefined) };
-    await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
-
-    const result = await backend.callTool('browser_connect', { name: 'extension' });
-
-    expect(result.isError).toBe(true);
-    expect((result.content?.[0] as any).text).toContain('`name`');
-    expect(defaults).toHaveLength(1);
-    expect(defaults[0].closed).toBe(0);
-    expect(context.notifyToolListChanged).not.toHaveBeenCalled();
-    const after = await backend.callTool('tool_default', {});
-    expect((after.content?.[0] as any).text).toBe('tool_default');
-    backend.serverClosed?.();
   });
 
   it('keeps session handles at the host across a browser_connect provider switch', async () => {
-    // The switched child has its own session registry; existing handles belong to the host.
     const config = await resolveConfig({});
     const registry = new BrowserSessionRegistry();
-    const factory = makeFakeContextFactory();
-    const backend = new VSCodeProxyBackend(
-        config,
-        async () => wrapInProcess(new BrowserServerBackend(config, factory, registry)),
-    );
-    await backend.initialize(
-        { notifyToolListChanged: async () => {} },
-        { name: 'vitest', version: '1.0.0' },
-    );
+    const backend = new VSCodeProxyBackend(config, async () => wrapInProcess(new BrowserServerBackend(config, makeFakeContextFactory(), registry)));
+    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+    onTestFinished(() => backend.serverClosed?.());
 
     const opened = await backend.callTool('browser_session_open', {});
     expect(opened.isError).not.toBe(true);
     const id = (opened.structuredContent as any)?.browserSessionId;
     expect(id).toMatch(/^bs_/);
 
-    // The switched child mirrors main.ts: its own backend, its own registry,
-    // and a factory that vetoes sessions like VSCodeBrowserContextFactory.
-    const childBackend = new BrowserServerBackend(
-        config,
-        makeFakeContextFactory('the VS Code extension supplies the browser\'s existing context.'),
-    );
+    const childBackend = new BrowserServerBackend(config, makeFakeContextFactory('the VS Code extension supplies the browser\'s existing context.'));
     const childCallTool = vi.spyOn(childBackend, 'callTool');
     vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => wrapInProcess(childBackend));
-    const switched = await backend.callTool('browser_connect', connectArgs);
-    expect(switched.isError).not.toBe(true);
+    expect((await backend.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
 
     await backend.callTool('browser_tabs', { action: 'list' });
     expect(childCallTool).toHaveBeenCalledWith('browser_tabs', { action: 'list' }, expect.anything());
-
-    const routed = await backend.callTool('browser_tabs', { action: 'list', browserSessionId: id });
-    expect(routed.isError).not.toBe(true);
+    expect((await backend.callTool('browser_tabs', { action: 'list', browserSessionId: id })).isError).not.toBe(true);
 
     const openedWhileSwitched = await backend.callTool('browser_session_open', {});
     expect(openedWhileSwitched.isError).not.toBe(true);
     const idWhileSwitched = (openedWhileSwitched.structuredContent as any)?.browserSessionId;
     expect(idWhileSwitched).toMatch(/^bs_/);
 
-    for (const handle of [id, idWhileSwitched]) {
-      const closed = await backend.callTool('browser_session_close', { browserSessionId: handle });
-      expect(closed.isError).not.toBe(true);
-    }
+    for (const handle of [id, idWhileSwitched])
+      expect((await backend.callTool('browser_session_close', { browserSessionId: handle })).isError).not.toBe(true);
     expect(childCallTool.mock.calls.every(([name, args]) =>
       name !== 'browser_session_open' && name !== 'browser_session_close' && (args as any)?.browserSessionId === undefined)).toBe(true);
-
-    backend.serverClosed?.();
   });
 
-  // Stateless HTTP serves every handshake-free POST with a throwaway
-  // VSCodeProxyBackend; a browser_connect switch must therefore be published
-  // process-wide, or it reports success while the child it launched is killed
-  // with the response and the next request reverts to the default provider.
   describe('process-scoped provider selection for stateless serving', () => {
     async function makeSharedSetup() {
       const config = await resolveConfig({});
@@ -414,31 +300,26 @@ describe('VSCodeProxyBackend', () => {
       return { slot, defaults, children, openRequest };
     }
 
-    it('keeps a browser_connect switch in force for later per-request backends', async () => {
+    it('keeps a browser_connect switch in force across requests without probing listTools and restores default on disconnect', async () => {
       const { defaults, children, openRequest } = await makeSharedSetup();
       const child = makeInnerBackend('tool_child');
+      child.listTools = vi.fn(async () => { throw new Error('browser endpoint is not live yet'); });
 
       const request1 = await openRequest();
       children.connect.mockImplementationOnce(() => wrapInProcess(child));
-      const switched = await request1.callTool('browser_connect', connectArgs);
-      expect(switched.isError).not.toBe(true);
-      // Response cleanup of the switching request must not tear down the
-      // process-scoped child client.
+      expect((await request1.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
+      expect(child.listTools).not.toHaveBeenCalled();
       request1.serverClosed?.();
       expect(child.closed).toBe(0);
 
       const request2 = await openRequest();
-      const result = await request2.callTool('tool_child', {});
-      expect((result.content?.[0] as any).text).toBe('tool_child');
+      expect(textOf(await request2.callTool('tool_child', {}))).toBe('tool_child');
       expect(child.calls).toContain('tool_child');
       request2.serverClosed?.();
       expect(child.closed).toBe(0);
 
-      // Disconnecting closes the shared child exactly once and returns later
-      // requests to the per-request default provider.
       const request3 = await openRequest();
-      const disconnected = await request3.callTool('browser_connect', {});
-      expect(disconnected.isError).not.toBe(true);
+      expect((await request3.callTool('browser_connect', {})).isError).not.toBe(true);
       expect(child.closed).toBe(1);
       request3.serverClosed?.();
       expect(child.closed).toBe(1);
@@ -449,28 +330,7 @@ describe('VSCodeProxyBackend', () => {
       request4.serverClosed?.();
     });
 
-    it('does not probe a shared provider while publishing its switch', async () => {
-      const { slot, children, openRequest } = await makeSharedSetup();
-      const child = makeInnerBackend('tool_child');
-      child.listTools = vi.fn(async () => { throw new Error('browser endpoint is not live yet'); });
-      const request = await openRequest();
-      children.connect.mockImplementationOnce(() => wrapInProcess(child));
-
-      const switched = await request.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:9/never-connected', lib: 'playwright' });
-
-      expect(switched.isError).not.toBe(true);
-      expect(child.listTools).not.toHaveBeenCalled();
-      request.serverClosed?.();
-      await slot.dispose();
-    });
-
-    // A request can close while its own browser_connect disconnect is still
-    // preparing the default transport.
     it('neither double-releases, opens a default provider nor clears the shared child for a disconnect whose request closed while preparing', async () => {
-      // The disconnect used to resolve with no default client once its
-      // request closed during the default transport's creation, and
-      // clearAfter() took that as success and cleared the shared child
-      // although no default had connected.
       const { slot, openRequest, defaults, children: { instances: children } } = await makeSharedSetup();
       const request0 = await openRequest();
       await request0.callTool('browser_connect', connectArgs);
@@ -480,10 +340,7 @@ describe('VSCodeProxyBackend', () => {
       const transport = await wrapInProcess(makeInnerBackend('tool_default'));
       const start = vi.spyOn(transport, 'start');
       const defaultsBefore = defaults.connect.mock.calls.length;
-      defaults.connect.mockImplementationOnce(async () => {
-        await gate.promise;
-        return transport;
-      });
+      defaults.connect.mockImplementationOnce(async () => { await gate.promise; return transport; });
       const disconnecting = request1.callTool('browser_connect', {});
       await vi.waitFor(() => expect(defaults.connect).toHaveBeenCalledTimes(defaultsBefore + 1));
       request1.serverClosed?.();
@@ -491,8 +348,6 @@ describe('VSCodeProxyBackend', () => {
       await expect(disconnecting).rejects.toThrow('closed before the switch could run');
       await new Promise(resolve => setTimeout(resolve, 0));
 
-      // The shared child is still selected for new requests. Retiring it while
-      // request0 is still open proves request1 did not double-release a lease.
       const request2 = await openRequest();
       expect((await request2.callTool('tool_child', {})).isError).not.toBe(true);
       expect(children[0].calls).toEqual(['tool_child']);
@@ -506,8 +361,6 @@ describe('VSCodeProxyBackend', () => {
       await vi.waitFor(() => expect(children[0].closed).toBe(1));
       expect(children[1].closed).toBe(0);
 
-      // No default provider was connected into the closed request's
-      // disposed slot; every one that started was closed.
       await slot.dispose();
       expect(children.map(inner => inner.closed)).toEqual([1, 1]);
       await vi.waitFor(() => expect(defaults.instances.every(inner => inner.closed === 1)).toBe(true));
@@ -519,8 +372,6 @@ describe('VSCodeProxyBackend', () => {
       const { instances: children, connect: connectChild } = childProvider;
       const { instances: defaults, connect: connectDefault } = defaultProvider;
 
-      // Keep an observer leased to children[0] while req1 switches to children[1]
-      // and queues a second switch before closing.
       const observer = await openRequest();
       expect((await observer.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
       expect(connectChild).toHaveBeenCalledTimes(1);
@@ -538,7 +389,6 @@ describe('VSCodeProxyBackend', () => {
       expect(connectChild).toHaveBeenCalledTimes(2);
       expect(children).toHaveLength(2);
 
-      // observer's lease keeps retired children[0] alive until observer closes.
       expect(children[0].closed).toBe(0);
       expect((await observer.callTool('tool_child', {})).isError).not.toBe(true);
       expect(children[0].calls).toEqual(['tool_child']);
@@ -550,7 +400,7 @@ describe('VSCodeProxyBackend', () => {
       await req2.callTool('tool_child', {});
       expect(children[1].calls).toEqual(['tool_child']);
 
-      // Cross-request: a slow disconnect preparing default never overwrites a later child switch.
+      // Cross-request: slow disconnect preparing default never overwrites a later child switch.
       const releaseDefault = defaultProvider.holdNext();
       const defaultsBefore = connectDefault.mock.calls.length;
       const disconnecting = req2.callTool('browser_connect', {});
@@ -560,9 +410,8 @@ describe('VSCodeProxyBackend', () => {
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(connectChild).toHaveBeenCalledTimes(2);
       releaseDefault();
-      const [disconnectResult, laterChildResult] = await Promise.all([disconnecting, laterChild]);
-      expect(disconnectResult.isError).not.toBe(true);
-      expect(laterChildResult.isError).not.toBe(true);
+      for (const r of await Promise.all([disconnecting, laterChild]))
+        expect(r.isError).not.toBe(true);
       await vi.waitFor(() => expect(children[1].closed).toBe(1));
       expect((await req2.callTool('tool_default', {})).isError).not.toBe(true);
       expect(defaults.at(-1)!.calls).toContain('tool_default');
@@ -570,14 +419,12 @@ describe('VSCodeProxyBackend', () => {
       const req4 = await openRequest();
       await req4.callTool('tool_child', {});
       expect(children[2].calls).toEqual(['tool_child']);
-      req2.serverClosed?.();
-      req3.serverClosed?.();
-      req4.serverClosed?.();
+      for (const r of [req2, req3, req4])
+        r.serverClosed?.();
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(children[2].closed).toBe(0);
 
-      // Same-request: disconnect followed by reconnect while default handshake is pending
-      // leaves the initiating backend routed to the new child, not a closed default.
+      // Same-request: disconnect followed by reconnect while default handshake is pending.
       const reqSame = await openRequest();
       const defaultsBeforeSame = connectDefault.mock.calls.length;
       const releaseSame = defaultProvider.holdNext();
@@ -585,9 +432,8 @@ describe('VSCodeProxyBackend', () => {
       await vi.waitFor(() => expect(connectDefault).toHaveBeenCalledTimes(defaultsBeforeSame + 1));
       const sameReconnect = reqSame.callTool('browser_connect', connectArgs);
       releaseSame();
-      const [sameDisconnectResult, sameReconnectResult] = await Promise.all([sameDisconnect, sameReconnect]);
-      expect(sameDisconnectResult.isError).not.toBe(true);
-      expect(sameReconnectResult.isError).not.toBe(true);
+      for (const r of await Promise.all([sameDisconnect, sameReconnect]))
+        expect(r.isError).not.toBe(true);
       expect((await reqSame.callTool('tool_child', {})).isError).not.toBe(true);
       expect(children[3].calls).toEqual(['tool_child']);
       await vi.waitFor(() => expect(children[2].closed).toBe(1));

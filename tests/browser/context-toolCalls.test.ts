@@ -25,6 +25,8 @@ import { createMockBrowserContext, createMockPage } from './contextHarness.js';
 describe('Context', () => {
   let mockBrowserContext: any;
   let openContext: Awaited<ReturnType<typeof createMockBrowserContext>>['openContext'];
+  const dialogTool = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any;
+  const fileTool = { schema: { name: 'browser_file_upload' }, clearsModalState: 'fileChooser' } as any;
 
   beforeEach(async () => {
     ({ openContext, mockBrowserContext } = await createMockBrowserContext());
@@ -35,85 +37,59 @@ describe('Context', () => {
   });
 
   describe('isRunningTool', () => {
-    it('stays running until every overlapping call has released', () => {
-      // A single running-tool slot let the first finisher clear the marker
-      // while a second call still ran — the TTL reaper could then dispose the
-      // session's browser mid-operation.
-      const context = openContext();
+    it('tracks overlapping calls idempotently and enforces exclusive access with dialog-only bypass', () => {
+      const context = openContext({ modalStateTools: [dialogTool, fileTool] });
 
       expect(context.isRunningTool()).toBe(false);
       const endFirst = context.beginToolCall('browser_click');
       const endSecond = context.beginToolCall('browser_click');
+      expect(() => context.beginToolCall('exclusive_tool', true)).toThrow('Tool "exclusive_tool" is busy because it requires exclusive access to this browser context and other tool calls are running.');
+      context.beginToolCall('browser_snapshot')();
       endFirst();
-      expect(context.isRunningTool()).toBe(true);
-      // Releasing one call twice must not release its sibling.
-      endFirst();
+      endFirst(); // Idempotent double-release.
       expect(context.isRunningTool()).toBe(true);
       endSecond();
       expect(context.isRunningTool()).toBe(false);
-    });
 
-    it('rejects every call while an exclusive call runs', () => {
-      const context = openContext();
-
-      const endExclusive = context.beginToolCall('exclusive_tool', true);
-      expect(() => context.beginToolCall('browser_click')).toThrow('Tool "browser_click" is busy because "exclusive_tool" requires exclusive access to this browser context.');
-      expect(() => context.beginToolCall('other_exclusive_tool', true)).toThrow('Tool "other_exclusive_tool" is busy because it requires exclusive access to this browser context and other tool calls are running.');
-      endExclusive();
-      context.beginToolCall('browser_click')();
-    });
-
-    it('admits only the dialog tool while an exclusive call runs', () => {
-      const dialogTool = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any;
-      const fileTool = { schema: { name: 'browser_file_upload' }, clearsModalState: 'fileChooser' } as any;
-      const context = openContext({ modalStateTools: [dialogTool, fileTool] });
-
-      // A dialog opened during the exclusive call pauses the page; refusing
-      // the tool that answers it would leave the call waiting forever.
       const endExclusive = context.beginToolCall('scan_page_matrix', true);
       const endDialog = context.beginToolCall('browser_handle_dialog');
-      expect(() => context.beginToolCall('browser_file_upload')).toThrow('busy because "scan_page_matrix" requires exclusive access');
-      expect(() => context.beginToolCall('browser_click')).toThrow('busy because "scan_page_matrix" requires exclusive access');
+      expect(() => context.beginToolCall('browser_file_upload')).toThrow('Tool "browser_file_upload" is busy because "scan_page_matrix" requires exclusive access to this browser context.');
+      expect(() => context.beginToolCall('browser_click')).toThrow('Tool "browser_click" is busy because "scan_page_matrix" requires exclusive access to this browser context.');
+      expect(() => context.beginToolCall('other_exclusive_tool', true)).toThrow('Tool "other_exclusive_tool" is busy because it requires exclusive access to this browser context and other tool calls are running.');
       endDialog();
       endExclusive();
       context.beginToolCall('browser_click')();
     });
 
-    it('keeps exclusive access after the call returns until held work settles', async () => {
-      const dialogTool = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any;
+    it.each(['resolves', 'rejects'] as const)('keeps exclusive access until held work %s and ignores cancelable holds when asked', async outcome => {
       const context = openContext({ modalStateTools: [dialogTool] });
-
-      // A restore left waiting on a dialog must not race later page changes.
-      let finishRestore!: () => void;
-      const restore = new Promise<void>(resolve => finishRestore = resolve);
+      const restore = Promise.withResolvers<void>();
       const endScan = context.beginToolCall('scan_page_matrix', true);
-      context.holdExclusiveUntil('scan_page_matrix', restore);
+      context.holdExclusiveUntil('scan_page_matrix', restore.promise);
       endScan();
 
       expect(() => context.beginToolCall('browser_resize')).toThrow('busy because "scan_page_matrix" requires exclusive access');
       expect(() => context.beginToolCall('scan_page_matrix', true)).toThrow('busy');
       context.beginToolCall('browser_handle_dialog')();
       expect(context.isRunningTool()).toBe(true);
+      expect(context.isRunningTool({ ignoreCancelableHolds: true })).toBe(false);
+      const endClose = context.beginToolCall('browser_close');
+      expect(context.isRunningTool({ ignoreCancelableHolds: true })).toBe(true);
+      endClose();
 
-      finishRestore();
-      await restore;
+      if (outcome === 'resolves') {
+        restore.resolve();
+        await restore.promise;
+      } else {
+        restore.reject(new Error('restore failed'));
+        await restore.promise.catch(() => {});
+      }
       await Promise.resolve();
       context.beginToolCall('browser_resize')();
       expect(context.isRunningTool()).toBe(false);
     });
 
-    it('releases a held exclusive access when the held work fails', async () => {
-      const context = openContext();
-      const failed = Promise.reject(new Error('restore failed'));
-      context.holdExclusiveUntil('scan_page_matrix', failed);
-      expect(() => context.beginToolCall('browser_click')).toThrow('busy');
-      await failed.catch(() => {});
-      await Promise.resolve();
-      context.beginToolCall('browser_click')();
-    });
-
-    it('rejects another context\'s call on the page it resolves while a scan claims it, except answering a dialog', async () => {
-      const dialogTool = { schema: { name: 'browser_handle_dialog' }, clearsModalState: 'dialog' } as any;
+    it('rejects another context\'s call on a claimed page (including cold attach), except answering a dialog', async () => {
       const page = createMockPage();
       page.bringToFront = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.pages.mockReturnValue([page]);
@@ -126,8 +102,6 @@ describe('Context', () => {
         return context.runToolCall(end, work).finally(end);
       };
 
-      // Each context admits its own calls, so only the page claim keeps a
-      // second client from changing what the owner's scan measures.
       const claim = owner.claimPage('scan_page_matrix', page);
       await expect(inCall(other, 'browser_emulate_media', async () => other.currentTabOrDie())).rejects.toThrow('Tool "browser_emulate_media" is busy because "scan_page_matrix", started by another client sharing this browser, requires exclusive access to this page');
       await expect(inCall(other, 'browser_tabs', () => other.selectTab(0))).rejects.toThrow('busy');
@@ -135,30 +109,16 @@ describe('Context', () => {
       expect(page.bringToFront).not.toHaveBeenCalled();
       expect(() => other.claimPage('scan_page_matrix', page)).toThrow('busy');
       await inCall(other, 'browser_handle_dialog', async () => other.currentTabOrDie());
-      // Admission does not guess the page: teardown and calls that never
-      // resolve the claimed page are admitted.
       other.beginToolCall('browser_close')();
       other.beginToolCall('browser_emulate_media')();
       await inCall(owner, 'browser_click', async () => owner.currentTabOrDie());
 
+      const newcomer = openContext();
+      await expect(inCall(newcomer, 'browser_navigate', () => newcomer.ensureTab())).rejects.toThrow('busy because "scan_page_matrix"');
+
       claim.release();
       await inCall(other, 'browser_emulate_media', async () => other.currentTabOrDie());
       other.claimPage('scan_page_matrix', page).release();
-    });
-
-    it('rejects a cold context\'s first call that attaches to a claimed page', async () => {
-      const page = createMockPage();
-      mockBrowserContext.pages.mockReturnValue([page]);
-      const owner = openContext();
-      await owner.ensureTab();
-      const claim = owner.claimPage('scan_page_matrix', page);
-
-      // The newcomer has no current tab when admitted; the page it attaches
-      // to is only known once ensureTab resolves it.
-      const newcomer = openContext();
-      const end = newcomer.beginToolCall('browser_navigate');
-      await expect(newcomer.runToolCall(end, () => newcomer.ensureTab()).finally(end)).rejects.toThrow('busy because "scan_page_matrix"');
-      claim.release();
     });
 
     it('never partially changes timeouts across shared tabs, regardless of which tab a sibling claimed', async () => {
@@ -199,15 +159,12 @@ describe('Context', () => {
     });
 
     it('refuses a page claim while another call is using that page, until it ends', async () => {
-      const page = createMockPage();
-      const otherPage = createMockPage();
+      const [page, otherPage] = [createMockPage(), createMockPage()];
       mockBrowserContext.pages.mockReturnValue([page, otherPage]);
-      const owner = openContext();
-      const other = openContext();
+      const [owner, other] = [openContext(), openContext()];
       await owner.ensureTab();
       await other.ensureTab();
 
-      // A call already running on the page could change it under the scan.
       const endEvaluate = other.beginToolCall('browser_evaluate');
       await other.runToolCall(endEvaluate, async () => other.currentTabOrDie());
       const endScan = owner.beginToolCall('scan_page_matrix', true);
@@ -215,10 +172,8 @@ describe('Context', () => {
         owner.currentTabOrDie();
         owner.claimPage('scan_page_matrix', page);
       })).rejects.toThrow('Tool "scan_page_matrix" is busy because "browser_evaluate", started by another client sharing this browser, is still running on this page');
-      // A page the running call has not resolved can be claimed.
       owner.claimPage('scan_page_matrix', otherPage).release();
       endEvaluate();
-      // The scan's own use of the page does not block its claim.
       await owner.runToolCall(endScan, async () => {
         owner.currentTabOrDie();
         owner.claimPage('scan_page_matrix', page).release();
@@ -226,28 +181,16 @@ describe('Context', () => {
       endScan();
     });
 
-    it('does not count a cancelable held restore as a running call when asked to ignore it', () => {
-      const context = openContext();
-      context.holdExclusiveUntil('scan_page_matrix', new Promise(() => {}));
-      expect(context.isRunningTool()).toBe(true);
-      expect(context.isRunningTool({ ignoreCancelableHolds: true })).toBe(false);
-      const endCall = context.beginToolCall('browser_close');
-      expect(context.isRunningTool({ ignoreCancelableHolds: true })).toBe(true);
-      endCall();
-    });
-
     it('admits teardown past held work, and closing the browser context drops the hold and page claim', async () => {
       const page = createMockPage();
       mockBrowserContext.pages.mockReturnValue([page]);
-      const owner = openContext();
-      const other = openContext();
+      const [owner, other] = [openContext(), openContext()];
       await owner.ensureTab();
       await other.ensureTab();
 
       const endScan = owner.beginToolCall('scan_page_matrix', true);
       expect(() => owner.beginToolCall('browser_close')).toThrow('busy');
       const claim = owner.claimPage('scan_page_matrix', page);
-      // A restore waiting on a dialog nobody can answer never settles.
       owner.holdExclusiveUntil('scan_page_matrix', new Promise(() => {}));
       endScan();
       expect(() => owner.beginToolCall('browser_resize')).toThrow('busy because "scan_page_matrix" requires exclusive access');
@@ -259,26 +202,14 @@ describe('Context', () => {
       expect(owner.isRunningTool()).toBe(false);
       owner.beginToolCall('browser_resize')();
       other.beginToolCall('browser_emulate_media')();
-      // A late release must not drop a newer claim on the same page.
       const newer = other.claimPage('scan_page_matrix', page);
       claim.release();
       expect(() => owner.claimPage('scan_page_matrix', page)).toThrow('busy');
       newer.release();
     });
 
-    it('rejects an exclusive call while any call runs', () => {
-      const context = openContext();
-
-      const endClick = context.beginToolCall('browser_click');
-      expect(() => context.beginToolCall('exclusive_tool', true)).toThrow('Tool "exclusive_tool" is busy because it requires exclusive access to this browser context and other tool calls are running.');
-      context.beginToolCall('browser_snapshot')();
-      endClick();
-      context.beginToolCall('exclusive_tool', true)();
-    });
-
     it('holds a session without suppressing input recording', () => {
       const context = openContext();
-
       fc.assert(fc.property(fc.uniqueArray(fc.integer({ min: 0, max: 10 }), { minLength: 1, maxLength: 8 }), priorities => {
         const holds = priorities.map(() => context.beginSessionHold());
         const byPriority = priorities.map((_, i) => i).sort((a, b) => priorities[a] - priorities[b]);

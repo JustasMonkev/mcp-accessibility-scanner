@@ -43,7 +43,6 @@ export class Response {
   private _code: string[] = [];
   private _images: { contentType: string, data: Buffer }[] = [];
   private _resourceLinks: ResourceLink[] = [];
-  private _context: Context;
   private readonly _config: FullConfig;
   private _includeSnapshot = false;
   private _includeSnapshotCompress: boolean | undefined;
@@ -52,22 +51,20 @@ export class Response {
   private _tabSnapshot: TabSnapshot | undefined;
   private _initialModalStates: Set<TabSnapshot['modalStates'][number]>;
   private _opensFileChooser = false;
-  private _requestContext: CallToolRequestContext | undefined;
   private _structuredContent: Record<string, unknown> | undefined;
   private _stagedResult?: { text: string, content: Record<string, unknown>, publish: () => void };
   private _filesToDeleteOnError = new Set<string>();
-
-  readonly toolName: string;
-  readonly toolArgs: Record<string, unknown>;
   private _isError: boolean | undefined;
 
-  constructor(context: Context, toolName: string, toolArgs: Record<string, unknown>, requestContext?: CallToolRequestContext, initialModalStates: TabSnapshot['modalStates'] = []) {
-    this._context = context;
-    this._config = context.config;
+  constructor(
+    private _context: Context,
+    readonly toolName: string,
+    readonly toolArgs: Record<string, unknown>,
+    private _requestContext?: CallToolRequestContext,
+    initialModalStates: TabSnapshot['modalStates'] = [],
+  ) {
+    this._config = _context.config;
     this._initialModalStates = new Set(initialModalStates);
-    this.toolName = toolName;
-    this.toolArgs = toolArgs;
-    this._requestContext = requestContext;
   }
 
   get context(): Context {
@@ -117,11 +114,6 @@ export class Response {
     return this._images;
   }
 
-  addResourceLink(link: ResourceLink) {
-    this._resourceLinks.push(link);
-    return link;
-  }
-
   formatFilePath(filePath: string): string {
     if (this._config.filePaths === 'absolute')
       return resolve(filePath);
@@ -136,14 +128,16 @@ export class Response {
     description?: string;
     mimeType?: string;
   }) {
-    return this.addResourceLink({
+    const link: ResourceLink = {
       type: 'resource_link',
       uri: pathToFileURL(filePath).toString(),
       name: options?.name ?? basename(filePath),
       title: options?.title,
       description: options?.description,
       mimeType: options?.mimeType,
-    });
+    };
+    this._resourceLinks.push(link);
+    return link;
   }
 
   deleteFileOnError(filePath: string) {
@@ -279,8 +273,7 @@ ${this.code()}
     const text = imagesOnly ? this._notices.join('\n') : response.join('\n');
     const content: CallToolResult['content'] = !imagesOnly || text ? [{ type: 'text', text }] : [];
 
-    for (const link of this._resourceLinks)
-      content.push(link);
+    content.push(...this._resourceLinks);
 
     if (this._config.imageResponses !== 'omit') {
       for (const image of this._images)

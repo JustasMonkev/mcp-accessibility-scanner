@@ -17,7 +17,7 @@
 import fc from 'fast-check';
 import { Client } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Dialog, FileChooser } from 'playwright-core';
 import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
 import { renderModalStates } from '../../src/browser/tab.js';
@@ -30,6 +30,7 @@ import { wrapInProcess } from '../../src/mcp/server.js';
 import type { ServerBackendContext } from '../../src/mcp/server.js';
 import { allTools, filteredTools, serverInstructions } from '../../src/tools.js';
 import { VSCodeProxyBackend } from '../../src/vscode/host.js';
+import { connectInProcessClient } from '../helpers/fixtures.js';
 
 // A built-in that the proxy tests treat as the tool a downstream provider lists.
 const hiddenTool = 'browser_take_screenshot';
@@ -134,16 +135,13 @@ describe('server instructions follow the tool policy', () => {
     const server = await createConnection({ blockedTools: ['browser_navigate', 'audit_site', 'browser_session_open'] });
     const client = new Client({ name: 'instructions-test', version: '1' });
     client.setRequestHandler('ping', () => ({}));
-    try {
-      await client.connect(new InProcessTransport(server));
-      const text = client.getInstructions()!;
-      expect(text).toBe(serverInstructions({ blockedTools: ['browser_navigate', 'audit_site', 'browser_session_open'] }));
-      for (const name of ['browser_navigate', 'audit_site', 'browser_session_open'])
-        expect(text).not.toContain(name);
-      expect(text).toContain('`scan_page_matrix`');
-    } finally {
-      await client.close();
-    }
+    onTestFinished(() => client.close().catch(() => {}));
+    await client.connect(new InProcessTransport(server));
+    const text = client.getInstructions()!;
+    expect(text).toBe(serverInstructions({ blockedTools: ['browser_navigate', 'audit_site', 'browser_session_open'] }));
+    for (const name of ['browser_navigate', 'audit_site', 'browser_session_open'])
+      expect(text).not.toContain(name);
+    expect(text).toContain('`scan_page_matrix`');
   });
 });
 
@@ -160,27 +158,22 @@ for (const mode of ['browser', 'extension', 'direct proxy', 'VS Code proxy'] as 
         ? new ProxyBackend([{ name: 'default', description: 'Default', connect }, { name: 'extension', description: 'Extension', connect }], undefined, config)
         : mode === 'VS Code proxy' ? new VSCodeProxyBackend(config, connect)
           : new BrowserServerBackend(config, mode === 'extension' ? { ...unusedFactory, sharedContext: true, attachNeedsUser: true, sessionsUnsupportedReason: 'extension' } : unusedFactory);
-      const client = new Client({ name: 'tool-policy-test', version: '1' });
+      const { client } = await connectInProcessClient(backend);
       client.setRequestHandler('ping', () => ({}));
-      try {
-        await client.connect(await wrapInProcess(backend));
-        for (const listFirst of [false, true]) {
-          if (listFirst) {
-            const listed = names((await client.listTools()).tools);
-            expect(listed).toContain('browser_snapshot');
-            for (const name of config.blockedTools!)
-              expect(listed).not.toContain(name);
-          }
-          for (const name of config.blockedTools!) {
-            const call = { name, arguments: { browserSessionId: 'unknown' }, _meta: { browserSessionId: 'unknown' } };
-            await expect(client.callTool(call)).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
-          }
+      for (const listFirst of [false, true]) {
+        if (listFirst) {
+          const listed = names((await client.listTools()).tools);
+          expect(listed).toContain('browser_snapshot');
+          for (const name of config.blockedTools!)
+            expect(listed).not.toContain(name);
         }
-        if (mode === 'direct proxy' || mode === 'VS Code proxy')
-          expect(dispatch).not.toHaveBeenCalled();
-      } finally {
-        await client.close();
+        for (const name of config.blockedTools!) {
+          const call = { name, arguments: { browserSessionId: 'unknown' }, _meta: { browserSessionId: 'unknown' } };
+          await expect(client.callTool(call)).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
+        }
       }
+      if (mode === 'direct proxy' || mode === 'VS Code proxy')
+        expect(dispatch).not.toHaveBeenCalled();
     });
   });
 }
@@ -198,24 +191,19 @@ for (const kind of ['direct', 'VS Code']) {
     const backend = kind === 'direct'
       ? new ProxyBackend([{ name: 'default', description: 'Default', connect }, { name: 'extension', description: 'Extension', connect }], undefined, config)
       : new VSCodeProxyBackend(config, connect);
-    const client = new Client({ name: 'policy-list-change-test', version: '1' });
+    const { client } = await connectInProcessClient(backend);
     client.setRequestHandler('ping', () => ({}));
-    try {
-      await client.connect(await wrapInProcess(backend));
-      expect(names((await client.listTools()).tools)).toEqual(['browser_snapshot', 'browser_connect']);
-      const changed = Promise.withResolvers<void>();
-      client.setNotificationHandler('notifications/tools/list_changed', () => changed.resolve());
-      catalog = [hiddenTool, 'browser_navigate', 'browser_tabs'];
-      await context!.notifyToolListChanged();
-      await changed.promise;
-      expect(names((await client.listTools()).tools)).toEqual(['browser_tabs', 'browser_connect']);
-      const result = await client.callTool({ name: 'browser_connect', arguments: kind === 'direct' ? { name: 'extension' } : {} });
-      expect(result.isError).not.toBe(true);
-      expect(names((await client.listTools()).tools)).toEqual(['browser_tabs', 'browser_connect']);
-      await expect(client.callTool({ name: hiddenTool, arguments: {} })).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
-    } finally {
-      await client.close();
-    }
+    expect(names((await client.listTools()).tools)).toEqual(['browser_snapshot', 'browser_connect']);
+    const changed = Promise.withResolvers<void>();
+    client.setNotificationHandler('notifications/tools/list_changed', () => changed.resolve());
+    catalog = [hiddenTool, 'browser_navigate', 'browser_tabs'];
+    await context!.notifyToolListChanged();
+    await changed.promise;
+    expect(names((await client.listTools()).tools)).toEqual(['browser_tabs', 'browser_connect']);
+    const result = await client.callTool({ name: 'browser_connect', arguments: kind === 'direct' ? { name: 'extension' } : {} });
+    expect(result.isError).not.toBe(true);
+    expect(names((await client.listTools()).tools)).toEqual(['browser_tabs', 'browser_connect']);
+    await expect(client.callTool({ name: hiddenTool, arguments: {} })).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
   });
 }
 

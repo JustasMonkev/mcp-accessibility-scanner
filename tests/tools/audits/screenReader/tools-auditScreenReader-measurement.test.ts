@@ -6,6 +6,14 @@ import { Response } from '../../../../src/response.js';
 import { measureScreenReaderElements } from '../../../../src/tools/audits/screenReaderMeasurement.js';
 import { createToolHarness, rect, snapshotOf } from './auditScreenReaderHarness.js';
 
+function buttonSnapshot(count: number, prefix = 'b') {
+  return snapshotOf(Array.from({ length: count }, (_, index) => ({ role: 'button', ref: `${prefix}${index}` })));
+}
+
+function frameEvalCalls(harness: ReturnType<typeof createToolHarness>) {
+  return harness.frames.reduce((sum, frame) => sum + frame.evaluate.mock.calls.length, 0);
+}
+
 describe('screen-reader measurement contract', () => {
   it('property: the Axe name build uses the actual owner’s deadline: ten seconds on main, one on children', async () => {
     const delay = fc.constantFrom(50, 999, 1001, 5000, 9999, 10001);
@@ -24,7 +32,7 @@ describe('screen-reader measurement contract', () => {
   it('property: concurrent readers share the frame limit until actual settlement, and later audits can recover', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 5 }), fc.integer({ min: 2, max: 7 }), fc.boolean(),
         async (readers, frameCount, timeout) => {
-          const snapshot = snapshotOf(Array.from({ length: frameCount }, (_, i) => ({ ref: 'b' + i, role: 'button' })));
+          const snapshot = buttonSnapshot(frameCount);
           let delay = timeout ? 1500 : 10;
           const harness = createToolHarness({ snapshot, frameCount, childFrames: true, frameReadDelayFor: () => delay });
           const measure = () => measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot),
@@ -54,8 +62,8 @@ describe('screen-reader measurement contract', () => {
     const status = fc.constantFrom('visible', 'hidden', 'stale');
     await fc.assert(fc.asyncProperty(fc.array(status, { minLength: 1, maxLength: 32 }), fc.integer({ min: 1, max: 10 }),
         async (entries, limit) => {
-          const byIndex = ['visible', ...entries]; // At least one ref resolves, so the audit can publish a partial result.
-          const snapshot = snapshotOf(byIndex.map((_, i) => ({ ref: 'b' + i, role: 'button' })));
+          const byIndex = ['visible', ...entries];
+          const snapshot = buttonSnapshot(byIndex.length);
           const statusOf = (ref: string) => byIndex[Number(ref.slice(1))];
           const harness = createToolHarness({
             snapshot, frameCount: 3, staleRefs: ref => statusOf(ref) === 'stale',
@@ -72,39 +80,25 @@ describe('screen-reader measurement contract', () => {
           }
           const considered = byIndex.slice(0, count);
           expect(result.analyzedElements).toBe(count);
-          expect(result.limitations.unresolvedElements).toBe(considered.filter(status => status === 'stale').length);
+          expect(result.limitations.unresolvedElements).toBe(considered.filter(item => item === 'stale').length);
           expect(result.limitations.truncatedElements).toBe(byIndex.length - count);
           const measuredRefs = nodes.flatMap((n, i) => result.factsByIndex.has(i) ? [result.factsByIndex.get(i)!.selector] : []);
-          expect(measuredRefs).toEqual(considered.flatMap((status, i) => status === 'stale' ? [] : ['#b' + i]));
+          expect(measuredRefs).toEqual(considered.flatMap((item, i) => item === 'stale' ? [] : ['#b' + i]));
         }), { numRuns: 32, examples: [[['hidden', 'stale', 'visible', 'visible'], 2]] });
   });
 
   it('returns snapshot-indexed facts, limitations and reachable-budget progress', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf([
-        { role: 'img', ref: 'h0' },
-        ...Array.from({ length: 4 }, (_, index) => ({ role: 'button', ref: `b${index + 1}` })),
-      ]),
-      staleRefs: ref => ref === 'b2',
-      factsFor: ref => ref === 'h0' ? { ariaHidden: true } : {},
-    });
+    const snapshot = snapshotOf([{ role: 'img', ref: 'h0' }, ...Array.from({ length: 4 }, (_, index) => ({ role: 'button', ref: `b${index + 1}` }))]);
+    const harness = createToolHarness({ snapshot, staleRefs: ref => ref === 'b2', factsFor: ref => ref === 'h0' ? { ariaHidden: true } : {} });
     const reportProgress = vi.fn<(progress: { progress: number; total: number; message: string }) => Promise<void>>().mockResolvedValue(undefined);
 
-    const measured = await measureScreenReaderElements(
-        harness.context.currentTabOrDie().page, parseAriaSnapshot(await harness.context.currentTabOrDie().page.ariaSnapshot()),
-        { maxElements: 2, checkNames: false, reportProgress });
+    const measured = await measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 2, checkNames: false, reportProgress });
 
     expect([...measured.factsByIndex.keys()]).toEqual([1, 2, 4]);
     expect(measured).toMatchObject({
       totalElements: 5,
       analyzedElements: 4,
-      limitations: {
-        unresolvedElements: 1,
-        unmeasuredNames: 0,
-        truncatedElements: 1,
-        stoppedAtFrameWorkLimit: null,
-        stoppedAtRefWorkLimit: null,
-      },
+      limitations: { unresolvedElements: 1, unmeasuredNames: 0, truncatedElements: 1, stoppedAtFrameWorkLimit: null, stoppedAtRefWorkLimit: null },
     });
     expect(reportProgress.mock.calls.map(([progress]) => progress)).toEqual([
       { progress: 2, total: 4, message: 'Measured 2 accessibility tree elements (1/2 screen-reader-reachable)' },
@@ -116,46 +110,27 @@ describe('screen-reader measurement contract', () => {
   });
 
   it('bounds an entirely hidden snapshot independently of the reachable budget', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 12 }, (_, index) => ({ role: 'img', ref: `h${index}` }))),
-      factsFor: () => ({ ariaHidden: true }),
-    });
-
-    const measured = await measureScreenReaderElements(
-        harness.context.currentTabOrDie().page, parseAriaSnapshot(await harness.context.currentTabOrDie().page.ariaSnapshot()),
-        { maxElements: 5, checkNames: false });
+    const snapshot = snapshotOf(Array.from({ length: 12 }, (_, index) => ({ role: 'img', ref: `h${index}` })));
+    const harness = createToolHarness({ snapshot, factsFor: () => ({ ariaHidden: true }) });
+    const measured = await measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 5, checkNames: false });
 
     expect(measured.analyzedElements).toBe(10);
     expect(measured.factsByIndex.size).toBe(10);
     expect(measured.limitations).toEqual({
-      unresolvedElements: 0,
-      unmeasuredNames: 0,
-      truncatedElements: 2,
-      stoppedAtFrameWorkLimit: null,
-      stoppedAtRefWorkLimit: null,
+      unresolvedElements: 0, unmeasuredNames: 0, truncatedElements: 2, stoppedAtFrameWorkLimit: null, stoppedAtRefWorkLimit: null,
     });
   });
 
   it('returns a stable partial measurement while late reads retain ownership until settlement', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      childFrames: true,
-      frameReadDelayFor: frameIndex => frameIndex < 2 ? 0 : 1_500,
-    });
-    const page = harness.context.currentTabOrDie().page;
-    const nodes = parseAriaSnapshot(await page.ariaSnapshot());
-    const pending = measureScreenReaderElements(page, nodes, { maxElements: 8, checkNames: false });
+    const snapshot = buttonSnapshot(8);
+    const harness = createToolHarness({ snapshot, frameCount: 8, childFrames: true, frameReadDelayFor: i => i < 2 ? 0 : 1_500 });
+    const pending = measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 8, checkNames: false });
     await vi.advanceTimersByTimeAsync(1_100);
     const measured = await pending;
 
     expect(measured.factsByIndex.size).toBe(2);
     expect(measured.limitations).toEqual({
-      unresolvedElements: 6,
-      unmeasuredNames: 0,
-      truncatedElements: 0,
-      stoppedAtFrameWorkLimit: 4,
-      stoppedAtRefWorkLimit: null,
+      unresolvedElements: 6, unmeasuredNames: 0, truncatedElements: 0, stoppedAtFrameWorkLimit: 4, stoppedAtRefWorkLimit: null,
     });
     expect(harness.frameConcurrency.current).toBe(4);
     expect(harness.disposals.count).toBe(4);
@@ -177,12 +152,7 @@ describe('audit_screen_reader tool measurement', () => {
 
   async function run(harness: ReturnType<typeof createToolHarness>, maxElements: number, checkNames = true, checkReadingOrder = true) {
     const response = new Response(harness.context, 'audit_screen_reader', {});
-    await tool.handle(harness.context, {
-      checkNames,
-      checkReadingOrder,
-      maxElements,
-      maxFindingsPerCheck: 20,
-    }, response);
+    await tool.handle(harness.context, { checkNames, checkReadingOrder, maxElements, maxFindingsPerCheck: 20 }, response);
     return response.result();
   }
 
@@ -193,13 +163,10 @@ describe('audit_screen_reader tool measurement', () => {
 
     await expect(tool.handle(harness.context, tool.schema.inputSchema.parse({ reportFile: 'taken.json' }), response))
         .rejects.toThrow('Output file already exists');
-
     expect(harness.context.currentTabOrDie().page.ariaSnapshot).not.toHaveBeenCalled();
   });
 
   it('spends the element budget on elements a screen reader can reach', async () => {
-    // The AI snapshot also refs aria-hidden subtrees: slicing the raw ref list
-    // let 60 decorative icons eat the whole budget and hide the two real defects.
     const harness = createToolHarness({
       snapshot: snapshotOf([
         ...Array.from({ length: 60 }, (_, index) => ({ role: 'img', ref: `h${index}` })),
@@ -214,43 +181,19 @@ describe('audit_screen_reader tool measurement', () => {
     expect(result).toContain('missing-accessible-name | 2');
   });
 
-  it('still stops at the budget when every element is reachable', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 62 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-    });
-
-    const result = await run(harness, 50);
-    expect(result).toContain('Elements analyzed: 50');
-    expect(result).toContain('truncated: analyzed the first 50 of 62');
-    expect(result).toContain('missing-accessible-name | 50');
-  });
-
-  it('stops at the budget when it is not a multiple of the chunk size', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 120 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-    });
-
-    // A whole extra chunk used to be taken: 100 elements analyzed for maxElements 51.
-    expect(await run(harness, 51)).toContain('Elements analyzed: 51');
-    expect(await run(createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 120 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-    }), 5)).toContain('Elements analyzed: 5');
-    expect(await run(createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 460 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-    }), 201)).toContain('Elements analyzed: 201');
+  it.each([
+    [62, 50, ['Elements analyzed: 50', 'truncated: analyzed the first 50 of 62', 'missing-accessible-name | 50']],
+    [120, 51, ['Elements analyzed: 51']],
+    [120, 5, ['Elements analyzed: 5']],
+    [460, 201, ['Elements analyzed: 201']],
+  ])('stops at budget %i of %i reachable elements', async (total, maxElements, expected) => {
+    const result = await run(createToolHarness({ snapshot: buttonSnapshot(total) }), maxElements);
+    for (const snippet of expected)
+      expect(result).toContain(snippet);
   });
 
   it('resolves refs in parallel batches so a stale snapshot cannot stall the audit', async () => {
-    // Every ref of a rerendered page times out; resolving them one at a time
-    // costs one full timeout per element.
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 120 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      staleRefs: () => true,
-      staleDelayMs: 5,
-    });
-
-    // Nothing resolved means nothing was evaluated: reporting "Findings: 0"
-    // here would present an unaudited page as clean.
+    const harness = createToolHarness({ snapshot: buttonSnapshot(120), staleRefs: () => true, staleDelayMs: 5 });
     const rejection = expect(run(harness, 50)).rejects.toThrow(/None of the 100 accessibility tree elements could be resolved/);
     await vi.runAllTimersAsync();
     await rejection;
@@ -261,9 +204,7 @@ describe('audit_screen_reader tool measurement', () => {
     const held = Promise.withResolvers<void>();
     const disposeLate = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     try {
-      const harness = createToolHarness({
-        snapshot: snapshotOf(Array.from({ length: 202 }, (_, index) => ({ role: 'button', ref: `e${index}` }))),
-      });
+      const harness = createToolHarness({ snapshot: buttonSnapshot(202, 'e') });
       const page = harness.context.currentTabOrDie().page;
       const resolveRef = page.$.getMockImplementation();
       page.$.mockImplementation(async () => {
@@ -295,9 +236,7 @@ describe('audit_screen_reader tool measurement', () => {
   it('reports the ref work limit without losing findings from resolved elements', async () => {
     const held = Promise.withResolvers<null>();
     try {
-      const harness = createToolHarness({
-        snapshot: snapshotOf(Array.from({ length: 460 }, (_, index) => ({ role: 'button', ref: `e${index}` }))),
-      });
+      const harness = createToolHarness({ snapshot: buttonSnapshot(460, 'e') });
       const page = harness.context.currentTabOrDie().page;
       const resolveRef = page.$.getMockImplementation();
       page.$.mockImplementation((selector: string) => selector === 'aria-ref=e0' ? resolveRef(selector) : held.promise);
@@ -321,80 +260,43 @@ describe('audit_screen_reader tool measurement', () => {
     { name: 'fact reads', checkNames: false, frameReadDelayMs: 1_500 },
     { name: 'axe installations', checkNames: true, installAxe: 'hang' as const },
   ])('does not replace four timed-out $name with more frame work', async ({ checkNames, ...options }) => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      childFrames: true,
-      ...options,
-    });
-
-    const audit = run(harness, 8, checkNames);
-    const outcome = audit.then(() => 'resolved', () => 'rejected');
+    const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, ...options });
+    const outcome = run(harness, 8, checkNames).then(() => 'resolved', () => 'rejected');
     await vi.advanceTimersByTimeAsync(1_100);
     expect(harness.frameConcurrency.max).toBe(4);
     expect(harness.frameConcurrency.current).toBe(4);
-    expect(harness.frames.reduce((sum, frame) => sum + frame.evaluate.mock.calls.length, 0)).toBe(4);
+    expect(frameEvalCalls(harness)).toBe(4);
     expect(await outcome).toBe('rejected');
   });
 
   it('keeps timed-out owner-frame lookups inside the shared limit', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      ownerFrameDelayMs: 10_500,
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, ownerFrameDelayMs: 10_500 });
     const outcome = run(harness, 8, false).then(() => 'resolved', () => 'rejected');
     await vi.advanceTimersByTimeAsync(10_100);
-    expect(harness.ownerFrames.calls).toBe(4);
-    expect(harness.ownerFrames.current).toBe(4);
-    expect(harness.ownerFrames.max).toBe(4);
+    expect(harness.ownerFrames).toEqual({ calls: 4, current: 4, max: 4 });
     expect(harness.disposals.count).toBe(4);
     expect(await outcome).toBe('rejected');
     await vi.advanceTimersByTimeAsync(500);
     expect(harness.disposals.count).toBe(8);
   });
 
-  it('shares the frame-work limit across overlapping audits of one page', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      childFrames: true,
-      frameReadDelayMs: 1_500,
-    });
-
-    const outcomes = [run(harness, 8, false), run(harness, 8, false)]
-        .map(audit => audit.then(() => 'resolved', () => 'rejected'));
+  it('shares the frame-work limit across overlapping audits of one page (both timed-out and healthy)', async () => {
+    const slow = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, frameReadDelayMs: 1_500 });
+    const slowOutcomes = [run(slow, 8, false), run(slow, 8, false)].map(a => a.then(() => 'resolved', () => 'rejected'));
     await vi.advanceTimersByTimeAsync(1_100);
-    expect(harness.frameConcurrency.max).toBe(4);
-    expect(harness.frameConcurrency.current).toBe(4);
-    expect(harness.frames.reduce((sum, frame) => sum + frame.evaluate.mock.calls.length, 0)).toBe(4);
-    expect(await Promise.all(outcomes)).toEqual(['rejected', 'rejected']);
-  });
+    expect([slow.frameConcurrency.max, slow.frameConcurrency.current, frameEvalCalls(slow)]).toEqual([4, 4, 4]);
+    expect(await Promise.all(slowOutcomes)).toEqual(['rejected', 'rejected']);
 
-  it('waits for healthy frame work from an overlapping audit', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      frameReadDelayMs: 10,
-    });
-
-    const audits = Promise.all([run(harness, 8, false), run(harness, 8, false)]);
+    const healthy = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, frameReadDelayMs: 10 });
+    const audits = Promise.all([run(healthy, 8, false), run(healthy, 8, false)]);
     await vi.runAllTimersAsync();
-    const results = await audits;
-    expect(results.every(result => result.includes('Elements analyzed: 8'))).toBe(true);
-    expect(harness.frameConcurrency.max).toBe(4);
-    expect(harness.frames.reduce((sum, frame) => sum + frame.evaluate.mock.calls.length, 0)).toBe(16);
+    expect((await audits).every(result => result.includes('Elements analyzed: 8'))).toBe(true);
+    expect(healthy.frameConcurrency.max).toBe(4);
+    expect(frameEvalCalls(healthy)).toBe(16);
   });
 
   it('reports where measurement stopped when timed-out work fills the pool', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 460 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      childFrames: true,
-      frameReadDelayFor: frameIndex => frameIndex < 2 ? 0 : 1_500,
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(460), frameCount: 8, childFrames: true, frameReadDelayFor: i => i < 2 ? 0 : 1_500 });
     const audit = run(harness, 460, false);
     await vi.advanceTimersByTimeAsync(1_100);
     const result = await audit;
@@ -403,12 +305,7 @@ describe('audit_screen_reader tool measurement', () => {
   });
 
   it('does not retry a frame that timed out in an earlier chunk', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 401 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      childFrames: true,
-      frameReadDelayMs: 1_500,
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(401), childFrames: true, frameReadDelayMs: 1_500 });
     const outcome = run(harness, 401, false).then(() => 'resolved', () => 'rejected');
     await vi.advanceTimersByTimeAsync(1_100);
     expect(harness.frame.evaluate).toHaveBeenCalledTimes(1);
@@ -426,97 +323,65 @@ describe('audit_screen_reader tool measurement', () => {
   ])('retries a frame after a timed-out $name settles', async ({ checkNames, installAxe }) => {
     let slowCalls = 0;
     const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 401 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
+      snapshot: buttonSnapshot(401),
       frameCount: 8,
       childFrames: true,
       installAxe,
-      installAxeDelayFor: frameIndex => checkNames && frameIndex === 0 && slowCalls++ === 0 ? 1_500 : 0,
-      frameReadDelayFor: frameIndex => !checkNames && frameIndex === 0 && slowCalls++ === 0 ? 1_500 : frameIndex ? 900 : 0,
+      installAxeDelayFor: i => checkNames && i === 0 && slowCalls++ === 0 ? 1_500 : 0,
+      frameReadDelayFor: i => !checkNames && i === 0 && slowCalls++ === 0 ? 1_500 : i ? 900 : 0,
     });
 
     const audit = run(harness, 401, checkNames);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await audit).toContain('Elements analyzed: 401');
-    const frameZeroReads = harness.frames[0].evaluate.mock.calls
-        .filter(([collect]: [unknown]) => typeof collect !== 'string');
-    expect(frameZeroReads).toHaveLength(checkNames ? 2 : 3);
-    const frameZeroInstalls = harness.frames[0].evaluate.mock.calls
-        .filter(([collect]: [unknown]) => typeof collect === 'string');
-    expect(frameZeroInstalls).toHaveLength(checkNames ? 1 : 0);
+    expect(harness.frames[0].evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect !== 'string')).toHaveLength(checkNames ? 2 : 3);
+    expect(harness.frames[0].evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect === 'string')).toHaveLength(checkNames ? 1 : 0);
   });
 
   it('reports saturation and cleans up when it happens in the final chunk', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 8 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      frameCount: 8,
-      childFrames: true,
-      frameReadDelayFor: frameIndex => frameIndex < 2 ? 0 : 1_500,
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, frameReadDelayFor: i => i < 2 ? 0 : 1_500 });
     const audit = run(harness, 8, false);
     await vi.advanceTimersByTimeAsync(1_100);
     const result = await audit;
     expect(result).toContain('stopped after 8 of 8: timed-out frame work reached the 4-operation limit');
     expect(result).toContain('WARNING: 6 of these went stale before measurement');
     expect(harness.disposals.count).toBe(4);
-    const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
-    expect(report.elements.truncated).toBe(true);
+    expect(JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string).elements.truncated).toBe(true);
     await vi.advanceTimersByTimeAsync(500);
     expect(harness.disposals.count).toBe(8);
   });
 
   it('warns when part of the snapshot went stale instead of silently skipping it', async () => {
-    // A partial rerender: the resolved half is still audited, but the result
-    // must say the other half was never evaluated.
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 10 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      staleRefs: ref => Number(ref.slice(1)) >= 5,
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(10), staleRefs: ref => Number(ref.slice(1)) >= 5 });
     const result = await run(harness, 50);
     expect(result).toContain('Elements analyzed: 10');
     expect(result).toContain('WARNING: 5 of these went stale before measurement');
-    // The five resolved nameless buttons are still reported.
     expect(result).toContain('missing-accessible-name | 5');
   });
 
   it('installs axe once per frame for the name checks, and not at all without them', async () => {
-    const entries = Array.from({ length: 401 }, (_, index) => ({ role: 'button', ref: `b${index}` }));
-
-    const withNames = createToolHarness({ snapshot: snapshotOf(entries) });
+    const snapshot = buttonSnapshot(401);
+    const withNames = createToolHarness({ snapshot });
     await run(withNames, 401);
     expect(withNames.installs.count).toBe(1);
     expect(withNames.frame.evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect !== 'string').length).toBeGreaterThan(1);
 
-    const withoutNames = createToolHarness({ snapshot: snapshotOf(entries) });
+    const withoutNames = createToolHarness({ snapshot });
     const result = await run(withoutNames, 401, false);
     expect(withoutNames.installs.count).toBe(0);
     expect(result).not.toContain('accessible names could not be measured');
-    // The collector is told not to measure, so a copy an earlier audit left
-    // in the page is not used either.
     expect(withoutNames.frame.evaluate.mock.calls.every(([, input]: any[]) => input.measureNames === false)).toBe(true);
   });
 
   it('counts unmeasured names from the measurement itself, not from the installation', async () => {
-    // The copy can be in the frame and still fail to build its tree.
-    const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }, { role: 'button', ref: 'b2' }, { role: 'button', ref: 'b3' }]),
-      factsFor: ref => ref === 'b2' ? { nameMeasured: false } : {},
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(3), factsFor: ref => ref === 'b1' ? { nameMeasured: false } : {} });
     const result = await run(harness, 50);
     expect(harness.installs.count).toBe(1);
     expect(result).toContain('WARNING: accessible names could not be measured for 1 of these');
   });
 
   it('says so when the frame rejects the axe installation instead of reporting distilled names as missing', async () => {
-    // Without a measured name a control named through its children looks
-    // unnamed, so a clean-looking count must carry the caveat.
-    const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }, { role: 'button', ref: 'b2' }]),
-      installAxe: 'reject',
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(2), installAxe: 'reject' });
     const result = await run(harness, 50);
     expect(harness.installs.count).toBe(1);
     expect(result).toContain('WARNING: accessible names could not be measured for 2 of these');
@@ -528,8 +393,8 @@ describe('audit_screen_reader tool measurement', () => {
 
   it('counts a measured empty name as missing and an unmeasured one as inconclusive in the same run', async () => {
     const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }, { role: 'button', ref: 'b2' }]),
-      factsFor: ref => ref === 'b2' ? { nameMeasured: false, selector: 'button#unmeasured' } : { selector: 'button#empty' },
+      snapshot: buttonSnapshot(2),
+      factsFor: ref => ref === 'b1' ? { nameMeasured: false, selector: 'button#unmeasured' } : { selector: 'button#empty' },
     });
     const response = new Response(harness.context, 'audit_screen_reader', {});
     await tool.handle(harness.context, { checkNames: true, checkReadingOrder: true, maxElements: 50, maxFindingsPerCheck: 20 }, response);
@@ -538,96 +403,47 @@ describe('audit_screen_reader tool measurement', () => {
     expect(text).toContain('WARNING: accessible names could not be measured for 1 of these');
     expect(text).toContain('missing-accessible-name | 1');
     expect(text).toContain('Missing name inconclusive (no snapshot name, accessible name not measured; not counted as missing-accessible-name): 1');
-    expect(text).toContain('- button button#unmeasured Ref: b2');
+    expect(text).toContain('- button button#unmeasured Ref: b1');
     const structured = response.structuredContent() as any;
-    expect(structured.findings.map((finding: { check: string; ref: string }) => [finding.check, finding.ref])).toEqual([['missing-accessible-name', 'b1']]);
-    expect(structured.inconclusiveNames).toEqual({ count: 1, elements: [{ ref: 'b2', role: 'button', selector: 'button#unmeasured' }] });
+    expect(structured.findings.map((finding: { check: string; ref: string }) => [finding.check, finding.ref])).toEqual([['missing-accessible-name', 'b0']]);
+    expect(structured.inconclusiveNames).toEqual({ count: 1, elements: [{ ref: 'b1', role: 'button', selector: 'button#unmeasured' }] });
     const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
     expect(report.inconclusiveNames).toEqual(structured.inconclusiveNames);
     expect(report.countByCheck['missing-accessible-name']).toBe(1);
   });
 
   it('does not ask a frame that refused the axe copy to measure names', async () => {
-    // Every batch of that frame is collected without names, not just the one
-    // whose installation failed: the copy is not there to read from.
-    const harness = createToolHarness({
-      snapshot: snapshotOf(Array.from({ length: 401 }, (_, index) => ({ role: 'button', ref: `b${index}` }))),
-      installAxe: 'reject',
-    });
-
+    const harness = createToolHarness({ snapshot: buttonSnapshot(401), installAxe: 'reject' });
     const result = await run(harness, 401);
     const collects = harness.frame.evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect !== 'string');
     expect(collects.length).toBeGreaterThan(1);
-    expect(collects.every(([, input]: [unknown, { measureNames: boolean }]) => ! input.measureNames)).toBe(true);
+    expect(collects.every(([, input]: [unknown, { measureNames: boolean }]) => !input.measureNames)).toBe(true);
     expect(result).toContain('WARNING: accessible names could not be measured for 401 of these');
   });
 
-  it('ends instead of hanging when a frame never answers anything', async () => {
-    // The installation timeout does not stop the work inside the frame; the
-    // audit must not queue measurement behind it. With nothing measured it
-    // ends the way an all-stale page does: an error, not a clean report.
-    const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }, { role: 'button', ref: 'b2' }]),
-      installAxe: 'hang',
-      frozen: true,
-      childFrames: true,
-    });
-
-    const rejection = expect(run(harness, 50)).rejects.toThrow('None of the 2 accessibility tree elements could be resolved');
+  it.each([
+    { name: 'with hanging axe installation', count: 2, checkNames: true, installAxe: 'hang' as const },
+    { name: 'without name checks', count: 1, checkNames: false, installAxe: undefined },
+  ])('ends instead of hanging on a frozen child frame $name', async ({ count, checkNames, installAxe }) => {
+    const harness = createToolHarness({ snapshot: buttonSnapshot(count), installAxe, frozen: true, childFrames: true });
+    const rejection = expect(run(harness, 50, checkNames)).rejects.toThrow(`None of the ${count} accessibility tree elements could be resolved`);
     await vi.runAllTimersAsync();
     await rejection;
+    if (!checkNames)
+      expect(harness.installs.count).toBe(0);
   });
 
-  it('is bounded on a child frame that stops answering even when names are not checked', async () => {
-    // Without an installation there is no refusal to learn from, so a child
-    // frame is read under the scan's budget on every read.
-    const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }]),
-      frozen: true,
-      childFrames: true,
-    });
-
-    const rejection = expect(run(harness, 50, false)).rejects.toThrow('None of the 1 accessibility tree elements could be resolved');
-    await vi.runAllTimersAsync();
-    await rejection;
-    expect(harness.installs.count).toBe(0);
-  });
-
-  it('is bounded on a main frame that stops answering, under its larger budget', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }]),
-      frozen: true,
-    });
-
-    const audit = run(harness, 50, false);
-    const outcome = audit.then(() => 'resolved', () => 'rejected');
-    // The child budget alone is not enough for the main frame.
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(harness.frame.evaluate).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(await outcome).toBe('rejected');
-    await expect(audit).rejects.toThrow('None of the 1 accessibility tree elements could be resolved');
-  });
-
-  it('gives a hanging main-frame installation the main frame\'s budget, not a child\'s', async () => {
-    // The installation carries no timeout of its own: the frame-work pool
-    // supplies it, from the frame the call names. Named the wrong frame, a
-    // main frame that is merely slow to install would be abandoned after the
-    // child budget and its names reported unmeasured.
-    const harness = createToolHarness({
-      snapshot: snapshotOf([{ role: 'button', ref: 'b1' }]),
-      installAxe: 'hang',
-    });
-
-    const audit = run(harness, 50);
+  it.each([
+    { name: 'frozen read', checkNames: false, frozen: true, installAxe: undefined, expectedInstalls: 0 },
+    { name: 'hanging axe installation', checkNames: true, frozen: false, installAxe: 'hang' as const, expectedInstalls: 1 },
+  ])('gives a main-frame $name the main frame budget, not a child budget', async ({ checkNames, frozen, installAxe, expectedInstalls }) => {
+    const harness = createToolHarness({ snapshot: buttonSnapshot(1), frozen, installAxe });
+    const audit = run(harness, 50, checkNames);
     let settled = false;
-    const outcome = audit.then(() => 'resolved', () => 'rejected').then(value => {
-      settled = true;
-      return value;
-    });
-    // Well past the child budget, still waiting on the installation alone.
+    const outcome = audit.then(() => 'resolved', () => 'rejected').then(value => { settled = true; return value; });
+
     await vi.advanceTimersByTimeAsync(5_000);
-    expect([settled, harness.installs.count]).toEqual([false, 1]);
+    expect([settled, harness.frame.evaluate.mock.calls.length, harness.installs.count]).toEqual([false, 1, expectedInstalls]);
     await vi.advanceTimersByTimeAsync(6_000);
     expect(await outcome).toBe('rejected');
     await expect(audit).rejects.toThrow('None of the 1 accessibility tree elements could be resolved');
@@ -639,14 +455,10 @@ describe('audit_screen_reader tool measurement', () => {
       ...Array.from({ length: 120 }, (_, index) => ({ role: 'button', ref: `f1e${index + 1}` })),
       ...Array.from({ length: 120 }, (_, index) => ({ role: 'button', ref: `f2e${index + 1}` })),
     ];
-    const harness = createToolHarness({
-      snapshot: snapshotOf(entries),
-      frameCount: 3,
-    });
+    const harness = createToolHarness({ snapshot: snapshotOf(entries), frameCount: 3 });
 
     const result = await run(harness, 360, false);
     expect(result).toContain('Elements analyzed: 360');
-    // Two frame groups per chunk, not one owner lookup per handle.
     expect(harness.ownerFrames.calls).toBe(4);
     expect(harness.frames.map(frame => frame.evaluate.mock.calls.flatMap(([, input]: [unknown, { elements: { ref: string }[] }]) =>
       Array.isArray(input) ? [] : input.elements.map(handle => handle.ref),
@@ -663,9 +475,7 @@ describe('audit_screen_reader tool measurement', () => {
     const harness = createToolHarness({ snapshot, frameCount: 2, factsFor: ref => ({ selector: ref }) });
     harness.frames[1].evaluate.mockRejectedValueOnce(new Error('Cannot adopt handle'));
 
-    const result = await measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot),
-        { maxElements: 4, checkNames: false });
-
+    const result = await measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 4, checkNames: false });
     expect([1, 2, 3, 4].map(index => result.factsByIndex.get(index)?.selector)).toEqual(['f1e1', 'e2', 'f1e3', 'f1e4']);
     expect(harness.ownerFrames.calls).toBe(4);
     expect(harness.disposals.count).toBe(4);
@@ -673,9 +483,8 @@ describe('audit_screen_reader tool measurement', () => {
 
   it('keeps a timed-out document check bounded without dropping adopted nodes or releasing handles early', async () => {
     const snapshot = snapshotOf(['f1e1', 'e2', 'f1e3', 'f1e4', 'f1e5'].map(ref => ({ role: 'button', ref })));
-    const harness = createToolHarness({ snapshot, frameCount: 2, ownerFramesByRef: { f1e5: 0 }, frameReadDelayFor: index => index === 1 ? 1_500 : 0 });
-    const pending = measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot),
-        { maxElements: 5, checkNames: false });
+    const harness = createToolHarness({ snapshot, frameCount: 2, ownerFramesByRef: { f1e5: 0 }, frameReadDelayFor: i => i === 1 ? 1_500 : 0 });
+    const pending = measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 5, checkNames: false });
     await vi.advanceTimersByTimeAsync(1_100);
     const result = await pending;
     expect([...result.factsByIndex.keys()]).toEqual([2, 5]);
@@ -695,12 +504,7 @@ describe('audit_screen_reader tool measurement', () => {
       '    - button [ref=f1e1]',
       '    - button "Cancel" [ref=f1e2]',
     ].join('\n');
-    const harness = createToolHarness({
-      snapshot,
-      frameCount: 2,
-      installAxe: 'reject',
-    });
-
+    const harness = createToolHarness({ snapshot, frameCount: 2, installAxe: 'reject' });
     const result = await run(harness, 50, true, false);
     expect(harness.installs.count).toBe(1);
     expect(result).toContain('WARNING: accessible names could not be measured for 1 of these');
@@ -708,11 +512,7 @@ describe('audit_screen_reader tool measurement', () => {
 
   it('uses distilled headings in reading-order descriptions when names are checked', async () => {
     const harness = createToolHarness({
-      snapshot: [
-        '- heading [level=2] [ref=e1]:',
-        '  - strong [ref=e2]',
-        '  - emphasis [ref=e3]',
-      ].join('\n'),
+      snapshot: ['- heading [level=2] [ref=e1]:', '  - strong [ref=e2]', '  - emphasis [ref=e3]'].join('\n'),
       factsFor: (ref, nameMeasured) => ({
         selector: `#${ref}`,
         rect: { x: ref === 'e2' ? 100 : 0, y: 0, width: 50, height: 20 },
@@ -722,21 +522,13 @@ describe('audit_screen_reader tool measurement', () => {
     });
 
     const result = await run(harness, 3);
-
     expect(result).toContain('Inside heading "Release details" (#e1)');
     expect(result).toContain('reading-order-mismatch | 1');
     expect(result).not.toContain('WARNING: accessible names could not be measured');
   });
 
   it('keeps measuring siblings when one ref no longer has an owner frame', async () => {
-    const harness = createToolHarness({
-      snapshot: snapshotOf([
-        { role: 'button', ref: 'f1e1' },
-        { role: 'button', ref: 'f1e2' },
-        { role: 'button', ref: 'f1e3' },
-      ]),
-      frameCount: 2,
-    });
+    const harness = createToolHarness({ snapshot: snapshotOf(['f1e1', 'f1e2', 'f1e3'].map(ref => ({ role: 'button', ref }))), frameCount: 2 });
     const baseResolve = harness.context.currentTabOrDie().page.$.getMockImplementation()!;
     let firstDetached = true;
     harness.context.currentTabOrDie().page.$.mockImplementation(async (selector: string) => {

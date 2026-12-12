@@ -5,10 +5,8 @@
 
 import fc from 'fast-check';
 import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import auditTextSpacingTools, { buildTextSpacingFindings } from '../../../src/tools/audits/auditTextSpacing.js';
 import { Response } from '../../../src/response.js';
 import { Tab } from '../../../src/browser/tab.js';
@@ -22,8 +20,57 @@ import {
 } from '../../../src/tools/audits/textSpacingMeasurement.js';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
+import { makeTempDir, useChromiumBrowser } from '../../helpers/fixtures.js';
 
 const emptyMeasurement: TextSpacingFrameMeasurement = { candidates: 1, measured: 1, truncated: 0, stoppedEarly: null, paragraphsTruncated: 0, stale: 0, overlapLinesTruncated: 0, clipped: [], overlaps: [], blocked: [] };
+const defaultMeasurement: TextSpacingFrameMeasurement = { ...emptyMeasurement, candidates: 2, measured: 2 };
+const spacingTool = auditTextSpacingTools.find(entry => entry.schema.name === 'audit_text_spacing')!;
+
+function createSpacingHarness(options: {
+  apply?: 'ok' | 'hang';
+  screenshot?: 'ok' | 'reject';
+  mainMeasurement?: TextSpacingFrameMeasurement;
+  childMeasure?: () => Promise<TextSpacingFrameMeasurement>;
+} = {}) {
+  const events: string[] = [];
+  const removals = { count: 0 };
+  const makeFrame = (isMain: boolean, measure: () => Promise<TextSpacingFrameMeasurement>): any => ({
+    parentFrame: () => isMain ? null : {},
+    url: () => isMain ? 'https://example.com/' : 'https://child.example/',
+    isDetached: () => false,
+    evaluate: vi.fn(async (fn: unknown) => {
+      if (fn === measureTextSpacing)
+        return measure();
+      if (fn === applyTextSpacing)
+        return options.apply === 'hang' ? new Promise(() => undefined) : 1;
+      if (fn === removeTextSpacing) {
+        removals.count++;
+        events.push(isMain ? 'main-remove' : 'child-remove');
+        return 1;
+      }
+      throw new Error('unexpected evaluate');
+    }),
+  });
+  const main = makeFrame(true, async () => options.mainMeasurement ?? defaultMeasurement);
+  const child = options.childMeasure ? makeFrame(false, options.childMeasure) : null;
+  const frames = child ? [main, child] : [main];
+  const page = {
+    frames: () => frames,
+    mainFrame: () => main,
+    url: () => 'https://example.com/',
+    screenshot: vi.fn(async () => {
+      if (options.screenshot === 'reject')
+        throw new Error('Protocol error: capture failed');
+    }),
+  };
+  const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` }, url: Tab.prototype.url, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
+  const context: any = { currentTabOrDie: () => tab, config: {} };
+  const written: { file: string; data: string }[] = [];
+  vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file: any, data: any) => {
+    written.push({ file: String(file), data: String(data) });
+  });
+  return { context, page, main, child, events, removals, written };
+}
 
 describe('buildTextSpacingFindings', () => {
   it('names the clipping box and tailors the fix to how it clips', () => {
@@ -63,59 +110,20 @@ describe('buildTextSpacingFindings', () => {
   });
 });
 
-describe('audit_text_spacing screenshot failure handling', () => {
-  const tool = auditTextSpacingTools.find(entry => entry.schema.name === 'audit_text_spacing')!;
-  const measurement: TextSpacingFrameMeasurement = { ...emptyMeasurement, candidates: 2, measured: 2 };
-
+describe('audit_text_spacing tool handling, budgets and timeouts', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  function harness(options: { apply: 'ok' | 'hang'; screenshot: 'ok' | 'reject' }) {
-    const removals = { count: 0 };
-    const frame: any = {
-      parentFrame: () => null,
-      url: () => 'https://example.com/',
-      isDetached: () => false,
-      evaluate: vi.fn(async (fn: unknown) => {
-        if (fn === measureTextSpacing)
-          return measurement;
-        if (fn === applyTextSpacing)
-          return options.apply === 'hang' ? new Promise(() => undefined) : 1;
-        if (fn === removeTextSpacing) {
-          removals.count++;
-          return 1;
-        }
-        throw new Error('unexpected evaluate');
-      }),
-    };
-    const page = {
-      frames: () => [frame],
-      mainFrame: () => frame,
-      url: () => 'https://example.com/',
-      screenshot: vi.fn(async () => {
-        if (options.screenshot === 'reject')
-          throw new Error('Protocol error: capture failed');
-      }),
-    };
-    const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` }, url: Tab.prototype.url, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
-    const context: any = { currentTabOrDie: () => tab, config: {} };
-    const written: string[] = [];
-    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file: any) => {
-      written.push(String(file));
-    });
-    return { context, page, removals, written };
-  }
-
   it('keeps the JSON report and reports the error when the screenshot capture fails', async () => {
-    const { context, removals, written } = harness({ apply: 'ok', screenshot: 'reject' });
+    const { context, removals, written } = createSpacingHarness({ apply: 'ok', screenshot: 'reject' });
     const response = new Response(context, 'audit_text_spacing', {});
-    await tool.handle(context, tool.schema.inputSchema.parse({ screenshot: true }), response);
+    await spacingTool.handle(context, spacingTool.schema.inputSchema.parse({ screenshot: true }), response);
     const text = response.result();
     expect(text).toContain('WARNING: no screenshot was saved: the screenshot could not be captured (Protocol error: capture failed).');
     expect(text).not.toContain('Screenshot (overrides applied)');
-    expect(written.some(file => file.includes('audit-text-spacing-') && file.endsWith('.json'))).toBe(true);
+    expect(written.some(entry => entry.file.includes('audit-text-spacing-') && entry.file.endsWith('.json'))).toBe(true);
     expect((response.structuredContent() as any).screenshot).toBeNull();
     expect(removals.count).toBe(1);
   });
@@ -125,14 +133,13 @@ describe('audit_text_spacing screenshot failure handling', () => {
         async (requested, applied, captured) => {
           vi.useFakeTimers();
           try {
-            const { context, page } = harness({ apply: applied ? 'ok' : 'hang', screenshot: captured ? 'ok' : 'reject' });
-            const frame = page.mainFrame();
-            const evaluate = frame.evaluate.getMockImplementation();
+            const { context, page, main } = createSpacingHarness({ apply: applied ? 'ok' : 'hang', screenshot: captured ? 'ok' : 'reject' });
+            const evaluate = main.evaluate.getMockImplementation();
             const measurementGate = Promise.withResolvers<void>();
             const capture = Promise.withResolvers<void>();
             const cleanup = Promise.withResolvers<void>();
             const events: string[] = [];
-            frame.evaluate.mockImplementation(async (fn: unknown, args: unknown) => {
+            main.evaluate.mockImplementation(async (fn: unknown, args: unknown) => {
               if (fn === measureTextSpacing) {
                 events.push('measure');
                 await measurementGate.promise;
@@ -159,7 +166,7 @@ describe('audit_text_spacing screenshot failure handling', () => {
               }
             });
             const responses = requested.map(() => new Response(context, 'audit_text_spacing', {}));
-            const runs = requested.map((screenshot, i) => tool.handle(context, tool.schema.inputSchema.parse({ screenshot }), responses[i]));
+            const runs = requested.map((screenshot, i) => spacingTool.handle(context, spacingTool.schema.inputSchema.parse({ screenshot }), responses[i]));
             const firstScreenshot = requested.indexOf(true);
             try {
               await vi.advanceTimersByTimeAsync(0);
@@ -200,62 +207,16 @@ describe('audit_text_spacing screenshot failure handling', () => {
 
   it('bounds re-applying the overrides so a stalled frame cannot block cleanup or the report', async () => {
     vi.useFakeTimers();
-    const { context, page, removals, written } = harness({ apply: 'hang', screenshot: 'ok' });
+    const { context, page, removals, written } = createSpacingHarness({ apply: 'hang', screenshot: 'ok' });
     const response = new Response(context, 'audit_text_spacing', {});
-    const run = tool.handle(context, tool.schema.inputSchema.parse({ screenshot: true }), response);
+    const run = spacingTool.handle(context, spacingTool.schema.inputSchema.parse({ screenshot: true }), response);
     await vi.advanceTimersByTimeAsync(16_000);
     await run;
     expect(response.result()).toContain('WARNING: no screenshot was saved: the overrides could not be re-applied to main frame.');
     expect(page.screenshot).not.toHaveBeenCalled();
     expect(removals.count).toBe(1);
-    expect(written.some(file => file.endsWith('.json'))).toBe(true);
+    expect(written.some(entry => entry.file.endsWith('.json'))).toBe(true);
   });
-});
-
-describe('audit_text_spacing frame budgets and timeouts', () => {
-  const tool = auditTextSpacingTools.find(entry => entry.schema.name === 'audit_text_spacing')!;
-  const measurement: TextSpacingFrameMeasurement = { ...emptyMeasurement, candidates: 2, measured: 2 };
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
-
-  function harness(childMeasure: () => Promise<TextSpacingFrameMeasurement>, mainMeasurement = measurement) {
-    const events: string[] = [];
-    const frameOf = (isMain: boolean, measure: () => Promise<TextSpacingFrameMeasurement>): any => ({
-      parentFrame: () => isMain ? null : {},
-      url: () => isMain ? 'https://example.com/' : 'https://child.example/',
-      isDetached: () => false,
-      evaluate: vi.fn(async (fn: unknown) => {
-        if (fn === measureTextSpacing)
-          return measure();
-        if (fn === removeTextSpacing) {
-          events.push(isMain ? 'main-remove' : 'child-remove');
-          return 1;
-        }
-        throw new Error('unexpected evaluate');
-      }),
-    });
-    const main = frameOf(true, async () => mainMeasurement);
-    const child = frameOf(false, childMeasure);
-    const page = { frames: () => [main, child], mainFrame: () => main, url: () => 'https://example.com/', screenshot: vi.fn() };
-    const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` }, url: Tab.prototype.url, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
-    const context: any = { currentTabOrDie: () => tab, config: {} };
-    const written: { file: string; data: string }[] = [];
-    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file: any, data: any) => {
-      written.push({ file: String(file), data: String(data) });
-    });
-    return { context, events, main, child, written };
-  }
-
-  async function run(context: any, advanceMs: number) {
-    const response = new Response(context, 'audit_text_spacing', {});
-    const pending = tool.handle(context, tool.schema.inputSchema.parse({}), response);
-    await vi.advanceTimersByTimeAsync(advanceMs);
-    await pending;
-    return response;
-  }
 
   it('property: late frame cleanup is reported truthfully in both partial reports and no-result errors', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 5001, max: 6999 }), fc.boolean(), fc.boolean(),
@@ -263,13 +224,15 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
           vi.useFakeTimers();
           try {
             const delay = arrival + (tooLate ? 2000 : 0);
-            const setup = harness(() => new Promise(resolve => setTimeout(() => {
-              setup.events.push('child-measure-ended');
-              resolve(measurement);
-            }, delay)),
-                { ...measurement, measured: empty ? 0 : measurement.measured, stoppedEarly: empty ? 'node-limit' : null });
+            const setup = createSpacingHarness({
+              childMeasure: () => new Promise(resolve => setTimeout(() => {
+                setup.events.push('child-measure-ended');
+                resolve(defaultMeasurement);
+              }, delay)),
+              mainMeasurement: { ...defaultMeasurement, measured: empty ? 0 : defaultMeasurement.measured, stoppedEarly: empty ? 'node-limit' : null },
+            });
             const response = new Response(setup.context, 'audit_text_spacing', {});
-            const outcome = tool.handle(setup.context, tool.schema.inputSchema.parse({}), response)
+            const outcome = spacingTool.handle(setup.context, spacingTool.schema.inputSchema.parse({}), response)
                 .then(() => ({ ok: true, message: response.result() }), error => ({ ok: false, message: String(error) }));
             await vi.runAllTimersAsync();
             const result = await outcome;
@@ -293,8 +256,15 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
 
   it('passes the in-page budgets and surfaces partial coverage', async () => {
     vi.useFakeTimers();
-    const setup = harness(async () => measurement, { ...measurement, truncated: 5, stoppedEarly: 'time-limit', paragraphsTruncated: 2 });
-    const response = await run(setup.context, 0);
+    const setup = createSpacingHarness({
+      childMeasure: async () => defaultMeasurement,
+      mainMeasurement: { ...defaultMeasurement, truncated: 5, stoppedEarly: 'time-limit', paragraphsTruncated: 2 },
+    });
+    const response = new Response(setup.context, 'audit_text_spacing', {});
+    const pending = spacingTool.handle(setup.context, spacingTool.schema.inputSchema.parse({}), response);
+    await vi.advanceTimersByTimeAsync(0);
+    await pending;
+
     const argsOf = (frame: any) => frame.evaluate.mock.calls.find(([fn]: [unknown]) => fn === measureTextSpacing)[1];
     expect(argsOf(setup.main)).toMatchObject({ maxNodes: 100_000, timeBudgetMs: 10_000 });
     expect(argsOf(setup.child)).toMatchObject({ maxNodes: 100_000, timeBudgetMs: 3_000 });
@@ -310,8 +280,9 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
   it('reports the time budget instead of an empty page when it ran out before any text was measured', async () => {
     vi.useFakeTimers();
     const unmeasured = { ...emptyMeasurement, candidates: 3, measured: 0, truncated: 3 };
-    const setup = harness(async () => unmeasured, { ...unmeasured, stoppedEarly: 'time-limit' });
-    const pending = expect(tool.handle(setup.context, tool.schema.inputSchema.parse({}), new Response(setup.context, 'audit_text_spacing', {}))).rejects.toThrow('Text spacing measurement stopped before any text was measured (main frame: in-page time budget reached), so nothing was evaluated');
+    const setup = createSpacingHarness({ childMeasure: async () => unmeasured, mainMeasurement: { ...unmeasured, stoppedEarly: 'time-limit' } });
+    const pending = expect(spacingTool.handle(setup.context, spacingTool.schema.inputSchema.parse({}), new Response(setup.context, 'audit_text_spacing', {})))
+        .rejects.toThrow('Text spacing measurement stopped before any text was measured (main frame: in-page time budget reached), so nothing was evaluated');
     await vi.advanceTimersByTimeAsync(0);
     await pending;
   });
@@ -320,11 +291,12 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
     ['the main frame reached its discovery budget', { stoppedEarly: 'node-limit' as const, truncated: 3 }, 'Text spacing measurement stopped before any text was measured (main frame: more than 100000 elements)'],
     ['the main frame had no text', {}, 'No visible text was found to measure'],
   ])('keeps the reload warning when %s and a timed-out child frame was not confirmed clean', async (_label, mainResult, message) => {
-    // The no-result errors dropped releaseFailedFrames' verdict, so callers
-    // never learned the child frame might still be styled.
     vi.useFakeTimers();
-    const setup = harness(() => new Promise(() => undefined), { ...emptyMeasurement, candidates: 3, measured: 0, ...mainResult });
-    const pending = tool.handle(setup.context, tool.schema.inputSchema.parse({}), new Response(setup.context, 'audit_text_spacing', {}));
+    const setup = createSpacingHarness({
+      childMeasure: () => new Promise(() => undefined),
+      mainMeasurement: { ...emptyMeasurement, candidates: 3, measured: 0, ...mainResult },
+    });
+    const pending = spacingTool.handle(setup.context, spacingTool.schema.inputSchema.parse({}), new Response(setup.context, 'audit_text_spacing', {}));
     const assertion = expect(pending).rejects.toThrow(message);
     const warning = expect(pending).rejects.toThrow('The page may still carry the spacing overrides (https://child.example/): reload it.');
     await vi.advanceTimersByTimeAsync(10_000);
@@ -337,31 +309,40 @@ describe('audit_text_spacing frame budgets and timeouts', () => {
 const hasBundledChromium = fs.existsSync(chromium.executablePath());
 
 describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => {
-  let browser: Browser;
-  let page: Page;
+  const browser = useChromiumBrowser();
 
-  beforeAll(async () => {
-    browser = await chromium.launch();
-  });
-  afterAll(async () => {
-    await browser?.close();
-  });
-  afterEach(async () => {
-    await page?.close();
-  });
-
-  async function measure(html: string, maxElements = 500, options: { maxOverlapLines?: number; maxNodes?: number; timeBudgetMs?: number } = {}) {
-    page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-    await page.setContent(`<!doctype html><html><body style="font: 16px/1.2 sans-serif; margin: 8px">${html}</body></html>`);
-    return page.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, ...options, overrides: textSpacingOverrides });
+  async function measure(
+    html: string,
+    options: { maxElements?: number; maxOverlapLines?: number; maxNodes?: number; timeBudgetMs?: number; waitRaf?: boolean; keepPage?: boolean } = {},
+  ) {
+    const page = await browser.get().newPage({ viewport: { width: 800, height: 600 } });
+    try {
+      await page.setContent(`<!doctype html><html><body style="font: 16px/1.2 sans-serif; margin: 8px">${html}</body></html>`);
+      if (options.waitRaf)
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const result = await page.evaluate(measureTextSpacing, {
+        layerName: `${textSpacingLayerPrefix}test`,
+        maxElements: options.maxElements ?? 500,
+        maxOverlapLines: options.maxOverlapLines ?? 200,
+        maxNodes: options.maxNodes ?? 100_000,
+        timeBudgetMs: options.timeBudgetMs ?? 10_000,
+        overrides: textSpacingOverrides,
+      });
+      if (options.keepPage)
+        return { result, page };
+      await page.close();
+      return { result, page: undefined as any };
+    } catch (error) {
+      await page.close();
+      throw error;
+    }
   }
 
   it('property: skipped elements consume discovery budget without consuming the text budget or leaking styles', async () => {
     await fc.assert(fc.asyncProperty(fc.nat(18), fc.integer({ min: 1, max: 12 }), fc.integer({ min: 3, max: 24 }),
         async (skipped, paragraphs, budget) => {
-          // html, head and body precede the script and paragraph elements.
           const html = '<script></script>'.repeat(skipped) + '<p>Word</p>'.repeat(paragraphs);
-          const result = await measure(html, 500, { maxNodes: budget });
+          const { result, page } = await measure(html, { maxNodes: budget, keepPage: true });
           try {
             const measured = Math.min(paragraphs, Math.max(0, budget - 3 - skipped));
             expect(result.measured).toBe(measured);
@@ -373,80 +354,227 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
         }), { numRuns: 12, examples: [[20, 1, 10], [0, 3, 6], [4, 2, 3]] });
   });
 
-  it('stops at the in-page time budget, compares nothing unmeasured, and still removes the overrides', async () => {
-    const result = await measure('<p id="p">Some text</p>', 500, { timeBudgetMs: 0 });
-    expect(result).toMatchObject({ stoppedEarly: 'time-limit', measured: 0, clipped: [], overlaps: [] });
-    expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
-  });
-
-  it('caps verified paragraphs at maxElements and counts the rest', async () => {
-    const result = await measure(Array.from({ length: 5 }, () => '<p><span>Child text</span></p>').join(''), 2);
-    expect(result).toMatchObject({ stoppedEarly: null, paragraphsTruncated: 3, truncated: 3 });
-  });
-
-  it('reports nothing for content that reflows with the spacing', async () => {
-    const result = await measure(`
-      <h1>Heading</h1>
-      <p>A paragraph that is free to wrap onto as many lines as it needs.</p>
-      <button style="padding: 4px 8px; min-height: 24px">Flexible button</button>
-      <div style="width: 160px; overflow: hidden"><span>Wraps inside a width-limited box that hides overflow</span></div>`);
-    expect(result).toMatchObject({ measured: 4, truncated: 0, stale: 0, clipped: [], overlaps: [], blocked: [] });
-  });
-
-  it('flags a fixed-height box that clips text once spacing grows, naming the clipping ancestor', async () => {
-    const result = await measure(`<div id="card" style="width: 200px; height: 40px; overflow: hidden"><p style="margin: 0">A card with two lines of text that fits now.</p></div>`);
-    expect(result.clipped).toEqual([expect.objectContaining({
-      selector: '#card > p',
-      hiddenPercentBefore: 0,
-      clippedBy: expect.objectContaining({ selector: '#card', overflowY: 'hidden', height: '40px' }),
-    })]);
-    expect(result.clipped[0].hiddenPercentAfter).toBeGreaterThan(5);
-  });
-
-  it('flags a single-line truncated label', async () => {
-    const result = await measure(`<button id="cta" style="font: 16px sans-serif; width: 165px; padding: 0; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Subscribe to updates</button>`);
-    expect(result.clipped).toEqual([expect.objectContaining({
-      selector: '#cta',
-      hiddenPercentBefore: 0,
-      clippedBy: expect.objectContaining({ selector: '#cta', whiteSpace: 'nowrap', textOverflow: 'ellipsis', height: 'auto', width: '165px' }),
-    })]);
-    // An auto-height box must not be blamed for a fixed height it never had.
-    const [finding] = buildTextSpacingFindings([{ frameUrl: null, measurement: result }]);
-    expect(finding.problem).not.toContain('height:');
-    expect(finding.fix).toBe('On #cta: allow the text to wrap instead of truncating it on one line; or stop hiding the overflow (overflow: visible, or auto if a scrollbar is acceptable).');
-  });
-
   it('property: fix advice distinguishes author-set height constraints from the used height of an auto-sized box', async () => {
     await fc.assert(fc.asyncProperty(fc.constantFrom('auto', 'height', 'max-height'), fc.integer({ min: 25, max: 55 }),
         async (kind, pixels) => {
           const size = kind === 'auto' ? '' : kind + ':' + pixels + 'px;';
-          const result = await measure('<button id="cta" style="' + size +
+          const { result } = await measure('<button id="cta" style="' + size +
             'font:16px sans-serif;width:165px;padding:0;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Subscribe to updates</button>');
-          try {
-            const [finding] = buildTextSpacingFindings([{ frameUrl: null, measurement: result }]);
-            expect(finding).toMatchObject({ check: 'text-clipped', selector: '#cta' });
-            expect(finding.fix.includes('fixed height/max-height')).toBe(kind !== 'auto');
-          } finally {
-            await page.close();
-          }
+          const [finding] = buildTextSpacingFindings([{ frameUrl: null, measurement: result }]);
+          expect(finding).toMatchObject({ check: 'text-clipped', selector: '#cta' });
+          expect(finding.fix.includes('fixed height/max-height')).toBe(kind !== 'auto');
         }), { numRuns: 7, examples: [['auto', 24], ['max-height', 40], ['height', 30]] });
   });
 
-  it('flags text that newly overlaps other text, but not text that already overlapped', async () => {
-    const result = await measure(`
-      <div style="position: relative; height: 24px; width: 400px">
-        <span id="left" style="position: absolute; left: 0; white-space: nowrap">Left label text</span>
-        <span id="right" style="position: absolute; left: 110px">Right</span>
-      </div>
-      <div style="position: relative; height: 24px; width: 400px">
-        <span id="under" style="position: absolute; left: 0">Already</span>
-        <span id="over" style="position: absolute; left: 10px">overlapping</span>
-      </div>`);
-    expect(result.overlaps).toEqual([expect.objectContaining({ selector: '#left', otherSelector: '#right', text: 'Left label text', otherText: 'Right' })]);
+  it('property: an existing intersection suppresses a spacing overlap only if its line was within the comparison budget', async () => {
+    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 9 }), fc.integer({ min: 1, max: 10 }), async (last, limit) => {
+      const lines = Array<string>(last + 1).fill('wide label').join('<br>');
+      const html = '<style>span { position:absolute;left:0;font:20px/1 monospace;white-space:pre }</style>' +
+          '<span id="lines" style="top:0">' + lines + '</span>' +
+          '<span id="peer" style="top:calc(' + 60 * last + 'px - ' + 2 * last + 'lh)">peer</span>';
+      const { result } = await measure(html, { maxOverlapLines: limit });
+      expect(result.overlaps.map(({ selector, otherSelector }) => [selector, otherSelector]))
+          .toEqual(last < limit ? [] : [['#lines', '#peer']]);
+      expect(result.overlapLinesTruncated).toBe(last < limit ? 0 : 1);
+    }), { numRuns: 10, examples: [[200, 200], [200, 201]] });
+  });
+
+  it.each<{
+    name: string;
+    html: string;
+    options?: Parameters<typeof measure>[1];
+    check: (result: TextSpacingFrameMeasurement) => void;
+  }>([
+    {
+      name: 'caps verified paragraphs at maxElements',
+      html: Array.from({ length: 5 }, () => '<p><span>Child text</span></p>').join(''),
+      options: { maxElements: 2 },
+      check: r => expect(r).toMatchObject({ stoppedEarly: null, paragraphsTruncated: 3, truncated: 3 }),
+    },
+    {
+      name: 'reports nothing for reflowing content',
+      html: '<h1>Heading</h1><p>A paragraph that is free to wrap onto as many lines as it needs.</p><button style="padding: 4px 8px; min-height: 24px">Flexible button</button><div style="width: 160px; overflow: hidden"><span>Wraps inside a width-limited box that hides overflow</span></div>',
+      check: r => expect(r).toMatchObject({ measured: 4, truncated: 0, stale: 0, clipped: [], overlaps: [], blocked: [] }),
+    },
+    {
+      name: 'fixed-height ancestor clips text after spacing',
+      html: '<div id="card" style="width: 200px; height: 40px; overflow: hidden"><p style="margin: 0">A card with two lines of text that fits now.</p></div>',
+      check: r => {
+        expect(r.clipped).toEqual([expect.objectContaining({ selector: '#card > p', hiddenPercentBefore: 0, clippedBy: expect.objectContaining({ selector: '#card', overflowY: 'hidden', height: '40px' }) })]);
+        expect(r.clipped[0].hiddenPercentAfter).toBeGreaterThan(5);
+      },
+    },
+    {
+      name: 'single-line truncated label with auto height',
+      html: '<button id="cta" style="font: 16px sans-serif; width: 165px; padding: 0; border: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Subscribe to updates</button>',
+      check: r => {
+        expect(r.clipped).toEqual([expect.objectContaining({ selector: '#cta', hiddenPercentBefore: 0, clippedBy: expect.objectContaining({ selector: '#cta', whiteSpace: 'nowrap', textOverflow: 'ellipsis', height: 'auto', width: '165px' }) })]);
+        const [finding] = buildTextSpacingFindings([{ frameUrl: null, measurement: r }]);
+        expect(finding.problem).not.toContain('height:');
+        expect(finding.fix).toBe('On #cta: allow the text to wrap instead of truncating it on one line; or stop hiding the overflow (overflow: visible, or auto if a scrollbar is acceptable).');
+      },
+    },
+    {
+      name: 'newly overlapping text vs already overlapping text',
+      html: '<div style="position: relative; height: 24px; width: 400px"><span id="left" style="position: absolute; left: 0; white-space: nowrap">Left label text</span><span id="right" style="position: absolute; left: 110px">Right</span></div><div style="position: relative; height: 24px; width: 400px"><span id="under" style="position: absolute; left: 0">Already</span><span id="over" style="position: absolute; left: 10px">overlapping</span></div>',
+      check: r => expect(r.overlaps).toEqual([expect.objectContaining({ selector: '#left', otherSelector: '#right', text: 'Left label text', otherText: 'Right' })]),
+    },
+    {
+      name: 'paragraph spacing pushing text out of fixed-height box',
+      html: '<div id="box" style="height: 60px; overflow: hidden; width: 600px"><p style="margin: 0 0 4px">First paragraph</p><p id="second" style="margin: 0">Second paragraph</p></div>',
+      check: r => expect(r.clipped.map(entry => entry.selector)).toContain('#second'),
+    },
+    {
+      name: 'visually hidden sr-only text already clipped before overrides',
+      html: '<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap">Screen reader only label</span><p>Visible</p>',
+      check: r => expect(r).toMatchObject({ clipped: [], measured: 2 }),
+    },
+    {
+      name: 'hidden elements skipped from maxElements budget',
+      html: '<p style="display: none">gone</p><p style="visibility: hidden">invisible</p><p style="opacity: 0">transparent</p><p id="one">One</p><p>Two</p>',
+      options: { maxElements: 1 },
+      check: r => expect(r).toMatchObject({ candidates: 2, measured: 1, truncated: 1 }),
+    },
+    {
+      name: 'author !important overridden while inline !important is reported blocked',
+      html: '<style>.tight { letter-spacing: 0 !important; line-height: 1 !important; }</style><p class="tight">Author stylesheet</p><p id="inline" style="letter-spacing: 0 !important; word-spacing: 0 !important">Inline important</p>',
+      check: r => expect(r.blocked).toEqual([{ selector: '#inline', text: 'Inline important', properties: ['letter-spacing', 'word-spacing'], inlineImportant: ['letter-spacing', 'word-spacing'] }]),
+    },
+    {
+      name: 'sibling-type selector numbering with hidden siblings and duplicate IDs',
+      html: '<main id="list"><section id="item"><span style="letter-spacing: 0 !important">First</span></section><aside style="letter-spacing: 0 !important">Note</aside><section hidden></section><section id="item"><span style="letter-spacing: 0 !important">Last</span></section></main>',
+      check: r => expect(r.blocked.map(e => e.selector)).toEqual(['#list > section:nth-of-type(1) > span', '#list > aside', '#list > section:nth-of-type(3) > span']),
+    },
+    {
+      name: 'form field shadowing children collection',
+      html: '<form id="form"><input name="children"><label style="letter-spacing: 0 !important">Children</label></form>',
+      check: r => expect(r.blocked.map(e => e.selector)).toEqual(['#form > label']),
+    },
+    {
+      name: 'clipping checked past the overlap line limit (60 lines)',
+      html: `<div style="height: 1000px; overflow: hidden"><div id="long" style="white-space: pre; font: 16px/1 sans-serif">${Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join('\n')}</div></div>`,
+      check: r => {
+        expect(r.clipped).toEqual([expect.objectContaining({ selector: '#long' })]);
+        expect(r.clipped[0].hiddenPercentBefore).toBeLessThan(1);
+        expect(r.clipped[0].hiddenPercentAfter).toBeGreaterThan(25);
+        expect(r.overlapLinesTruncated).toBe(0);
+      },
+    },
+    {
+      name: 'paragraph spacing verified when text sits only in child elements',
+      html: '<p id="nested" style="margin-bottom: 0 !important"><span>First paragraph</span></p><p><span>Second</span></p>',
+      check: r => expect(r.blocked).toEqual([{ selector: '#nested', text: 'First paragraph', properties: ['margin-bottom'], inlineImportant: ['margin-bottom'] }]),
+    },
+    {
+      name: 'display: contents text is measured and clipped by ancestor',
+      html: '<div id="box" style="width: 200px; height: 20px; overflow: hidden"><span id="contents" style="display: contents">A label that wraps onto a second line once spaced</span></div>',
+      check: r => expect(r).toMatchObject({ measured: 1, clipped: [expect.objectContaining({ selector: '#contents', clippedBy: expect.objectContaining({ selector: '#box' }) })] }),
+    },
+    {
+      name: 'hidden display: contents contributes nothing',
+      html: '<span style="display: contents; visibility: hidden">Hidden</span><p>Visible</p>',
+      check: r => expect(r.measured).toBe(1),
+    },
+    {
+      name: 'visible display: contents child of hidden display: contents parent',
+      html: '<div id="box" style="width: 200px; height: 20px; overflow: hidden"><span style="display: contents; visibility: hidden"><span id="shown" style="display: contents; visibility: visible">A label that wraps onto a second line once spaced</span></span></div>',
+      check: r => expect(r).toMatchObject({ measured: 1, clipped: [expect.objectContaining({ selector: '#shown', clippedBy: expect.objectContaining({ selector: '#box' }) })] }),
+    },
+    {
+      name: 'absolutely positioned label escaping non-containing overflow: hidden',
+      html: '<div style="position: relative; width: 600px; height: 60px"><div style="width: 130px; height: 20px; overflow: hidden"><span id="label" style="position: absolute; left: 0; top: 0; white-space: nowrap">Absolutely positioned</span></div></div>',
+      check: r => expect(r.clipped).toEqual([]),
+    },
+    {
+      name: 'absolutely positioned label clipped by its containing overflow: hidden box',
+      html: '<div id="wrap" style="position: relative; width: 175px; height: 20px; overflow: hidden"><span id="label" style="position: absolute; left: 0; top: 0; white-space: nowrap">Absolutely positioned</span></div>',
+      check: r => expect(r.clipped).toEqual([expect.objectContaining({ selector: '#label', clippedBy: expect.objectContaining({ selector: '#wrap' }) })]),
+    },
+    {
+      name: 'scroll container hides overflow without reporting clip or overlap',
+      html: '<div id="scroller" style="width: 300px; height: 60px; overflow: auto"><p style="margin: 0">First line of text<br>Second line of text<br>Third line of text</p></div><span id="after" style="display: block; margin-top: -2px">Label right below the scroll box</span>',
+      check: r => expect(r).toMatchObject({ clipped: [], overlaps: [] }),
+    },
+    {
+      name: 'overflow: visible spills onto following label as overlap',
+      html: '<div style="width: 300px; height: 60px"><p id="spill" style="margin: 0">First line of text<br>Second line of text<br>Third line of text</p></div><span id="after" style="display: block; margin-top: -2px">Label right below the box</span>',
+      check: r => expect(r.overlaps).toEqual([expect.objectContaining({ selector: '#spill', otherSelector: '#after' })]),
+    },
+    {
+      name: 'content-visibility: auto acts as clipping containing block',
+      html: '<div id="wrap" style="content-visibility: auto; contain-intrinsic-size: 175px 20px; width: 175px; height: 20px"><span id="label" style="position: absolute; left: 0; top: 0; white-space: nowrap">Absolutely positioned</span></div>',
+      options: { maxElements: 50, waitRaf: true },
+      check: r => expect(r.clipped).toEqual([expect.objectContaining({ selector: '#label', clippedBy: expect.objectContaining({ selector: '#wrap' }) })]),
+    },
+    {
+      name: 'overlap truncation counted when only baseline exceeds line limit',
+      html: `<div style="height: 2300px; overflow: hidden"><div style="white-space: pre; font: 8px/1 sans-serif">${Array.from({ length: 250 }, (_, i) => `Line ${i + 1}`).join('\n')}</div></div>`,
+      check: r => expect(r.overlapLinesTruncated).toBe(1),
+    },
+    {
+      name: 'overflow on non-replaced inline box does not clip',
+      html: '<div id="card" style="width: 200px; height: 40px; overflow: hidden"><p style="margin: 0"><span id="inline" style="overflow: hidden">A card with two lines of text that fits now.</span></p></div>',
+      check: r => expect(r.clipped).toEqual([expect.objectContaining({ selector: '#inline', hiddenPercentBefore: 0, clippedBy: expect.objectContaining({ selector: '#card' }) })]),
+    },
+    {
+      name: 'scrollable contain: paint box does not lose content',
+      html: '<div style="contain: paint; overflow: auto; width: 300px; height: 40px"><p style="margin: 0">First line of text<br>Second line of text</p></div>',
+      options: { maxElements: 50, waitRaf: true },
+      check: r => expect(r).toMatchObject({ measured: 1, clipped: [] }),
+    },
+    {
+      name: 'scrollable content-visibility: auto box does not lose content',
+      html: '<div style="content-visibility: auto; contain-intrinsic-size: 300px 40px; overflow: auto; width: 300px; height: 40px"><p style="margin: 0">First line of text<br>Second line of text</p></div>',
+      options: { maxElements: 50, waitRaf: true },
+      check: r => expect(r).toMatchObject({ measured: 1, clipped: [] }),
+    },
+    {
+      name: 'non-scrollable contain: paint box clips overflowing content',
+      html: '<div id="box" style="contain: paint; width: 300px; height: 40px"><p style="margin: 0">First line of text<br>Second line of text</p></div>',
+      check: r => expect(r.clipped).toEqual([expect.objectContaining({ clippedBy: expect.objectContaining({ selector: '#box' }) })]),
+    },
+  ])('measures CSS behavior: $name', async ({ html, options, check }) => {
+    const { result } = await measure(html, options);
+    check(result);
+  });
+
+  it('stops at timeBudgetMs=0 and leaves page styles and non-tool sheets untouched', async () => {
+    const { result, page } = await measure('<p id="p">Some text</p>', { timeBudgetMs: 0, keepPage: true });
+    try {
+      expect(result).toMatchObject({ stoppedEarly: 'time-limit', measured: 0, clipped: [], overlaps: [] });
+      expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
+    } finally {
+      await page.close();
+    }
+
+    const clean = await measure('<p id="p">Some text</p>', { keepPage: true });
+    try {
+      expect(await clean.page.evaluate(() => ({
+        adopted: document.adoptedStyleSheets.length,
+        letterSpacing: getComputedStyle(document.getElementById('p')!).letterSpacing,
+        lineHeight: getComputedStyle(document.getElementById('p')!).lineHeight,
+        marginBottom: getComputedStyle(document.getElementById('p')!).marginBottom,
+      }))).toEqual({ adopted: 0, letterSpacing: 'normal', lineHeight: '19.2px', marginBottom: '16px' });
+    } finally {
+      await clean.page.close();
+    }
+
+    const sheetPage = await browser.newPage();
+    await sheetPage.setContent('<p>x</p><div id="host"></div>');
+    await sheetPage.evaluate(prefix => {
+      const own = new CSSStyleSheet();
+      own.replaceSync('p { color: red }');
+      const ours = new CSSStyleSheet();
+      ours.replaceSync(`@layer ${prefix}abc { * { letter-spacing: 1em } }`);
+      document.adoptedStyleSheets = [own, ours];
+      document.getElementById('host')!.attachShadow({ mode: 'open' }).adoptedStyleSheets = [ours];
+    }, textSpacingLayerPrefix);
+    expect(await sheetPage.evaluate(removeTextSpacing, textSpacingLayerPrefix)).toBe(2);
+    expect(await sheetPage.evaluate(() => [document.adoptedStyleSheets.length, document.getElementById('host')!.shadowRoot!.adoptedStyleSheets.length])).toEqual([1, 0]);
   });
 
   it.each([1, 2, 3])('uses the first %i visible lines in both phases, retaining sweep order and the first largest box', async maxLines => {
-    const result = await measure(`
+    const { result, page } = await measure(`
       <style>
         span { position: absolute; font: 20px/1 monospace; white-space: pre; left: 0; }
         .lower { top: 160px; }
@@ -455,253 +583,63 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       <span class="lower" id="short-first">XX<br>XXXXXXXXXXXXXXXXXXXX</span>
       <span class="lower" id="moves-closer" style="left: calc(240px - 8lh)">x<br>x</span>
       <span class="upper" id="wide">XXXXXXXXXX<br>XXXXXXXXXX<br>XXXXXXXXXX</span>
-      <span class="upper" id="moves-in" style="left: calc(1500px - 50lh)">xx<br>yyyy<br>zzzz</span>`, 500, { maxOverlapLines: maxLines });
-    // At 30px line-height both peers have moved to x=0. Their text rectangles
-    // are wholly inside the wider labels, so they give font-independent expected coordinates.
-    await page.evaluate(applyTextSpacing, { layerName: textSpacingLayerPrefix + 'expected', overrides: textSpacingOverrides });
-    const boxes = await page.evaluate(cap => {
-      const rect = (id: string, line: number) => {
-        const range = document.createRange();
-        range.selectNodeContents(document.getElementById(id)!.childNodes[line * 2]);
-        const { x, y, width, height } = range.getBoundingClientRect();
-        const round = (n: number) => Math.round(n * 10) / 10;
-        return { x: round(x), y: round(y), width: round(width), height: round(height) };
-      };
-      return { upper: rect('moves-in', cap === 1 ? 0 : 1), lower: rect('moves-closer', 0) };
-    }, maxLines);
-    const expected = [{ selector: '#wide', otherSelector: '#moves-in', overlap: boxes.upper }];
-    // The lower pair already overlapped on line two, but not on line one.
-    if (maxLines === 1)
-      expected.push({ selector: '#short-first', otherSelector: '#moves-closer', overlap: boxes.lower });
-    expect(result.overlaps.map(({ selector, otherSelector, overlap }) => ({ selector, otherSelector, overlap }))).toEqual(expected);
-    expect(result.overlapLinesTruncated).toBe([4, 2, 0][maxLines - 1]);
+      <span class="upper" id="moves-in" style="left: calc(1500px - 50lh)">xx<br>yyyy<br>zzzz</span>`, { maxOverlapLines: maxLines, keepPage: true });
+    try {
+      await page.evaluate(applyTextSpacing, { layerName: textSpacingLayerPrefix + 'expected', overrides: textSpacingOverrides });
+      const boxes = await page.evaluate((cap: number) => {
+        const rect = (id: string, line: number) => {
+          const range = document.createRange();
+          range.selectNodeContents(document.getElementById(id)!.childNodes[line * 2]);
+          const { x, y, width, height } = range.getBoundingClientRect();
+          const round = (n: number) => Math.round(n * 10) / 10;
+          return { x: round(x), y: round(y), width: round(width), height: round(height) };
+        };
+        return { upper: rect('moves-in', cap === 1 ? 0 : 1), lower: rect('moves-closer', 0) };
+      }, maxLines);
+      const expected = [{ selector: '#wide', otherSelector: '#moves-in', overlap: boxes.upper }];
+      if (maxLines === 1)
+        expected.push({ selector: '#short-first', otherSelector: '#moves-closer', overlap: boxes.lower });
+      expect(result.overlaps.map(({ selector, otherSelector, overlap }) => ({ selector, otherSelector, overlap }))).toEqual(expected);
+      expect(result.overlapLinesTruncated).toBe([4, 2, 0][maxLines - 1]);
+    } finally {
+      await page.close();
+    }
   });
 
   it('does not suppress a new overlap because baseline line 201 intersected', async () => {
     const lines = Array<string>(201).fill('wide label').join('<br>');
-    const result = await measure(`
+    const { result, page } = await measure(`
       <style>span { position: absolute; left: 0; font: 20px/1 monospace; white-space: pre; }</style>
       <span id="lines" style="top: 0">${lines}</span>
-      <span id="peer" style="top: calc(12000px - 400lh)">peer</span>`);
-    // At 20px line-height the peer is at y=4000 (line 201); at 30px it is at y=0.
-    expect(result.overlaps).toEqual([expect.objectContaining({ selector: '#lines', otherSelector: '#peer' })]);
-    expect(result.overlapLinesTruncated).toBe(1);
-    const uncapped = await page.evaluate(measureTextSpacing, { layerName: textSpacingLayerPrefix + 'control', maxElements: 500, maxOverlapLines: 201, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
-    expect(uncapped).toMatchObject({ candidates: 2, measured: 2, stoppedEarly: null, overlaps: [], overlapLinesTruncated: 0 });
+      <span id="peer" style="top: calc(12000px - 400lh)">peer</span>`, { keepPage: true });
+    try {
+      expect(result.overlaps).toEqual([expect.objectContaining({ selector: '#lines', otherSelector: '#peer' })]);
+      expect(result.overlapLinesTruncated).toBe(1);
+      const uncapped = await page.evaluate(measureTextSpacing, { layerName: textSpacingLayerPrefix + 'control', maxElements: 500, maxOverlapLines: 201, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
+      expect(uncapped).toMatchObject({ candidates: 2, measured: 2, stoppedEarly: null, overlaps: [], overlapLinesTruncated: 0 });
+    } finally {
+      await page.close();
+    }
   });
 
-  it('property: an existing intersection suppresses a spacing overlap only if its line was within the comparison budget', async () => {
-    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 9 }), fc.integer({ min: 1, max: 10 }), async (last, limit) => {
-      const lines = Array<string>(last + 1).fill('wide label').join('<br>');
-      // The peer moves from the last line (20px baseline line height) to the first (30px with spacing).
-      const html = '<style>span { position:absolute;left:0;font:20px/1 monospace;white-space:pre }</style>' +
-          '<span id="lines" style="top:0">' + lines + '</span>' +
-          '<span id="peer" style="top:calc(' + 60 * last + 'px - ' + 2 * last + 'lh)">peer</span>';
-      const result = await measure(html, 500, { maxOverlapLines: limit });
-      try {
-        expect(result.overlaps.map(({ selector, otherSelector }) => [selector, otherSelector]))
-            .toEqual(last < limit ? [] : [['#lines', '#peer']]);
-        expect(result.overlapLinesTruncated).toBe(last < limit ? 0 : 1);
-      } finally {
-        await page.close();
-      }
-    }), { numRuns: 10, examples: [[200, 200], [200, 201]] });
-  });
-
-  it('flags paragraph spacing that pushes text out of a fixed-height box', async () => {
-    const result = await measure(`<div id="box" style="height: 60px; overflow: hidden; width: 600px"><p style="margin: 0 0 4px">First paragraph</p><p id="second" style="margin: 0">Second paragraph</p></div>`);
-    expect(result.clipped.map(entry => entry.selector)).toContain('#second');
-  });
-
-  it('ignores visually hidden text that was already clipped before the overrides', async () => {
-    const result = await measure(`<span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap">Screen reader only label</span><p>Visible</p>`);
-    expect(result.clipped).toEqual([]);
-    expect(result.measured).toBe(2);
-  });
-
-  it('skips hidden elements and does not let them use up maxElements', async () => {
-    const result = await measure(`<p style="display: none">gone</p><p style="visibility: hidden">invisible</p><p style="opacity: 0">transparent</p><p id="one">One</p><p>Two</p>`, 1);
-    expect(result).toMatchObject({ candidates: 2, measured: 1, truncated: 1 });
-  });
-
-  it('measures and restyles content inside open shadow roots', async () => {
-    page = await browser.newPage();
-    await page.setContent('<body style="font: 16px/1.2 sans-serif"><div id="host"></div></body>');
-    await page.evaluate(() => {
+  it('measures open shadow roots and applies overrides under strict inline-style CSP', async () => {
+    const shadowPage = await browser.newPage();
+    await shadowPage.setContent('<body style="font: 16px/1.2 sans-serif"><div id="host"></div></body>');
+    await shadowPage.evaluate(() => {
       document.getElementById('host')!.attachShadow({ mode: 'open' }).innerHTML = '<div class="box" style="height: 18px; width: 300px; overflow: hidden"><span>Shadow text fits on one line</span></div>';
     });
-    const result = await page.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
-    expect(result.clipped).toEqual([expect.objectContaining({
-      selector: '#host >>> div > span',
-      clippedBy: expect.objectContaining({ selector: '#host >>> div' }),
-    })]);
-  });
+    const shadowResult = await shadowPage.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
+    expect(shadowResult.clipped).toEqual([expect.objectContaining({ selector: '#host >>> div > span', clippedBy: expect.objectContaining({ selector: '#host >>> div' }) })]);
 
-  it('wins over unlayered author !important rules but reports inline !important it cannot override', async () => {
-    const result = await measure(`
-      <style>.tight { letter-spacing: 0 !important; line-height: 1 !important; }</style>
-      <p class="tight">Author stylesheet</p>
-      <p id="inline" style="letter-spacing: 0 !important; word-spacing: 0 !important">Inline important</p>`);
-    expect(result.blocked).toEqual([{ selector: '#inline', text: 'Inline important', properties: ['letter-spacing', 'word-spacing'], inlineImportant: ['letter-spacing', 'word-spacing'] }]);
-  });
-
-  it('numbers selectors by sibling type, including hidden siblings and ancestors with duplicate IDs', async () => {
-    const result = await measure(`
-      <main id="list">
-        <section id="item"><span style="letter-spacing: 0 !important">First</span></section>
-        <aside style="letter-spacing: 0 !important">Note</aside>
-        <section hidden></section>
-        <section id="item"><span style="letter-spacing: 0 !important">Last</span></section>
-      </main>`);
-    expect(result.blocked.map(entry => entry.selector)).toEqual([
-      '#list > section:nth-of-type(1) > span',
-      '#list > aside',
-      '#list > section:nth-of-type(3) > span',
-    ]);
-  });
-
-  it('keeps reporting labels when a form field shadows the children collection', async () => {
-    const result = await measure(`<form id="form"><input name="children"><label style="letter-spacing: 0 !important">Children</label></form>`);
-    expect(result.blocked.map(entry => entry.selector)).toEqual(['#form > label']);
-  });
-
-  it('applies the overrides on a page whose CSP forbids inline styles', async () => {
-    page = await browser.newPage();
-    await page.route('http://csp.local/', route => route.fulfill({
+    const cspPage = await browser.newPage();
+    await cspPage.route('http://csp.local/', route => route.fulfill({
       contentType: 'text/html',
       headers: { 'content-security-policy': 'default-src \'none\'; style-src \'self\'' },
       body: '<!doctype html><body><div id="card" style="height: 40px; width: 200px; overflow: hidden"><p style="margin: 0">A card with two lines of text that fits now.</p></div></body>',
     }));
-    await page.goto('http://csp.local/');
-    const result = await page.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
-    expect(result.blocked).toEqual([]);
-    // The inline style attribute above is itself blocked by the CSP, so the card has no height limit.
-    expect(result.measured).toBe(1);
-  });
-
-  it('checks every line for clipping, even past the overlap line limit', async () => {
-    const lines = Array.from({ length: 60 }, (_, index) => `Line ${index + 1}`).join('\n');
-    const result = await measure(`<div style="height: 1000px; overflow: hidden"><div id="long" style="white-space: pre; font: 16px/1 sans-serif">${lines}</div></div>`);
-    // With the old 40-line cap the first 40 spaced lines (960px) still fit, so this went unreported.
-    expect(result.clipped).toEqual([expect.objectContaining({ selector: '#long' })]);
-    expect(result.clipped[0].hiddenPercentBefore).toBeLessThan(1);
-    expect(result.clipped[0].hiddenPercentAfter).toBeGreaterThan(25);
-    expect(result.overlapLinesTruncated).toBe(0);
-  });
-
-  it('verifies paragraph spacing on paragraphs whose text sits only in child elements', async () => {
-    const result = await measure(`<p id="nested" style="margin-bottom: 0 !important"><span>First paragraph</span></p><p><span>Second</span></p>`);
-    expect(result.blocked).toEqual([{ selector: '#nested', text: 'First paragraph', properties: ['margin-bottom'], inlineImportant: ['margin-bottom'] }]);
-  });
-
-  it('measures text owned by display: contents elements', async () => {
-    const result = await measure(`<div id="box" style="width: 200px; height: 20px; overflow: hidden"><span id="contents" style="display: contents">A label that wraps onto a second line once spaced</span></div>`);
-    expect(result.measured).toBe(1);
-    expect(result.clipped).toEqual([expect.objectContaining({ selector: '#contents', clippedBy: expect.objectContaining({ selector: '#box' }) })]);
-    // A hidden display: contents element still contributes nothing.
-    const hidden = await measure(`<span style="display: contents; visibility: hidden">Hidden</span><p>Visible</p>`);
-    expect(hidden.measured).toBe(1);
-  });
-
-  it('ignores overflow: hidden ancestors an absolutely positioned label escapes', async () => {
-    const escaped = await measure(`
-      <div style="position: relative; width: 600px; height: 60px">
-        <div style="width: 130px; height: 20px; overflow: hidden">
-          <span id="label" style="position: absolute; left: 0; top: 0; white-space: nowrap">Absolutely positioned</span>
-        </div>
-      </div>`);
-    expect(escaped.clipped).toEqual([]);
-    // Control: when the overflow: hidden box is the containing block, it does clip.
-    const contained = await measure(`
-      <div id="wrap" style="position: relative; width: 175px; height: 20px; overflow: hidden">
-        <span id="label" style="position: absolute; left: 0; top: 0; white-space: nowrap">Absolutely positioned</span>
-      </div>`);
-    expect(contained.clipped).toEqual([expect.objectContaining({ selector: '#label', clippedBy: expect.objectContaining({ selector: '#wrap' }) })]);
-  });
-
-  it('does not report lines scrolled out of a scroll container as lost or overlapping', async () => {
-    const result = await measure(`
-      <div id="scroller" style="width: 300px; height: 60px; overflow: auto"><p style="margin: 0">First line of text<br>Second line of text<br>Third line of text</p></div>
-      <span id="after" style="display: block; margin-top: -2px">Label right below the scroll box</span>`);
-    expect(result.clipped).toEqual([]);
-    expect(result.overlaps).toEqual([]);
-    // Control: the same box with overflow: visible spills over the label.
-    const spilled = await measure(`
-      <div style="width: 300px; height: 60px"><p id="spill" style="margin: 0">First line of text<br>Second line of text<br>Third line of text</p></div>
-      <span id="after" style="display: block; margin-top: -2px">Label right below the box</span>`);
-    expect(spilled.overlaps).toEqual([expect.objectContaining({ selector: '#spill', otherSelector: '#after' })]);
-  });
-
-  it('measures a visible display: contents child of a hidden display: contents parent', async () => {
-    const result = await measure(`<div id="box" style="width: 200px; height: 20px; overflow: hidden"><span style="display: contents; visibility: hidden"><span id="shown" style="display: contents; visibility: visible">A label that wraps onto a second line once spaced</span></span></div>`);
-    expect(result.measured).toBe(1);
-    expect(result.clipped).toEqual([expect.objectContaining({ selector: '#shown', clippedBy: expect.objectContaining({ selector: '#box' }) })]);
-  });
-
-  it('treats content-visibility: auto as a clipping containing block', async () => {
-    page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-    await page.setContent(`<!doctype html><html><body style="font: 16px/1.2 sans-serif; margin: 8px">
-      <div id="wrap" style="content-visibility: auto; contain-intrinsic-size: 175px 20px; width: 175px; height: 20px">
-        <span id="label" style="position: absolute; left: 0; top: 0; white-space: nowrap">Absolutely positioned</span>
-      </div></body></html>`);
-    // Whether a content-visibility: auto box is on screen is decided at the next rendering update;
-    // until then its contents are skipped. A loaded page is past that point.
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const result = await page.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
-    expect(result.clipped).toEqual([expect.objectContaining({ selector: '#label', clippedBy: expect.objectContaining({ selector: '#wrap' }) })]);
-  });
-
-  it('counts overlap truncation when only the baseline exceeds the line limit', async () => {
-    const lines = Array.from({ length: 250 }, (_, index) => `Line ${index + 1}`).join('\n');
-    const result = await measure(`<div style="height: 2300px; overflow: hidden"><div style="white-space: pre; font: 8px/1 sans-serif">${lines}</div></div>`);
-    expect(result.overlapLinesTruncated).toBe(1);
-  });
-
-  it('ignores overflow on non-replaced inline boxes, which does not clip', async () => {
-    const result = await measure(`<div id="card" style="width: 200px; height: 40px; overflow: hidden"><p style="margin: 0"><span id="inline" style="overflow: hidden">A card with two lines of text that fits now.</span></p></div>`);
-    expect(result.clipped).toEqual([expect.objectContaining({ selector: '#inline', hiddenPercentBefore: 0, clippedBy: expect.objectContaining({ selector: '#card' }) })]);
-  });
-
-  it('does not treat scrollable paint-contained boxes as losing content', async () => {
-    for (const containment of ['contain: paint', 'content-visibility: auto; contain-intrinsic-size: 300px 40px']) {
-      page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-      await page.setContent(`<!doctype html><body style="font: 16px/1.2 sans-serif"><div style="${containment}; overflow: auto; width: 300px; height: 40px"><p style="margin: 0">First line of text<br>Second line of text</p></div></body>`);
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const result = await page.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
-      expect(result.measured, containment).toBe(1);
-      expect(result.clipped, containment).toEqual([]);
-      await page.close();
-    }
-    // Control: the same paint-contained box without scrolling does lose the content.
-    const clipped = await measure(`<div id="box" style="contain: paint; width: 300px; height: 40px"><p style="margin: 0">First line of text<br>Second line of text</p></div>`);
-    expect(clipped.clipped).toEqual([expect.objectContaining({ clippedBy: expect.objectContaining({ selector: '#box' }) })]);
-  });
-
-  it('leaves the page exactly as it was', async () => {
-    await measure('<p id="p">Some text</p>');
-    const state = await page.evaluate(() => ({
-      adopted: document.adoptedStyleSheets.length,
-      letterSpacing: getComputedStyle(document.getElementById('p')!).letterSpacing,
-      lineHeight: getComputedStyle(document.getElementById('p')!).lineHeight,
-      marginBottom: getComputedStyle(document.getElementById('p')!).marginBottom,
-    }));
-    expect(state).toEqual({ adopted: 0, letterSpacing: 'normal', lineHeight: '19.2px', marginBottom: '16px' });
-  });
-
-  it('cleanup removes only stylesheets carrying the tool layer prefix', async () => {
-    page = await browser.newPage();
-    await page.setContent('<p>x</p><div id="host"></div>');
-    await page.evaluate(prefix => {
-      const own = new CSSStyleSheet();
-      own.replaceSync('p { color: red }');
-      const ours = new CSSStyleSheet();
-      ours.replaceSync(`@layer ${prefix}abc { * { letter-spacing: 1em } }`);
-      document.adoptedStyleSheets = [own, ours];
-      const shadow = document.getElementById('host')!.attachShadow({ mode: 'open' });
-      shadow.adoptedStyleSheets = [ours];
-    }, textSpacingLayerPrefix);
-    expect(await page.evaluate(removeTextSpacing, textSpacingLayerPrefix)).toBe(2);
-    expect(await page.evaluate(() => [document.adoptedStyleSheets.length, document.getElementById('host')!.shadowRoot!.adoptedStyleSheets.length])).toEqual([1, 0]);
+    await cspPage.goto('http://csp.local/');
+    const cspResult = await cspPage.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
+    expect(cspResult).toMatchObject({ blocked: [], measured: 1 });
   });
 });
 
@@ -727,8 +665,7 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
   });
 
   async function startBackend() {
-    const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-text-spacing-'));
-    cleanups.push(() => fs.promises.rm(outputDir, { recursive: true, force: true }));
+    const outputDir = await makeTempDir('mcp-text-spacing-');
     const config = await resolveConfig({
       outputDir,
       browser: { browserName: 'chromium', isolated: true, launchOptions: { headless: true, chromiumSandbox: false }, contextOptions: { viewport: { width: 1000, height: 700 } } },
@@ -760,11 +697,11 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
       await browser?.close().catch(() => undefined);
     });
     await backend.initialize({} as any, { name: 'vitest', version: 'text-spacing' });
-    return { backend, outputDir };
+    return backend;
   }
 
-  it('reports clipped text in the page and in a cross-origin iframe, writes the report and screenshot, and restores the page', async () => {
-    const { backend } = await startBackend();
+  it('reports clipped text across frames, writes report/screenshot, restores page, and fails clearly on unmeasurable pages and invalid args', async () => {
+    const backend = await startBackend();
     expect((await backend.listTools()).map(tool => tool.name)).toContain('audit_text_spacing');
     expect((await backend.callTool('browser_navigate', { url: `${fixtureOrigin}/` })).isError).not.toBe(true);
 
@@ -788,33 +725,23 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
 
     const report = JSON.parse(await fs.promises.readFile(structured.report.path, 'utf-8'));
     expect(report).toMatchObject({ version: 'v1', totalFindings: 2, metadata: { overrides: textSpacingOverrides }, frames: { total: 2, unmeasured: [] }, cleanupFailures: [] });
-    const png = await fs.promises.readFile(structured.screenshot.path);
-    expect(png.subarray(1, 4).toString()).toBe('PNG');
+    expect((await fs.promises.readFile(structured.screenshot.path)).subarray(1, 4).toString()).toBe('PNG');
 
     const evaluate = await backend.callTool('browser_evaluate', { function: '() => [document.adoptedStyleSheets.length, getComputedStyle(document.getElementById("buy")).letterSpacing]' });
     expect((evaluate.content[0] as any).text.replace(/\s+/g, '')).toContain('[0,"normal"]');
-  });
 
-  it('fails instead of reporting a clean page when there is no text to measure', async () => {
-    const { backend } = await startBackend();
+    // Unmeasurable /blank and /huge pages fail truthfully instead of reporting clean
     await backend.callTool('browser_navigate', { url: `${fixtureOrigin}/blank` });
-    const result = await backend.callTool('audit_text_spacing', {});
-    expect(result.isError).toBe(true);
-    expect((result.content[0] as any).text).toContain('No visible text was found to measure');
-  });
+    const blank = await backend.callTool('audit_text_spacing', {});
+    expect(blank.isError).toBe(true);
+    expect((blank.content[0] as any).text).toContain('No visible text was found to measure');
 
-  it('reports the node budget instead of an empty page when it ran out before any text was found', async () => {
-    const { backend } = await startBackend();
     await backend.callTool('browser_navigate', { url: `${fixtureOrigin}/huge` });
-    const result = await backend.callTool('audit_text_spacing', {});
-    expect(result.isError).toBe(true);
-    const text = (result.content[0] as any).text as string;
-    expect(text).toContain('Text spacing measurement stopped before any text was measured (main frame: more than 100000 elements), so nothing was evaluated');
-    expect(text).not.toContain('No visible text was found');
-  });
+    const huge = await backend.callTool('audit_text_spacing', {});
+    expect(huge.isError).toBe(true);
+    expect((huge.content[0] as any).text).toContain('Text spacing measurement stopped before any text was measured (main frame: more than 100000 elements), so nothing was evaluated');
+    expect((huge.content[0] as any).text).not.toContain('No visible text was found');
 
-  it('rejects non-integer and out-of-range arguments', async () => {
-    const { backend } = await startBackend();
     await expect(backend.callTool('audit_text_spacing', { maxElements: 1.5 })).rejects.toThrow('expected int');
     await expect(backend.callTool('audit_text_spacing', { maxElements: 0 })).rejects.toThrow('maxElements');
   });

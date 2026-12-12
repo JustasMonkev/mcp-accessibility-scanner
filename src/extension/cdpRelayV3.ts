@@ -14,13 +14,10 @@
  * limitations under the License.
  */
 
-import { errorMessage } from '../utils/errors.js';
-import { logUnhandledError } from '../utils/log.js';
-
-import type { CDPMessage } from './cdpRelayV2.js';
+import { errorMessage } from '../utils/log.js';
+import { ExtensionProtocolBase, type CDPMessage } from './protocol.js';
 
 type SendToExtension = (message: CDPMessage) => void;
-type SendToCDPClient = (message: CDPMessage) => void;
 
 // Positive 32-bit integer reserved for the initial Browser.getVersion readiness probe
 // so it never collides with Playwright's sequential 1..N command IDs.
@@ -31,31 +28,15 @@ const INIT_PROBE_ID = 2_147_483_647;
  * plain flat-session CDP transport where the extension itself handles
  * Target.setAutoAttach, Target.createTarget, Target.closeTarget,
  * Browser.getVersion, and Browser.setDownloadBehavior.
- *
- * Unlike v2, v3 sends no `extension.initialized` event; instead the extension
- * holds incoming CDP commands until initial tab claiming finishes. Sending a
- * read-only `Browser.getVersion` probe on connect lets the relay wait for
- * initialization and surface immediate close reasons (e.g. a closed connect
- * page) before Playwright connects.
  */
-export class ExtensionProtocolV3 {
-  private _sendToCDPClient: SendToCDPClient | null = null;
-  private readonly _ready = Promise.withResolvers<void>();
+export class ExtensionProtocolV3 extends ExtensionProtocolBase {
   private _probe: 'initial' | 'pending' | 'done' = 'initial';
 
   constructor(private readonly _sendToExtension: SendToExtension) {
-    void this._ready.promise.catch(logUnhandledError);
+    super();
   }
 
-  ready(): Promise<void> {
-    return this._ready.promise;
-  }
-
-  connectOverCDP(sendToCDPClient: SendToCDPClient): void {
-    this._sendToCDPClient = sendToCDPClient;
-  }
-
-  onExtensionConnect(): void {
+  override onExtensionConnect(): void {
     if (this._probe !== 'initial')
       return;
     this._probe = 'pending';
@@ -67,11 +48,11 @@ export class ExtensionProtocolV3 {
     }
   }
 
-  onExtensionDisconnect(reason: string): void {
+  override onExtensionDisconnect(reason: string): void {
     if (this._probe === 'done')
       return;
     this._probe = 'done';
-    this._ready.reject(new Error(`Extension disconnected before initialization: ${reason}`));
+    super.onExtensionDisconnect(reason);
   }
 
   handleExtensionMessage(message: CDPMessage): void {
@@ -83,7 +64,7 @@ export class ExtensionProtocolV3 {
         this._ready.resolve();
       return;
     }
-    this._sendToCDPClient?.(message);
+    this._emit(message);
   }
 
   handlePlaywrightMessage(message: CDPMessage): void {
@@ -91,7 +72,7 @@ export class ExtensionProtocolV3 {
       this._sendToExtension(message);
     } catch (error) {
       if (message.id !== undefined) {
-        this._sendToCDPClient?.({
+        this._emit({
           id: message.id,
           sessionId: message.sessionId,
           error: { message: errorMessage(error) },

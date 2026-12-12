@@ -2,23 +2,20 @@ import fc from 'fast-check';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type Page } from 'playwright-core';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chromium, type Page } from 'playwright-core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { assertRuleOptionsValid, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '../../../src/tools/audits/axe.js';
+import { useChromiumBrowser } from '../../helpers/fixtures.js';
+import { createViolation } from './axeFixtures.js';
 
 const defaultAxeTags = axeScanSchema.parse({}).violationsTag;
 
-// The scan drives the page itself: axe-core is injected into every frame, then
-// run in the main one. The fake page records what the run was asked to do, and
-// answers the scope check with the match count each selector should resolve to
-// (-1 for CSS the browser rejects).
 type ScanCall = { context: unknown; options: any };
+type FrameScope = { included: boolean, excluded: boolean, hidden?: boolean, reachable?: boolean };
 
 let lastScan: ScanCall | undefined;
 let scanResult: any;
-
-type FrameScope = { included: boolean, excluded: boolean, hidden?: boolean, reachable?: boolean };
 
 function makeFrame(
   countBySelector: Record<string, number>,
@@ -26,17 +23,14 @@ function makeFrame(
   injectable = true,
   name = '',
   keepsAxe = true,
-  scope: FrameScope = { included: true, excluded: false }
+  scope: FrameScope = { included: true, excluded: false },
 ) {
   let readyToken: string | undefined;
   return {
     url: () => url,
     name: () => name,
     isDetached: () => false,
-    // Set by pageWithSelectorCounts, or by hand to build a nested frame chain.
     parentFrame: () => null as any,
-    // The scope check reads the owning iframe element in the parent document,
-    // walking up one document per ancestor frame.
     frameElement: async () => ({
       evaluate: async (_script: unknown, arg?: { include: string[], exclude: string[] }) => arg === undefined
         ? scope.reachable ?? true
@@ -58,8 +52,6 @@ function makeFrame(
         readyToken = arg.token as string;
         return undefined;
       }
-      // The post-injection coverage probe reads the marker this server sets
-      // when it configures its own injection.
       if (arg && typeof arg === 'object' && 'token' in arg)
         return injectable && keepsAxe && readyToken === arg.token;
       if (Array.isArray(arg))
@@ -78,8 +70,6 @@ function pageWithSelectorCounts(countBySelector: Record<string, number> = {}, ch
     frames: () => [frame, ...childFrames],
     mainFrame: () => frame,
   }) as any;
-  // The main frame has no parent; a child hangs off it unless a test already
-  // placed it deeper in a chain of its own.
   page.parentFrame = () => null;
   frame.parentFrame = () => null;
   for (const child of childFrames) {
@@ -98,23 +88,13 @@ function resetScan() {
   scanResult = { url: 'https://example.com', violations: [], incomplete: [], passes: [], inapplicable: [] };
 }
 
-function node(target: string, html: string) {
-  return { target: [target], html, failureSummary: `${target} failed` } as any;
-}
-
-function violation(id: string, nodes: any[]) {
-  return {
-    id,
-    impact: 'serious' as const,
-    tags: ['wcag2aa'],
-    help: `${id} help`,
-    helpUrl: `https://example.com/${id}`,
-    description: `${id} description`,
-    nodes,
-  } as any;
+function violationWith(id: string, nodes: any[]) {
+  return { ...createViolation(id, ''), nodes } as any;
 }
 
 describe('axe helpers', () => {
+  beforeEach(resetScan);
+
   it('property: each missed in-scope frame is reported once, including descendants and same-URL siblings', async () => {
     const frame = fc.record({
       parent: fc.nat(8), outcome: fc.constantFrom('ready', 'failed', 'lost', 'unreachable'),
@@ -130,7 +110,6 @@ describe('axe helpers', () => {
       const inScope: boolean[] = [];
       const covered: boolean[] = [];
       for (const [index, s] of specs.entries()) {
-        // A zero chooses the main document; all other indices choose an earlier child.
         const parent = s.parent % (index + 1) - 1;
         if (parent >= 0)
           frames[index].parentFrame = () => frames[parent];
@@ -161,165 +140,120 @@ describe('axe helpers', () => {
     fc.assert(fc.property(fc.array(occurrence, { maxLength: 24 }), fc.integer({ min: 1, max: 5 }), (items, cap) => {
       const nodes = items.map(([index, html], i) => ({ target: paths[index], html, failureSummary: 'first witness ' + i }));
       const unique = nodes.filter((_, i) => !items.slice(0, i).some(([index, html]) => index === items[i][0] && html === items[i][1]));
-      const { deduped, trimmed } = prepareAxeResults([violation('image-alt', nodes)], cap);
+      const { deduped, trimmed } = prepareAxeResults([violationWith('image-alt', nodes)], cap);
       expect(deduped[0].nodes).toEqual(unique);
       expect(summarizeAxeViolations(deduped).totalNodes).toBe(unique.length);
       expect(trimmed[0].nodes).toEqual(unique.slice(0, cap));
     }), { examples: [[[[0, '<img>'], [1, '<img>'], [0, '<img>']], 1]] });
   });
 
-  it('keeps best-practice and experimental opt-in without removing them from the tag list', () => {
-    const violationsTag = ['best-practice', 'experimental'];
-    expect(axeScanSchema.parse({ violationsTag }).violationsTag).toEqual(violationsTag);
+  it('keeps default conformance tags free of best-practice rules while retaining WCAG experimental rules and opt-in tags', async () => {
+    expect(axeScanSchema.parse({ violationsTag: ['best-practice', 'experimental'] }).violationsTag).toEqual(['best-practice', 'experimental']);
     expect(defaultAxeTags).not.toContain('best-practice');
     expect(defaultAxeTags).not.toContain('experimental');
-  });
 
-  // Axe matches `runOnly` tags with OR, so omitting the `best-practice` tag is
-  // not enough on its own: `region` (cat.keyboard + best-practice) and
-  // `landmark-one-main` (cat.semantics + best-practice) come back in via their
-  // category tag. Assert against axe's own rule metadata rather than the tag
-  // list, so this fails the moment a cat.* tag creeps back into the default.
-  it('selects no best-practice rule with the default tag set', async () => {
     const axeCore = (await import('axe-core')).default;
     const defaults = new Set<string>(defaultAxeTags);
-    const selected = axeCore.getRules().filter(rule => rule.tags.some(tag => defaults.has(tag)));
+    const allRules = axeCore.getRules();
+    const selected = allRules.filter(rule => rule.tags.some(tag => defaults.has(tag)));
 
     expect(selected.length).toBeGreaterThan(0);
     expect(selected.filter(rule => rule.tags.includes('best-practice')).map(rule => rule.ruleId)).toEqual([]);
-    // Sanity check that the metadata really does carry those rules.
-    const allRuleIds = axeCore.getRules().map(rule => rule.ruleId);
-    expect(allRuleIds).toContain('region');
-    expect(allRuleIds).toContain('landmark-one-main');
-  });
-
-  // Pins a deliberate decision rather than a bug: `experimental` marks how
-  // settled a heuristic is, not whether the criterion is real, so the few
-  // experimental rules carrying a `wcag*` tag stay in the conformance default.
-  // Fails if that set changes, so README and comment can be updated with it.
-  it('keeps experimental rules that map to a WCAG criterion in the default set', async () => {
-    const axeCore = (await import('axe-core')).default;
-    const defaults = new Set<string>(defaultAxeTags);
-    const experimental = axeCore.getRules()
-        .filter(rule => rule.tags.includes('experimental') && rule.tags.some(tag => defaults.has(tag)))
-        .map(rule => rule.ruleId)
-        .sort();
-
-    expect(experimental).toEqual([
+    expect(allRules.map(rule => rule.ruleId)).toEqual(expect.arrayContaining(['region', 'landmark-one-main']));
+    expect(selected.filter(rule => rule.tags.includes('experimental')).map(rule => rule.ruleId).sort()).toEqual([
       'css-orientation-lock',
       'p-as-heading',
       'table-fake-caption',
       'td-has-header',
     ]);
+    expect(axeCore.getRules([...defaultAxeTags]).map(rule => rule.ruleId)).toContain('label-content-name-mismatch');
   });
 
-  it('keeps label-content-name-mismatch in the default conformance rule set', async () => {
-    const axeCore = (await import('axe-core')).default;
-    const selected = axeCore.getRules([...defaultAxeTags]).map(rule => rule.ruleId);
-
-    expect(selected).toContain('label-content-name-mismatch');
-  });
-
-  it('trims node lists per violation and normalizes missing fields', () => {
-    const trimmed = trimAxeResults([violation('rule', [node('#a', '<a>'), node('#b', '<b>'), node('#c', '<c>')])], {
-      maxNodesPerViolation: 2,
-    });
+  it('trims node lists and summarizes counts by impact and rule id', () => {
+    const n = (target: string, html: string) => ({ target: [target], html, failureSummary: `${target} failed` });
+    const trimmed = trimAxeResults([violationWith('rule', [n('#a', '<a>'), n('#b', '<b>'), n('#c', '<c>')])], { maxNodesPerViolation: 2 });
     expect(trimmed[0].nodes).toHaveLength(2);
     expect(trimmed[0].nodes[0]).toEqual({ target: ['#a'], html: '<a>', failureSummary: '#a failed' });
+
+    const multi = trimAxeResults([violationWith('rule-a', [n('#a', '<a>')]), violationWith('rule-b', [n('#b', '<b>'), n('#c', '<c>')])], { maxNodesPerViolation: 10 });
+    expect(summarizeAxeViolations(multi)).toEqual({
+      totalRules: 2, totalNodes: 3, byImpact: { serious: 3 }, byRuleId: { 'rule-a': 1, 'rule-b': 2 },
+    });
   });
 
-  it('scans with the default tag set and no scope when given no options', async () => {
-    resetScan();
-    await runAxeScan(pageWithSelectorCounts());
-    expect(lastScan?.options).toEqual({ runOnly: { type: 'tag', values: [...defaultAxeTags] }, resultTypes: ['violations', 'incomplete'] });
-    expect(lastScan?.context).toBeNull();
+  it.each<{ name: string; counts?: Record<string, number>; options?: Parameters<typeof runAxeScan>[1]; expectedOptions: any; expectedContext: any }>([
+    {
+      name: 'default tag set and no scope',
+      expectedOptions: { runOnly: { type: 'tag', values: [...defaultAxeTags] }, resultTypes: ['violations', 'incomplete'] },
+      expectedContext: null,
+    },
+    {
+      name: 'explicit rule ids overriding tags',
+      options: { tags: ['wcag2aa'], rules: ['image-alt', 'label'] },
+      expectedOptions: { runOnly: { type: 'rule', values: ['image-alt', 'label'] }, resultTypes: ['violations', 'incomplete'] },
+      expectedContext: null,
+    },
+    {
+      name: 'disableRules composed with tags',
+      options: { tags: ['wcag2aa'], disableRules: ['color-contrast'] },
+      expectedOptions: { runOnly: { type: 'tag', values: ['wcag2aa'] }, rules: { 'color-contrast': { enabled: false } }, resultTypes: ['violations', 'incomplete'] },
+      expectedContext: null,
+    },
+    {
+      name: 'disableRules subtracted from explicit rule list',
+      options: { rules: ['image-alt', 'label'], disableRules: ['label'] },
+      expectedOptions: { runOnly: { type: 'rule', values: ['image-alt'] }, resultTypes: ['violations', 'incomplete'] },
+      expectedContext: null,
+    },
+    {
+      name: 'include and exclude selectors as scan context',
+      counts: { '#checkout': 1, '#summary': 2, '#cookie-banner': 1 },
+      options: { tags: ['wcag2aa'], include: ['#checkout', '#summary'], exclude: ['#cookie-banner'] },
+      expectedOptions: { runOnly: { type: 'tag', values: ['wcag2aa'] }, resultTypes: ['violations', 'incomplete'] },
+      expectedContext: { include: ['#checkout', '#summary'], exclude: ['#cookie-banner'] },
+    },
+    {
+      name: 'exclude selector matching nothing on this page',
+      counts: { '#cookie-banner': 0 },
+      options: { exclude: ['#cookie-banner'] },
+      expectedOptions: { runOnly: { type: 'tag', values: [...defaultAxeTags] }, resultTypes: ['violations', 'incomplete'] },
+      expectedContext: { include: [], exclude: ['#cookie-banner'] },
+    },
+  ])('configures axe run for $name', async ({ counts, options, expectedOptions, expectedContext }) => {
+    await runAxeScan(pageWithSelectorCounts(counts), options);
+    expect(lastScan?.options).toEqual(expectedOptions);
+    expect(lastScan?.context).toEqual(expectedContext);
   });
 
-  it('runs explicit rule ids instead of tags, because axe runOnly holds only one of them', async () => {
-    resetScan();
-    await runAxeScan(pageWithSelectorCounts(), { tags: ['wcag2aa'], rules: ['image-alt', 'label'] });
-    // A tag list would overwrite the rule list in axe's single runOnly slot.
-    expect(lastScan?.options).toEqual({ runOnly: { type: 'rule', values: ['image-alt', 'label'] }, resultTypes: ['violations', 'incomplete'] });
-  });
-
-  it('rejects an explicitly empty rule list instead of silently scanning the full tag set', async () => {
-    resetScan();
-    // "Run only these rules: none" is a contradiction; falling back to tags
-    // would scan far more than the caller asked for.
-    await expect(runAxeScan(pageWithSelectorCounts(), { tags: ['wcag2aa'], rules: [] }))
-        .rejects.toThrow(/withRules is an empty list/);
+  it.each<{ name: string; counts?: Record<string, number>; options: Parameters<typeof runAxeScan>[1]; error: RegExp }>([
+    { name: 'empty rule list', options: { tags: ['wcag2aa'], rules: [] }, error: /withRules is an empty list/ },
+    { name: 'disableRules emptying withRules', options: { rules: ['image-alt'], disableRules: ['image-alt'] }, error: /disableRules disabled every rule in withRules \(image-alt\)/ },
+    { name: 'unknown rule id in withRules', options: { rules: ['image-alt', 'image-altt'] }, error: /Unknown Axe rule id\(s\) in withRules: image-altt/ },
+    { name: 'unknown rule id in disableRules', options: { disableRules: ['colour-contrast'] }, error: /Unknown Axe rule id\(s\) in disableRules: colour-contrast/ },
+    { name: 'unmatched include selector', counts: { '#checkout': 1, '#billing-summry': 0 }, options: { include: ['#checkout', '#billing-summry'] }, error: /No elements matched includeSelectors: #billing-summry/ },
+    { name: 'invalid CSS in excludeSelectors', counts: { '#ok': 1, ':::bad': -1 }, options: { include: ['#ok'], exclude: [':::bad'] }, error: /Invalid CSS in excludeSelectors: :::bad/ },
+  ])('rejects invalid scan option: $name', async ({ counts, options, error }) => {
+    await expect(runAxeScan(pageWithSelectorCounts(counts), options)).rejects.toThrow(error);
     expect(lastScan).toBeUndefined();
   });
 
-  it('rejects an empty withRules list at the schema layer too', () => {
+  it('validates schema rule inputs and rejects bad rule ids before touching the page', async () => {
     expect(axeScanSchema.safeParse({ withRules: [] }).success).toBe(false);
     expect(axeScanSchema.safeParse({}).success).toBe(true);
     expect(axeScanSchema.safeParse({ withRules: ['image-alt'] }).success).toBe(true);
-    // An empty disableRules means "disable nothing", which is harmless.
     expect(axeScanSchema.safeParse({ disableRules: [] }).success).toBe(true);
+
+    const untouched = { evaluate: () => { throw new Error('page should not be touched'); } } as any;
+    await expect(runAxeScan(untouched, { rules: ['nope'], include: ['#content'] })).rejects.toThrow(/Unknown Axe rule id/);
   });
 
-  it('composes disableRules with tags', async () => {
-    resetScan();
-    await runAxeScan(pageWithSelectorCounts(), { tags: ['wcag2aa'], disableRules: ['color-contrast'] });
-    expect(lastScan?.options).toEqual({
-      runOnly: { type: 'tag', values: ['wcag2aa'] },
-      rules: { 'color-contrast': { enabled: false } },
-      resultTypes: ['violations', 'incomplete'],
-    });
-  });
-
-  it('subtracts disableRules from an explicit rule list rather than relying on axe', async () => {
-    resetScan();
-    // axe ignores the per-rule enabled flag once runOnly holds a rule list, so
-    // passing both through would still have run `label`.
-    await runAxeScan(pageWithSelectorCounts(), { rules: ['image-alt', 'label'], disableRules: ['label'] });
-    expect(lastScan?.options).toEqual({ runOnly: { type: 'rule', values: ['image-alt'] }, resultTypes: ['violations', 'incomplete'] });
-  });
-
-  it('refuses a rule list that disableRules empties, instead of silently scanning everything', async () => {
-    resetScan();
-    await expect(runAxeScan(pageWithSelectorCounts(), { rules: ['image-alt'], disableRules: ['image-alt'] }))
-        .rejects.toThrow(/disableRules disabled every rule in withRules \(image-alt\)/);
-    expect(lastScan).toBeUndefined();
-  });
-
-  it('rejects an unknown rule id in withRules instead of scanning nothing', async () => {
-    resetScan();
-    await expect(runAxeScan(pageWithSelectorCounts(), { rules: ['image-alt', 'image-altt'] }))
-        .rejects.toThrow(/Unknown Axe rule id\(s\) in withRules: image-altt/);
-    expect(lastScan).toBeUndefined();
-  });
-
-  it('rejects an unknown rule id in disableRules instead of disabling nothing', async () => {
-    resetScan();
-    await expect(runAxeScan(pageWithSelectorCounts(), { disableRules: ['colour-contrast'] }))
-        .rejects.toThrow(/Unknown Axe rule id\(s\) in disableRules: colour-contrast/);
-    expect(lastScan).toBeUndefined();
-  });
-
-  it('validates rule ids before touching the page, so a bad id cannot cost a scan', async () => {
-    resetScan();
-    const page = { evaluate: () => { throw new Error('page should not be touched'); } } as any;
-    await expect(runAxeScan(page, { rules: ['nope'], include: ['#content'] }))
-        .rejects.toThrow(/Unknown Axe rule id/);
-  });
-
-  it('validates rule ids against the exact axe-core build it injects', async () => {
-    // The rule catalogue and the injected source are the same module, and the
-    // exact pin keeps a lockfile-less install from resolving a different one.
+  it('pins axe-core version and documents matching Playwright codegen pin', async () => {
     const [ownPackage, installedAxeCore] = await Promise.all([
       import('../../../package.json', { with: { type: 'json' } }),
       import('axe-core/package.json', { with: { type: 'json' } }),
     ]);
     expect(ownPackage.default.dependencies['axe-core']).toBe(installedAxeCore.default.version);
-  });
 
-  it('documents the codegen command with the pinned Playwright version', async () => {
-    // The recorded storage state should come from the same Playwright the
-    // server replays it with, and an unpinned npx command resolves whatever is
-    // newest. Fails when the dependency pin moves without the docs.
-    const ownPackage = await import('../../../package.json', { with: { type: 'json' } });
     const playwrightPin = ownPackage.default.dependencies['playwright-core'];
     for (const file of ['../../../README.md', '../../../SKILL.md']) {
       const text = fs.readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf-8');
@@ -330,64 +264,19 @@ describe('axe helpers', () => {
     }
   });
 
-  it('applies include and exclude selectors as the scan context', async () => {
-    resetScan();
-    await runAxeScan(pageWithSelectorCounts({ '#checkout': 1, '#summary': 2, '#cookie-banner': 1 }), {
-      tags: ['wcag2aa'],
-      include: ['#checkout', '#summary'],
-      exclude: ['#cookie-banner'],
-    });
-    expect(lastScan?.options).toEqual({ runOnly: { type: 'tag', values: ['wcag2aa'] }, resultTypes: ['violations', 'incomplete'] });
-    expect(lastScan?.context).toEqual({ include: ['#checkout', '#summary'], exclude: ['#cookie-banner'] });
-  });
-
-  it('fails instead of silently narrowing when one of several include selectors matches nothing', async () => {
-    resetScan();
-    // Axe itself only errors when the whole include set is empty, so this is
-    // the case that would otherwise produce a clean but half-scoped report.
-    await expect(runAxeScan(pageWithSelectorCounts({ '#checkout': 1, '#billing-summry': 0 }), {
-      include: ['#checkout', '#billing-summry'],
-    })).rejects.toThrow(/No elements matched includeSelectors: #billing-summry/);
-    expect(lastScan).toBeUndefined();
-  });
-
-  it('rejects CSS the browser cannot parse, for includes and excludes alike', async () => {
-    resetScan();
-    await expect(runAxeScan(pageWithSelectorCounts({ '#ok': 1, ':::bad': -1 }), {
-      include: ['#ok'],
-      exclude: [':::bad'],
-    })).rejects.toThrow(/Invalid CSS in excludeSelectors: :::bad/);
-  });
-
-  it('allows an exclude selector that matches nothing on this page', async () => {
-    resetScan();
-    // A crawl legitimately hits pages without the excluded widget.
-    await runAxeScan(pageWithSelectorCounts({ '#cookie-banner': 0 }), { exclude: ['#cookie-banner'] });
-    expect(lastScan?.context).toEqual({ include: [], exclude: ['#cookie-banner'] });
-  });
-
-  it('reports a failed frame whatever its URL scheme', async () => {
-    resetScan();
-    // A srcdoc or scripted about:blank frame reports "about:blank" while holding
-    // a whole document, and injection into a genuinely empty one succeeds - so a
-    // frame that failed is worth reporting regardless of scheme.
-    const srcdoc = makeFrame({}, 'about:blank', false, 'promo');
-    const result = await runAxeScan(pageWithSelectorCounts({}, [srcdoc]));
-
-    expect(result.unscannedFrames).toEqual(['about:blank (name="promo")']);
-  });
-
-  it('falls back to the URL alone for an unnamed failed frame', async () => {
-    resetScan();
-    const unnamed = makeFrame({}, '', false);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [unnamed]));
-
-    expect(result.unscannedFrames).toEqual(['about:blank']);
+  it.each<[string, string, string, string]>([
+    ['named about:blank frame', 'about:blank', 'promo', 'about:blank (name="promo")'],
+    ['unnamed empty-URL frame', '', '', 'about:blank'],
+    ['author-controlled frame name with data URL', 'https://example.com/widget', `promo data:text/html;base64,${'A'.repeat(4000)}`, 'https://example.com/widget (name="promo data:text/html;base64,...")'],
+    ['data URL frame', `data:text/html;base64,${'A'.repeat(5000)}`, '', 'data:text/html;base64,...'],
+    ['embedded data URL in query string', `https://example.com/frame?src=data:text/html;base64,${'A'.repeat(5000)}`, '', 'https://example.com/frame?src=data:text/html;base64,...'],
+  ])('formats failed frame description: %s', async (_label, url, name, expected) => {
+    const result = await runAxeScan(pageWithSelectorCounts({}, [makeFrame({}, url, false, name)]));
+    expect(result.unscannedFrames).toEqual([expected]);
   });
 
   describe.each(['reachability', 'scope'] as const)('%s frame-element reads', probe => {
     it('reports only failed Axe injections and disposes handles after successful reads', async () => {
-      resetScan();
       const frame = makeFrame({}, 'https://example.com/widget', probe === 'reachability');
       const frameElement = frame.frameElement;
       const handles: Awaited<ReturnType<typeof frameElement>>[] = [];
@@ -399,7 +288,6 @@ describe('axe helpers', () => {
       };
 
       const result = await runAxeScan(pageWithSelectorCounts({}, [frame]));
-
       expect(result.unscannedFrames).toEqual(probe === 'reachability' ? [] : ['https://example.com/widget']);
       expect(handles.length).toBeGreaterThan(0);
       for (const handle of handles)
@@ -408,7 +296,6 @@ describe('axe helpers', () => {
 
     it.each(['lookup rejection', 'evaluation rejection', 'evaluation timeout'] as const)(
         'reports missing coverage after %s', async failure => {
-          resetScan();
           vi.useFakeTimers();
           try {
             const frame = makeFrame({}, 'https://example.com/widget', probe === 'reachability');
@@ -444,64 +331,50 @@ describe('axe helpers', () => {
     );
   });
 
-  it('reports an injected frame that Axe cannot reach through a closed shadow root', async () => {
-    resetScan();
-    const closedShadow = makeFrame({}, 'https://example.com/closed-shadow', true, '', true, {
-      included: true,
-      excluded: false,
-      reachable: false,
-    });
-    const result = await runAxeScan(pageWithSelectorCounts({}, [closedShadow]));
+  it('reports closed-shadow unreachable frames and frames that lose Axe during reachability probe', async () => {
+    const closedShadow = makeFrame({}, 'https://example.com/closed-shadow', true, '', true, { included: true, excluded: false, reachable: false });
+    expect((await runAxeScan(pageWithSelectorCounts({}, [closedShadow]))).unscannedFrames).toEqual(['https://example.com/closed-shadow']);
 
-    expect(result.unscannedFrames).toEqual(['https://example.com/closed-shadow']);
-  });
-
-  it('reports a frame that loses Axe during its reachability probe', async () => {
-    resetScan();
-    // The frame navigates after the iframe element is resolved. The final
-    // marker check must observe that the new document has no injected Axe.
     const navigated = makeFrame({}, 'https://example.com/widget');
     const evaluate = navigated.evaluate;
     let navigatedAway = false;
     navigated.evaluate = async (script: unknown, arg?: unknown) =>
       arg && typeof arg === 'object' && 'token' in arg && navigatedAway ? false : evaluate(script, arg);
     navigated.frameElement = async () => ({
-      evaluate: async () => {
-        navigatedAway = true;
-        return true;
-      },
+      evaluate: async () => { navigatedAway = true; return true; },
       dispose: async () => undefined,
     });
-
-    expect((await runAxeScan(pageWithSelectorCounts({}, [navigated]))).unscannedFrames)
-        .toEqual(['https://example.com/widget']);
+    expect((await runAxeScan(pageWithSelectorCounts({}, [navigated]))).unscannedFrames).toEqual(['https://example.com/widget']);
   });
 
-  it('does not report a failed frame that detached during coverage checks', async () => {
-    resetScan();
+  it('omits detached failed frames and excluded replacement frames attaching during coverage checks', async () => {
     const detached = makeFrame({}, 'https://example.com/widget', false);
-    const page = pageWithSelectorCounts({}, [detached]);
-    const mainFrame = page.mainFrame();
-    let reads = 0;
-    page.frames = () => ++reads < 3 ? [mainFrame, detached] : [mainFrame];
+    const page1 = pageWithSelectorCounts({}, [detached]);
+    let reads1 = 0;
+    page1.frames = () => ++reads1 < 3 ? [page1.mainFrame(), detached] : [page1.mainFrame()];
+    expect((await runAxeScan(page1)).unscannedFrames).toEqual([]);
 
-    expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
+    const oldFrame = makeFrame({}, 'https://example.com/old', false);
+    const replacement = makeFrame({}, 'https://example.com/replacement', false, '', true, { included: true, excluded: true });
+    const page2 = pageWithSelectorCounts({}, [oldFrame]);
+    replacement.parentFrame = () => page2.mainFrame();
+    let reads2 = 0;
+    page2.frames = () => ++reads2 < 4 ? [page2.mainFrame(), oldFrame] : [page2.mainFrame(), replacement];
+    expect((await runAxeScan(page2, { exclude: ['iframe.widget'] })).unscannedFrames).toEqual([]);
   });
 
-  it('does not report an excluded replacement frame that attaches during coverage checks', async () => {
-    resetScan();
-    const detached = makeFrame({}, 'https://example.com/old', false);
-    const replacement = makeFrame({}, 'https://example.com/replacement', false, '', true, {
-      included: true,
-      excluded: true,
-    });
-    const page = pageWithSelectorCounts({}, [detached]);
-    const mainFrame = page.mainFrame();
-    replacement.parentFrame = () => mainFrame;
-    let reads = 0;
-    page.frames = () => ++reads < 4 ? [mainFrame, detached] : [mainFrame, replacement];
+  it('keeps nested frames in scope under ancestor include and does not reapply flat exclude to descendants', async () => {
+    const outerIn = makeFrame({ '#main': 1 }, 'https://example.com/outer', true, '', true, { included: true, excluded: false });
+    const nestedIn = makeFrame({ '#main': 1 }, 'https://example.com/nested', false, '', true, { included: false, excluded: false });
+    nestedIn.parentFrame = () => outerIn as any;
+    expect((await runAxeScan(pageWithSelectorCounts({ '#main': 1 }, [outerIn, nestedIn]), { include: ['#main'] })).unscannedFrames)
+        .toEqual(['https://example.com/nested']);
 
-    expect((await runAxeScan(page, { exclude: ['iframe.widget'] })).unscannedFrames).toEqual([]);
+    const outerEx = makeFrame({}, 'https://example.com/outer', true, '', true, { included: false, excluded: false });
+    const nestedEx = makeFrame({}, 'https://example.com/nested', false, '', true, { included: false, excluded: true });
+    nestedEx.parentFrame = () => outerEx as any;
+    expect((await runAxeScan(pageWithSelectorCounts({ '.widget': 1 }, [outerEx, nestedEx]), { exclude: ['.widget'] })).unscannedFrames)
+        .toEqual(['https://example.com/nested']);
   });
 
   it('property: replacing frame identities during probes reports only final occupants or fails explicit instability', async () => {
@@ -571,7 +444,6 @@ describe('axe helpers', () => {
   });
 
   it('limits concurrent coverage and scope probes', async () => {
-    resetScan();
     let activeCoverage = 0;
     let activeScope = 0;
     let maxCoverage = 0;
@@ -614,7 +486,6 @@ describe('axe helpers', () => {
   });
 
   it('reuses a live installer without retrying errors thrown by the engine', async () => {
-    resetScan();
     const page = pageWithSelectorCounts();
     const frame = page.mainFrame();
     const handle = makeInstallerHandle();
@@ -629,22 +500,26 @@ describe('axe helpers', () => {
     await expect(runAxeScan(page)).rejects.toBe(error);
 
     await runAxeScan(page);
-
     expect(compile).toHaveBeenCalledTimes(1);
     expect(handle.install).toHaveBeenCalledTimes(3);
     expect(handle.dispose).not.toHaveBeenCalled();
   });
 
-  it('replaces a stale installer when Playwright cannot resolve its handle', async () => {
-    resetScan();
+  it.each([
+    { name: 'unresolvable handle', emitNav: false, error: 'Object reference is no longer available' },
+    { name: 'mid-scan navigation', emitNav: true, error: 'Execution context was destroyed' },
+  ])('replaces and caches a fresh installer after $name', async ({ emitNav, error }) => {
     const page = pageWithSelectorCounts();
     const frame = page.mainFrame();
     const stale = makeInstallerHandle();
     const fresh = makeInstallerHandle();
     const compile = vi.spyOn(frame, 'evaluateHandle').mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
     frame.evaluate = async (callback: (value: unknown) => unknown, arg: typeof stale | { installer: typeof stale }) => {
-      if (arg === stale || ('installer' in arg && arg.installer === stale))
-        throw new Error('Object reference is no longer available');
+      if (arg === stale || ('installer' in arg && arg.installer === stale)) {
+        if (emitNav)
+          page.emit('framenavigated', frame);
+        throw new Error(error);
+      }
       return callback(arg);
     };
 
@@ -659,33 +534,7 @@ describe('axe helpers', () => {
     expect(fresh.dispose).not.toHaveBeenCalled();
   });
 
-  it('caches the new installer when navigation invalidates a cached handle mid-scan', async () => {
-    resetScan();
-    const page = pageWithSelectorCounts();
-    const frame = page.mainFrame();
-    const stale = makeInstallerHandle();
-    const fresh = makeInstallerHandle();
-    const compile = vi.spyOn(frame, 'evaluateHandle').mockResolvedValueOnce(stale).mockResolvedValueOnce(fresh);
-    frame.evaluate = async (callback: (value: unknown) => unknown, arg: typeof stale | { installer: typeof stale }) => {
-      if (arg === stale || ('installer' in arg && arg.installer === stale)) {
-        page.emit('framenavigated', frame);
-        throw new Error('Execution context was destroyed');
-      }
-      return callback(arg);
-    };
-
-    await runAxeScan(page);
-    await runAxeScan(page);
-    await runAxeScan(page);
-
-    expect(compile).toHaveBeenCalledTimes(2);
-    expect(stale.dispose).toHaveBeenCalledTimes(1);
-    expect(fresh.dispose).not.toHaveBeenCalled();
-    expect(fresh.install).toHaveBeenCalledTimes(1);
-  });
-
   it('disposes child installers on navigation and detachment without accumulating listeners', async () => {
-    resetScan();
     const child = makeFrame({}, 'https://example.com/widget');
     const page = pageWithSelectorCounts({}, [child]);
     const first = makeInstallerHandle();
@@ -748,14 +597,10 @@ describe('axe helpers', () => {
   });
 
   it('does not accept a readiness marker left by an earlier scan', async () => {
-    resetScan();
     const stale = makeFrame({}, 'https://example.com/widget');
     const evaluate = stale.evaluate;
-    stale.evaluate = async (script: unknown, arg?: unknown) => {
-      if (arg && typeof arg === 'object' && 'installer' in arg)
-        return new Promise(() => {});
-      return evaluate(script, arg);
-    };
+    stale.evaluate = async (script: unknown, arg?: unknown) =>
+      arg && typeof arg === 'object' && 'installer' in arg ? new Promise(() => {}) : evaluate(script, arg);
     const page = pageWithSelectorCounts({}, [stale]);
 
     expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
@@ -785,7 +630,6 @@ describe('axe helpers', () => {
       resetScan();
       vi.useFakeTimers();
       try {
-        // One renderer serializes the work, even when many protocol evaluations are submitted together.
         let tail = Promise.resolve();
         const children = Array.from({ length: count }, (_, i) => {
           const frame = makeFrame({}, 'https://frame.test/' + i);
@@ -806,36 +650,6 @@ describe('axe helpers', () => {
     }), { numRuns: 12, examples: [[16, 220]] });
   });
 
-  it('caps and truncates an author-controlled frame name', async () => {
-    resetScan();
-    // The name attribute is author-controlled and unbounded, and can carry a
-    // data URL of its own.
-    const noisy = makeFrame({}, 'https://example.com/widget', false, `promo data:text/html;base64,${'A'.repeat(4000)}`);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [noisy]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/widget (name="promo data:text/html;base64,...")']);
-  });
-
-  it('truncates a data URL frame rather than echoing the whole document', async () => {
-    resetScan();
-    // A data: frame's URL is its document, and this string reaches tool text,
-    // structured content and the JSON reports.
-    const payload = 'A'.repeat(5000);
-    const dataFrame = makeFrame({}, `data:text/html;base64,${payload}`, false);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [dataFrame]));
-
-    expect(result.unscannedFrames).toEqual(['data:text/html;base64,...']);
-  });
-
-  it('truncates a data URL embedded in a failed frame URL', async () => {
-    resetScan();
-    const payload = 'A'.repeat(5000);
-    const frame = makeFrame({}, `https://example.com/frame?src=data:text/html;base64,${payload}`, false);
-    const result = await runAxeScan(pageWithSelectorCounts({}, [frame]));
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/frame?src=data:text/html;base64,...']);
-  });
-
   it('property: frame descriptions bound the URL and normalized name independently without merging identical failures', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 2010, max: 2100 }), fc.integer({ min: 0, max: 90 }),
         fc.constantFrom(' ', '\t\n'), async (length, nameSize, gap) => {
@@ -849,66 +663,18 @@ describe('axe helpers', () => {
         }), { numRuns: 18, examples: [[2048, 0, ' '], [2049, 84, '\t\n']] });
   });
 
-  it('keeps a nested frame in scope when the include names an ancestor frame', async () => {
-    resetScan();
-    // #main holds iframe A, which holds iframe B. B's own iframe element lives
-    // in A's document, where `closest('#main')` cannot reach - but Axe's context
-    // descends into B all the same, so a failed B is a real coverage gap.
-    const outer = makeFrame({ '#main': 1 }, 'https://example.com/outer', true, '', true, { included: true, excluded: false });
-    const nested = makeFrame({ '#main': 1 }, 'https://example.com/nested', false, '', true, { included: false, excluded: false });
-    nested.parentFrame = () => outer as any;
-
-    const result = await runAxeScan(
-        pageWithSelectorCounts({ '#main': 1 }, [outer, nested]),
-        { include: ['#main'] },
-    );
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/nested']);
-  });
-
-  it('does not reapply a flat exclude selector inside a descendant document', async () => {
-    resetScan();
-    const outer = makeFrame({}, 'https://example.com/outer', true, '', true, { included: false, excluded: false });
-    const nested = makeFrame({}, 'https://example.com/nested', false, '', true, { included: false, excluded: true });
-    nested.parentFrame = () => outer as any;
-
-    const result = await runAxeScan(pageWithSelectorCounts({ '.widget': 1 }, [outer, nested]), {
-      exclude: ['.widget'],
-    });
-
-    expect(result.unscannedFrames).toEqual(['https://example.com/nested']);
-  });
-
   it('rethrows scan failures untouched', async () => {
-    resetScan();
     const failure = new Error('axe run failed');
     scanResult = failure;
     await expect(runAxeScan(pageWithSelectorCounts())).rejects.toBe(failure);
   });
-
-  it('summarizes counts by impact and rule id', () => {
-    const trimmed = trimAxeResults([violation('rule-a', [node('#a', '<a>')]), violation('rule-b', [node('#b', '<b>'), node('#c', '<c>')])], {
-      maxNodesPerViolation: 10,
-    });
-    expect(summarizeAxeViolations(trimmed)).toEqual({
-      totalRules: 2,
-      totalNodes: 3,
-      byImpact: { serious: 3 },
-      byRuleId: { 'rule-a': 1, 'rule-b': 2 },
-    });
-  });
 });
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage in a real browser', () => {
-  let browser: Browser;
+  const browser = useChromiumBrowser();
   let page: Page;
-  beforeAll(async () => {
-    browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-  });
-  afterAll(() => browser?.close());
   beforeEach(async () => {
     page = await browser.newPage();
-    return () => page.close();
   });
 
   it('property: coverage of an unreachable slotted frame follows rendered details, hidden overrides, and modal state', async () => {
@@ -976,7 +742,6 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
     expect(await widget.evaluate(previous => window.axe !== previous, childAxe)).toBe(true);
     await Promise.all([topAxe.dispose(), childAxe.dispose()]);
 
-    // Same-URL navigation keeps the Frame object but invalidates its document and installer handle.
     await widget.goto(widget.url());
     expect(await scanTargets()).toEqual([['#widget', '#save']]);
 
@@ -989,12 +754,9 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
     await page.setContent(`<div id="icons"><template shadowrootmode="open">${images.join('')}</template></div>`);
 
     const result = await runAxeScan(page, { rules: ['image-alt'] });
-
     expect(result.violations).toHaveLength(1);
     expect(result.violations[0].nodes).toStrictEqual(images.map((html, i) => ({
-      target: [['#icons', `#icon-${i}`]],
-      html,
-      failureSummary: expect.any(String),
+      target: [['#icons', `#icon-${i}`]], html, failureSummary: expect.any(String),
     })));
   });
 
@@ -1004,92 +766,82 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
     const expected = await scan();
     expect(expected.violations[0].nodes).toHaveLength(1);
 
-    await page.evaluate(() => {
-      Object.defineProperty(Array.prototype, 'toJSON', { value: () => '[]', configurable: true });
-    });
+    await page.evaluate(() => { Object.defineProperty(Array.prototype, 'toJSON', { value: () => '[]', configurable: true }); });
     expect(await scan()).toStrictEqual(expected);
 
-    await page.evaluate(() => {
-      Reflect.deleteProperty(Array.prototype, 'toJSON');
-      JSON.stringify = () => '[]';
-    });
+    await page.evaluate(() => { Reflect.deleteProperty(Array.prototype, 'toJSON'); JSON.stringify = () => '[]'; });
     expect(await scan()).toStrictEqual(expected);
 
-    // Bound functions also print "[native code]" in Function#toString.
     await page.evaluate(() => { JSON.stringify = JSON.stringify.bind(JSON); });
     expect(await scan()).toStrictEqual(expected);
   });
 
   it('preserves incomplete findings and their nodes from the browser scan', async () => {
     await page.setContent('<html lang="en"><title>Contrast fixture</title><p id="gradient" style="background:linear-gradient(white,black);color:gray">Gradient background text</p></html>');
-
     const result = await runAxeScan(page, { rules: ['color-contrast'] });
-
     expect(result.violations).toEqual([]);
     expect(result.incomplete).toEqual([expect.objectContaining({
       id: 'color-contrast',
-      nodes: [expect.objectContaining({
-        target: ['#gradient'],
-        failureSummary: expect.stringContaining('background gradient'),
-      })],
+      nodes: [expect.objectContaining({ target: ['#gradient'], failureSummary: expect.stringContaining('background gradient') })],
     })]);
     expect(result.incomplete[0].nodes[0]).not.toHaveProperty('any');
   });
 
-  it('does not warn about a failed frame outside a modal found only in a shadow root', async () => {
-    await page.setContent('<div id="modal-host"></div><iframe id="outside" sandbox srcdoc="<button>inside</button>"></iframe>');
-    await page.evaluate(() => {
-      const host = document.querySelector('#modal-host')!;
-      const root = host.attachShadow({ mode: 'open' });
-      const dialog = document.createElement('dialog');
-      dialog.textContent = 'Modal';
-      dialog.style.cssText = 'width: 100px; height: 100px';
-      root.append(dialog);
-      dialog.showModal();
-    });
-    // A frame outside the shadow-root modal is inert while the modal is open.
-    // Axe injection fails for this empty frame, so it must be omitted from
-    // the unscanned list once modal discovery walks the composed tree.
-    expect((await runAxeScan(page)).unscannedFrames).toEqual([]);
-  });
-
-  it('reports a hidden iframe made visible by author CSS outside a CSS-hidden modal', async () => {
-    await page.setContent('<div id="host"></div>');
-    const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
-    await page.evaluate(() => {
-      const dialog = document.createElement('dialog');
-      document.body.append(dialog);
-      dialog.showModal();
-      dialog.style.opacity = '0';
-      const root = document.querySelector('#host')!.attachShadow({ mode: 'closed' });
-      const style = document.createElement('style');
-      style.textContent = 'iframe[hidden]{display:block}';
-      const frame = document.createElement('iframe');
-      frame.hidden = true;
-      frame.srcdoc = '<button>inside</button>';
-      root.append(style, frame);
-    });
+  it.each<{ name: string; html: string; waitSrcdoc?: boolean; setup: () => void; expected: string[] }>([
+    {
+      name: 'failed frame outside a modal found only in a shadow root',
+      html: '<div id="modal-host"></div><iframe id="outside" sandbox srcdoc="<button>inside</button>"></iframe>',
+      setup: () => {
+        const root = document.querySelector('#modal-host')!.attachShadow({ mode: 'open' });
+        const dialog = document.createElement('dialog');
+        dialog.textContent = 'Modal';
+        dialog.style.cssText = 'width: 100px; height: 100px';
+        root.append(dialog);
+        dialog.showModal();
+      },
+      expected: [],
+    },
+    {
+      name: 'hidden iframe made visible by author CSS outside a CSS-hidden modal',
+      html: '<div id="host"></div>',
+      waitSrcdoc: true,
+      setup: () => {
+        const dialog = document.createElement('dialog');
+        document.body.append(dialog);
+        dialog.showModal();
+        dialog.style.opacity = '0';
+        const root = document.querySelector('#host')!.attachShadow({ mode: 'closed' });
+        const style = document.createElement('style');
+        style.textContent = 'iframe[hidden]{display:block}';
+        const frame = document.createElement('iframe');
+        frame.hidden = true;
+        frame.srcdoc = '<button>inside</button>';
+        root.append(style, frame);
+      },
+      expected: ['about:srcdoc'],
+    },
+    {
+      name: 'frame inside the first slotted summary of closed details',
+      html: '<div id="host"></div>',
+      waitSrcdoc: true,
+      setup: () => {
+        const host = document.querySelector('#host')!;
+        host.attachShadow({ mode: 'closed' }).innerHTML = '<details><slot></slot></details>';
+        const summary = document.createElement('summary');
+        const innerHost = document.createElement('span');
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<button>inside</button>';
+        innerHost.attachShadow({ mode: 'closed' }).append(frame);
+        summary.append(innerHost);
+        host.append(summary);
+      },
+      expected: ['about:srcdoc'],
+    },
+  ])('handles shadow/modal frame coverage: $name', async ({ html, waitSrcdoc, setup, expected }) => {
+    await page.setContent(html);
+    const loaded = waitSrcdoc ? page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc') : null;
+    await page.evaluate(setup);
     await loaded;
-
-    expect((await runAxeScan(page)).unscannedFrames).toEqual(['about:srcdoc']);
-  });
-
-  it('reports a frame inside the first slotted summary of closed details', async () => {
-    await page.setContent('<div id="host"></div>');
-    const loaded = page.waitForEvent('framenavigated', frame => frame.url() === 'about:srcdoc');
-    await page.evaluate(() => {
-      const host = document.querySelector('#host')!;
-      host.attachShadow({ mode: 'closed' }).innerHTML = '<details><slot></slot></details>';
-      const summary = document.createElement('summary');
-      const innerHost = document.createElement('span');
-      const frame = document.createElement('iframe');
-      frame.srcdoc = '<button>inside</button>';
-      innerHost.attachShadow({ mode: 'closed' }).append(frame);
-      summary.append(innerHost);
-      host.append(summary);
-    });
-    await loaded;
-
-    expect((await runAxeScan(page)).unscannedFrames).toEqual(['about:srcdoc']);
+    expect((await runAxeScan(page)).unscannedFrames).toEqual(expected);
   });
 });

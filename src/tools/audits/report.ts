@@ -44,3 +44,18 @@ export async function writeJsonReport(
   await fs.promises.writeFile(path, JSON.stringify(report, null, 2), 'utf-8');
   return fileResource(response, path, { ...resource, mimeType: 'application/json' });
 }
+
+export function renderCheckSummaryTable(
+  totalFindings: number,
+  countByCheck: Record<string, number>,
+  truncatedChecks: readonly string[],
+  maxFindingsPerCheck: number
+): string[] {
+  return [
+    `Findings: ${totalFindings}`,
+    'Check | Findings',
+    '--- | ---',
+    ...Object.entries(countByCheck).map(([check, count]) => `${check} | ${count}`),
+    ...(truncatedChecks.length ? ['', `Showing at most ${maxFindingsPerCheck} findings per check; truncated: ${truncatedChecks.join(', ')}`] : []),
+  ];
+}

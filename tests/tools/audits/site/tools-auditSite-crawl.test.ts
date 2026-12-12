@@ -11,65 +11,46 @@ describe('audit_site crawl scope and strategies', () => {
     writeFileSpy = resetAuditSiteMocks();
   });
 
-  it('respects BFS maxPages and maxDepth limits', async () => {
-    const { context, response, crawlTab } = createHarness({
+  async function runCrawl(
+    links: Record<string, string[]>,
+    params: Record<string, unknown>,
+    options: Parameters<typeof createHarness>[1] = {},
+  ) {
+    const harness = createHarness(links, options);
+    mockCleanScan();
+    await tool.handle(harness.context, parseParams(params), harness.response);
+    const report = JSON.parse(String(writeFileSpy.mock.lastCall![1]));
+    return { ...harness, report, crawledUrls: report.pages.map((page: { url: string }) => page.url) as string[] };
+  }
+
+  it('respects BFS maxPages, maxDepth, skipped batch counts, and link normalization/filtering', async () => {
+    const bfs = await runCrawl({
       'https://example.com/': ['https://example.com/one', 'https://example.com/two', 'https://example.com/three'],
       'https://example.com/one': ['https://example.com/one/deep'],
-    });
-    mockCleanScan();
+    }, { maxPages: 2, maxDepth: 1 });
+    expect(bfs.crawlTab.navigate).toHaveBeenCalledTimes(2);
+    expect(bfs.crawledUrls).toHaveLength(2);
+    expect(bfs.crawledUrls).not.toContain('https://example.com/one/deep');
+    expect(bfs.context.selectTab).toHaveBeenCalledWith(0);
 
-    await tool.handle(context, parseParams({ maxPages: 2, maxDepth: 1 }), response);
-
-    expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
-    const reportJson = writeFileSpy.mock.calls[0][1] as string;
-    const report = JSON.parse(reportJson);
-    expect(report.pages).toHaveLength(2);
-    expect(report.pages.some((page: any) => page.url === 'https://example.com/one/deep')).toBe(false);
-    expect(context.selectTab).toHaveBeenCalledWith(0);
-  });
-
-  it('counts the rest of a full batch and later batches even after the queue drains', async () => {
     const root = 'https://example.com/';
     const child = root + 'one';
-    const { context, response } = createHarness({
+    const drained = await runCrawl({
       [root]: [root, '/logout', child, '/two', child, 'https://outside.example/'],
       [child]: ['/three', '/four', root],
-    });
-    mockCleanScan();
+    }, { maxPages: 2, maxDepth: 2 });
+    expect(drained.report.pages).toMatchObject([{ url: root, depth: 0, discoveredFrom: null }, { url: child, depth: 1, discoveredFrom: root }]);
+    expect(drained.report.summary.totals).toMatchObject({ queuedUrls: 2, skippedUrls: 8 });
 
-    await tool.handle(context, parseParams({ maxPages: 2, maxDepth: 2 }), response);
-
-    const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
-    expect(report.pages).toMatchObject([
-      { url: root, depth: 0, discoveredFrom: null },
-      { url: child, depth: 1, discoveredFrom: root },
-    ]);
-    expect(report.summary.totals).toMatchObject({ queuedUrls: 2, skippedUrls: 8 });
-  });
-
-  it('normalizes and filters internal links and writes report file', async () => {
-    const { context, response } = createHarness({
-      'https://example.com/': [
-        'https://example.com/keep/',
-        'https://example.com/keep/?utm_source=campaign',
-        'https://example.com/keep/#fragment',
-        'https://example.com/logout',
-        'https://external.example.org/path',
-      ],
+    const normalized = await runCrawl({
+      'https://example.com/': ['https://example.com/keep/', 'https://example.com/keep/?utm_source=campaign', 'https://example.com/keep/#fragment', 'https://example.com/logout', 'https://external.example.org/path'],
       'https://example.com/keep/': [],
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ maxPages: 5 }), response);
-
-    expect(context.outputFile).toHaveBeenCalled();
+    }, { maxPages: 5 });
+    expect(normalized.context.outputFile).toHaveBeenCalled();
     expect(writeFileSpy).toHaveBeenCalledWith('/tmp/audit-site.json', expect.any(String), 'utf-8');
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    const crawledUrls = report.pages.map((page: any) => page.url);
-    expect(crawledUrls.filter((url: string) => url === 'https://example.com/keep/')).toHaveLength(1);
-    expect(crawledUrls).not.toContain('https://example.com/logout');
-    expect(crawledUrls).not.toContain('https://external.example.org/path');
+    expect(normalized.crawledUrls.filter(url => url === 'https://example.com/keep/')).toHaveLength(1);
+    expect(normalized.crawledUrls).not.toContain('https://example.com/logout');
+    expect(normalized.crawledUrls).not.toContain('https://external.example.org/path');
   });
 
   it('deduplicates tracking and fragment variants without conflating distinct listed routes', async () => {
@@ -131,8 +112,7 @@ describe('audit_site crawl scope and strategies', () => {
     ]);
     expect(report.pages[1].error).toContain('https://example.com/redirect');
     expect(report.pages[1].error).toContain(reachedUrl);
-    expect(report.pages[1].summary).toBeNull();
-    expect(report.pages[1].auditedUrl).toBeNull();
+    expect(report.pages[1]).toMatchObject({ summary: null, auditedUrl: null });
     expect(report.summary.totals).toMatchObject({ scannedPages: 2, erroredPages: 1 });
     expect(response.structuredContent()!.totals).toMatchObject({ scannedPages: 2, erroredPages: 1 });
     expect(scannedUrls).toEqual(['https://example.com/', 'https://example.com/after']);
@@ -147,9 +127,7 @@ describe('audit_site crawl scope and strategies', () => {
     { reachedUrl: 'https://sub.example.com/landing', sameOriginOnly: true, includeSubdomains: true },
     { reachedUrl: 'https://outside.example/landing', sameOriginOnly: false, includeSubdomains: false },
   ])('audits an allowed redirect to $reachedUrl', async ({ reachedUrl, sameOriginOnly, includeSubdomains }) => {
-    const { response } = createHarness({
-      [reachedUrl]: ['https://example.com/child'],
-    }, { redirectMap: { 'https://example.com/': reachedUrl } });
+    const { response } = createHarness({ [reachedUrl]: ['https://example.com/child'] }, { redirectMap: { 'https://example.com/': reachedUrl } });
     const scannedUrls: string[] = [];
     vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
       scannedUrls.push(page.url());
@@ -166,20 +144,6 @@ describe('audit_site crawl scope and strategies', () => {
     ]);
   });
 
-  it('throws a clear error when the active tab URL is not http(s)', async () => {
-    const { context, response } = createHarness({}, { startUrl: 'about:blank' });
-
-    await expect(tool.handle(context, parseParams({ maxPages: 5 }), response))
-        .rejects.toThrow('Start URL must use http:// or https://');
-  });
-
-  it('rejects invalid excludePathPatterns', async () => {
-    const { context, response } = createHarness({});
-
-    await expect(tool.handle(context, parseParams({ maxPages: 5, excludePathPatterns: ['(a)\\1'] }), response))
-        .rejects.toThrow('Invalid regex in excludePathPatterns[0]');
-  });
-
   it('rejects an invalid exclusion at its original index before creating a crawl tab', async () => {
     const valid = fc.stringMatching(/^[a-z]{1,12}$/);
     await fc.assert(fc.asyncProperty(fc.array(valid, { maxLength: 5 }), fc.array(valid, { maxLength: 5 }), fc.boolean(), async (before, after, tooLong) => {
@@ -194,180 +158,104 @@ describe('audit_site crawl scope and strategies', () => {
     }), { numRuns: 16 });
   });
 
-  it('rejects unknown rule ids before crawling anything, instead of erroring every page', async () => {
-    const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
+  it.each<{ name: string; params: Record<string, unknown>; options?: Parameters<typeof createHarness>[1]; error: string }>([
+    { name: 'non-http active tab start URL', params: { maxPages: 5 }, options: { startUrl: 'about:blank' }, error: 'Start URL must use http:// or https://' },
+    { name: 'invalid excludePathPatterns regex', params: { maxPages: 5, excludePathPatterns: ['(a)\\1'] }, error: 'Invalid regex in excludePathPatterns[0]' },
+    { name: 'unknown Axe rule id in withRules', params: { strategy: 'provided', urls: ['https://example.com/', 'https://example.com/pricing'], maxPages: 5, excludePathPatterns: [], ignoreQueryParams: [], withRules: ['image-altt'] }, error: 'Unknown Axe rule id(s) in withRules: image-altt' },
+    { name: 'disableRules emptying withRules', params: { strategy: 'provided', urls: ['https://example.com/'], maxPages: 5, excludePathPatterns: [], ignoreQueryParams: [], withRules: ['image-alt'], disableRules: ['image-alt'] }, error: 'disableRules disabled every rule in withRules (image-alt)' },
+  ])('rejects invalid crawl configuration before opening tabs: $name', async ({ params, options, error }) => {
+    const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] }, options);
     const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan');
-
-    await expect(tool.handle(context, parseParams({
-      strategy: 'provided',
-      urls: ['https://example.com/', 'https://example.com/pricing', 'https://example.com/contact'],
-      maxPages: 5,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      withRules: ['image-altt'],
-    }), response)).rejects.toThrow('Unknown Axe rule id(s) in withRules: image-altt');
-
-    // The point of the up-front check: no tab opened, no page visited, no
-    // report claiming a completed audit.
+    await expect(tool.handle(context, parseParams(params), response)).rejects.toThrow(error);
     expect(context.newTab).not.toHaveBeenCalled();
     expect(crawlTab.navigate).not.toHaveBeenCalled();
     expect(runAxeScanSpy).not.toHaveBeenCalled();
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
-  it('rejects a disableRules set that empties withRules before crawling anything', async () => {
-    const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
-
-    await expect(tool.handle(context, parseParams({
-      strategy: 'provided',
-      urls: ['https://example.com/'],
-      maxPages: 5,
-      excludePathPatterns: [],
-      ignoreQueryParams: [],
-      withRules: ['image-alt'],
-      disableRules: ['image-alt'],
-    }), response)).rejects.toThrow('disableRules disabled every rule in withRules (image-alt)');
-
-    expect(context.newTab).not.toHaveBeenCalled();
-    expect(crawlTab.navigate).not.toHaveBeenCalled();
-  });
-
-  it('includes subdomains when sameOriginOnly=true and includeSubdomains=true', async () => {
-    const { context, response } = createHarness({
-      'https://example.com/': ['https://sub.example.com/page', 'https://external.example.org/path'],
-      'https://sub.example.com/page': [],
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ maxPages: 5, includeSubdomains: true }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    const crawledUrls = report.pages.map((page: any) => page.url);
-    expect(crawledUrls).toContain('https://sub.example.com/page');
-    expect(crawledUrls).not.toContain('https://external.example.org/path');
-  });
-
-  it('uses provided URLs to infer start origin when active tab URL is not http(s)', async () => {
-    const { context, response } = createHarness({
-      'https://example.com/start': [],
-      'https://example.com/about': [],
-      'https://other.example.org/offsite': [],
-    }, { startUrl: 'about:blank' });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({
-      strategy: 'provided',
-      urls: ['https://example.com/start', 'https://example.com/about', 'https://other.example.org/offsite'],
-      maxPages: 10,
-      maxDepth: 0,
-    }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    const crawledUrls = report.pages.map((page: any) => page.url);
-    expect(crawledUrls).toEqual(['https://example.com/start', 'https://example.com/about']);
-    expect(report.summary.totals.skippedUrls).toBeGreaterThanOrEqual(1);
-  });
-
-  it('limits crawl to the start URL when maxDepth is 0', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/': ['https://example.com/a', 'https://example.com/b'],
-      'https://example.com/a': [],
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ maxPages: 10, maxDepth: 0 }), response);
-
-    expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.pages).toHaveLength(1);
-    expect(report.pages[0].url).toBe('https://example.com/');
-  });
-
-  it('uses nav strategy to enqueue only navigation links', async () => {
-    const { context, response } = createHarness({
-      'https://example.com/': ['https://example.com/content-only'],
-      'https://example.com/content-only': [],
-      'https://example.com/nav-only': [],
-    }, {
-      navLinkMap: {
-        'https://example.com/': ['https://example.com/nav-only'],
+  it.each<{
+    name: string;
+    links: Record<string, string[]>;
+    params: Record<string, unknown>;
+    options?: Parameters<typeof createHarness>[1];
+    check: (res: Awaited<ReturnType<typeof runCrawl>>) => void;
+  }>([
+    {
+      name: 'includes subdomains when includeSubdomains=true',
+      links: { 'https://example.com/': ['https://sub.example.com/page', 'https://external.example.org/path'], 'https://sub.example.com/page': [] },
+      params: { maxPages: 5, includeSubdomains: true },
+      check: ({ crawledUrls }) => {
+        expect(crawledUrls).toContain('https://sub.example.com/page');
+        expect(crawledUrls).not.toContain('https://external.example.org/path');
       },
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ strategy: 'nav', maxPages: 10 }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    const crawledUrls = report.pages.map((page: any) => page.url);
-    expect(crawledUrls).toContain('https://example.com/nav-only');
-    expect(crawledUrls).not.toContain('https://example.com/content-only');
-  });
-
-  it('scans only provided URLs and does not crawl discovered links', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/a': ['https://example.com/discovered'],
-      'https://example.com/discovered': [],
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({
-      strategy: 'provided',
-      urls: ['https://example.com/a', 'https://example.com/b'],
-      maxPages: 10,
-    }), response);
-
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    const crawledUrls = report.pages.map((page: any) => page.url);
-    expect(crawledUrls).toEqual(['https://example.com/a', 'https://example.com/b']);
-    // The page is still read for its title - `every` alone would also pass if
-    // that read disappeared - and what must not happen is link discovery, which
-    // is what a non-empty selector argument would mean.
-    expect(crawlTab.page.evaluate.mock.calls.length).toBeGreaterThan(0);
-    expect(crawlTab.page.evaluate.mock.calls.every((call: unknown[]) => !call[1])).toBe(true);
-  });
-
-  it('uses active tab URL as startUrl when startUrl is omitted', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/custom-start': [],
-    }, {
-      startUrl: 'https://example.com/custom-start',
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ maxPages: 10, maxDepth: 0 }), response);
-
-    expect(crawlTab.navigate).toHaveBeenCalledWith('https://example.com/custom-start');
-  });
-
-  it('applies waitAfterNavigationMs before each scan', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/': ['https://example.com/next'],
-      'https://example.com/next': [],
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ maxPages: 10, maxDepth: 1, waitAfterNavigationMs: 3000 }), response);
-
-    expect(crawlTab.waitForTimeout).toHaveBeenCalledTimes(2);
-    expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(1, 3000);
-    expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(2, 3000);
-  });
-
-  it('handles redirect-like cycles without infinite loops', async () => {
-    const { context, response, crawlTab } = createHarness({
-      'https://example.com/protected': ['https://example.com/login'],
-      'https://example.com/login': ['https://example.com/login', 'https://example.com/protected'],
-    }, {
-      redirectMap: {
-        'https://example.com/protected': 'https://example.com/login',
+    },
+    {
+      name: 'infers start origin from provided URLs when active tab is not http(s)',
+      links: { 'https://example.com/start': [], 'https://example.com/about': [], 'https://other.example.org/offsite': [] },
+      params: { strategy: 'provided', urls: ['https://example.com/start', 'https://example.com/about', 'https://other.example.org/offsite'], maxPages: 10, maxDepth: 0 },
+      options: { startUrl: 'about:blank' },
+      check: ({ crawledUrls, report }) => {
+        expect(crawledUrls).toEqual(['https://example.com/start', 'https://example.com/about']);
+        expect(report.summary.totals.skippedUrls).toBeGreaterThanOrEqual(1);
       },
-    });
-    mockCleanScan();
-
-    await tool.handle(context, parseParams({ startUrl: 'https://example.com/protected', maxPages: 10 }), response);
-
-    expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.pages).toHaveLength(2);
+    },
+    {
+      name: 'limits crawl to start URL when maxDepth=0',
+      links: { 'https://example.com/': ['https://example.com/a', 'https://example.com/b'], 'https://example.com/a': [] },
+      params: { maxPages: 10, maxDepth: 0 },
+      check: ({ crawledUrls, crawlTab }) => {
+        expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
+        expect(crawledUrls).toEqual(['https://example.com/']);
+      },
+    },
+    {
+      name: 'enqueues only navigation links in nav strategy',
+      links: { 'https://example.com/': ['https://example.com/content-only'], 'https://example.com/content-only': [], 'https://example.com/nav-only': [] },
+      params: { strategy: 'nav', maxPages: 10 },
+      options: { navLinkMap: { 'https://example.com/': ['https://example.com/nav-only'] } },
+      check: ({ crawledUrls }) => {
+        expect(crawledUrls).toContain('https://example.com/nav-only');
+        expect(crawledUrls).not.toContain('https://example.com/content-only');
+      },
+    },
+    {
+      name: 'scans only provided URLs without link discovery',
+      links: { 'https://example.com/a': ['https://example.com/discovered'], 'https://example.com/discovered': [] },
+      params: { strategy: 'provided', urls: ['https://example.com/a', 'https://example.com/b'], maxPages: 10 },
+      check: ({ crawledUrls, crawlTab }) => {
+        expect(crawledUrls).toEqual(['https://example.com/a', 'https://example.com/b']);
+        expect(crawlTab.page.evaluate.mock.calls.length).toBeGreaterThan(0);
+        expect(crawlTab.page.evaluate.mock.calls.every((call: unknown[]) => !call[1])).toBe(true);
+      },
+    },
+    {
+      name: 'uses active tab URL as startUrl when omitted',
+      links: { 'https://example.com/custom-start': [] },
+      params: { maxPages: 10, maxDepth: 0 },
+      options: { startUrl: 'https://example.com/custom-start' },
+      check: ({ crawlTab }) => expect(crawlTab.navigate).toHaveBeenCalledWith('https://example.com/custom-start'),
+    },
+    {
+      name: 'applies waitAfterNavigationMs before each scan',
+      links: { 'https://example.com/': ['https://example.com/next'], 'https://example.com/next': [] },
+      params: { maxPages: 10, maxDepth: 1, waitAfterNavigationMs: 3000 },
+      check: ({ crawlTab }) => {
+        expect(crawlTab.waitForTimeout).toHaveBeenCalledTimes(2);
+        expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(1, 3000);
+        expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(2, 3000);
+      },
+    },
+    {
+      name: 'handles redirect-like cycles without infinite loops',
+      links: { 'https://example.com/protected': ['https://example.com/login'], 'https://example.com/login': ['https://example.com/login', 'https://example.com/protected'] },
+      params: { startUrl: 'https://example.com/protected', maxPages: 10 },
+      options: { redirectMap: { 'https://example.com/protected': 'https://example.com/login' } },
+      check: ({ crawlTab, crawledUrls }) => {
+        expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
+        expect(crawledUrls).toHaveLength(2);
+      },
+    },
+  ])('executes crawl strategy: $name', async ({ links, params, options, check }) => {
+    check(await runCrawl(links, params, options));
   });
 });

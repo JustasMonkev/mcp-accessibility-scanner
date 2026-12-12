@@ -34,34 +34,23 @@ const invocationFile = process.env.LUNA_INVOCATION_FILE;
 if (invocationFile)
   fs.appendFileSync(invocationFile, JSON.stringify(args) + '\n');
 if (args[0] === 'login' && args[1] === 'status') {
-  if (mode === 'auth-hang')
-    setInterval(() => {}, 1000);
-  else if (mode === 'auth-logged-out') {
-    console.error('Not logged in');
-    process.exitCode = 1;
-  } else {
-    console.log('Logged in using test credentials');
-  }
+  if (mode === 'auth-hang') setInterval(() => {}, 1000);
+  else if (mode === 'auth-logged-out') { console.error('Not logged in'); process.exitCode = 1; }
+  else console.log('Logged in using test credentials');
 } else if (args.includes('--help')) {
-  if (mode === 'preflight-hang')
-    setInterval(() => {}, 1000);
-  else
-    console.log('--ignore-user-config --ephemeral --json --model --sandbox --output-schema --output-last-message');
+  if (mode === 'preflight-hang') setInterval(() => {}, 1000);
+  else console.log('--ignore-user-config --ephemeral --json --model --sandbox --output-schema --output-last-message');
 } else {
-  if (args[args.indexOf('--model') + 1] !== 'gpt-6-luna' ||
-      args[args.indexOf('--sandbox') + 1] !== 'read-only' ||
-      !args.includes('model_reasoning_effort="xhigh"')) process.exit(9);
+  if (args[args.indexOf('--model') + 1] !== 'gpt-6-luna' || args[args.indexOf('--sandbox') + 1] !== 'read-only' || !args.includes('model_reasoning_effort="xhigh"')) process.exit(9);
   const mcpPrefix = 'mcp_servers.mcp-accessibility-scanner.args=';
   const mcpArgs = JSON.parse(args.find(arg => arg.startsWith(mcpPrefix)).slice(mcpPrefix.length));
-  const installEnabled = mcpArgs[mcpArgs.indexOf('--caps') + 1] === 'install';
-  if (installEnabled !== (mode === 'install')) process.exit(9);
+  if ((mcpArgs[mcpArgs.indexOf('--caps') + 1] === 'install') !== (mode === 'install')) process.exit(9);
   const final = args[args.indexOf('--output-last-message') + 1];
   const prompt = args.at(-1);
   const emit = event => console.log(JSON.stringify(event));
   const call = (id, tool, status = 'completed') => ({type:'item.completed', item:{id, type:'mcp_tool_call', server:'mcp-accessibility-scanner', tool, status, result:{content:[]}}});
   fs.writeFileSync(process.env.LUNA_PID_FILE, String(process.pid));
-  if (process.env.LUNA_CHILDREN_FILE)
-    fs.appendFileSync(process.env.LUNA_CHILDREN_FILE, process.pid + '\n');
+  if (process.env.LUNA_CHILDREN_FILE) fs.appendFileSync(process.env.LUNA_CHILDREN_FILE, process.pid + '\n');
   if (mode === 'hang' || mode === 'log-error') {
     process.on('SIGTERM', () => {});
     process.on('SIGINT', () => {});
@@ -82,10 +71,7 @@ if (args[0] === 'login' && args[1] === 'status') {
       if (mode === 'tool-error') { const event=call('err','browser_evaluate'); event.item.result.isError=true; emit(event); }
       if (mode === 'global-error') emit({type:'item.completed',item:{type:'error',message:'Model failed'}});
       if (mode === 'top-level-error') emit({type:'error',message:'Fatal connection error'});
-      if (mode === 'terminal-reconnecting') {
-        emit({type:'error',message:'Reconnecting... 5/5'});
-        emit({type:'turn.failed',error:{message:'Connection retries exhausted'}});
-      }
+      if (mode === 'terminal-reconnecting') { emit({type:'error',message:'Reconnecting... 5/5'}); emit({type:'turn.failed',error:{message:'Connection retries exhausted'}}); }
       if (mode === 'bad-log') console.log('{broken');
       if (mode !== 'no-completion' && mode !== 'terminal-reconnecting') emit({type:'turn.completed'});
       fs.writeFileSync(final, JSON.stringify({status:(mode === 'model-fail' || mode === 'parallel-fail') ? 'FAIL':'PASS', tool:targetTool, evidence: mode === 'bad-result' ? {} : mode === 'fixture-audit' ? 'Scanned pages: 1; Errored pages: 0' : 'Observed target result'}));
@@ -93,45 +79,32 @@ if (args[0] === 'login' && args[1] === 'status') {
     };
     if (mode === 'fixture-audit') {
       const url = prompt.match(/http:\/\/127\.0\.0\.1:\d+\/audit-site/)?.[0];
-      if (!url) {
-        console.error('fixture URL was not substituted');
-        process.exitCode = 1;
-      } else {
+      if (!url) { console.error('fixture URL was not substituted'); process.exitCode = 1; }
+      else {
         fs.writeFileSync(process.env.LUNA_URL_FILE, url);
         http.get(url, response => {
           let body = '';
           response.setEncoding('utf8');
           response.on('data', chunk => body += chunk);
           response.on('end', () => {
-            if (response.statusCode !== 200 || !body.includes('Luna audit fixture')) {
-              console.error('fixture response was not usable');
-              process.exitCode = 1;
-            } else {
-              finish();
-            }
+            if (response.statusCode !== 200 || !body.includes('Luna audit fixture')) { console.error('fixture response was not usable'); process.exitCode = 1; }
+            else finish();
           });
-        }).on('error', error => {
-          console.error(error.message);
-          process.exitCode = 1;
-        });
+        }).on('error', error => { console.error(error.message); process.exitCode = 1; });
       }
     } else if (mode.startsWith('parallel')) {
       const dir = mcpArgs[mcpArgs.indexOf('--output-dir') + 1];
       fs.appendFileSync(process.env.LUNA_EVENTS_FILE, JSON.stringify({type: 'start', dir}) + '\n');
-      // Hold the first wave until every admitted process has reported its start.
       const expected = Number(process.env.LUNA_FIRST_WAVE);
       const deadline = Date.now() + 5000;
       const timer = setInterval(() => {
         const events = fs.readFileSync(process.env.LUNA_EVENTS_FILE, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-        if (events.filter(event => event.type === 'start').length < expected && Date.now() < deadline)
-          return;
+        if (events.filter(event => event.type === 'start').length < expected && Date.now() < deadline) return;
         clearInterval(timer);
         fs.appendFileSync(process.env.LUNA_EVENTS_FILE, JSON.stringify({type: 'end', dir}) + '\n');
         finish();
       }, 10);
-    } else {
-      finish();
-    }
+    } else finish();
   }
 }
 `;
@@ -181,18 +154,21 @@ async function run(mode: string, args: string[] = [], cancel = false, extraEnv: 
   }
 }
 
-// The fake executable uses a POSIX shebang and signal handling, not a Windows launcher.
 describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
   it('covers every core tool and the optional install tool exactly once', () => {
     const prompts = fs.readFileSync(path.resolve('.codex/mcp-tool-prompts.tsv'), 'utf8')
         .split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'));
-    const names = prompts.map(line => line.split('\t')[0]);
-    const expected = allTools.filter(tool => tool.capability.startsWith('core') || tool.capability === 'install')
-        .map(tool => tool.schema.name);
-    expect(names.toSorted()).toEqual(expected.toSorted());
+    const expected = allTools.filter(t => t.capability.startsWith('core') || t.capability === 'install').map(t => t.schema.name);
+    expect(prompts.map(line => line.split('\t')[0]).toSorted()).toEqual(expected.toSorted());
   });
-  it.each(['success', 'startup-warning', 'reconnecting'])('accepts a real successful tool trace: %s', async mode => {
-    const result = await run(mode);
+
+  it.each([
+    ['success', []],
+    ['startup-warning', []],
+    ['reconnecting', []],
+    ['install', ['--only', 'browser_install']],
+  ] as [string, string[]][])('accepts a real successful tool trace: %s', async (mode, args) => {
+    const result = await run(mode, args);
     expect(result.output).toContain('Passed: 1');
     expect(result.code).toBe(0);
   });
@@ -206,11 +182,8 @@ describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
           fs.writeFileSync(eventsPath, '');
           const firstWave = Math.min(concurrency, tasks);
           const completed = failFast ? firstWave : tasks;
-          const args = ['--prompts', promptsPath, '--concurrency', String(concurrency)];
-          if (failFast)
-            args.push('--fail-fast');
-          const result = await run(failFast ? 'parallel-fail' : 'parallel', args, false,
-              { LUNA_EVENTS_FILE: eventsPath, LUNA_FIRST_WAVE: String(firstWave) });
+          const args = ['--prompts', promptsPath, '--concurrency', String(concurrency), ...(failFast ? ['--fail-fast'] : [])];
+          const result = await run(failFast ? 'parallel-fail' : 'parallel', args, false, { LUNA_EVENTS_FILE: eventsPath, LUNA_FIRST_WAVE: String(firstWave) });
           expect(result.code).toBe(failFast ? 1 : 0);
           expect(result.output).toContain(failFast ? `Failed: ${completed}` : `Passed: ${completed}`);
 
@@ -234,59 +207,50 @@ describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
         }), { numRuns: 8, examples: [[5, 2, true], [5, 2, false], [1, 4, true]] });
   });
 
-  it('enables the install capability only for the install prompt', async () => {
-    const result = await run('install', ['--only', 'browser_install']);
-    expect(result.output).toContain('Passed: 1');
-    expect(result.code).toBe(0);
-  });
-
   it.each(['no-call', 'other-failure', 'incomplete', 'tool-error', 'global-error', 'top-level-error', 'terminal-reconnecting', 'bad-log', 'no-completion', 'bad-result', 'model-fail', 'nonzero'])('rejects false PASS: %s', async mode => {
     const result = await run(mode);
     expect(result.output).toContain('Failed: 1');
     expect(result.code).toBe(1);
   });
 
-  it.each([false, true])('kills a resistant child on timeout/cancel: cancel=%s', async cancel => {
-    const result = await run('hang', ['--timeout', cancel ? '60' : '1'], cancel);
-    expect(result.code).toBe(cancel ? 130 : 1);
-    expect(result.output).toContain(cancel ? 'Interrupted' : 'TIMEOUT');
-    expect(result.pid).toBeDefined();
-    expect(() => process.kill(result.pid!, 0)).toThrow();
-  });
+  it.each([false, true])('kills resistant single and parallel children on timeout/cancel (cancel=%s)', async cancel => {
+    const single = await run('hang', ['--timeout', cancel ? '60' : '1'], cancel);
+    expect(single.code).toBe(cancel ? 130 : 1);
+    expect(single.output).toContain(cancel ? 'Interrupted' : 'TIMEOUT');
+    expect(single.pid).toBeDefined();
+    expect(() => process.kill(single.pid!, 0)).toThrow();
 
-  it.each([false, true])('cleans up every parallel child on timeout/cancel: cancel=%s', async cancel => {
     const promptsPath = path.join(fixtureDir, 'parallel-timeout.tsv');
     const childrenPath = path.join(fixtureDir, `parallel-pids-${cancel}.txt`);
     fs.writeFileSync(promptsPath, 'browser_navigate\trequired\tNavigate.\nbrowser_navigate\trequired\tNavigate.\n');
-    const result = await run('hang', ['--prompts', promptsPath, '--concurrency', '2', '--timeout', cancel ? '60' : '1'], cancel, { LUNA_CHILDREN_FILE: childrenPath });
-    expect(result.code).toBe(cancel ? 130 : 1);
-    expect(result.output).toContain(cancel ? 'Interrupted' : 'Failed: 2');
+    const parallel = await run('hang', ['--prompts', promptsPath, '--concurrency', '2', '--timeout', cancel ? '60' : '1'], cancel, { LUNA_CHILDREN_FILE: childrenPath });
+    expect(parallel.code).toBe(cancel ? 130 : 1);
+    expect(parallel.output).toContain(cancel ? 'Interrupted' : 'Failed: 2');
     const pids = fs.readFileSync(childrenPath, 'utf8').trim().split('\n').map(Number);
     expect(pids).toHaveLength(2);
     for (const pid of pids)
       expect(() => process.kill(pid, 0)).toThrow();
   });
 
-  it('bounds a hung CLI preflight', async () => {
-    const result = await run('preflight-hang');
-    expect(result.code).toBe(2);
-    expect(result.output).toContain('within 5 seconds');
-  });
-
-  it('rejects a missing CLI before login status', async () => {
-    const result = await run('success', [], false, { CODEX_BIN: path.join(fixtureDir, 'missing-codex') });
-    expect(result.code).toBe(2);
-    expect(result.output).toContain('Codex CLI not found in PATH');
-    expect(result.pid).toBeUndefined();
-  });
-
-  it.each(['auth-logged-out', 'auth-hang'])('runs bounded login status before prompts: %s', async mode => {
+  it.each([
+    { name: 'hung CLI preflight', mode: 'preflight-hang', expected: 'within 5 seconds' },
+    { name: 'missing CLI before login status', mode: 'success', missingBin: true, expected: 'Codex CLI not found in PATH' },
+    { name: 'logged-out auth status', mode: 'auth-logged-out', checkInvocations: true, expected: 'login status failed' },
+    { name: 'hung auth status', mode: 'auth-hang', checkInvocations: true, expected: 'within 5 seconds' },
+  ])('fails fast on $name', async ({ mode, missingBin, checkInvocations, expected }) => {
     const invocationFile = path.join(fixtureDir, `${mode}-invocations.jsonl`);
-    const result = await run(mode, [], false, { LUNA_INVOCATION_FILE: invocationFile });
+    const extraEnv: Record<string, string> = {};
+    if (missingBin)
+      extraEnv.CODEX_BIN = path.join(fixtureDir, 'missing-codex');
+    if (checkInvocations)
+      extraEnv.LUNA_INVOCATION_FILE = invocationFile;
+    const result = await run(mode, [], false, extraEnv);
     expect(result.code).toBe(2);
-    expect(result.output).toContain(mode === 'auth-hang' ? 'within 5 seconds' : 'login status failed');
-    const invocations = fs.readFileSync(invocationFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(invocations).toEqual([['exec', '--help'], ['login', 'status']]);
+    expect(result.output).toContain(expected);
+    if (missingBin)
+      expect(result.pid).toBeUndefined();
+    if (checkInvocations)
+      expect(fs.readFileSync(invocationFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))).toEqual([['exec', '--help'], ['login', 'status']]);
   });
 
   it('uses a loopback audit fixture and closes it after the run', async () => {
@@ -301,10 +265,7 @@ describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
     await expect(new Promise<void>((resolve, reject) => {
       const request = http.get(url, () => reject(new Error('fixture server is still listening')));
       request.once('error', () => resolve());
-      request.setTimeout(500, () => {
-        request.destroy();
-        reject(new Error('fixture server did not close'));
-      });
+      request.setTimeout(500, () => { request.destroy(); reject(new Error('fixture server did not close')); });
     })).resolves.toBeUndefined();
   });
 
@@ -329,8 +290,7 @@ fs.createWriteStream = (file, ...args) => String(file).endsWith('.stderr') ? new
     const limit = 2 ** 31 - 1;
     await fc.assert(fc.asyncProperty(fc.constantFrom('cli', 'env'), fc.integer({ min: -1000, max: 1000 }), async (source, offset) => {
       const value = String((limit + offset) / 1000);
-      const result = await run('success', source === 'cli' ? ['--timeout', value] : [], false,
-          source === 'env' ? { EXEC_TIMEOUT_SECONDS: value } : {});
+      const result = await run('success', source === 'cli' ? ['--timeout', value] : [], false, source === 'env' ? { EXEC_TIMEOUT_SECONDS: value } : {});
       if (offset <= 0) {
         expect(result.code).toBe(0);
         expect(result.output).toContain('Passed: 1');

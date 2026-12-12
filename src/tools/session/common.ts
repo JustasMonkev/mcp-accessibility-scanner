@@ -78,8 +78,7 @@ const emulateMedia = defineTabTool({
 
   handle: async (tab, params, response) => {
     const { colorScheme, contrast, forcedColors, media, reducedMotion } = params;
-    const requested = { colorScheme, contrast, forcedColors, media, reducedMotion };
-    const options: EmulateMediaOptions = Object.fromEntries(Object.entries(requested).filter(([, value]) => value !== undefined));
+    const options: EmulateMediaOptions = Object.fromEntries(Object.entries({ colorScheme, contrast, forcedColors, media, reducedMotion }).filter(([, value]) => value !== undefined));
     if (!Object.keys(options).length) {
       response.addError('Specify at least one media feature to emulate.');
       return;
@@ -89,8 +88,119 @@ const emulateMedia = defineTabTool({
   },
 });
 
+const navigate = defineTool({
+  capability: 'core',
+  schema: {
+    name: 'browser_navigate',
+    title: 'Navigate to a URL',
+    description: 'Navigate to a URL',
+    inputSchema: z.object({
+      url: z.string().describe('The URL to navigate to'),
+    }),
+    type: 'destructive',
+  },
+  handle: async (context, params, response) => {
+    const tab = await context.ensureTab();
+    await tab.navigate(params.url, { returnOnDialog: true });
+    response.setIncludeSnapshot();
+    if (!tab.modalStates().length)
+      response.addCode(`await page.goto(${javascript.quote(params.url)});`);
+  },
+});
+
+const goBack = defineTabTool({
+  capability: 'core',
+  schema: {
+    name: 'browser_navigate_back',
+    title: 'Go back',
+    description: 'Go back to the previous page',
+    inputSchema: z.object({}),
+    type: 'readOnly',
+  },
+  handle: async (tab, params, response) => {
+    const bfcacheRestoreMayNeverFireLoad = 'commit';
+    await tab.goBackReturningOnDialog({ waitUntil: bfcacheRestoreMayNeverFireLoad });
+    response.setIncludeSnapshot();
+    if (!tab.modalStates().length)
+      response.addCode(`await page.goBack();`);
+  },
+});
+
+const startRecording = defineTool({
+  capability: 'devtools',
+  schema: {
+    name: 'browser_start_recording',
+    title: 'Start recording user actions',
+    description: 'Start recording actions that the user performs in the browser as Playwright code. Call browser_stop_recording when the user is done.',
+    inputSchema: z.object({}),
+    type: 'stateChanging',
+  },
+  handle: async (context, _params, response) => {
+    await context.startRecordingOnCurrentTab();
+    response.addResult('Recording started. Call browser_stop_recording to retrieve the recorded actions.');
+  },
+});
+
+const stopRecording = defineTool({
+  capability: 'devtools',
+  schema: {
+    name: 'browser_stop_recording',
+    title: 'Stop recording user actions',
+    description: 'Stop the recording started with browser_start_recording and return the recorded actions as Playwright code.',
+    inputSchema: z.object({}),
+    type: 'destructive',
+  },
+  handle: async (context, _params, response) => {
+    const actions = await context.stopRecording();
+    if (!actions)
+      throw new Error('No recording in progress, use browser_start_recording to start one.');
+    response.addResult(actions.length
+      ? `Recording stopped. Recorded actions:\n\n~~~js\n${actions.join('\n')}\n~~~`
+      : 'Recording stopped. No actions were recorded.');
+    response.setIncludeSnapshot();
+  },
+});
+
+const sessionOpen = defineTool({
+  capability: 'core',
+  schema: {
+    name: 'browser_session_open',
+    title: 'Open browser session',
+    description: 'Open a separate browser session — its own browser context with its own tabs, cookies and storage — and return its browserSessionId. Pass that id as the optional browserSessionId argument of the non-session browser tools to run them in this session instead of the default one. Unavailable in modes that share one live browser context (non-isolated CDP attach, extension); such modes reject the call instead of handing out a session that is not separate. Idle sessions expire automatically, so close the session with browser_session_close when done.',
+    inputSchema: z.object({}),
+    type: 'stateChanging',
+  },
+  handle: async (context, _params, response) => {
+    const browserSessionId = await context.browserSessions().open();
+    response.addResult(`Opened browser session "${browserSessionId}". Pass browserSessionId: "${browserSessionId}" to other browser tools to use it.`, { browserSessionId });
+  },
+});
+
+const sessionClose = defineTool({
+  capability: 'core',
+  schema: {
+    name: 'browser_session_close',
+    title: 'Close browser session',
+    description: 'Close a browser session previously opened with browser_session_open and release its browser resources. The default session cannot be closed this way.',
+    inputSchema: z.object({
+      browserSessionId: z.string().describe('The browser session handle to close, as returned by browser_session_open'),
+    }),
+    type: 'destructive',
+  },
+  handle: async (context, params, response) => {
+    await context.browserSessions().close(params.browserSessionId);
+    response.addResult(`Closed browser session "${params.browserSessionId}".`);
+  },
+});
+
 export default [
   close,
   resize,
   emulateMedia,
+  navigate,
+  goBack,
+  startRecording,
+  stopRecording,
+  sessionOpen,
+  sessionClose,
 ];

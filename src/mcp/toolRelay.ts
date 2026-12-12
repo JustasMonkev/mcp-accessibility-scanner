@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import type { Client } from '@modelcontextprotocol/client';
-import type { CallToolRequestContext, CallToolRequest, CallToolResult, Tool } from './server.js';
+import { Client, type Transport } from '@modelcontextprotocol/client';
+import type { CallToolRequestContext, CallToolRequest, CallToolResult, ClientVersion, Tool } from './server.js';
 
 type Discovery = { pending: number; changed: boolean; notification?: ReturnType<typeof setImmediate> };
 
@@ -27,6 +27,14 @@ export class ToolRelay {
     private readonly _notifyToolListChanged: (client: Client) => Promise<void> | undefined,
     private readonly _onError: (error: unknown) => void,
   ) {}
+
+  async connectClient(clientVersion: ClientVersion, transport: Transport): Promise<Client> {
+    const client = new Client(clientVersion);
+    client.setRequestHandler('ping', () => ({}));
+    this.observe(client);
+    await client.connect(transport);
+    return client;
+  }
 
   observe(client: Client): void {
     client.setNotificationHandler('notifications/tools/list_changed', async () => {

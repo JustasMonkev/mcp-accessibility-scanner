@@ -21,40 +21,44 @@ import { InputRecorder } from '../../../src/browser/inputRecorder.js';
 import { toMcpTool } from '../../../src/mcp/tool.js';
 import { Response } from '../../../src/response.js';
 import { SessionLog } from '../../../src/browser/sessionLog.js';
-import recorderTools from '../../../src/tools/session/recorder.js';
+import { toolByName } from '../../helpers/tool.js';
+import recorderTools from '../../../src/tools/session/common.js';
 
 describe('Recorder tools', () => {
-  const startTool = recorderTools.find(tool => tool.schema.name === 'browser_start_recording')!;
-  const stopTool = recorderTools.find(tool => tool.schema.name === 'browser_stop_recording')!;
+  const startTool = toolByName(recorderTools, 'browser_start_recording');
+  const stopTool = toolByName(recorderTools, 'browser_stop_recording');
   let context: any;
 
   beforeEach(() => {
-    context = {
-      config: {},
-      startRecordingOnCurrentTab: vi.fn().mockResolvedValue(undefined),
-      stopRecording: vi.fn().mockResolvedValue([]),
-    };
+    context = { config: {}, startRecordingOnCurrentTab: vi.fn().mockResolvedValue(undefined), stopRecording: vi.fn().mockResolvedValue([]) };
   });
 
-  it('starts recording via the context and reports it', async () => {
-    const response = new Response(context, startTool.schema.name, {});
+  it('starts/stops recording, handles empty/unstarted states, and exposes devtools capability annotations', async () => {
+    expect([startTool, stopTool].every(tool => tool.capability === 'devtools')).toBe(true);
+    expect(startTool.schema.type).toBe('stateChanging');
+    expect(stopTool.schema.type).toBe('destructive');
+    expect(toMcpTool(startTool.schema).annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false });
+    expect(toMcpTool(stopTool.schema).annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
 
-    await startTool.handle(context, {}, response);
-
+    const startResp = new Response(context, startTool.schema.name, {});
+    await startTool.handle(context, {}, startResp);
     expect(context.startRecordingOnCurrentTab).toHaveBeenCalledTimes(1);
-    expect(response.result()).toContain('Recording started');
-  });
+    expect(startResp.result()).toContain('Recording started');
 
-  it('returns recorded JavaScript and includes a snapshot', async () => {
+    const emptyResp = new Response(context, stopTool.schema.name, {});
+    await stopTool.handle(context, {}, emptyResp);
+    expect(emptyResp.result()).toContain('No actions were recorded');
+
     context.stopRecording.mockResolvedValue(["await page.getByRole('button').click();"]);
-    const response = new Response(context, stopTool.schema.name, {});
-    const includeSnapshot = vi.spyOn(response, 'setIncludeSnapshot');
-
-    await stopTool.handle(context, {}, response);
-
-    expect(response.result()).toContain("~~~js\nawait page.getByRole('button').click();\n~~~");
-    expect(response.code()).toBe('');
+    const stopResp = new Response(context, stopTool.schema.name, {});
+    const includeSnapshot = vi.spyOn(stopResp, 'setIncludeSnapshot');
+    await stopTool.handle(context, {}, stopResp);
+    expect(stopResp.result()).toContain("~~~js\nawait page.getByRole('button').click();\n~~~");
+    expect(stopResp.code()).toBe('');
     expect(includeSnapshot).toHaveBeenCalledTimes(1);
+
+    context.stopRecording.mockResolvedValue(undefined);
+    await expect(stopTool.handle(context, {}, new Response(context, stopTool.schema.name, {}))).rejects.toThrow('No recording in progress');
   });
 
   it('does not close the session-log result fence around recorded JavaScript', async () => {
@@ -63,16 +67,9 @@ describe('Recorder tools', () => {
       context.stopRecording.mockResolvedValue(["await page.getByRole('button').click();"]);
       const response = new Response(context, stopTool.schema.name, {});
       await stopTool.handle(context, {}, response);
-      const storage = {
-        readFile: vi.fn(),
-        writeFile: vi.fn().mockResolvedValue(undefined),
-        appendFile: vi.fn().mockResolvedValue(undefined),
-      };
-      const sessionLog = new SessionLog('/unused', storage);
-
-      sessionLog.logResponse(response);
+      const storage = { readFile: vi.fn(), writeFile: vi.fn().mockResolvedValue(undefined), appendFile: vi.fn().mockResolvedValue(undefined) };
+      new SessionLog('/unused', storage).logResponse(response);
       await vi.advanceTimersByTimeAsync(1000);
-
       const entry = storage.appendFile.mock.calls[0][1];
       expect(entry).toContain("- Result\n```\nRecording stopped. Recorded actions:\n\n~~~js\nawait page.getByRole('button').click();\n~~~\n```");
       expect(entry.match(/```/g)).toHaveLength(4);
@@ -80,31 +77,6 @@ describe('Recorder tools', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('reports an empty recording and rejects stop without start', async () => {
-    const emptyResponse = new Response(context, stopTool.schema.name, {});
-    await stopTool.handle(context, {}, emptyResponse);
-    expect(emptyResponse.result()).toContain('No actions were recorded');
-
-    context.stopRecording.mockResolvedValue(undefined);
-    await expect(stopTool.handle(context, {}, new Response(context, stopTool.schema.name, {})))
-        .rejects.toThrow('No recording in progress');
-  });
-
-  it('keeps both tools behind the devtools capability', () => {
-    expect(recorderTools.every(tool => tool.capability === 'devtools')).toBe(true);
-    expect(startTool.schema.type).toBe('stateChanging');
-    expect(stopTool.schema.type).toBe('destructive');
-    expect(toMcpTool(startTool.schema).annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: false,
-      idempotentHint: false,
-    });
-    expect(toMcpTool(stopTool.schema).annotations).toMatchObject({
-      readOnlyHint: false,
-      destructiveHint: true,
-    });
   });
 });
 
@@ -114,15 +86,11 @@ describe('InputRecorder navigation logging', () => {
     await fc.assert(fc.asyncProperty(path, async value => {
       const url = 'https://example.com/' + value;
       const logUserAction = vi.fn();
-      const page = {};
-      const tab = {};
-      const recorder = { _context: { tabForPage: () => tab, sessionLog: { logUserAction } }, _lastActions: new WeakMap() };
-      InputRecorder.prototype.logSignalAdded.call(recorder as unknown as InputRecorder, page as any, { name: 'navigation', url }, '');
+      const recorder = { _context: { tabForPage: () => ({}), sessionLog: { logUserAction } }, _lastActions: new WeakMap() };
+      InputRecorder.prototype.logSignalAdded.call(recorder as unknown as InputRecorder, {} as any, { name: 'navigation', url }, '');
       const goto = vi.fn();
-      const code = logUserAction.mock.calls[0][2] as string;
-      await vm.runInNewContext('(async () => { ' + code + ' })()', { page: { goto } });
+      await vm.runInNewContext('(async () => { ' + (logUserAction.mock.calls[0][2] as string) + ' })()', { page: { goto } });
       expect(goto).toHaveBeenCalledExactlyOnceWith(url);
     }), { numRuns: 24 });
   });
-
 });
