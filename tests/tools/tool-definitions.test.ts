@@ -50,142 +50,41 @@ describe('Tool Definitions', () => {
     expect(handle).toHaveBeenNthCalledWith(2, context, first.params, response, signal);
   });
 
-  describe('defineTabTool', () => {
-    it('should call tab handler with current tab', async () => {
-      const mockTab = {
-        modalStates: vi.fn().mockReturnValue([]),
-        modalStatesMarkdown: vi.fn().mockReturnValue([]),
-      };
-
-      const mockContext: Pick<Context, 'currentTabOrDie'> = {
-        currentTabOrDie: vi.fn().mockReturnValue(mockTab),
-      };
-
-      const mockResponse = {} as Response;
-
-      const tabHandler = vi.fn();
-
-      const tool = defineTabTool({
-        capability: 'core',
-        schema: {
-          name: 'tab_tool',
-          title: 'Tab Tool',
-          description: 'A tab tool',
-          inputSchema: z.object({}),
-          type: 'readOnly',
-        },
-        handle: tabHandler,
-      });
-
-      const signal = new AbortController().signal;
-      await tool.handle(mockContext as Context, {}, mockResponse, signal);
-
-      expect(mockContext.currentTabOrDie).toHaveBeenCalled();
-      expect(tabHandler).toHaveBeenCalledWith(mockTab, {}, mockResponse, signal);
+  it.each([
+    { scenario: 'forwards the current tab and signal', dialog: false, clears: false, allowed: true },
+    { scenario: 'blocks a tool that cannot handle an open dialog', dialog: true, clears: false, allowed: false },
+    { scenario: 'requires an open dialog to clear it', dialog: false, clears: true, allowed: false },
+    { scenario: 'allows a matching dialog handler', dialog: true, clears: true, allowed: true },
+  ])('defineTabTool: $scenario', async ({ dialog, clears, allowed }) => {
+    const tab = {
+      modalStates: () => dialog ? [{ type: 'dialog' }] : [],
+      modalStatesMarkdown: () => dialog ? ['Dialog present'] : [],
+    };
+    const context = { currentTabOrDie: vi.fn(() => tab) };
+    const response = { addError: vi.fn() };
+    const handle = vi.fn();
+    const tool = defineTabTool({
+      capability: 'core',
+      schema: {
+        name: 'tab_tool',
+        title: 'Tab Tool',
+        description: 'A tab tool',
+        inputSchema: z.object({}),
+        type: 'readOnly',
+      },
+      clearsModalState: clears ? 'dialog' : undefined,
+      handle,
     });
 
-    it('should add error when modal state present and tool does not handle it', async () => {
-      const mockTab = {
-        modalStates: vi.fn().mockReturnValue([{ type: 'dialog' }]),
-        modalStatesMarkdown: vi.fn().mockReturnValue(['Dialog present']),
-      };
-
-      const mockContext = {
-        currentTabOrDie: vi.fn().mockReturnValue(mockTab),
-      };
-
-      const mockResponse = {
-        addError: vi.fn(),
-      } as any;
-
-      const tabHandler = vi.fn();
-
-      const tool = defineTabTool({
-        capability: 'core',
-        schema: {
-          name: 'tab_tool',
-          title: 'Tab Tool',
-          description: 'A tab tool',
-          inputSchema: z.object({}),
-          type: 'readOnly',
-        },
-        handle: tabHandler,
-      });
-
-      await tool.handle(mockContext as any, {}, mockResponse);
-
-      expect(mockResponse.addError).toHaveBeenCalled();
-      expect(tabHandler).not.toHaveBeenCalled();
-    });
-
-    it('should add error when modal state required but not present', async () => {
-      const mockTab = {
-        modalStates: vi.fn().mockReturnValue([]),
-        modalStatesMarkdown: vi.fn().mockReturnValue([]),
-      };
-
-      const mockContext = {
-        currentTabOrDie: vi.fn().mockReturnValue(mockTab),
-      };
-
-      const mockResponse = {
-        addError: vi.fn(),
-      } as any;
-
-      const tabHandler = vi.fn();
-
-      const tool = defineTabTool({
-        capability: 'core',
-        schema: {
-          name: 'tab_tool',
-          title: 'Tab Tool',
-          description: 'A tab tool',
-          inputSchema: z.object({}),
-          type: 'readOnly',
-        },
-        clearsModalState: 'dialog',
-        handle: tabHandler,
-      });
-
-      await tool.handle(mockContext as any, {}, mockResponse);
-
-      expect(mockResponse.addError).toHaveBeenCalled();
-      expect(tabHandler).not.toHaveBeenCalled();
-    });
-
-    it('should call handler when modal state matches', async () => {
-      const mockTab = {
-        modalStates: vi.fn().mockReturnValue([{ type: 'dialog' }]),
-        modalStatesMarkdown: vi.fn().mockReturnValue([]),
-      };
-
-      const mockContext = {
-        currentTabOrDie: vi.fn().mockReturnValue(mockTab),
-      };
-
-      const mockResponse = {
-        addError: vi.fn(),
-      } as any;
-
-      const tabHandler = vi.fn();
-
-      const tool = defineTabTool({
-        capability: 'core',
-        schema: {
-          name: 'tab_tool',
-          title: 'Tab Tool',
-          description: 'A tab tool',
-          inputSchema: z.object({}),
-          type: 'readOnly',
-        },
-        clearsModalState: 'dialog',
-        handle: tabHandler,
-      });
-
-      await tool.handle(mockContext as any, {}, mockResponse);
-
-      expect(mockResponse.addError).not.toHaveBeenCalled();
-      expect(tabHandler).toHaveBeenCalledWith(mockTab, {}, mockResponse, undefined);
-    });
+    const signal = clears ? undefined : new AbortController().signal;
+    await tool.handle(context as any, {}, response as any, signal);
+    expect(context.currentTabOrDie).toHaveBeenCalledOnce();
+    if (allowed) {
+      expect(response.addError).not.toHaveBeenCalled();
+      expect(handle).toHaveBeenCalledExactlyOnceWith(tab, {}, response, signal);
+    } else {
+      expect(response.addError).toHaveBeenCalledOnce();
+      expect(handle).not.toHaveBeenCalled();
+    }
   });
 });

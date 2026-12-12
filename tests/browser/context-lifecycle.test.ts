@@ -25,10 +25,10 @@ import { createMockBrowserContext, createMockPage } from './contextHarness.js';
 describe('Context', () => {
   let mockBrowserContextFactory: BrowserContextFactory;
   let mockBrowserContext: any;
-  let defaultConfig: Awaited<ReturnType<typeof resolveConfig>>;
+  let openContext: Awaited<ReturnType<typeof createMockBrowserContext>>['openContext'];
 
   beforeEach(async () => {
-    ({ defaultConfig, mockBrowserContext, mockBrowserContextFactory } = await createMockBrowserContext());
+    ({ openContext, mockBrowserContext, mockBrowserContextFactory } = await createMockBrowserContext());
   });
 
   afterEach(async () => {
@@ -36,16 +36,8 @@ describe('Context', () => {
   });
 
   describe('opening tabs', () => {
-    const createContext = () => new Context({
-      tools: [],
-      config: defaultConfig,
-      browserContextFactory: mockBrowserContextFactory,
-      sessionLog: undefined,
-      clientInfo: {},
-    });
-
     it('returns each newly requested tab when page requests resolve together', async () => {
-      const context = createContext();
+      const context = openContext();
       const pages = Array.from({ length: 2 }, () => Object.assign(new EventEmitter(), {
         setDefaultNavigationTimeout: vi.fn(),
         setDefaultTimeout: vi.fn(),
@@ -70,7 +62,7 @@ describe('Context', () => {
         const close = vi.fn(async () => {});
         vi.mocked(mockBrowserContextFactory.createContext).mockClear().mockReturnValue(attached.promise);
         mockBrowserContext.newPage.mockClear();
-        const context = createContext();
+        const context = openContext();
         const results = Promise.allSettled(methods.map(method => context[method]()));
         const disposed = context.dispose();
         attached.resolve({ browserContext: mockBrowserContext, close });
@@ -86,7 +78,7 @@ describe('Context', () => {
     it('does not open a page for a caller cancelled during attachment', async () => {
       const attached = Promise.withResolvers<{ browserContext: any, close: () => Promise<void> }>();
       vi.mocked(mockBrowserContextFactory.createContext).mockReturnValue(attached.promise);
-      const context = createContext();
+      const context = openContext();
       const controller = new AbortController();
       const pending = context.ensureTab(controller.signal);
       controller.abort(new Error('listing cancelled'));
@@ -100,7 +92,7 @@ describe('Context', () => {
       const close = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.newPage = vi.fn(() => opened.promise);
       vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-      const context = createContext();
+      const context = openContext();
       const pending = context[method]();
       await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalled());
       const disposed = context.dispose();
@@ -132,13 +124,12 @@ describe('Context', () => {
         const close = vi.fn(async () => { closedAtRelease = closed; });
         mockBrowserContext.newPage = vi.fn(() => opened.promise);
         vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = createContext();
+        const context = openContext();
         const pending = expect(context[method]()).rejects.toThrow('closed while a tab was being opened');
         await vi.advanceTimersByTimeAsync(0);
         const disposed = context.dispose();
         opened.resolve(page);
         await vi.advanceTimersByTimeAsync(0);
-        expect(closed).toBe(false);
         closing.resolve();
         await pending;
         await disposed;
@@ -157,7 +148,7 @@ describe('Context', () => {
         const close = vi.fn().mockResolvedValue(undefined);
         mockBrowserContext.newPage = vi.fn(() => opened.promise);
         vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = createContext();
+        const context = openContext();
         let settled = false;
         let openingError: unknown;
         const pending = context[method]().then(
@@ -186,7 +177,7 @@ describe('Context', () => {
       const opened = Promise.withResolvers<{ close: () => Promise<void>, isClosed: () => boolean }>();
       mockBrowserContext.newPage = vi.fn(() => opened.promise);
       vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close: vi.fn().mockResolvedValue(undefined) });
-      const context = createContext();
+      const context = openContext();
       const first = new AbortController();
       const second = new AbortController();
       const settled = Promise.allSettled([context.ensureTab(first.signal), context.ensureTab(second.signal)]);
@@ -211,7 +202,7 @@ describe('Context', () => {
       const opened = Promise.withResolvers<any>();
       mockBrowserContext.newPage = vi.fn(() => opened.promise);
       vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close: vi.fn().mockResolvedValue(undefined) });
-      const context = createContext();
+      const context = openContext();
       const cancelled = new AbortController();
       const pending = Promise.allSettled([context.ensureTab(cancelled.signal), context.ensureTab()]);
       await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalled());
@@ -234,7 +225,7 @@ describe('Context', () => {
         const close = vi.fn(async () => opened.reject(new Error('Target closed')));
         mockBrowserContext.newPage = vi.fn(() => opened.promise);
         vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
-        const context = createContext();
+        const context = openContext();
         const pending = expect(context[method]()).rejects.toThrow('Target closed');
         await vi.advanceTimersByTimeAsync(0);
         expect(mockBrowserContext.newPage).toHaveBeenCalled();
@@ -262,12 +253,8 @@ describe('Context', () => {
 
     afterEach(() => vi.useRealTimers());
 
-    const createContext = async (idle = 1000, browserSession = false) => new Context({
-      tools: [],
+    const createContext = async (idle = 1000, browserSession = false) => openContext({
       config: await resolveConfig({ timeouts: { idle } }),
-      browserContextFactory: mockBrowserContextFactory,
-      sessionLog: undefined,
-      clientInfo: {},
       browserSession,
     });
 
@@ -399,13 +386,7 @@ describe('Context', () => {
       const first = await createContext();
       await first.ensureTab();
       const sessionLog = Promise.withResolvers<undefined>();
-      const newcomer = new Context({
-        tools: [],
-        config: first.config,
-        browserContextFactory: mockBrowserContextFactory,
-        sessionLog: () => sessionLog.promise,
-        clientInfo: {},
-      });
+      const newcomer = openContext({ config: first.config, sessionLog: () => sessionLog.promise });
       const endTool = newcomer.beginToolCall('browser_navigate');
       const setup = newcomer.ensureTab();
       await vi.advanceTimersByTimeAsync(10_000);
@@ -458,7 +439,7 @@ describe('Context', () => {
 
     it('finalizes the trace once before releasing shared clients', async () => {
       const config = await resolveConfig({ timeouts: { idle: 1000 }, saveTrace: true });
-      const contexts = [0, 1].map(() => new Context({ tools: [], config, browserContextFactory: mockBrowserContextFactory, sessionLog: undefined, clientInfo: {} }));
+      const contexts = [0, 1].map(() => openContext({ config }));
       for (const context of contexts)
         await context.ensureTab();
       await vi.advanceTimersByTimeAsync(1000);

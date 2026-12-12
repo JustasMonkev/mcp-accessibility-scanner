@@ -28,7 +28,7 @@ import { createGuid, createHash, createShortGuid } from '../utils/guid.js';
 import { outputFile } from '../config.js';
 import { ensureNetworkPolicyRoutes } from '../networkPolicy.js';
 import { connectOverCDP } from '../utils/cdpConnection.js';
-import { rejectOnAbort, settleWithin } from '../utils/timeout.js';
+import { rejectOnAbort, settleWithin, sleep } from '../utils/timeout.js';
 import { printToStderr } from '../utils/terminal.js';
 
 import type { FullConfig } from '../config.js';
@@ -64,13 +64,10 @@ type ReplacedPage = { page: playwright.Page, url: string };
  * opening tabs fails the phase instead of stalling the first tool call.
  */
 class OpenPageReplacement {
-  private readonly _browserContext: playwright.BrowserContext;
   private readonly _inFlight = new Set<Promise<void>>();
   private _closed = false;
 
-  constructor(browserContext: playwright.BrowserContext) {
-    this._browserContext = browserContext;
-  }
+  constructor(private readonly _browserContext: playwright.BrowserContext) {}
 
   async run(timeoutMs = pageReplacementTimeoutMs): Promise<ReplacedPage[]> {
     const seen = new Set<playwright.Page>();
@@ -206,18 +203,13 @@ export interface BrowserContextFactory {
 
 abstract class BaseContextFactory implements BrowserContextFactory {
   readonly appliesStorageState = true;
-  readonly config: FullConfig;
-  private _logName: string;
   private _browserPromise: Promise<playwright.Browser> | undefined;
 
   private _handoutCounts = new WeakMap<playwright.Browser, number>();
 
   private _pendingAcquisitions = new Map<Promise<playwright.Browser>, number>();
 
-  constructor(name: string, config: FullConfig) {
-    this._logName = name;
-    this.config = config;
-  }
+  constructor(private readonly _logName: string, readonly config: FullConfig) {}
 
   private _obtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser> {
     if (this._browserPromise)
@@ -410,7 +402,6 @@ class RemoteContextFactory extends BaseContextFactory {
 }
 
 class CdpLaunchContextFactory implements BrowserContextFactory {
-  readonly config: FullConfig;
   readonly appliesStorageState = true;
 
   get createsEmptyContext(): boolean {
@@ -419,9 +410,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
 
   private _pinnedPortLaunch: { closing: boolean, exited: Promise<void> } | undefined;
 
-  constructor(config: FullConfig) {
-    this.config = config;
-  }
+  constructor(readonly config: FullConfig) {}
 
   get sessionsUnsupportedReason(): string | undefined {
     if (!this.config.browser.isolated)
@@ -546,13 +535,10 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
           throw new Error(`Timed out waiting for CDP endpoint ${endpoint}.${attachTimedOut ? ` ${cdpAttachTimeoutHint}` : ''}`, { cause: error });
         }
       }
-      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await rejectOnAbort(() => new Promise(resolve => { timer = setTimeout(resolve, 50); }), launchFailure);
+        await sleep(50, launchFailure);
       } catch {
         throw failLaunch();
-      } finally {
-        clearTimeout(timer);
       }
     }
   }
@@ -620,7 +606,6 @@ export const persistentProfileConflictRemedy = 'Drop --user-data-dir (a managed,
 
 export class PersistentContextFactory implements BrowserContextFactory {
   readonly ownsBrowser = true;
-  readonly config: FullConfig;
   readonly appliesStorageState = true;
 
   private _stableProfileClaim: StableProfileClaim | undefined;
@@ -640,9 +625,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
     return claim;
   }
 
-  constructor(config: FullConfig) {
-    this.config = config;
-  }
+  constructor(readonly config: FullConfig) {}
 
   get sessionsUnsupportedReason(): string | undefined {
     if (this.config.browser.userDataDir)
@@ -711,7 +694,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
           throw browserNotInstalledError(message);
         if (!message.includes('ProcessSingleton') && !message.includes('Invalid URL'))
           throw error;
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await sleep(1000);
       }
     }
     throw new Error(`Browser is already in use for ${userDataDir}, use --isolated to run multiple instances of the same browser`);

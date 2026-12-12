@@ -691,7 +691,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
   it('cleanup removes only stylesheets carrying the tool layer prefix', async () => {
     page = await browser.newPage();
     await page.setContent('<p>x</p><div id="host"></div>');
-    const removed = await page.evaluate(prefix => {
+    await page.evaluate(prefix => {
       const own = new CSSStyleSheet();
       own.replaceSync('p { color: red }');
       const ours = new CSSStyleSheet();
@@ -699,9 +699,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       document.adoptedStyleSheets = [own, ours];
       const shadow = document.getElementById('host')!.attachShadow({ mode: 'open' });
       shadow.adoptedStyleSheets = [ours];
-      return true;
     }, textSpacingLayerPrefix);
-    expect(removed).toBe(true);
     expect(await page.evaluate(removeTextSpacing, textSpacingLayerPrefix)).toBe(2);
     expect(await page.evaluate(() => [document.adoptedStyleSheets.length, document.getElementById('host')!.shadowRoot!.adoptedStyleSheets.length])).toEqual([1, 0]);
   });

@@ -42,13 +42,19 @@ const baseOptions: KeyboardAuditOptions = {
   maxIssueScreenshots: 3,
 };
 
-function auditSingleStop(point: FocusPoint, options: Partial<KeyboardAuditOptions> = {}) {
-  const sequence = [focusPoint({ tagName: 'BODY' }), point];
+type KeyboardDriver = Parameters<typeof runKeyboardFocusAudit>[1];
+
+function auditSequence(sequence: FocusPoint[], options: Partial<KeyboardAuditOptions>, driver: Partial<KeyboardDriver> = {}) {
   let index = 0;
   return runKeyboardFocusAudit({ ...baseOptions, ...options }, {
-    pressKey: vi.fn(async () => undefined),
-    getActiveElementInfo: vi.fn(async () => sequence[index++]),
+    pressKey: async () => {},
+    getActiveElementInfo: async () => sequence[index++],
+    ...driver,
   });
+}
+
+function auditSingleStop(point: FocusPoint, options: Partial<KeyboardAuditOptions> = {}) {
+  return auditSequence([focusPoint({ tagName: 'BODY' }), point], options);
 }
 
 describe('runKeyboardFocusAudit', () => {
@@ -59,10 +65,9 @@ describe('runKeyboardFocusAudit', () => {
       // When the page consumes Tab, a focus-preserving re-render can change the label.
       points.push({ ...points[stuck ? count - 1 : 0], name: 'Saved' });
       points.unshift(focusPoint({ tagName: 'BODY' }));
-      let next = 0;
-      const result = await runKeyboardFocusAudit({
-        ...baseOptions, maxTabs: count + 1, cycleWindow: count + 1, includeShiftTab: reverse, checkFocusTrap: true,
-      }, { pressKey: async () => {}, getActiveElementInfo: async () => points[next++] });
+      const result = await auditSequence(points, {
+        maxTabs: count + 1, cycleWindow: count + 1, includeShiftTab: reverse, checkFocusTrap: true,
+      });
       expect(result.stops).toHaveLength(count + 1);
       expect(result.focusTrap.step).toBe(!reverse || stuck ? count + 1 : null);
     }), { examples: [[2, true, false], [3, false, true], [2, false, false]] });
@@ -88,30 +93,15 @@ describe('runKeyboardFocusAudit', () => {
       focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu', hasVisibleIndicator: false, scrollY: 1200 }),
     ];
 
-    let index = 0;
-    const result = await runKeyboardFocusAudit({
+    const result = await auditSequence(sequence, {
       maxTabs: 10,
-      includeShiftTab: false,
       stopOnCycle: true,
-      cycleWindow: 4,
       checkSkipLink: true,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
       checkFocusTrap: true,
       checkFocusVisibility: true,
       checkFocusJumps: true,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, {
-      pressKey: vi.fn(async () => undefined),
-      getActiveElementInfo: vi.fn(async () => {
-        const point = sequence[index];
-        index++;
-        return point;
-      }),
     });
 
     expect(result.skipLink.found).toBe(true);
@@ -149,30 +139,11 @@ describe('runKeyboardFocusAudit', () => {
       focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
     ];
 
-    let index = 0;
-    const result = await runKeyboardFocusAudit({
+    const result = await auditSequence(sequence, {
       maxTabs: 2,
-      includeShiftTab: false,
-      stopOnCycle: false,
-      cycleWindow: 4,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
       checkFocusTrap: true,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, {
-      pressKey: vi.fn(async () => undefined),
-      getActiveElementInfo: vi.fn(async () => {
-        const point = sequence[index];
-        index++;
-        return point;
-      }),
     });
 
     expect(result.stops).toHaveLength(2);
@@ -188,36 +159,17 @@ describe('runKeyboardFocusAudit', () => {
       focusPoint({ role: 'main', tagName: 'MAIN' }),
     ];
 
-    let index = 0;
     const getCurrentUrl = vi.fn()
         .mockResolvedValueOnce('not-a-url')
         .mockResolvedValueOnce('still-not-a-url');
 
-    const result = await runKeyboardFocusAudit({
-      maxTabs: 1,
-      includeShiftTab: false,
+    const result = await auditSequence(sequence, {
       stopOnCycle: true,
-      cycleWindow: 4,
       checkSkipLink: true,
-      skipLinkMaxTabs: 3,
       activateSkipLink: true,
-      checkFocusTrap: false,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, {
-      pressKey: vi.fn(async () => undefined),
-      getActiveElementInfo: vi.fn(async () => {
-        const point = sequence[index];
-        index++;
-        return point;
-      }),
-      getCurrentUrl,
-    });
+    }, { getCurrentUrl });
 
     expect(result.skipLink.activation?.attempted).toBe(true);
     expect(result.skipLink.activation?.hashChanged).toBe(false);
@@ -229,10 +181,8 @@ describe('runKeyboardFocusAudit', () => {
     await fc.assert(fc.asyncProperty(target, fc.boolean(), fc.constantFrom('a', 'link', null), async (after, navigated, role) => {
       const points = [focusPoint({ tagName: 'BODY' }),
         focusPoint({ tagName: 'A', role, name: 'Skip to main content', href: after }), focusPoint({ tagName: 'MAIN' })];
-      let index = 0;
       const restorePage = vi.fn(async () => {});
-      const result = await runKeyboardFocusAudit({ ...baseOptions, checkSkipLink: true, activateSkipLink: true }, {
-        getActiveElementInfo: async () => points[index++], pressKey: async () => {},
+      const result = await auditSequence(points, { checkSkipLink: true, activateSkipLink: true }, {
         getCurrentUrl: vi.fn().mockResolvedValueOnce(source).mockResolvedValueOnce(after),
         activateSkipLink: async () => navigated, restorePage,
       });
@@ -256,32 +206,13 @@ describe('runKeyboardFocusAudit', () => {
       focusPoint({ role: 'button', name: 'Seven', tagName: 'BUTTON', id: 'seven' }),
     ];
 
-    let index = 0;
-    const pressKey = vi.fn<Parameters<typeof runKeyboardFocusAudit>[1]['pressKey']>(async () => undefined);
-    await runKeyboardFocusAudit({
+    const pressKey = vi.fn<KeyboardDriver['pressKey']>(async () => undefined);
+    await auditSequence(sequence, {
       maxTabs: 4,
       includeShiftTab: true,
-      stopOnCycle: false,
-      cycleWindow: 4,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
-      checkFocusTrap: false,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, {
-      pressKey,
-      getActiveElementInfo: vi.fn(async () => {
-        const point = sequence[index];
-        index++;
-        return point;
-      }),
-    });
+    }, { pressKey });
 
     expect(pressKey.mock.calls.map(call => call[0])).toEqual(['Tab', 'Shift+Tab', 'Tab', 'Shift+Tab']);
   });
@@ -296,16 +227,11 @@ describe('runKeyboardFocusAudit', () => {
       focusPoint({ role: 'button', name: 'First', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false, inViewport: false, boundingBox: null }),
     ];
 
-    let index = 0;
     const captureScreenshot = vi.fn(async (label: string) => `/tmp/${label}.png`);
-    const result = await runKeyboardFocusAudit({
+    const result = await auditSequence(sequence, {
       maxTabs: 3,
-      includeShiftTab: false,
       stopOnCycle: true,
       cycleWindow: 3,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
       checkFocusTrap: true,
       checkFocusVisibility: true,
       checkFocusJumps: true,
@@ -314,15 +240,7 @@ describe('runKeyboardFocusAudit', () => {
       jumpScrollThresholdPx: 10,
       screenshotOnIssue: true,
       maxIssueScreenshots: 2,
-    }, {
-      pressKey: vi.fn(async () => undefined),
-      getActiveElementInfo: vi.fn(async () => {
-        const point = sequence[index];
-        index++;
-        return point;
-      }),
-      captureScreenshot,
-    });
+    }, { captureScreenshot });
 
     expect(captureScreenshot).toHaveBeenCalledTimes(2);
     expect(result.screenshots).toHaveLength(2);
@@ -338,30 +256,11 @@ describe('runKeyboardFocusAudit', () => {
       });
     });
 
-    let index = 0;
-    const result = await runKeyboardFocusAudit({
+    const result = await auditSequence(sequence, {
       maxTabs: 100,
-      includeShiftTab: false,
-      stopOnCycle: false,
       cycleWindow: 10,
-      checkSkipLink: false,
-      skipLinkMaxTabs: 3,
-      activateSkipLink: false,
-      checkFocusTrap: false,
-      checkFocusVisibility: false,
-      checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: false,
-      jumpScrollThresholdPx: 800,
-      screenshotOnIssue: false,
-      maxIssueScreenshots: 3,
-    }, {
-      pressKey: vi.fn(async () => undefined),
-      getActiveElementInfo: vi.fn(async () => {
-        const point = sequence[index];
-        index++;
-        return point;
-      }),
     });
 
     expect(result.stops).toHaveLength(100);

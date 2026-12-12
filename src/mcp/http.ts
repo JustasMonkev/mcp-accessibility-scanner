@@ -15,6 +15,7 @@
  */
 
 import assert from 'node:assert';
+import { once } from 'node:events';
 import net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
@@ -25,7 +26,6 @@ import { validateAuthToken } from '../utils/authToken.js';
 
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
-import { ManualPromise } from './manualPromise.js';
 import { isHttpUrl } from '../utils/url/httpUrl.js';
 import * as mcpServer from './server.js';
 
@@ -43,27 +43,14 @@ export async function startHttpServer(config: { host?: string, port?: number }, 
   const httpServer = http.createServer();
   configuredHostnames.set(httpServer, normalizeHostname(host));
   decorateServer(httpServer);
-  await new Promise<void>((resolve, reject) => {
-    const cleanup = () => {
-      httpServer.removeListener('error', onError);
-      abortSignal?.removeEventListener('abort', onAbort);
-    };
-    const onError = (error: Error) => {
-      cleanup();
-      reject(error);
-    };
-    const onAbort = () => {
-      cleanup();
-      httpServer.close();
-      reject(new Error('Aborted'));
-    };
-    httpServer.on('error', onError);
-    abortSignal?.addEventListener('abort', onAbort, { once: true });
-    httpServer.listen(port, host, () => {
-      cleanup();
-      resolve();
-    });
-  });
+  try {
+    await once(httpServer.listen(port, host), 'listening', { signal: abortSignal });
+  } catch (error) {
+    if (!abortSignal?.aborted || !(error instanceof Error) || error.name !== 'AbortError')
+      throw error;
+    httpServer.close();
+    throw new Error('Aborted', { cause: error });
+  }
   return httpServer;
 }
 
@@ -177,7 +164,7 @@ class SessionIdleExpiry {
   }
 }
 
-type StatefulSession = { transport: NodeStreamableHTTPServerTransport, eventStreamReady: ManualPromise, idleExpiry: SessionIdleExpiry };
+type StatefulSession = { transport: NodeStreamableHTTPServerTransport, eventStreamReady: () => void, idleExpiry: SessionIdleExpiry };
 
 class SessionStore {
   private readonly _sessions = new Map<string, StatefulSession>();
@@ -223,7 +210,7 @@ class SessionStore {
       const writeHead = res.writeHead.bind(res);
       const resolveOnEstablished = (...args: Parameters<http.ServerResponse['writeHead']>) => {
         if (args[0] === 200)
-          session.eventStreamReady.resolve();
+          session.eventStreamReady();
         return writeHead(...args);
       };
       res.writeHead = resolveOnEstablished as http.ServerResponse['writeHead'];
@@ -306,7 +293,7 @@ class SessionStore {
   }
 
   private async _createSession(req: http.IncomingMessage, res: http.ServerResponse, parsedBody: unknown): Promise<void> {
-    const eventStreamReady = new ManualPromise();
+    const { promise: heartbeatReady, resolve: eventStreamReady } = Promise.withResolvers<void>();
     const idleExpiry = new SessionIdleExpiry(() => {
       testDebug(`expire idle http session: ${transport.sessionId}`);
       void transport.close().catch(e => testDebug(e));
@@ -329,7 +316,7 @@ class SessionStore {
     };
 
     try {
-      await mcpServer.connect(this._serverBackendFactory, transport, true, eventStreamReady);
+      await mcpServer.connect(this._serverBackendFactory, transport, true, heartbeatReady);
       await transport.handleRequest(req, res, parsedBody);
       if (!transport.sessionId) {
         idleExpiry.dispose();

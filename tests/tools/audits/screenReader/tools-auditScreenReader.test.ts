@@ -597,11 +597,13 @@ describe('analyzeScreenReader reading order', () => {
   });
 
   it('ignores floated media placed beside a later paragraph', () => {
-    expect(checks([
+    const siblings = (floating: boolean) => [
       node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Figure caption', 756, 628, { role: 'figure', name: 'Figure caption', floating: true }),
+      block('e2', 'Figure caption', 756, 347, { role: 'figure', name: 'Figure caption', floating }),
       block('e3', 'Body paragraph', 264, 347),
-    ])).toEqual([]);
+    ];
+    expect(checks(siblings(false))).toEqual(['reading-order-mismatch']);
+    expect(checks(siblings(true))).toEqual([]);
   });
 
   it('ignores off-canvas, clipped, fixed and overlapping boxes', () => {

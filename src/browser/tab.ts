@@ -20,11 +20,10 @@ import type * as playwright from 'playwright-core';
 import type { Request, Response } from 'playwright-core';
 import { logUnhandledError } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';
-import { ManualPromise } from '../mcp/manualPromise.js';
 import { isToolBlocked } from '../mcp/toolPolicy.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '../utils/fileUtils.js';
-import { rejectAfterTimeout, settleWithin } from '../utils/timeout.js';
+import { rejectAfterTimeout, settleWithin, sleep } from '../utils/timeout.js';
 
 import type { FullConfig } from '../config.js';
 
@@ -369,8 +368,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _navigate(url: string): Promise<NavigationOutcome> {
-    const downloadEvent = new ManualPromise<playwright.Download>();
-    const downloadListener = (download: playwright.Download) => downloadEvent.resolve(download);
+    const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<playwright.Download>();
     this.page.once('download', downloadListener);
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -380,7 +378,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       const download = await this.withPageStateTimeout(downloadEvent, 'waiting for download').catch(() => undefined);
       if (!download)
         throw error;
-      await new Promise(resolve => setTimeout(resolve, 500));
+      await sleep(500);
       return 'download';
     } finally {
       this.page.off('download', downloadListener);
@@ -519,8 +517,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _raceAgainstNewModalState(action: () => Promise<unknown>): Promise<ModalState[]> {
-    const promise = new ManualPromise<ModalState[]>();
-    const listener = (modalState: ModalState) => promise.resolve([modalState]);
+    const { promise, resolve } = Promise.withResolvers<ModalState[]>();
+    const listener = (modalState: ModalState) => resolve([modalState]);
     this.once(TabEvents.modalState, listener);
 
     try {
@@ -587,7 +585,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   async waitForTimeout(time: number) {
     if (this._javaScriptBlocked()) {
-      await new Promise(f => setTimeout(f, time));
+      await sleep(time);
       return;
     }
 
@@ -666,7 +664,6 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
 }
 
 class PageActivity {
-  private readonly _tab: Tab;
   private readonly _inFlightRequests = new Set<Request>();
   private _sawRequest = false;
   private _mainFrameNavigated = false;
@@ -675,12 +672,11 @@ class PageActivity {
   private readonly _firstActivity = Promise.withResolvers<void>();
   private readonly _timeout: ReturnType<typeof setTimeout>;
 
-  constructor(tab: Tab) {
-    this._tab = tab;
-    tab.page.on('request', this._onRequest);
-    tab.page.on('requestfinished', this._onRequestSettled);
-    tab.page.on('requestfailed', this._onRequestSettled);
-    tab.page.on('framenavigated', this._onFrameNavigated);
+  constructor(private readonly _tab: Tab) {
+    _tab.page.on('request', this._onRequest);
+    _tab.page.on('requestfinished', this._onRequestSettled);
+    _tab.page.on('requestfailed', this._onRequestSettled);
+    _tab.page.on('framenavigated', this._onFrameNavigated);
     this._timeout = setTimeout(() => {
       this.dispose();
       this._idle.resolve();

@@ -16,7 +16,7 @@
 
 import { z } from 'zod';
 import { defineTool } from '../tool.js';
-import { rejectOnAbort } from '../../utils/timeout.js';
+import { sleep } from '../../utils/timeout.js';
 
 import type { Page } from 'playwright-core';
 import type { Response } from '../../response.js';
@@ -99,17 +99,6 @@ function replayableTextWait(conditions: TextCondition[], timeout: number | undef
     '  ]).finally(() => abortController.abort());',
     '}',
   ].join('\n');
-}
-
-async function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await rejectOnAbort(() => new Promise<void>(resolve => {
-      timer = setTimeout(resolve, milliseconds);
-    }), signal);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export default [

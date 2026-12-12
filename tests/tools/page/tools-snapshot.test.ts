@@ -29,6 +29,7 @@ import { getScanFindings } from '../../../src/tools/audits/scanFindings.js';
 import snapshotTools from '../../../src/tools/page/snapshot.js';
 import { toMcpTool } from '../../../src/mcp/tool.js';
 import * as axe from '../../../src/tools/audits/axe.js';
+import { createAxeResult, createViolation } from '../audits/axeFixtures.js';
 import { Tab } from '../../../src/browser/tab.js';
 import { Response } from '../../../src/response.js';
 import { outputFile, resolveConfig } from '../../../src/config.js';
@@ -457,46 +458,39 @@ describe('Snapshot Tools', () => {
   });
 
   describe('scan_page', () => {
-    function scanResult(violations: any[], incomplete: any[] = []) {
-      return { url: 'https://example.com/', violations, incomplete, passes: [], inapplicable: [], unscannedFrames: [] } as any;
+    function scanResult(violations: axe.AxeViolation[], incomplete: axe.AxeViolation[] = []) {
+      return createAxeResult('https://example.com/', violations, incomplete);
     }
 
     function scanRule(id: string, nodeCount: number) {
-      return {
-        id,
-        impact: 'serious',
-        tags: ['wcag2aa'],
-        help: `${id} help`,
-        helpUrl: `https://example.com/${id}`,
-        description: `${id} description`,
-        nodes: Array.from({ length: nodeCount }, (_, index) => ({
-          target: [`#n${index}`],
-          html: `<img data-i="${index}">`,
-          failureSummary: `${id} failure`,
-        })),
-      };
+      const rule = createViolation(id, '');
+      rule.nodes = Array.from({ length: nodeCount }, (_, index) => ({
+        target: [`#n${index}`],
+        html: `<img data-i="${index}">`,
+        failureSummary: `${id} failure`,
+      }));
+      return rule;
     }
 
-    function scanHarness() {
-      const context = { currentTabOrDie: vi.fn().mockReturnValue({ modalStates: vi.fn(() => []), page: {} }) };
+    function scanContext() {
+      return { currentTabOrDie: vi.fn().mockReturnValue({ modalStates: vi.fn(() => []), page: {} }) };
+    }
+
+    async function scanText(options: Partial<Parameters<typeof scanPageTool.handle>[1]> = {}) {
+      const args = scanPageTool.schema.inputSchema.parse({ violationsTag: ['wcag2aa'], ...options });
       const response = { addResult: vi.fn() };
-      const text = () => response.addResult.mock.calls.map(call => call[0]).join('\n');
-      return { context, response, text };
+      await scanPageTool.handle(scanContext() as any, args, response as any);
+      return response.addResult.mock.calls.map(call => call[0]).join('\n');
     }
 
     it('passes tags, rule filters and scope selectors through to the axe scan', async () => {
       const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([]));
-      const { context, response } = scanHarness();
-
-      await scanPageTool.handle(context as any, {
-        violationsTag: ['wcag2aa'],
-        includeIncomplete: true,
-        maxNodesPerViolation: 10,
+      await scanText({
         includeSelectors: ['#checkout'],
         excludeSelectors: ['#cookie-banner'],
         withRules: ['image-alt'],
         disableRules: ['color-contrast'],
-      } as any, response as any);
+      });
 
       expect(runAxeScanSpy.mock.calls[0][1]).toEqual({
         tags: ['wcag2aa'],
@@ -514,54 +508,36 @@ describe('Snapshot Tools', () => {
         ...scanResult([]),
         unscannedFrames: ['https://widget.example/embed', 'about:blank (name="promo")'],
       });
-      const { context, response, text } = scanHarness();
+      const text = await scanText();
 
-      await scanPageTool.handle(context as any, {
-        violationsTag: ['wcag2aa'],
-        includeIncomplete: true,
-        maxNodesPerViolation: 10,
-      } as any, response as any);
-
-      expect(text()).toContain('WARNING: Axe could not be installed in 2 frame(s)');
-      expect(text()).toContain('- https://widget.example/embed');
-      expect(text()).toContain('- about:blank (name="promo")');
+      expect(text).toContain('WARNING: Axe could not be installed in 2 frame(s)');
+      expect(text).toContain('- https://widget.example/embed');
+      expect(text).toContain('- about:blank (name="promo")');
     });
 
     it('says nothing about frames when the scan covered all of them', async () => {
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([]));
-      const { context, response, text } = scanHarness();
+      const text = await scanText();
 
-      await scanPageTool.handle(context as any, {
-        violationsTag: ['wcag2aa'],
-        includeIncomplete: true,
-        maxNodesPerViolation: 10,
-      } as any, response as any);
-
-      expect(text()).not.toContain('could not be installed');
+      expect(text).not.toContain('could not be installed');
     });
 
     it('reports the rule id and flags truncated node lists', async () => {
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([scanRule('image-alt', 3), scanRule('label', 1)]));
-      const { context, response, text } = scanHarness();
+      const text = await scanText({ maxNodesPerViolation: 2 });
 
-      await scanPageTool.handle(context as any, {
-        violationsTag: ['wcag2aa'],
-        includeIncomplete: true,
-        maxNodesPerViolation: 2,
-      } as any, response as any);
-
-      expect(text()).toContain('Violation rule: image-alt (serious) — image-alt help');
-      expect(text()).toContain('Violations (showing 2 of 3 nodes');
+      expect(text).toContain('Violation rule: image-alt (serious) — image-alt help');
+      expect(text).toContain('Violations (showing 2 of 3 nodes');
       // An untruncated rule must not carry the notice.
-      expect(text()).toContain('Violation rule: label');
-      expect(text()).not.toContain('showing 1 of 1');
+      expect(text).toContain('Violation rule: label');
+      expect(text).not.toContain('showing 1 of 1');
     });
 
     it.each(['cancel', 'finish error', 'serialize error'])('does not publish a staged scan after %s, or roll back a concurrent success', async failure => {
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([scanRule('image-alt', 1)]));
       const errors: string[] = [];
       // SAFETY: no browser is accessed beyond the mocked Axe scan.
-      const context = { ...scanHarness().context, currentTab: () => undefined, config: {}, takeDownloadErrors: () => errors.splice(0) } as unknown as Context;
+      const context = { ...scanContext(), currentTab: () => undefined, config: {}, takeDownloadErrors: () => errors.splice(0) } as unknown as Context;
       const args = scanPageTool.schema.inputSchema.parse({ retainFindings: true });
       const controller = new AbortController();
       const pending = new Response(context, 'scan_page', args, { signal: controller.signal } as CallToolRequestContext);
@@ -600,7 +576,7 @@ describe('Snapshot Tools', () => {
       violation.nodes.push({ ...violation.nodes[0], failureSummary: 'duplicate' });
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([violation], [incomplete]));
       // SAFETY: scan_page only reads the current tab; the lookup needs only context identity.
-      const context = { ...scanHarness().context, config: {}, takeDownloadErrors: () => [] } as unknown as Context;
+      const context = { ...scanContext(), config: {}, takeDownloadErrors: () => [] } as unknown as Context;
       const scan = async (includeIncomplete: boolean) => {
         const args = scanPageTool.schema.inputSchema.parse({ retainFindings: true, includeIncomplete });
         const response = new Response(context, 'scan_page', args);
@@ -636,23 +612,19 @@ describe('Snapshot Tools', () => {
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(
           scanResult([scanRule('image-alt', 1)], [scanRule('color-contrast', 1)])
       );
-      const included = scanHarness();
-      const params = { violationsTag: ['wcag2aa'], maxNodesPerViolation: 10 };
+      const included = await scanText({ includeIncomplete: true });
+      expect(included).toContain('Incomplete rule: color-contrast');
+      expect(included).toContain('Violation rule: image-alt');
+      expect(included).not.toContain('Violation rule: color-contrast');
 
-      await scanPageTool.handle(included.context as any, { ...params, includeIncomplete: true } as any, included.response as any);
-      expect(included.text()).toContain('Incomplete rule: color-contrast');
-      expect(included.text()).toContain('Violation rule: image-alt');
-      expect(included.text()).not.toContain('Violation rule: color-contrast');
-
-      const excluded = scanHarness();
-      await scanPageTool.handle(excluded.context as any, { ...params, includeIncomplete: false } as any, excluded.response as any);
-      expect(excluded.text()).not.toContain('Incomplete rule:');
-      expect(excluded.text()).toContain('Violation rule: image-alt');
+      const excluded = await scanText({ includeIncomplete: false });
+      expect(excluded).not.toContain('Incomplete rule:');
+      expect(excluded).toContain('Violation rule: image-alt');
       // A count with no entries below it reads as findings dropped from the
       // report, so the summary line must drop the count too.
-      expect(included.text()).toContain('Incomplete: 1');
-      expect(excluded.text()).not.toContain('Incomplete:');
-      expect(excluded.text()).toContain('Violations: 1, Passes: 0');
+      expect(included).toContain('Incomplete: 1');
+      expect(excluded).not.toContain('Incomplete:');
+      expect(excluded).toContain('Violations: 1, Passes: 0');
     });
   });
 });
@@ -1062,14 +1034,7 @@ function scanHarness(options: { violations?: any[], markedNodes?: number, screen
   }];
   const order: string[] = [];
 
-  vi.spyOn(axe, 'runAxeScan').mockResolvedValue({
-    url: 'https://example.com/',
-    violations,
-    incomplete: [],
-    passes: [],
-    inapplicable: [],
-    unscannedFrames: [],
-  });
+  vi.spyOn(axe, 'runAxeScan').mockResolvedValue(createAxeResult('https://example.com/', violations));
 
   type Draw = { layerId: string; marks: { path: string[]; labels: string[] }[] };
   const evaluate = vi.fn(async (_script: unknown, input: Draw | string) => {

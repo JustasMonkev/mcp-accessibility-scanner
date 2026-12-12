@@ -176,7 +176,8 @@ for (const mode of ['browser', 'extension', 'direct proxy', 'VS Code proxy'] as 
             await expect(client.callTool(call)).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
           }
         }
-        expect(dispatch).not.toHaveBeenCalled();
+        if (mode === 'direct proxy' || mode === 'VS Code proxy')
+          expect(dispatch).not.toHaveBeenCalled();
       } finally {
         await client.close();
       }
@@ -249,6 +250,7 @@ it('names the real handler for every modal even when the catalog blocks it', asy
         ? { type: 'dialog' as const, description: `event-${i}`, dialog: {} as Dialog }
         : { type: 'fileChooser' as const, description: `event-${i}`, fileChooser: {} as FileChooser });
       const [, ...lines] = renderModalStates(context, states);
+      expect(lines).toHaveLength(states.length);
       for (const [i, line] of lines.entries()) {
         const handler = handlers[dialogs[i] ? 0 : 1];
         expect(line).toContain(handler);

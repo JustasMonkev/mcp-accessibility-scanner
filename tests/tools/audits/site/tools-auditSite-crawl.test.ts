@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import * as axe from '../../../../src/tools/audits/axe.js';
-import { createAxeResult, createHarness, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { createAxeResult } from '../axeFixtures.js';
+import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
 
 describe('audit_site crawl scope and strategies', () => {
-  let writeFileSpy: ReturnType<typeof vi.spyOn>;
+  let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();
@@ -15,11 +16,9 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/': ['https://example.com/one', 'https://example.com/two', 'https://example.com/three'],
       'https://example.com/one': ['https://example.com/one/deep'],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 2, maxDepth: 1 }), response);
+    await tool.handle(context, parseParams({ maxPages: 2, maxDepth: 1 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
     const reportJson = writeFileSpy.mock.calls[0][1] as string;
@@ -36,7 +35,7 @@ describe('audit_site crawl scope and strategies', () => {
       [root]: [root, '/logout', child, '/two', child, 'https://outside.example/'],
       [child]: ['/three', '/four', root],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+    mockCleanScan();
 
     await tool.handle(context, parseParams({ maxPages: 2, maxDepth: 2 }), response);
 
@@ -59,11 +58,9 @@ describe('audit_site crawl scope and strategies', () => {
       ],
       'https://example.com/keep/': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 5 }), response);
+    await tool.handle(context, parseParams({ maxPages: 5 }), response);
 
     expect(context.outputFile).toHaveBeenCalled();
     expect(writeFileSpy).toHaveBeenCalledWith('/tmp/audit-site.json', expect.any(String), 'utf-8');
@@ -89,7 +86,7 @@ describe('audit_site crawl scope and strategies', () => {
       ]);
       const expected = [...new Set(listed.map(({ path, query }) => `${base}${path}?${query}`))].slice(0, maxPages);
       const { response, crawlTab } = createHarness({}, { startUrl: 'about:blank' });
-      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => createAxeResult(page.url(), []));
+      mockCleanScan();
       await tool.handle(response.context, tool.schema.inputSchema.parse({ strategy: 'provided', urls, maxPages, waitAfterNavigationMs: 0 }), response);
       const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
       expect(crawlTab.navigate.mock.calls.map(([url]: [string]) => url)).toEqual(expected);
@@ -172,14 +169,14 @@ describe('audit_site crawl scope and strategies', () => {
   it('throws a clear error when the active tab URL is not http(s)', async () => {
     const { context, response } = createHarness({}, { startUrl: 'about:blank' });
 
-    await expect(tool.handle(context as any, parseParams({ maxPages: 5 }), response))
+    await expect(tool.handle(context, parseParams({ maxPages: 5 }), response))
         .rejects.toThrow('Start URL must use http:// or https://');
   });
 
   it('rejects invalid excludePathPatterns', async () => {
     const { context, response } = createHarness({});
 
-    await expect(tool.handle(context as any, parseParams({ maxPages: 5, excludePathPatterns: ['(a)\\1'] }), response))
+    await expect(tool.handle(context, parseParams({ maxPages: 5, excludePathPatterns: ['(a)\\1'] }), response))
         .rejects.toThrow('Invalid regex in excludePathPatterns[0]');
   });
 
@@ -201,7 +198,7 @@ describe('audit_site crawl scope and strategies', () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
     const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan');
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/', 'https://example.com/pricing', 'https://example.com/contact'],
       maxPages: 5,
@@ -221,7 +218,7 @@ describe('audit_site crawl scope and strategies', () => {
   it('rejects a disableRules set that empties withRules before crawling anything', async () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
 
-    await expect(tool.handle(context as any, parseParams({
+    await expect(tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/'],
       maxPages: 5,
@@ -240,11 +237,9 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/': ['https://sub.example.com/page', 'https://external.example.org/path'],
       'https://sub.example.com/page': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 5, includeSubdomains: true }), response);
+    await tool.handle(context, parseParams({ maxPages: 5, includeSubdomains: true }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const crawledUrls = report.pages.map((page: any) => page.url);
@@ -258,11 +253,9 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/about': [],
       'https://other.example.org/offsite': [],
     }, { startUrl: 'about:blank' });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/start', 'https://example.com/about', 'https://other.example.org/offsite'],
       maxPages: 10,
@@ -280,11 +273,9 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/': ['https://example.com/a', 'https://example.com/b'],
       'https://example.com/a': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 10, maxDepth: 0 }), response);
+    await tool.handle(context, parseParams({ maxPages: 10, maxDepth: 0 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
@@ -302,11 +293,9 @@ describe('audit_site crawl scope and strategies', () => {
         'https://example.com/': ['https://example.com/nav-only'],
       },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ strategy: 'nav', maxPages: 10 }), response);
+    await tool.handle(context, parseParams({ strategy: 'nav', maxPages: 10 }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     const crawledUrls = report.pages.map((page: any) => page.url);
@@ -319,11 +308,9 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/a': ['https://example.com/discovered'],
       'https://example.com/discovered': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({
+    await tool.handle(context, parseParams({
       strategy: 'provided',
       urls: ['https://example.com/a', 'https://example.com/b'],
       maxPages: 10,
@@ -345,11 +332,9 @@ describe('audit_site crawl scope and strategies', () => {
     }, {
       startUrl: 'https://example.com/custom-start',
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 10, maxDepth: 0 }), response);
+    await tool.handle(context, parseParams({ maxPages: 10, maxDepth: 0 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledWith('https://example.com/custom-start');
   });
@@ -359,11 +344,9 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/': ['https://example.com/next'],
       'https://example.com/next': [],
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ maxPages: 10, maxDepth: 1, waitAfterNavigationMs: 3000 }), response);
+    await tool.handle(context, parseParams({ maxPages: 10, maxDepth: 1, waitAfterNavigationMs: 3000 }), response);
 
     expect(crawlTab.waitForTimeout).toHaveBeenCalledTimes(2);
     expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(1, 3000);
@@ -379,11 +362,9 @@ describe('audit_site crawl scope and strategies', () => {
         'https://example.com/protected': 'https://example.com/login',
       },
     });
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
-      return createAxeResult(page.url(), []);
-    });
+    mockCleanScan();
 
-    await tool.handle(context as any, parseParams({ startUrl: 'https://example.com/protected', maxPages: 10 }), response);
+    await tool.handle(context, parseParams({ startUrl: 'https://example.com/protected', maxPages: 10 }), response);
 
     expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);

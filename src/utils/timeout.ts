@@ -14,31 +14,23 @@
  * limitations under the License.
  */
 
-export async function settleWithin(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export async function settleWithin(work: Promise<unknown>, timeoutMs: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, timeoutMs);
+  timer.unref?.();
   try {
-    await Promise.race([
-      promise.then(() => {}, () => {}),
-      new Promise<void>(resolve => {
-        timer = setTimeout(resolve, timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
+    await Promise.race([work.then(() => {}, () => {}), promise]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function rejectAfterTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+export async function rejectAfterTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  timer.unref?.();
   try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
+    return await Promise.race([work, promise]);
   } finally {
     clearTimeout(timer);
   }
@@ -46,21 +38,23 @@ export async function rejectAfterTimeout<T>(promise: Promise<T>, timeoutMs: numb
 
 export async function rejectOnAbort<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
+  const work = run();
   if (!signal)
-    return run();
-  let onAbort: (() => void) | undefined;
+    return work;
+  const { promise, reject } = Promise.withResolvers<never>();
+  const onAbort = () => reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted)
+    onAbort();
   try {
-    return await Promise.race([
-      run(),
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(signal.reason);
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted)
-          onAbort();
-      }),
-    ]);
+    return await Promise.race([work, promise]);
   } finally {
-    if (onAbort)
-      signal.removeEventListener('abort', onAbort);
+    signal.removeEventListener('abort', onAbort);
   }
+}
+
+export function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, milliseconds);
+  return signal ? rejectOnAbort(() => promise, signal).finally(() => clearTimeout(timer)) : promise;
 }

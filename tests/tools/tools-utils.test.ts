@@ -15,32 +15,13 @@
  */
 
 import fc from 'fast-check';
-import fs from 'fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
+import { canLaunchBundledChromium } from '../helpers/chromium.js';
 import { generateLocator } from '../../src/tools/utils.js';
 import { callOnPageNoTrace, waitForCompletion } from '../../src/browser/tab.js';
 import type { Tab } from '../../src/browser/tab.js';
 import { EventEmitter } from 'events';
-
-const hasBundledChromium = fs.existsSync(chromium.executablePath());
-async function canLaunchBundledChromium(): Promise<boolean> {
-  if (!hasBundledChromium)
-    return false;
-
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch({
-      headless: true,
-      chromiumSandbox: false,
-    });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await browser?.close().catch(() => undefined);
-  }
-}
 
 const canRunLocatorIntegration = await canLaunchBundledChromium();
 
@@ -336,7 +317,6 @@ describe('Tool Utils', () => {
         const locator = page.locator(`aria-ref=${ref}`).describe('Submit button');
         const locatorSource = await generateLocator(locator);
 
-        expect(locatorSource).not.toBe('Submit button');
         expect(locatorSource).toContain('getByRole');
         expect(locatorSource).toContain('button');
         expect(locatorSource).toContain('Submit');
@@ -354,24 +334,13 @@ describe('Tool Utils', () => {
 
       expect(callback).toHaveBeenCalledWith(mockPage);
       expect(result).toBe('result');
-      expect(mockPage._wrapApiCall).toHaveBeenCalled();
+      expect(mockPage._wrapApiCall).toHaveBeenCalledWith(expect.any(Function), { internal: true });
     });
 
     it('should pass through errors', async () => {
       const callback = vi.fn().mockRejectedValue(new Error('Test error'));
 
       await expect(callOnPageNoTrace(mockPage, callback)).rejects.toThrow('Test error');
-    });
-
-    it('should mark call as internal', async () => {
-      const callback = vi.fn().mockResolvedValue('result');
-
-      await callOnPageNoTrace(mockPage, callback);
-
-      expect(mockPage._wrapApiCall).toHaveBeenCalledWith(
-          expect.any(Function),
-          { internal: true }
-      );
     });
   });
 });

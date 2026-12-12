@@ -15,6 +15,7 @@
  */
 
 import fc from 'fast-check';
+import { makeInnerBackend, mockProvider, refusingTransport } from '../helpers/proxy.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { ProxyBackend } from '../../src/mcp/proxyBackend.js';
@@ -22,23 +23,6 @@ import { SharedClientSlot } from '../../src/mcp/sharedClientSlot.js';
 import { wrapInProcess } from '../../src/mcp/server.js';
 
 import type { SharedProxySelection } from '../../src/mcp/proxyBackend.js';
-
-function makeInnerBackend(toolName: string) {
-  const backend = {
-    toolName,
-    closed: 0,
-    calls: [] as string[],
-    listTools: async () => [{ name: toolName, description: toolName, inputSchema: { type: 'object' as const, properties: {} } }],
-    callTool: async (name: string) => {
-      backend.calls.push(name);
-      return { content: [{ type: 'text' as const, text: toolName }] };
-    },
-    serverClosed: () => {
-      backend.closed++;
-    },
-  };
-  return backend;
-}
 
 describe('ProxyBackend', () => {
   afterEach(() => {
@@ -130,14 +114,6 @@ describe('ProxyBackend', () => {
       return { backend, defaultInner, context };
     }
 
-    const refusingTransport = () => ({
-      start: async () => {
-        throw new Error('handshake refused');
-      },
-      send: async () => {},
-      close: async () => {},
-    });
-
     it('publishes only successful switches in submission order across a burst of replacement handshakes', async () => {
       await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 2, maxLength: 8 }), async succeeds => {
         const candidates = succeeds.map((_, i) => makeInnerBackend(`tool_${i}`));
@@ -183,8 +159,7 @@ describe('ProxyBackend', () => {
     it('serves from the working client while a replacement connects, and applies overlapping switches in call order', async () => {
       const first = makeInnerBackend('tool_first');
       const second = makeInnerBackend('tool_second');
-      let releaseFirst!: () => void;
-      const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+      const { promise: firstGate, resolve: releaseFirst } = Promise.withResolvers<void>();
       const { backend, defaultInner } = await makeBackend({
         first: async () => {
           await firstGate;
@@ -218,8 +193,7 @@ describe('ProxyBackend', () => {
       // An owned client was published without a lease, so the replacement
       // closed it the moment its handshake finished, failing a scan that had
       // been routed to it while the handshake was pending.
-      let releaseCall!: () => void;
-      const callGate = new Promise<void>(resolve => { releaseCall = resolve; });
+      const { promise: callGate, resolve: releaseCall } = Promise.withResolvers<void>();
       let callStarted = false;
       const defaultInner = {
         closed: 0,
@@ -234,8 +208,7 @@ describe('ProxyBackend', () => {
         },
       };
       const alternate = makeInnerBackend('tool_alternate');
-      let releaseHandshake!: () => void;
-      const handshakeGate = new Promise<void>(resolve => { releaseHandshake = resolve; });
+      const { promise: handshakeGate, resolve: releaseHandshake } = Promise.withResolvers<void>();
       const backend = new ProxyBackend([
         { name: 'default', description: 'd', connect: async () => wrapInProcess(defaultInner) },
         {
@@ -353,33 +326,36 @@ describe('ProxyBackend', () => {
   // provider on the very next request.
   describe('process-scoped provider selection for stateless serving', () => {
     function makeSharedSetup() {
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      const alternates: ReturnType<typeof makeInnerBackend>[] = [];
+      const { instances: defaults, connect: connectDefault } = mockProvider('tool_default');
+      const { instances: alternates, connect: connectAlternate, holdNext: holdAlternate } = mockProvider('tool_alternate');
       const makeProviders = () => [
-        {
-          name: 'default',
-          description: 'Default provider',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_default');
-            defaults.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
-        {
-          name: 'alternate',
-          description: 'Alternate provider',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_alternate');
-            alternates.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
+        { name: 'default', description: 'Default provider', connect: connectDefault },
+        { name: 'alternate', description: 'Alternate provider', connect: connectAlternate },
       ];
       const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
       const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
       const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => new ProxyBackend(makeProviders(), shared);
-      return { shared, defaults, alternates, backendContext, clientVersion, makeRequestBackend };
+      const openRequest = async () => {
+        const backend = new ProxyBackend(makeProviders(), shared);
+        await backend.initialize(backendContext, clientVersion);
+        return backend;
+      };
+
+      const holdDefaultStart = () => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const connect = connectDefault.getMockImplementation()!;
+        connectDefault.mockImplementationOnce(async () => {
+          const transport = await connect();
+          const start = transport.start.bind(transport);
+          transport.start = async () => {
+            await promise;
+            await start();
+          };
+          return transport;
+        });
+        return resolve;
+      };
+      return { shared, defaults, alternates, connectDefault, connectAlternate, holdAlternate, holdDefaultStart, openRequest, backendContext, clientVersion };
     }
 
     it('does not discover tools while publishing or adopting a shared provider across stateless requests', async () => {
@@ -408,10 +384,9 @@ describe('ProxyBackend', () => {
     });
 
     it('keeps a browser_connect switch in force for later per-request backends', async () => {
-      const { alternates, backendContext, clientVersion, makeRequestBackend } = makeSharedSetup();
+      const { alternates, openRequest } = makeSharedSetup();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       const switched = await request1.callTool('browser_connect', { name: 'alternate' });
       expect(switched.isError).not.toBe(true);
       // Response cleanup of the switching request must not tear down the
@@ -420,8 +395,7 @@ describe('ProxyBackend', () => {
       expect(alternates).toHaveLength(1);
       expect(alternates[0].closed).toBe(0);
 
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       const tools = await request2.listTools();
       expect(tools.map(tool => tool.name)).toContain('tool_alternate');
       const result = await request2.callTool('tool_alternate', {});
@@ -435,15 +409,13 @@ describe('ProxyBackend', () => {
     });
 
     it('closes the shared client exactly once when switching back to the default provider', async () => {
-      const { defaults, alternates, backendContext, clientVersion, makeRequestBackend } = makeSharedSetup();
+      const { defaults, alternates, openRequest } = makeSharedSetup();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       await request1.callTool('browser_connect', { name: 'alternate' });
       request1.serverClosed?.();
 
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       const back = await request2.callTool('browser_connect', { name: 'default' });
       expect(back.isError).not.toBe(true);
       expect(alternates[0].closed).toBe(1);
@@ -454,8 +426,7 @@ describe('ProxyBackend', () => {
       request2.serverClosed?.();
       expect(alternates[0].closed).toBe(1);
 
-      const request3 = makeRequestBackend();
-      await request3.initialize(backendContext, clientVersion);
+      const request3 = await openRequest();
       expect((await request3.listTools()).map(tool => tool.name)).toContain('tool_default');
       // Per-request default clients again: request2's and request3's.
       expect(defaults.length).toBeGreaterThanOrEqual(2);
@@ -466,48 +437,35 @@ describe('ProxyBackend', () => {
       // was published, failing a request that had adopted it and was still
       // inside a long callTool. The close is now deferred until every
       // adopter has released its lease.
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      let releaseCall: (() => void) | undefined;
-      const alternateInner = {
-        closed: 0,
-        listTools: async () => [{ name: 'tool_alternate', description: 'a', inputSchema: { type: 'object' as const, properties: {} } }],
-        callTool: async () => {
-          await new Promise<void>(resolve => { releaseCall = resolve; });
-          return { content: [{ type: 'text' as const, text: 'late result' }] };
-        },
-        serverClosed: () => {
-          alternateInner.closed++;
-        },
+      const { openRequest, connectAlternate } = makeSharedSetup();
+      const alternateInner = makeInnerBackend('tool_alternate');
+      const call = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      alternateInner.callTool = async () => {
+        started.resolve();
+        await call.promise;
+        return { content: [{ type: 'text', text: 'late result' }] };
       };
-      const makeProviders = () => [
-        { name: 'default', description: 'd', connect: async () => wrapInProcess(makeInnerBackend('tool_default')) },
-        { name: 'alternate', description: 'a', connect: async () => wrapInProcess(alternateInner) },
-      ];
-      const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
-      const makeRequestBackend = () => new ProxyBackend(makeProviders(), shared);
+      connectAlternate.mockImplementationOnce(() => wrapInProcess(alternateInner));
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       await request1.callTool('browser_connect', { name: 'alternate' });
       request1.serverClosed?.();
 
       // request2 adopts the shared client and starts a long tool call.
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       const inFlight = request2.callTool('tool_alternate', {});
-      await vi.waitFor(() => expect(releaseCall).toBeDefined());
+      await started.promise;
 
       // request3 switches back to default while request2's call is still in
       // flight: the outgoing client must stay open for it.
-      const request3 = makeRequestBackend();
-      await request3.initialize(backendContext, clientVersion);
+      const request3 = await openRequest();
       const back = await request3.callTool('browser_connect', { name: 'default' });
       expect(back.isError).not.toBe(true);
       expect(alternateInner.closed).toBe(0);
       request3.serverClosed?.();
 
-      releaseCall!();
+      call.resolve();
       const result = await inFlight;
       expect((result.content?.[0] as any).text).toBe('late result');
 
@@ -525,45 +483,23 @@ describe('ProxyBackend', () => {
       // replacement is still connecting adopts the outgoing client — which
       // must stay usable until that request releases it — and a request
       // arriving after the swap adopts the replacement.
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const alternates: ReturnType<typeof makeInnerBackend>[] = [];
-      const gateRef: { gate?: Promise<void> } = {};
-      const makeProviders = () => [
-        { name: 'default', description: 'd', connect: async () => wrapInProcess(makeInnerBackend('tool_default')) },
-        {
-          name: 'alternate',
-          description: 'a',
-          connect: async () => {
-            if (gateRef.gate)
-              await gateRef.gate;
-            const inner = makeInnerBackend('tool_alternate');
-            alternates.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
-      ];
-      const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
-      const makeRequestBackend = () => new ProxyBackend(makeProviders(), shared);
+      const { alternates, openRequest, holdAlternate, connectAlternate } = makeSharedSetup();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       await request1.callTool('browser_connect', { name: 'alternate' });
       request1.serverClosed?.();
 
       // request2 re-switches to a fresh alternate connection; its connect
       // blocks on the gate.
-      let releaseGate: () => void;
-      gateRef.gate = new Promise<void>(resolve => { releaseGate = resolve; });
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const releaseGate = holdAlternate();
+      const request2 = await openRequest();
       const switching = request2.callTool('browser_connect', { name: 'alternate' });
 
+      await vi.waitFor(() => expect(connectAlternate).toHaveBeenCalledTimes(2));
       // request3 arrives mid-switch and adopts the still-published old client.
-      const request3 = makeRequestBackend();
-      await request3.initialize(backendContext, clientVersion);
+      const request3 = await openRequest();
 
-      releaseGate!();
+      releaseGate();
       const switched = await switching;
       expect(switched.isError).not.toBe(true);
       expect(alternates).toHaveLength(2);
@@ -580,8 +516,7 @@ describe('ProxyBackend', () => {
       await vi.waitFor(() => expect(alternates[0].closed).toBe(1));
       request2.serverClosed?.();
 
-      const request4 = makeRequestBackend();
-      await request4.initialize(backendContext, clientVersion);
+      const request4 = await openRequest();
       const late = await request4.callTool('tool_alternate', {});
       expect((late.content?.[0] as any).text).toBe('tool_alternate');
       expect(alternates[1].calls).toContain('tool_alternate');
@@ -591,15 +526,13 @@ describe('ProxyBackend', () => {
     it('dispose closes the shared client even while adopters still hold leases', async () => {
       // Exit cleanup must not wait for a drain: a hung request would stall
       // process shutdown forever, and nothing outlives the process anyway.
-      const { alternates, backendContext, clientVersion, shared, makeRequestBackend } = makeSharedSetup();
+      const { alternates, shared, openRequest } = makeSharedSetup();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       await request1.callTool('browser_connect', { name: 'alternate' });
       request1.serverClosed?.();
 
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
 
       await shared.slot.dispose();
       expect(alternates[0].closed).toBe(1);
@@ -615,48 +548,13 @@ describe('ProxyBackend', () => {
       // the owned-slot clear behind the owned default replacement still
       // connecting; that replacement published itself, and the queued clear
       // then closed it, leaving the backend pointed at a closed client.
-      const alternates: ReturnType<typeof makeInnerBackend>[] = [];
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let gate: Promise<void> | undefined;
-      const makeProviders = () => [
-        {
-          name: 'default',
-          description: 'd',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_default');
-            defaults.push(inner);
-            const transport = await wrapInProcess(inner);
-            const pending = gate;
-            if (pending) {
-              const start = transport.start.bind(transport);
-              transport.start = async () => {
-                await pending;
-                await start();
-              };
-            }
-            return transport;
-          },
-        },
-        {
-          name: 'alternate',
-          description: 'a',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_alternate');
-            alternates.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
-      ];
-      const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
-      const backend = new ProxyBackend(makeProviders(), shared);
-      await backend.initialize({ notifyToolListChanged: vi.fn(async () => undefined) }, { name: 'vitest', version: '1.0.0' });
+      const { shared, alternates, defaults, openRequest, holdDefaultStart } = makeSharedSetup();
+      const backend = await openRequest();
       expect(defaults).toHaveLength(1);
 
-      let releaseDefault!: () => void;
-      gate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const releaseDefault = holdDefaultStart();
       const toDefault = backend.callTool('browser_connect', { name: 'default' });
       await vi.waitFor(() => expect(defaults).toHaveLength(2));
-      gate = undefined;
       const queued = vi.spyOn(backend as unknown as { _queueSharedSwitch: (apply: () => Promise<void>) => Promise<void> }, '_queueSharedSwitch');
       const toAlternate = backend.callTool('browser_connect', { name: 'alternate' });
       // Let the alternate switch get as far as it can before the default
@@ -684,58 +582,17 @@ describe('ProxyBackend', () => {
       // switched to the alternate and reported success, and the earlier
       // switch then cleared that newer selection. Switches now apply in the
       // order they enter the queue.
-      const alternates: ReturnType<typeof makeInnerBackend>[] = [];
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let gate: Promise<void> | undefined;
-      const makeProviders = () => [
-        {
-          name: 'default',
-          description: 'd',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_default');
-            defaults.push(inner);
-            const transport = await wrapInProcess(inner);
-            const pending = gate;
-            if (pending) {
-              const start = transport.start.bind(transport);
-              transport.start = async () => {
-                await pending;
-                await start();
-              };
-            }
-            return transport;
-          },
-        },
-        {
-          name: 'alternate',
-          description: 'a',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_alternate');
-            alternates.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
-      ];
-      const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => new ProxyBackend(makeProviders(), shared);
-
-      const request0 = makeRequestBackend();
-      await request0.initialize(backendContext, clientVersion);
+      const { shared, alternates, defaults, openRequest, holdDefaultStart } = makeSharedSetup();
+      const request0 = await openRequest();
       expect((await request0.callTool('browser_connect', { name: 'alternate' })).isError).not.toBe(true);
       request0.serverClosed?.();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
+      const request2 = await openRequest();
       const defaultsBefore = defaults.length;
-      let releaseDefault!: () => void;
-      gate = new Promise<void>(resolve => { releaseDefault = resolve; });
+      const releaseDefault = holdDefaultStart();
       const toDefault = request1.callTool('browser_connect', { name: 'default' });
       await vi.waitFor(() => expect(defaults).toHaveLength(defaultsBefore + 1));
-      gate = undefined;
       const queued = vi.spyOn(shared.slot, 'replace');
       const toAlternate = request2.callTool('browser_connect', { name: 'alternate' });
       await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1));
@@ -747,8 +604,7 @@ describe('ProxyBackend', () => {
       expect((await toAlternate).isError).not.toBe(true);
 
       // The later selection stands for new requests.
-      const request3 = makeRequestBackend();
-      await request3.initialize(backendContext, clientVersion);
+      const request3 = await openRequest();
       expect((await request3.listTools()).map(tool => tool.name)).toContain('tool_alternate');
       expect(((await request3.callTool('tool_alternate', {})).content?.[0] as any).text).toBe('tool_alternate');
       expect(alternates).toHaveLength(2);
@@ -766,10 +622,9 @@ describe('ProxyBackend', () => {
     });
 
     it('keeps the previous shared selection when connecting the new provider fails', async () => {
-      const { alternates, backendContext, clientVersion, shared, makeRequestBackend } = makeSharedSetup();
+      const { alternates, backendContext, clientVersion, shared, openRequest } = makeSharedSetup();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       await request1.callTool('browser_connect', { name: 'alternate' });
       request1.serverClosed?.();
 
@@ -788,70 +643,32 @@ describe('ProxyBackend', () => {
       expect(result.isError).toBe(true);
       // The previously shared client was neither closed nor replaced.
       expect(alternates[0].closed).toBe(0);
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       expect((await request2.listTools()).map(tool => tool.name)).toContain('tool_alternate');
     });
 
     it.each([
       ['cannot create its transport', async () => { throw new Error('default provider failed'); }],
-      ['fails its handshake', async () => ({
-        start: async () => { throw new Error('default provider failed'); },
-        send: async () => {},
-        close: async () => {},
-      })],
+      ['fails its handshake', async () => refusingTransport('default provider failed')],
     ])('keeps the shared selection for new requests when switching back fails because the default %s', async (_label, failingDefault) => {
       // The shared selection used to be cleared before the default was
       // ready: the switch failed, yet the next request already started on
       // the default provider.
-      const alternates: ReturnType<typeof makeInnerBackend>[] = [];
-      const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-      let failDefault = false;
-      const makeProviders = () => [
-        {
-          name: 'default',
-          description: 'd',
-          connect: async (): Promise<any> => {
-            if (failDefault)
-              return await failingDefault();
-            const inner = makeInnerBackend('tool_default');
-            defaults.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
-        {
-          name: 'alternate',
-          description: 'a',
-          connect: async () => {
-            const inner = makeInnerBackend('tool_alternate');
-            alternates.push(inner);
-            return wrapInProcess(inner);
-          },
-        },
-      ];
-      const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
-      const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-      const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const makeRequestBackend = () => new ProxyBackend(makeProviders(), shared);
-
-      const request0 = makeRequestBackend();
-      await request0.initialize(backendContext, clientVersion);
+      const { shared, alternates, defaults, connectDefault, openRequest } = makeSharedSetup();
+      const request0 = await openRequest();
       expect((await request0.callTool('browser_connect', { name: 'alternate' })).isError).not.toBe(true);
       request0.serverClosed?.();
 
-      const request1 = makeRequestBackend();
-      await request1.initialize(backendContext, clientVersion);
+      const request1 = await openRequest();
       const defaultsBefore = defaults.length;
-      failDefault = true;
+      connectDefault.mockImplementationOnce(failingDefault);
       const failed = await request1.callTool('browser_connect', { name: 'default' });
-      failDefault = false;
       expect(failed.isError).toBe(true);
       expect((failed.content?.[0] as any).text).toContain('default provider failed');
 
       // The first request after the failure still starts on the shared
       // selection...
-      const request2 = makeRequestBackend();
-      await request2.initialize(backendContext, clientVersion);
+      const request2 = await openRequest();
       expect((await request2.listTools()).map(tool => tool.name)).toContain('tool_alternate');
       // ...and so does the request whose switch failed.
       expect(((await request1.callTool('tool_alternate', {})).content?.[0] as any).text).toBe('tool_alternate');
@@ -868,61 +685,17 @@ describe('ProxyBackend', () => {
     // A request can close while its own browser_connect is still connecting
     // the replacement, or still queued behind another switch.
     describe('closing a request during its switch', () => {
-      function makeGatedSetup() {
-        const alternates: ReturnType<typeof makeInnerBackend>[] = [];
-        const handshake: { gate?: Promise<void>, entered: number, defaults: number } = { entered: 0, defaults: 0 };
-        const makeProviders = () => [
-          {
-            name: 'default',
-            description: 'd',
-            connect: async () => {
-              handshake.defaults++;
-              return wrapInProcess(makeInnerBackend('tool_default'));
-            },
-          },
-          {
-            name: 'alternate',
-            description: 'a',
-            connect: async () => {
-              handshake.entered++;
-              if (handshake.gate)
-                await handshake.gate;
-              const inner = makeInnerBackend('tool_alternate');
-              alternates.push(inner);
-              return wrapInProcess(inner);
-            },
-          },
-        ];
-        // Pauses the next alternate handshakes until the returned callback runs.
-        const holdHandshake = () => {
-          let release!: () => void;
-          handshake.gate = new Promise<void>(resolve => { release = resolve; });
-          return () => {
-            handshake.gate = undefined;
-            release();
-          };
-        };
-        const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
-        const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
-        const clientVersion = { name: 'vitest', version: '1.0.0' };
-        const makeRequestBackend = () => new ProxyBackend(makeProviders(), shared);
-        return { shared, alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend };
-      }
-
       it('only runs queued switches whose requests survive and preserves the outgoing observer lease', async () => {
         await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }), fc.boolean(), async (closed, closeConnecting) => {
-          const { shared, alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend } = makeGatedSetup();
-          const observer = makeRequestBackend();
-          await observer.initialize(backendContext, clientVersion);
+          const { shared, alternates, connectAlternate, holdAlternate, openRequest } = makeSharedSetup();
+          const observer = await openRequest();
           await observer.callTool('browser_connect', { name: 'alternate' });
-          const first = makeRequestBackend();
-          await first.initialize(backendContext, clientVersion);
-          const waiting = closed.map(() => makeRequestBackend());
-          await Promise.all(waiting.map(request => request.initialize(backendContext, clientVersion)));
+          const first = await openRequest();
+          const waiting = await Promise.all(closed.map(() => openRequest()));
 
-          const resume = holdHandshake();
+          const resume = holdAlternate();
           const connecting = first.callTool('browser_connect', { name: 'alternate' });
-          await vi.waitFor(() => expect(handshake.entered).toBe(2), { interval: 1 });
+          await vi.waitFor(() => expect(connectAlternate).toHaveBeenCalledTimes(2), { interval: 1 });
           const queued = waiting.map(request => request.callTool('browser_connect', { name: 'alternate' }));
           await new Promise<void>(resolve => setImmediate(resolve));
           waiting.forEach((request, index) => {
@@ -955,8 +728,7 @@ describe('ProxyBackend', () => {
           expect(alternates.at(-1)!.closed).toBe(0);
 
           // Retire the final selection *before disposal* to detect orphaned leases.
-          const reset = makeRequestBackend();
-          await reset.initialize(backendContext, clientVersion);
+          const reset = await openRequest();
           expect((await reset.callTool('tool_alternate', {})).isError).not.toBe(true);
           expect(alternates.at(-1)!.calls).toContain('tool_alternate');
           expect((await reset.callTool('browser_connect', { name: 'default' })).isError).not.toBe(true);
@@ -967,16 +739,14 @@ describe('ProxyBackend', () => {
       });
 
       it('keeps the shared selection when a queued switch back to the default belongs to a closed request', async () => {
-        const { alternates, handshake, holdHandshake, backendContext, clientVersion, makeRequestBackend, shared } = makeGatedSetup();
+        const { alternates, connectAlternate, holdAlternate, defaults, openRequest, shared } = makeSharedSetup();
 
-        const request0 = makeRequestBackend();
-        await request0.initialize(backendContext, clientVersion);
-        const request1 = makeRequestBackend();
-        await request1.initialize(backendContext, clientVersion);
-        const defaultsBefore = handshake.defaults;
-        const releaseHandshake = holdHandshake();
+        const request0 = await openRequest();
+        const request1 = await openRequest();
+        const defaultsBefore = defaults.length;
+        const releaseHandshake = holdAlternate();
         const first = request0.callTool('browser_connect', { name: 'alternate' });
-        await vi.waitFor(() => expect(handshake.entered).toBe(1));
+        await vi.waitFor(() => expect(connectAlternate).toHaveBeenCalledTimes(1));
         const queued = request1.callTool('browser_connect', { name: 'default' });
         await new Promise(resolve => setTimeout(resolve, 0));
         request1.serverClosed?.();
@@ -984,11 +754,10 @@ describe('ProxyBackend', () => {
 
         expect((await first).isError).not.toBe(true);
         expect((await queued).isError).toBe(true);
-        expect(handshake.defaults).toBe(defaultsBefore);
+        expect(defaults.length).toBe(defaultsBefore);
 
         // request0's alternate selection is still in force for new requests.
-        const request2 = makeRequestBackend();
-        await request2.initialize(backendContext, clientVersion);
+        const request2 = await openRequest();
         expect((await request2.listTools()).map(tool => tool.name)).toContain('tool_alternate');
         expect(alternates[0].closed).toBe(0);
         request0.serverClosed?.();

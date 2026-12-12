@@ -15,6 +15,7 @@
  */
 
 import { execFile, fork } from 'node:child_process';
+import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -94,14 +95,9 @@ const install = defineTool({
     const output: string[] = [];
     child.stdout?.on('data', data => output.push(data.toString()));
     child.stderr?.on('data', data => output.push(data.toString()));
-    await new Promise<void>((resolve, reject) => {
-      child.on('close', code => {
-        if (code === 0)
-          resolve();
-        else
-          reject(new Error(`Failed to install browser: ${output.join('')}`));
-      });
-    });
+    const [code] = await once(child, 'close');
+    if (code !== 0)
+      throw new Error(`Failed to install browser: ${output.join('')}`);
     response.addResult(`Browser ${channel} installed successfully.`);
     response.setIncludeTabs();
   },

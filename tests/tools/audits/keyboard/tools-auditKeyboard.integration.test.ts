@@ -25,6 +25,7 @@ import { chromium } from 'playwright-core';
 import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
 import { resolveCLIConfig } from '../../../../src/config.js';
+import type { KeyboardAuditOptions } from '../../../../src/tools/audits/auditKeyboard.js';
 import { wrapInProcess } from '../../../../src/mcp/server.js';
 
 const browser = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
@@ -152,6 +153,19 @@ afterEach(async () => {
 
 afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
 
+async function startKeyboardClient(label: string, timeoutSettle?: number) {
+  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), `audit-keyboard-${label}-`));
+  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle });
+  client = new Client({ name: `keyboard-${label}-test`, version: '1' });
+  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+}
+
+async function audit(options: Partial<KeyboardAuditOptions> & { settleAfterKeyMs?: number }, reportFile = 'keyboard.json') {
+  const summary = await ok('audit_keyboard', { ...options, reportFile });
+  const report = JSON.parse(await fs.promises.readFile(path.join(directory!, reportFile), 'utf8'));
+  return { report, summary };
+}
+
 async function ok(name: string, args = {}) {
   const result = await client!.callTool({ name, arguments: args });
   const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
@@ -161,10 +175,7 @@ async function ok(name: string, args = {}) {
 
 it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'location-replace', 'document-forward'])(
   'property: continues auditing the original document across history shapes after %s skip-link activation', async kind => {
-    directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-navigation-'));
-    const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-    client = new Client({ name: 'keyboard-navigation-test', version: '1' });
-    await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+    await startKeyboardClient('navigation', 0);
     // Keep the context alive when a generated history's tab is closed.
     await ok('browser_navigate', { url: origin + '/prior' });
     let sample = 0;
@@ -183,7 +194,7 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
             await ok('browser_navigate_back');
         }
         await ok('browser_evaluate', { function: '() => sessionStorage.setItem("keyboard-history-length", String(history.length))' });
-        await ok('audit_keyboard', {
+        const { report } = await audit({
           maxTabs: 2,
           activateSkipLink: true,
           checkFocusTrap: false,
@@ -191,9 +202,7 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
           checkFocusJumps: false,
           checkTargetSize: false,
           checkFocusObscured: false,
-          reportFile,
-        });
-        const report = JSON.parse(await fs.promises.readFile(path.join(directory!, reportFile), 'utf8'));
+        }, reportFile);
         const replacedDocument = ['document', 'reload', 'location-replace', 'document-forward'].includes(kind);
         expect(report.skipLink.activation.navigationOccurred).toBe(replacedDocument);
         expect(report.skipLink.activation.hashChanged).toBe(kind !== 'reload');
@@ -224,12 +233,9 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
 );
 
 it.skipIf(!canRun)('names stops from every aria-labelledby id reference', async () => {
-  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-labelledby-'));
-  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory });
-  client = new Client({ name: 'keyboard-labelledby-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  await startKeyboardClient('labelledby');
   await ok('browser_navigate', { url: `${origin}/labelledby` });
-  await ok('audit_keyboard', {
+  const { report } = await audit({
     maxTabs: 1,
     activateSkipLink: false,
     checkFocusTrap: false,
@@ -237,22 +243,16 @@ it.skipIf(!canRun)('names stops from every aria-labelledby id reference', async 
     checkFocusJumps: false,
     checkTargetSize: false,
     checkFocusObscured: false,
-    reportFile: 'keyboard.json',
   });
-  const report = JSON.parse(await fs.promises.readFile(path.join(directory, 'keyboard.json'), 'utf8'));
   const stop = report.stops.find((s: { id: string | null }) => s.id === 'labelled');
   expect(stop?.name).toBe('Save draft');
 });
 
 it.skipIf(!canRun)('applies the audit key delay when focus handlers update asynchronously', async () => {
-  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-settle-'));
-  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-  client = new Client({ name: 'keyboard-settle-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  await startKeyboardClient('settle', 0);
   const html = `<button onfocus="setTimeout(() => this.textContent = 'Ready', 100)">Waiting</button>`;
   await ok('browser_navigate', { url: `data:text/html,${encodeURIComponent(html)}` });
-  await ok('audit_keyboard', { maxTabs: 1, settleAfterKeyMs: 200, reportFile: 'keyboard.json' });
-  const report = JSON.parse(await fs.promises.readFile(path.join(directory, 'keyboard.json'), 'utf8'));
+  const { report } = await audit({ maxTabs: 1, settleAfterKeyMs: 200 });
   expect(report.stops[0].name).toBe('Ready');
 });
 
@@ -267,21 +267,16 @@ it.skipIf(!canRun).each([
   // Chromium blurs the root on removal; Firefox and WebKit keep it focused.
   { route: '/focus-ring?focus=html&removeTabindex', root: browser === 'chromium' ? 'BODY' : 'HTML', missing: browser === 'chromium' ? [1] : [1, 3] },
 ])('classifies focus indicators after Tab on $route', async ({ route, root, missing }) => {
-  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-focus-ring-'));
-  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-  client = new Client({ name: 'keyboard-focus-ring-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  await startKeyboardClient('focus-ring', 0);
   await ok('browser_navigate', { url: `${origin}${route}` });
-  const summary = await ok('audit_keyboard', {
+  const { report, summary } = await audit({
     maxTabs: 3,
     checkSkipLink: false,
     checkFocusVisibility: true,
     checkFocusJumps: false,
     checkTargetSize: false,
     checkFocusObscured: false,
-    reportFile: 'keyboard.json',
   });
-  const report = JSON.parse(await fs.promises.readFile(path.join(directory, 'keyboard.json'), 'utf8'));
   expect(report.stops).toMatchObject([
     { id: 'bare', issues: ['no-visible-focus-indicator'] },
     { id: 'ringed', issues: [] },
@@ -294,12 +289,9 @@ it.skipIf(!canRun).each([
 
 it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'trapped-focus'])(
   'distinguishes actual traps from %s traversal', async fixture => {
-    directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-identity-'));
-    const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-    client = new Client({ name: 'keyboard-identity-test', version: '1' });
-    await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+    await startKeyboardClient('identity', 0);
     await ok('browser_navigate', { url: `${origin}/${fixture}` });
-    await ok('audit_keyboard', {
+    const { report } = await audit({
       maxTabs: 3,
       includeShiftTab: fixture === 'reverse-focus',
       checkSkipLink: false,
@@ -307,9 +299,7 @@ it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'tra
       checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: true,
-      reportFile: 'keyboard.json',
     });
-    const report = JSON.parse(await fs.promises.readFile(path.join(directory, 'keyboard.json'), 'utf8'));
     if (fixture === 'trapped-focus') {
       expect(report.focusTrap.detected).toBe(true);
       expect(report.focusTrap.step).toBe(1);
@@ -326,15 +316,12 @@ it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'tra
 );
 
 it.skipIf(!canRun).each([false, true])('property: painted descendants belong to their focus target across nested shadow roots when covered=%s', async covered => {
-  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-obscuration-'));
-  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-  client = new Client({ name: 'keyboard-obscuration-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  await startKeyboardClient('obscuration', 0);
   let sample = 0;
   await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async depth => {
     const reportFile = 'shadow-' + sample++ + '.json';
     await ok('browser_navigate', { url: `${origin}/shadow-obscuration?depth=${depth}${covered ? '&covered' : ''}` });
-    await ok('audit_keyboard', {
+    const { report } = await audit({
       maxTabs: 1,
       checkSkipLink: false,
       checkFocusTrap: false,
@@ -342,19 +329,14 @@ it.skipIf(!canRun).each([false, true])('property: painted descendants belong to 
       checkFocusJumps: false,
       checkTargetSize: false,
       checkFocusObscured: true,
-      reportFile,
-    });
-    const report = JSON.parse(await fs.promises.readFile(path.join(directory!, reportFile), 'utf8'));
+    }, reportFile);
     expect(report.stops.map((stop: { id: string }) => stop.id)).toEqual(['target']);
     expect(report.focusObscuredIssues.map((stop: { id: string }) => stop.id)).toEqual(covered ? ['target'] : []);
   }), { numRuns: 4, examples: [[2]] });
 });
 
 it.skipIf(!canRun)('keeps the target-spacing verdict and witness independent of neighbor order', async () => {
-  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-keyboard-spacing-'));
-  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-  client = new Client({ name: 'keyboard-spacing-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  await startKeyboardClient('spacing', 0);
 
   const decoys = [56, 66, 136, 146].map(top => Array.from({ length: 10 }, (_, col) =>
     `<button style="left:${55 + col * 10}px;top:${top}px"></button>`).join('')).join('');
@@ -371,8 +353,7 @@ it.skipIf(!canRun)('keeps the target-spacing verdict and witness independent of 
       <button id="focus" tabindex="1" style="left:100px;top:100px"></button>${neighbors}`;
     await ok('browser_navigate', { url: `data:text/html,${encodeURIComponent(html)}` });
     const reportFile = `${label}.json`;
-    const text = await ok('audit_keyboard', { maxTabs: 1, reportFile });
-    const report = JSON.parse(await fs.promises.readFile(path.join(directory, reportFile), 'utf8'));
+    const { report, summary: text } = await audit({ maxTabs: 1 }, reportFile);
     expect(report.stops[0].id).toBe('focus');
     expect(report.targetSizeIssues).toHaveLength(expected);
     expect(text).toContain(`spacing and inline exceptions applied): ${expected}`);

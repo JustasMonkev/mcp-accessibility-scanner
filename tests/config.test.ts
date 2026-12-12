@@ -33,15 +33,16 @@ async function writeConfigFile(config: Config): Promise<string> {
 }
 
 describe('Config', () => {
-  describe('config-file filesystem paths', () => {
-    beforeEach(() => {
-      for (const name of Object.keys(process.env)) {
-        if (name.startsWith('PLAYWRIGHT_MCP_'))
-          vi.stubEnv(name, undefined);
-      }
-    });
-    afterEach(() => vi.unstubAllEnvs());
+  // Start each precedence test without settings inherited from the developer's shell.
+  beforeEach(() => {
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('PLAYWRIGHT_MCP_'))
+        vi.stubEnv(name, undefined);
+    }
+  });
+  afterEach(() => vi.unstubAllEnvs());
 
+  describe('config-file filesystem paths', () => {
     it.each(['relative', 'absolute'])('resolves supported %s paths without changing other options', async mode => {
       const configFile = await writeConfigFile({});
       const configDir = path.dirname(configFile);
@@ -191,9 +192,6 @@ describe('Config', () => {
   });
 
   describe('URL parameter redaction configuration', () => {
-    beforeEach(() => vi.stubEnv('PLAYWRIGHT_MCP_REDACT_URL_PARAMS', undefined));
-    afterEach(() => vi.unstubAllEnvs());
-
     it('defaults to unchanged output and accepts trimmed programmatic names', async () => {
       expect((await resolveConfig({})).redactUrlParams).toBeUndefined();
       expect((await resolveConfig({ redactUrlParams: [' token ', 'API Key'] })).redactUrlParams).toEqual(['token', 'API Key']);
@@ -230,12 +228,6 @@ describe('Config', () => {
   });
 
   describe('tool policy precedence', () => {
-    beforeEach(() => {
-      vi.stubEnv('PLAYWRIGHT_MCP_ALLOWED_TOOLS', undefined);
-      vi.stubEnv('PLAYWRIGHT_MCP_BLOCKED_TOOLS', undefined);
-    });
-    afterEach(() => vi.unstubAllEnvs());
-
     it('replaces each array in file < environment < CLI order, including explicit empty lists', async () => {
       const config = await writeConfigFile({ allowedTools: ['browser_pdf_save'], blockedTools: ['browser_navigate'] });
       expect(await resolveCLIConfig({ config })).toMatchObject({ allowedTools: ['browser_pdf_save'], blockedTools: ['browser_navigate'] });
@@ -260,7 +252,6 @@ describe('Config', () => {
   describe('client certificate proxy routing', () => {
     const clientCertificates = [{ origin: 'https://fixture.test', certPath: '/fixture.crt', keyPath: '/fixture.key' }];
     const proxy = { server: 'http://proxy.test:3128', username: 'fixture', password: 'disposable' };
-    afterEach(() => vi.unstubAllEnvs());
 
     it.each(['launch', 'context'])('applies an effective %s host and domain proxy bypass with certificates', async level => {
       const options = { proxy: { ...proxy, bypass: 'private.test, .internal.test,127.0.0.1,' } };
@@ -380,7 +371,6 @@ describe('Config', () => {
       vi.stubEnv('PLAYWRIGHT_MCP_PROXY_SERVER', '');
       vi.stubEnv('PLAYWRIGHT_MCP_PROXY_BYPASS', '');
     });
-    afterEach(() => vi.unstubAllEnvs());
 
     it.each([
       ['http://user:p%40ss@proxy.test:3128', { server: 'http://proxy.test:3128', username: 'user', password: 'p@ss' }],
@@ -418,10 +408,7 @@ describe('Config', () => {
       vi.stubEnv('PLAYWRIGHT_MCP_PROXY_SERVER', '');
       vi.stubEnv('PLAYWRIGHT_MCP_PROXY_BYPASS', '');
     });
-    afterEach(() => {
-      vi.unstubAllEnvs();
-      vi.restoreAllMocks();
-    });
+    afterEach(() => vi.restoreAllMocks());
 
     const proxy = { server: 'http://private-proxy.test:3128', username: 'private-user', password: 'private-password' };
 
@@ -441,7 +428,6 @@ describe('Config', () => {
 
   describe('file paths', () => {
     beforeEach(() => vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', ''));
-    afterEach(() => vi.unstubAllEnvs());
 
     it('preserves the legacy default', async () => {
       expect((await resolveConfig({})).filePaths).toBeUndefined();
@@ -487,7 +473,6 @@ describe('Config', () => {
 
   describe('image responses', () => {
     beforeEach(() => vi.stubEnv('PLAYWRIGHT_MCP_IMAGE_RESPONSES', ''));
-    afterEach(() => vi.unstubAllEnvs());
 
     it.each(['allow', 'only'] as const)('resolves %s from config, environment and CLI', async mode => {
       expect((await resolveConfig({ imageResponses: mode })).imageResponses).toBe(mode);
@@ -580,25 +565,6 @@ describe('Config', () => {
   });
 
   describe('security-sensitive string configuration', () => {
-    const savedAuthToken = process.env.PLAYWRIGHT_MCP_AUTH_TOKEN;
-    const savedUploadDirs = process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS;
-    const savedOutputDir = process.env.PLAYWRIGHT_MCP_OUTPUT_DIR;
-
-    afterEach(() => {
-      if (savedAuthToken === undefined)
-        delete process.env.PLAYWRIGHT_MCP_AUTH_TOKEN;
-      else
-        process.env.PLAYWRIGHT_MCP_AUTH_TOKEN = savedAuthToken;
-      if (savedUploadDirs === undefined)
-        delete process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS;
-      else
-        process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS = savedUploadDirs;
-      if (savedOutputDir === undefined)
-        delete process.env.PLAYWRIGHT_MCP_OUTPUT_DIR;
-      else
-        process.env.PLAYWRIGHT_MCP_OUTPUT_DIR = savedOutputDir;
-    });
-
     it('rejects blank auth tokens from config, CLI, and environment', async () => {
       await expect(resolveConfig({ server: { authToken: '' } })).rejects.toThrow(/authToken.*blank/i);
       await expect(resolveConfig({ server: { authToken: '   ' } })).rejects.toThrow(/authToken.*blank/i);
@@ -606,27 +572,26 @@ describe('Config', () => {
       const configFile = await writeConfigFile({ server: { authToken: '   ' } });
       await expect(resolveCLIConfig({ config: configFile })).rejects.toThrow(/authToken.*blank/i);
 
-      process.env.PLAYWRIGHT_MCP_AUTH_TOKEN = '   ';
+      vi.stubEnv('PLAYWRIGHT_MCP_AUTH_TOKEN', '   ');
       await expect(resolveCLIConfig({})).rejects.toThrow(/authToken.*blank/i);
     });
 
     it('keeps an explicitly empty upload directory list as deny-all', async () => {
       expect(uploadDirectoryList('')).toEqual([]);
-      process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS = '';
+      vi.stubEnv('PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS', '');
       expect((await resolveCLIConfig({})).browser.allowedUploadDirs).toEqual([]);
 
-      process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS = '/safe; ;/also-safe';
+      vi.stubEnv('PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS', '/safe; ;/also-safe');
       await expect(resolveCLIConfig({})).rejects.toThrow(/allowedUploadDirs.*blank/i);
       await expect(resolveConfig({ browser: { allowedUploadDirs: ['/safe', ' '] } })).rejects.toThrow(/allowedUploadDirs.*blank/i);
     });
 
     it('rejects a whitespace-only output directory from the environment', async () => {
-      process.env.PLAYWRIGHT_MCP_OUTPUT_DIR = '   ';
+      vi.stubEnv('PLAYWRIGHT_MCP_OUTPUT_DIR', '   ');
       await expect(resolveCLIConfig({})).rejects.toThrow(/outputDir.*blank/i);
     });
 
     it.each(['null', '"/safe"', '[1]'])('rejects malformed upload directories from JSON: %s', async value => {
-      delete process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS;
       const malformed = JSON.parse(`{"browser":{"allowedUploadDirs":${value}}}`);
       const configFile = await writeConfigFile(malformed);
       try {
@@ -639,9 +604,6 @@ describe('Config', () => {
   });
 
   describe('extension tab groups', () => {
-    beforeEach(() => vi.stubEnv('PLAYWRIGHT_MCP_NO_TAB_GROUP', undefined));
-    afterEach(() => vi.unstubAllEnvs());
-
     it('defaults to grouping and preserves explicit programmatic settings', async () => {
       expect((await resolveConfig({})).tabGroup).toBe(true);
       expect((await resolveConfig({ tabGroup: false })).tabGroup).toBe(false);
@@ -672,9 +634,6 @@ describe('Config', () => {
   });
 
   describe('closeTabsOnDisconnect', () => {
-    beforeEach(() => vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', undefined));
-    afterEach(() => vi.unstubAllEnvs());
-
     it('defaults to false, respects programmatic/file/env/CLI precedence, and ignores blank or invalid env values', async () => {
       expect((await resolveConfig({})).closeTabsOnDisconnect).toBe(false);
       expect((await resolveConfig({ closeTabsOnDisconnect: true })).closeTabsOnDisconnect).toBe(true);
@@ -709,19 +668,7 @@ describe('Config', () => {
   });
 
   describe('sandbox defaults', () => {
-    const savedSandbox = process.env.PLAYWRIGHT_MCP_SANDBOX;
-
-    beforeEach(() => {
-      delete process.env.PLAYWRIGHT_MCP_SANDBOX;
-    });
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-      if (savedSandbox === undefined)
-        delete process.env.PLAYWRIGHT_MCP_SANDBOX;
-      else
-        process.env.PLAYWRIGHT_MCP_SANDBOX = savedSandbox;
-    });
+    afterEach(() => vi.restoreAllMocks());
 
     it('disables only the default sandbox for bundled Chromium on Linux', async () => {
       vi.spyOn(os, 'platform').mockReturnValue('linux');
@@ -736,7 +683,7 @@ describe('Config', () => {
         browser: { launchOptions: { channel: 'chromium', chromiumSandbox: true } },
       })).browser.launchOptions.chromiumSandbox).toBe(true);
 
-      process.env.PLAYWRIGHT_MCP_SANDBOX = 'true';
+      vi.stubEnv('PLAYWRIGHT_MCP_SANDBOX', 'true');
       expect((await resolveCLIConfig({ browser: 'chromium' })).browser.launchOptions.chromiumSandbox).toBe(true);
     });
 
@@ -760,25 +707,21 @@ describe('Config', () => {
     const optionalMode = fc.option(mode, { nil: undefined });
     const timeout = fc.option(fc.integer({ min: 0, max: 1000 }), { nil: undefined });
     const config = await writeConfigFile({});
-    try {
-      await fc.assert(fc.asyncProperty(mode, optionalMode, optionalMode, timeout, timeout, timeout,
-          async (fileMode, envMode, cliMode, fileTime, envTime, cliTime) => {
-            await fs.promises.writeFile(config, JSON.stringify({ filePaths: fileMode, timeouts: { settle: fileTime } }));
-            vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', envMode);
-            vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_SETTLE', envTime?.toString());
-            const resolved = resolveCLIConfig({ config, filePaths: cliMode, timeoutSettle: cliTime });
-            const winner = cliMode ?? envMode ?? fileMode;
-            if (winner === 'invalid') {
-              await expect(resolved).rejects.toThrow('filePaths');
-            } else {
-              const result = await resolved;
-              expect(result.filePaths).toBe(winner);
-              expect(result.timeouts.settle).toBe(cliTime ?? envTime ?? fileTime ?? 500);
-            }
-          }), { numRuns: 30, examples: [['invalid', 'invalid', 'relative', 50, 25, 0], ['absolute', undefined, undefined, 50, 0, undefined]] });
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    await fc.assert(fc.asyncProperty(mode, optionalMode, optionalMode, timeout, timeout, timeout,
+        async (fileMode, envMode, cliMode, fileTime, envTime, cliTime) => {
+          await fs.promises.writeFile(config, JSON.stringify({ filePaths: fileMode, timeouts: { settle: fileTime } }));
+          vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', envMode);
+          vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_SETTLE', envTime?.toString());
+          const resolved = resolveCLIConfig({ config, filePaths: cliMode, timeoutSettle: cliTime });
+          const winner = cliMode ?? envMode ?? fileMode;
+          if (winner === 'invalid') {
+            await expect(resolved).rejects.toThrow('filePaths');
+          } else {
+            const result = await resolved;
+            expect(result.filePaths).toBe(winner);
+            expect(result.timeouts.settle).toBe(cliTime ?? envTime ?? fileTime ?? 500);
+          }
+        }), { numRuns: 30, examples: [['invalid', 'invalid', 'relative', 50, 25, 0], ['absolute', undefined, undefined, 50, 0, undefined]] });
   });
 
   it.each(['', '\t\n'])('ignores blank numeric timeout environment values %j', async value => {
@@ -786,20 +729,14 @@ describe('Config', () => {
     vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_SETTLE', value);
     vi.stubEnv('PLAYWRIGHT_MCP_NAVIGATION_TIMEOUT', value);
     vi.stubEnv('PLAYWRIGHT_MCP_DEFAULT_TIMEOUT', value);
-    try {
-      expect((await resolveCLIConfig({})).timeouts).toMatchObject({ settle: 500, navigationTimeout: 60000, defaultTimeout: 5000 });
-      expect((await resolveCLIConfig({ config })).timeouts).toMatchObject({ settle: 175, navigationTimeout: 9000, defaultTimeout: 1250 });
-      expect((await resolveCLIConfig({ config, timeoutSettle: 0 })).timeouts.settle).toBe(0);
-      vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_SETTLE', '0');
-      expect((await resolveCLIConfig({ config })).timeouts.settle).toBe(0);
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    expect((await resolveCLIConfig({})).timeouts).toMatchObject({ settle: 500, navigationTimeout: 60000, defaultTimeout: 5000 });
+    expect((await resolveCLIConfig({ config })).timeouts).toMatchObject({ settle: 175, navigationTimeout: 9000, defaultTimeout: 1250 });
+    expect((await resolveCLIConfig({ config, timeoutSettle: 0 })).timeouts.settle).toBe(0);
+    vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_SETTLE', '0');
+    expect((await resolveCLIConfig({ config })).timeouts.settle).toBe(0);
   });
 
   describe('idle timeout', () => {
-    afterEach(() => vi.unstubAllEnvs());
-
     it('merges config, environment, and CLI values and preserves explicit zero', async () => {
       const config = await writeConfigFile({ timeouts: { idle: 1000 } });
       vi.stubEnv('PLAYWRIGHT_MCP_TIMEOUT_IDLE', '');
@@ -824,8 +761,6 @@ describe('Config', () => {
   });
 
   describe('numeric settings', () => {
-    afterEach(() => vi.unstubAllEnvs());
-
     const settings = [
       { name: 'browser.cdpLaunch.startupTimeoutMs', env: 'PLAYWRIGHT_MCP_CDP_LAUNCH_STARTUP_TIMEOUT', cli: 'cdpLaunchStartupTimeout', file: (value: unknown) => ({ browser: { cdpLaunch: { command: 'app', startupTimeoutMs: value } } }), invalid: [0, -1, 1.5, 2147483648] },
       { name: 'browser.cdpLaunch.port', env: 'PLAYWRIGHT_MCP_CDP_LAUNCH_PORT', cli: 'cdpLaunchPort', file: (value: unknown) => ({ browser: { cdpLaunch: { command: 'app', port: value } } }), invalid: [0, -1, 9222.5, 65536] },
@@ -890,13 +825,6 @@ describe('Config', () => {
     });
 
     describe('CDP launch settings across layers', () => {
-      beforeEach(() => {
-        for (const name of Object.keys(process.env)) {
-          if (name.startsWith('PLAYWRIGHT_MCP_'))
-            vi.stubEnv(name, undefined);
-        }
-      });
-
       it('merges launch ports by source and rejects settings left without a command', async () => {
         const file = await writeConfigFile({});
         const port = fc.option(fc.integer({ min: 1, max: 65535 }), { nil: undefined });
@@ -967,35 +895,17 @@ describe('Config', () => {
   });
 
   describe('snapshot boxes', () => {
-    const saved = process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES;
-
-    afterEach(() => {
-      if (saved === undefined)
-        delete process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES;
-      else
-        process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES = saved;
-    });
-
     it('applies config file, environment, and CLI precedence', async () => {
       const configFile = await writeConfigFile({ snapshot: { boxes: true } });
       expect((await resolveCLIConfig({ config: configFile })).snapshot?.boxes).toBe(true);
 
-      process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES = '0';
+      vi.stubEnv('PLAYWRIGHT_MCP_SNAPSHOT_BOXES', '0');
       expect((await resolveCLIConfig({ config: configFile })).snapshot?.boxes).toBe(false);
       expect((await resolveCLIConfig({ config: configFile, snapshotBoxes: true })).snapshot?.boxes).toBe(true);
     });
   });
 
   describe('resolveCLIConfig browser.profileDirName', () => {
-    const saved = process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME;
-
-    afterEach(() => {
-      if (saved === undefined)
-        delete process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME;
-      else
-        process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME = saved;
-    });
-
     it('resolves the profile directory name from the CLI option', async () => {
       expect((await resolveCLIConfig({
         extension: true,
@@ -1008,19 +918,19 @@ describe('Config', () => {
       const configFile = await writeConfigFile({ browser: { profileDirName: 'Default' } });
       expect((await resolveCLIConfig({ config: configFile })).browser.profileDirName).toBe('Default');
 
-      process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME = 'Profile 1';
+      vi.stubEnv('PLAYWRIGHT_MCP_PROFILE_DIR_NAME', 'Profile 1');
       expect((await resolveCLIConfig({ config: configFile })).browser.profileDirName).toBe('Profile 1');
       expect((await resolveCLIConfig({ config: configFile, profileDirName: 'Profile 2' })).browser.profileDirName).toBe('Profile 2');
     });
 
     it('treats an empty environment value as unset', async () => {
-      process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME = '';
+      vi.stubEnv('PLAYWRIGHT_MCP_PROFILE_DIR_NAME', '');
       expect((await resolveCLIConfig({})).browser.profileDirName).toBeUndefined();
     });
 
     it('treats a whitespace-only environment value as unset and keeps the file fallback', async () => {
       const configFile = await writeConfigFile({ browser: { profileDirName: 'Profile 1' } });
-      process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME = '   ';
+      vi.stubEnv('PLAYWRIGHT_MCP_PROFILE_DIR_NAME', '   ');
       expect((await resolveCLIConfig({ config: configFile })).browser.profileDirName).toBe('Profile 1');
     });
 
@@ -1059,20 +969,6 @@ describe('Config', () => {
   });
 
   describe('resolveCLIConfig CDP headers', () => {
-    const envKeys = ['PLAYWRIGHT_MCP_CDP_HEADERS', 'PLAYWRIGHT_MCP_CDP_TIMEOUT'];
-    const saved: Record<string, string | undefined> = {};
-    for (const key of envKeys)
-      saved[key] = process.env[key];
-
-    afterEach(() => {
-      for (const key of envKeys) {
-        if (saved[key] === undefined)
-          delete process.env[key];
-        else
-          process.env[key] = saved[key];
-      }
-    });
-
     it('parses --cdp-header CLI options into a header map', async () => {
       const config = await resolveCLIConfig({
         cdpEndpoint: 'http://127.0.0.1:9222',
@@ -1089,7 +985,7 @@ describe('Config', () => {
       const value = fc.array(fc.constantFrom('a', 'X', '0', ':', ',', ' '), { maxLength: 16 }).map(chars => chars.join('').trim());
       await fc.assert(fc.asyncProperty(fc.uniqueArray(fc.tuple(field, value), { selector: ([name]) => name, minLength: 1, maxLength: 6 }), async entries => {
         const headers = entries.map(([name, value]) => `X-${name}: ${value}`);
-        process.env.PLAYWRIGHT_MCP_CDP_HEADERS = headers.join('\n');
+        vi.stubEnv('PLAYWRIGHT_MCP_CDP_HEADERS', headers.join('\n'));
         const expected = Object.fromEntries(entries.map(([name, value]) => [`X-${name}`, value]));
         expect((await resolveCLIConfig({})).browser.cdpHeaders).toEqual(expected);
         expect((await resolveCLIConfig({ cdpHeader: headers })).browser.cdpHeaders).toEqual(expected);
@@ -1097,10 +993,8 @@ describe('Config', () => {
     });
 
     it('reads CDP headers and timeout from environment variables', async () => {
-      delete process.env.PLAYWRIGHT_MCP_CDP_HEADERS;
-      delete process.env.PLAYWRIGHT_MCP_CDP_TIMEOUT;
-      process.env.PLAYWRIGHT_MCP_CDP_HEADERS = 'X-Forwarded-Proto: value:with:colons';
-      process.env.PLAYWRIGHT_MCP_CDP_TIMEOUT = '9000';
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_HEADERS', 'X-Forwarded-Proto: value:with:colons');
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_TIMEOUT', '9000');
 
       const config = await resolveCLIConfig({ cdpEndpoint: 'http://127.0.0.1:9222' });
 
@@ -1109,7 +1003,7 @@ describe('Config', () => {
     });
 
     it('lets --cdp-header override the environment value', async () => {
-      process.env.PLAYWRIGHT_MCP_CDP_HEADERS = 'X-Env: from-env';
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_HEADERS', 'X-Env: from-env');
 
       const config = await resolveCLIConfig({
         cdpEndpoint: 'http://127.0.0.1:9222',
@@ -1121,24 +1015,6 @@ describe('Config', () => {
   });
 
   describe('resolveCLIConfig mobile', () => {
-    const envKeys = [
-      'PLAYWRIGHT_MCP_CDP_ENDPOINT',
-      'PLAYWRIGHT_MCP_DEVICE',
-      'PLAYWRIGHT_MCP_MOBILE',
-    ];
-    const saved: Record<string, string | undefined> = {};
-    for (const key of envKeys)
-      saved[key] = process.env[key];
-
-    afterEach(() => {
-      for (const key of envKeys) {
-        if (saved[key] === undefined)
-          delete process.env[key];
-        else
-          process.env[key] = saved[key];
-      }
-    });
-
     it('selects mobile emulation from the effective browser and only for local launches', async () => {
       const config = await writeConfigFile({});
       const engine = fc.constantFrom('chromium', 'firefox', 'webkit');
@@ -1201,7 +1077,7 @@ describe('Config', () => {
     });
 
     it('reads mobile emulation from the environment', async () => {
-      process.env.PLAYWRIGHT_MCP_MOBILE = '1';
+      vi.stubEnv('PLAYWRIGHT_MCP_MOBILE', '1');
 
       const config = await resolveCLIConfig({});
 
@@ -1210,7 +1086,6 @@ describe('Config', () => {
     });
 
     it('rejects unknown device names', async () => {
-      delete process.env.PLAYWRIGHT_MCP_DEVICE;
       await expect(resolveCLIConfig({ device: 'Unknown Phone' }))
           .rejects.toThrow('Unknown device "Unknown Phone"');
       await expect(resolveCLIConfig({ device: 'toString' }))
@@ -1218,13 +1093,13 @@ describe('Config', () => {
     });
 
     it.each(['Unknown Phone', 'toString'])('rejects an unknown environment device: %s', async device => {
-      process.env.PLAYWRIGHT_MCP_DEVICE = device;
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', device);
       await expect(resolveCLIConfig({}))
           .rejects.toThrow(`Unknown device "${device}"`);
     });
 
     it.each(['Unknown Phone'])('lets a valid CLI device override an unknown environment device: %s', async device => {
-      process.env.PLAYWRIGHT_MCP_DEVICE = device;
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', device);
       const config = await resolveCLIConfig({ device: 'iPhone 15' });
       expect(config.browser.contextOptions).toMatchObject({
         screen: { width: 393, height: 852 }, isMobile: true, deviceScaleFactor: 3,
@@ -1232,19 +1107,19 @@ describe('Config', () => {
     });
 
     it('rejects an unknown CLI device even with a valid environment device', async () => {
-      process.env.PLAYWRIGHT_MCP_DEVICE = 'iPhone 15';
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', 'iPhone 15');
       await expect(resolveCLIConfig({ device: 'Unknown Phone' }))
           .rejects.toThrow('Unknown device "Unknown Phone"');
     });
 
     it('does not let an empty CLI device hide an unknown environment device', async () => {
-      process.env.PLAYWRIGHT_MCP_DEVICE = 'Unknown Phone';
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', 'Unknown Phone');
       await expect(resolveCLIConfig({ device: '' }))
           .rejects.toThrow('Unknown device "Unknown Phone"');
     });
 
     it('retains the mobile-device conflict after overriding an unknown environment device', async () => {
-      process.env.PLAYWRIGHT_MCP_DEVICE = 'Unknown Phone';
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', 'Unknown Phone');
       await expect(resolveCLIConfig({ device: 'iPhone 15', mobile: true }))
           .rejects.toThrow('Cannot use --mobile together with --device');
     });
@@ -1255,14 +1130,14 @@ describe('Config', () => {
     });
 
     it('rejects mobile emulation with an environment device', async () => {
-      process.env.PLAYWRIGHT_MCP_DEVICE = 'iPhone 15';
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', 'iPhone 15');
 
       await expect(resolveCLIConfig({ mobile: true }))
           .rejects.toThrow('Cannot use --mobile together with --device');
     });
 
     it('rejects mobile emulation with a merged CDP endpoint', async () => {
-      process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT = 'http://127.0.0.1:9222';
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_ENDPOINT', 'http://127.0.0.1:9222');
 
       await expect(resolveCLIConfig({ mobile: true }))
           .rejects.toThrow('Mobile emulation is not supported with cdpEndpoint.');

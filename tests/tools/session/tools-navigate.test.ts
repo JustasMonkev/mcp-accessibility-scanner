@@ -74,13 +74,6 @@ describe('Navigate Tools', () => {
 
       expect(setIncludeSnapshotSpy).toHaveBeenCalled();
     });
-
-    it('should generate navigation code', async () => {
-      await navigateTool.handle(mockContext, { url: 'https://example.com' }, response);
-
-      expect(response.code()).toContain('page.goto');
-      expect(response.code()).toContain('https://example.com');
-    });
   });
 
   describe('browser_navigate_back tool', () => {

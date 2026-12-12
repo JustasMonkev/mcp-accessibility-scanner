@@ -27,7 +27,6 @@ import { logUnhandledError } from '../utils/log.js';
 import { errorMessage } from '../utils/errors.js';
 import { rejectAfterTimeout, rejectOnAbort } from '../utils/timeout.js';
 import { isHttpUrl } from '../utils/url/httpUrl.js';
-import { ManualPromise } from '../mcp/manualPromise.js';
 import { ExtensionProtocolV2 } from './cdpRelayV2.js';
 import { ExtensionProtocolV3 } from './cdpRelayV3.js';
 import * as protocol from './protocol.js';
@@ -89,9 +88,7 @@ export type ExtensionBrowserOptions = {
 type ExtensionProtocolHandler = ExtensionProtocolV2 | ExtensionProtocolV3;
 
 export class CDPRelayServer {
-  private _server: http.Server;
   private _wsHost: string;
-  private readonly _browser: ExtensionBrowserOptions;
   private readonly _protocolVersion: protocol.ProtocolVersion;
   private readonly _token = process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
   private _cdpPath: string;
@@ -102,14 +99,12 @@ export class CDPRelayServer {
   private _playwrightConnection: WebSocket | null = null;
   private _extensionConnection: ExtensionConnection | null = null;
   private _handler!: ExtensionProtocolHandler;
-  private _extensionConnectionPromise!: ManualPromise;
+  private _extensionConnected!: PromiseWithResolvers<void>;
   private _launchedBrowser: ChildProcess | undefined;
 
-  constructor(server: http.Server, browser: ExtensionBrowserOptions) {
-    this._server = server;
-    this._wsHost = httpAddressToString(server.address()).replace(/^http/, 'ws');
-    this._browser = browser;
-    this._protocolVersion = browser.protocolVersion
+  constructor(private readonly _server: http.Server, private readonly _browser: ExtensionBrowserOptions) {
+    this._wsHost = httpAddressToString(_server.address()).replace(/^http/, 'ws');
+    this._protocolVersion = _browser.protocolVersion
       ?? protocol.parseExtensionProtocolVersion(process.env.PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION)
       ?? protocol.VERSION;
 
@@ -161,7 +156,7 @@ export class CDPRelayServer {
     if (!this._extensionConnection)
       await rejectOnAbort(() => this._connectBrowser(clientInfo, abortSignal), abortSignal);
     debugLogger('Waiting for incoming extension connection');
-    const ready = rejectOnAbort(() => Promise.all([this._extensionConnectionPromise, this._handler.ready()]), abortSignal);
+    const ready = rejectOnAbort(() => Promise.all([this._extensionConnected.promise, this._handler.ready()]), abortSignal);
     const versionHint = this._protocolVersion === 3
       ? ' If the connect page reports a protocol version mismatch, update the Playwright Extension or unset PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION.'
       : '';
@@ -248,8 +243,8 @@ export class CDPRelayServer {
   }
 
   private _failPendingExtensionConnection(reason: string): void {
-    if (!this._extensionConnection && !this._extensionConnectionPromise.isDone())
-      this._extensionConnectionPromise.reject(new Error(reason));
+    if (!this._extensionConnection)
+      this._extensionConnected.reject(new Error(reason));
   }
 
   stop(): void {
@@ -311,16 +306,15 @@ export class CDPRelayServer {
 
   private _closeExtensionConnection(reason: string) {
     this._extensionConnection?.close(reason);
-    if (!this._extensionConnectionPromise.isDone())
-      this._extensionConnectionPromise.reject(new Error(reason));
+    this._failPendingExtensionConnection(reason);
     this._handler.onExtensionDisconnect(reason);
     this._resetExtensionConnection();
   }
 
   private _resetExtensionConnection() {
     this._extensionConnection = null;
-    this._extensionConnectionPromise = new ManualPromise();
-    void this._extensionConnectionPromise.catch(logUnhandledError);
+    this._extensionConnected = Promise.withResolvers<void>();
+    void this._extensionConnected.promise.catch(logUnhandledError);
     if (this._protocolVersion === 3) {
       this._handler = new ExtensionProtocolV3(message => {
         if (!this._extensionConnection)
@@ -362,7 +356,7 @@ export class CDPRelayServer {
     this._extensionConnection = connection;
     if (handler instanceof ExtensionProtocolV3)
       handler.onExtensionConnect();
-    this._extensionConnectionPromise.resolve();
+    this._extensionConnected.resolve();
   }
 
   private async _handlePlaywrightMessage(handler: ExtensionProtocolHandler, data: websocket.RawData): Promise<void> {
@@ -470,16 +464,10 @@ type ExtensionMessages =
   | { event: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void };
 
 class ExtensionConnection {
-  private readonly _ws: WebSocket;
-  private readonly _messages: ExtensionMessages;
-  private readonly _onDisconnect: (reason: string) => void;
   private readonly _callbacks = new Map<number, { resolve: (o: any) => void, reject: (e: Error) => void, error: Error }>();
   private _lastId = 0;
 
-  constructor(ws: WebSocket, messages: ExtensionMessages, onDisconnect: (reason: string) => void) {
-    this._ws = ws;
-    this._messages = messages;
-    this._onDisconnect = onDisconnect;
+  constructor(private readonly _ws: WebSocket, private readonly _messages: ExtensionMessages, private readonly _onDisconnect: (reason: string) => void) {
     this._ws.on('message', this._onMessage.bind(this));
     this._ws.on('close', this._onClose.bind(this));
     this._ws.on('error', this._onError.bind(this));

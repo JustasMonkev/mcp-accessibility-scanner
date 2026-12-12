@@ -117,33 +117,19 @@ describe('Tab', () => {
       message: () => message,
     }) as any;
 
-    it('sets a dialog modal state when a dialog opens', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      mockPage.emit('dialog', makeDialog());
-      expect(tab.modalStates()).toHaveLength(1);
-      expect(tab.modalStates()[0].type).toBe('dialog');
-    });
-
-    it('clears the dialog modal state when the dialog closes out of band', () => {
+    it('unblocks snapshots only after the tracked dialog closes out of band', async () => {
       const tab = new Tab(mockContext, mockPage, onPageClose);
       const dialog = makeDialog();
       mockPage.emit('dialog', dialog);
-      expect(tab.modalStates()).toHaveLength(1);
+      expect(tab.modalStates()).toMatchObject([{ type: 'dialog', dialog }]);
+
+      mockPage.emit('dialogclosed', makeDialog('untracked'));
+      const blocked = await tab.captureSnapshot();
+      expect(blocked.ariaSnapshot).toBe('');
+      expect(blocked.modalStates).toMatchObject([{ type: 'dialog', dialog }]);
 
       mockPage.emit('dialogclosed', dialog);
       expect(tab.modalStates()).toEqual([]);
-    });
-
-    it('unblocks snapshots after the dialog closes out of band', async () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const dialog = makeDialog();
-      mockPage.emit('dialog', dialog);
-
-      const blocked = await tab.captureSnapshot();
-      expect(blocked.ariaSnapshot).toBe('');
-      expect(blocked.modalStates).toHaveLength(1);
-
-      mockPage.emit('dialogclosed', dialog);
 
       const unblocked = await tab.captureSnapshot();
       expect(unblocked.ariaSnapshot).toBe('button "Submit" [ref=1]');
@@ -161,15 +147,6 @@ describe('Tab', () => {
       mockPage.emit('dialogclosed', first);
       expect(tab.modalStates()).toHaveLength(1);
       expect(tab.modalStates()[0].description).toContain('second');
-    });
-
-    it('ignores a close event for a dialog it never tracked', () => {
-      const tab = new Tab(mockContext, mockPage, onPageClose);
-      const tracked = makeDialog();
-      mockPage.emit('dialog', tracked);
-
-      mockPage.emit('dialogclosed', makeDialog('untracked'));
-      expect(tab.modalStates()).toHaveLength(1);
     });
 
     it('leaves non-dialog modal states alone', () => {

@@ -6,10 +6,9 @@ import { reserveReportPath, writeJsonReport } from './report.js';
 import type { JsonReportResource } from './report.js';
 import {
   assertRuleOptionsValid,
-  axeRuleSchemaShape,
+  axeReportOptions,
   axeScanOptions,
-  axeScanSchemaShape,
-  axeScopeSchemaShape,
+  axeScanSchema,
   prepareAxeResults,
   runAxeScan,
   summarizeAxeViolations,
@@ -90,9 +89,7 @@ const scanPageMatrixSchema = z.object({
   includeIncomplete: z.boolean().default(true).describe('Also report Axe "incomplete" results per variant — checks Axe could not decide automatically.'),
   waitAfterApplyMs: z.number().int().min(0).max(5000).default(250).describe('Wait after applying each variant before scanning.'),
   reloadBetweenVariants: z.boolean().default(false).describe('Reload page between variants.'),
-  ...axeScanSchemaShape,
-  ...axeScopeSchemaShape,
-  ...axeRuleSchemaShape,
+  ...axeScanSchema.shape,
 });
 
 type VariantMedia = NonNullable<Variant['media']>;
@@ -410,13 +407,7 @@ function buildMatrixReport(variantResults: VariantResult[], params: ScanPageMatr
       url: baseline.url,
       baselineVariant: baseline.name,
       options: {
-        violationsTag: params.violationsTag,
-        includeIncomplete: params.includeIncomplete,
-        includeSelectors: params.includeSelectors ?? null,
-        excludeSelectors: params.excludeSelectors ?? null,
-        withRules: params.withRules ?? null,
-        disableRules: params.disableRules ?? null,
-        maxNodesPerViolation: params.maxNodesPerViolation,
+        ...axeReportOptions(params),
         waitAfterApplyMs: params.waitAfterApplyMs,
         reloadBetweenVariants: params.reloadBetweenVariants,
       },
@@ -468,7 +459,7 @@ const scanPageMatrix = defineTabTool({
 
   handle: async (tab, params, response, signal) => {
     signal?.throwIfAborted();
-    assertRuleOptionsValid({ rules: params.withRules, disableRules: params.disableRules });
+    assertRuleOptionsValid(axeScanOptions(params));
 
     const context = response.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'scan-matrix');

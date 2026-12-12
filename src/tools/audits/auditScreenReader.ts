@@ -131,78 +131,47 @@ function describe(node: ScreenReaderNode): string {
   return `${node.role} ${nameLabel(node)}${node.selector ? ` (${node.selector})` : ''}`;
 }
 
-type Axis = 'x' | 'y';
-
-function spanOf(rect: Rect, axis: Axis): { start: number, size: number, end: number } {
-  const start = axis === 'x' ? rect.x : rect.y;
-  const size = axis === 'x' ? rect.width : rect.height;
-  return { start, size, end: start + size };
-}
-
-function overlapRatio(a: Rect, b: Rect, axis: Axis): number {
-  const first = spanOf(a, axis);
-  const second = spanOf(b, axis);
-  const overlap = Math.min(first.end, second.end) - Math.max(first.start, second.start);
-  const smaller = Math.min(first.size, second.size);
-  return smaller <= 0 ? 0 : overlap / smaller;
-}
-
-function uniqueSpansInOrder(rects: Rect[], axis: Axis): Rect[] {
-  const sorted = [...rects].sort((first, second) => spanOf(first, axis).start - spanOf(second, axis).start || spanOf(first, axis).size - spanOf(second, axis).size);
-  return sorted.filter((rect, index) => {
-    if (index === 0)
-      return true;
-    const current = spanOf(rect, axis);
-    const previous = spanOf(sorted[index - 1], axis);
-    return current.start !== previous.start || current.size !== previous.size;
-  });
-}
-
-class DisjointSets {
-  private readonly _parent: number[];
-  count: number;
-
-  constructor(size: number) {
-    this._parent = Array.from({ length: size }, (_, index) => index);
-    this.count = size;
+// A band is a connected component: a long span can bridge two shorter ones
+// that do not overlap each other. Only connectivity, not the band count, matters.
+function formsOneBand(rects: Rect[], axis: 'x' | 'y'): boolean {
+  const spans: { start: number, size: number, end: number }[] = [];
+  for (const rect of rects) {
+    const start = axis === 'x' ? rect.x : rect.y;
+    const size = axis === 'x' ? rect.width : rect.height;
+    const last = spans[spans.length - 1];
+    if (!last || start !== last.start || size !== last.size)
+      spans.push({ start, size, end: start + size });
   }
-
-  union(first: number, second: number): void {
-    const firstRoot = this._root(first);
-    const secondRoot = this._root(second);
-    if (firstRoot === secondRoot)
-      return;
-    this._parent[secondRoot] = firstRoot;
-    this.count--;
-  }
-
-  private _root(index: number): number {
-    let root = index;
-    while (this._parent[root] !== root)
-      root = this._parent[root];
-    while (this._parent[index] !== root) {
-      const next = this._parent[index];
-      this._parent[index] = root;
-      index = next;
+  if (spans.length === 1)
+    return true;
+  spans.sort((a, b) => a.start - b.start || a.size - b.size);
+  const unique = spans.filter((span, i) => !i || span.start !== spans[i - 1].start || span.size !== spans[i - 1].size);
+  const parent = unique.map((_, i) => i);
+  function root(i: number): number {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
     }
-    return root;
+    return i;
   }
-}
 
-function countBands(rects: Rect[], axis: Axis): number {
-  const ordered = uniqueSpansInOrder(rects, axis);
-  const bands = new DisjointSets(ordered.length);
-  for (let i = 0; i < ordered.length; i++) {
-    const end = spanOf(ordered[i], axis).end;
-    for (let j = i + 1; j < ordered.length && spanOf(ordered[j], axis).start < end; j++) {
-      if (overlapRatio(ordered[i], ordered[j], axis) < bandOverlapRatio)
+  let bands = unique.length;
+  for (let i = 0; i < unique.length && bands > 1; i++) {
+    const a = unique[i];
+    const first = root(i);
+    for (let j = i + 1; j < unique.length && unique[j].start < a.end; j++) {
+      const b = unique[j];
+      const overlap = Math.min(a.end, b.end) - b.start;
+      if (overlap / Math.min(a.size, b.size) < bandOverlapRatio)
         continue;
-      bands.union(i, j);
-      if (bands.count === 1)
-        return 1;
+      const second = root(j);
+      if (first !== second) {
+        parent[second] = first;
+        bands--;
+      }
     }
   }
-  return bands.count;
+  return bands === 1;
 }
 
 function isLayoutRelevant(node: ScreenReaderNode): node is ScreenReaderNode & { rect: Rect } {
@@ -361,17 +330,15 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
     if (parentIndex === null || siblings.length < 2)
       continue;
     const rects = siblings.map(node => node.rect);
-    const rows = countBands(rects, 'y');
-    const columns = countBands(rects, 'x');
-    const horizontal = rows === 1 && columns > 1;
-    const vertical = columns === 1 && rows > 1;
-    if (!horizontal && !vertical)
+    const singleRow = formsOneBand(rects, 'y');
+    const singleColumn = formsOneBand(rects, 'x');
+    if (singleRow === singleColumn)
       continue;
 
     const parent = nodes[parentIndex];
     const parentDirection = parent?.rect && parent.tagName !== 'iframe' ? parent.direction : siblings[0].direction;
     const rtl = parentDirection === 'rtl';
-    const axis = readingAxis(horizontal, rtl);
+    const axis = readingAxis(singleRow, rtl);
     if (!visitsBackwards(rects, axis))
       continue;
 

@@ -66,6 +66,25 @@ describe('browser_install platform selection', () => {
     syncBuiltinESMExports();
   });
 
+  it.each(['spawn', 'exit'])('reports installer %s failures', async failure => {
+    const ctx = context({ browserName: 'chromium' });
+    vi.mocked(childProcess.fork).mockImplementationOnce(() => {
+      const child = new ChildProcess();
+      child.stderr = new PassThrough();
+      queueMicrotask(() => {
+        if (failure === 'spawn') {
+          child.emit('error', new Error('spawn failed'));
+        } else {
+          child.stderr!.emit('data', 'download failed');
+          child.emit('close', 1);
+        }
+      });
+      return child;
+    });
+    await expect(install.handle(ctx, {}, new Response(ctx, 'browser_install', {})))
+        .rejects.toThrow(failure === 'spawn' ? 'spawn failed' : 'Failed to install browser: download failed');
+  });
+
   it.each(['arm64', 'x64', 'ia32'])('refuses Chrome stable/beta on ARM64 Windows with %s Node before launching an installer', async arch => {
     Object.defineProperty(process, 'arch', { value: arch });
     for (const channel of ['chrome', 'chrome-beta']) {

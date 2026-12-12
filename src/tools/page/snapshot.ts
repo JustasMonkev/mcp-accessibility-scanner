@@ -22,7 +22,7 @@ import { defineTabTool, defineTool } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 import { generateLocator } from '../utils.js';
 import { prepareUploadFiles } from './files.js';
-import { axeRuleSchemaShape, axeScanOptions, axeScopeSchemaShape, axeTagValues, defaultAxeTags, prepareAxeResults, runAxeScan, unscannedFrameLines } from '../audits/axe.js';
+import { axeFilters, axeScanOptions, axeScanSchema, prepareAxeResults, runAxeScan, unscannedFrameLines } from '../audits/axe.js';
 import { stageScanFindings } from '../audits/scanFindings.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
@@ -35,29 +35,18 @@ import type * as playwright from 'playwright-core';
 const maxAnnotatedElements = 50;
 
 const scanPageSchema = z.object({
-  violationsTag: z
-      .array(z.enum(axeTagValues))
-      .min(1)
-      .default([...defaultAxeTags])
-      .describe('Axe tags to scan for. Defaults to the WCAG and Section 508 conformance tags, so a default report means "this fails a conformance criterion". The category tags ("cat.*") and "best-practice" also select rules that are not conformance failures, so they must be requested explicitly.'),
+  violationsTag: axeScanSchema.shape.violationsTag.describe('Axe tags to scan for. Defaults to the WCAG and Section 508 conformance tags, so a default report means "this fails a conformance criterion". The category tags ("cat.*") and "best-practice" also select rules that are not conformance failures, so they must be requested explicitly.'),
   includeIncomplete: z
       .boolean()
       .default(true)
       .describe('Include Axe "incomplete" results — checks Axe could not decide automatically (e.g. contrast over an image). Inspect the page yourself to resolve them.'),
-  maxNodesPerViolation: z
-      .number()
-      .int()
-      .min(1)
-      .max(50)
-      .default(10)
-      .describe('Maximum inline examples per rule. Set retainFindings to page through all observed findings without rescanning.'),
+  maxNodesPerViolation: axeScanSchema.shape.maxNodesPerViolation.describe('Maximum inline examples per rule. Set retainFindings to page through all observed findings without rescanning.'),
   retainFindings: z.boolean().optional().describe('Keep the original deduplicated violation and reported incomplete nodes in this session. Off by default. Later retrieval requires the findings lookup tool to be enabled.'),
   annotateScreenshot: z
       .boolean()
       .default(false)
       .describe(`Capture a full-page PNG with every violating element outlined and labelled with its rule ids, then remove the markers. Off by default because screenshots are expensive. At most ${maxAnnotatedElements} elements are marked; nodes that are hidden, zero-size, off-canvas, or inside an iframe cannot be marked and are reported as skipped.`),
-  ...axeScopeSchemaShape,
-  ...axeRuleSchemaShape,
+  ...axeFilters,
 });
 
 const snapshotSchema = z.object({
