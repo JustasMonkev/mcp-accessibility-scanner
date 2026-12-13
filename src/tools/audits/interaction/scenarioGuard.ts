@@ -79,17 +79,17 @@ export function scenarioGuard(tab: Tab, signal: AbortSignal | undefined, budgetM
 }
 
 export async function assertFocusedEditable(target: ElementHandle<Element>, bounded: Bounded): Promise<void> {
-  const editable = await bounded(() => target.evaluate(element => {
+  const editable = await bounded(() => target.evaluate(el => {
     let focused = document.activeElement;
     while (focused?.shadowRoot?.activeElement)
       focused = focused.shadowRoot.activeElement;
-    if (window !== window.top || element.ownerDocument !== document || !element.isConnected || focused !== element || element.getAttribute('aria-disabled') === 'true' || element.getAttribute('aria-readonly') === 'true')
+    if (window !== window.top || el.ownerDocument !== document || !el.isConnected || focused !== el || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-readonly') === 'true')
       return false;
-    if (element instanceof HTMLInputElement)
-      return ['text', 'search', 'email', 'tel', 'url', 'password', 'number'].includes(element.type) && !element.readOnly && !element.matches(':disabled');
-    if (element instanceof HTMLTextAreaElement)
-      return !element.readOnly && !element.matches(':disabled');
-    return element instanceof HTMLElement && element.isContentEditable;
+    if (el instanceof HTMLInputElement)
+      return ['text', 'search', 'email', 'tel', 'url', 'password', 'number'].includes(el.type) && !el.readOnly && !el.matches(':disabled');
+    if (el instanceof HTMLTextAreaElement)
+      return !el.readOnly && !el.matches(':disabled');
+    return el instanceof HTMLElement && el.isContentEditable;
   }));
   if (!editable)
     throw new Error('focus-changed');
@@ -97,8 +97,8 @@ export async function assertFocusedEditable(target: ElementHandle<Element>, boun
 
 export async function typeIntoFocusedElement(page: Page, target: ElementHandle<Element>, text: string, bounded: Bounded): Promise<void> {
   await assertFocusedEditable(target, bounded);
-  for (const character of text.replace(/\r\n?/g, '\n')) {
-    await bounded(() => character === '\n' ? page.keyboard.press('Enter') : page.keyboard.type(character));
+  for (const ch of text.replace(/\r\n?/g, '\n')) {
+    await bounded(() => ch === '\n' ? page.keyboard.press('Enter') : page.keyboard.type(ch));
     await assertFocusedEditable(target, bounded);
   }
 }

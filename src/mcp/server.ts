@@ -28,14 +28,10 @@ import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestI
 import type { SkillCatalog, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import type { Config } from '../../config.js';
 import type { Telemetry } from '../telemetry.js';
-export type { Server } from '@modelcontextprotocol/server';
-export type { Tool, CallToolResult, CallToolRequest } from '@modelcontextprotocol/server';
+export type { Server, Tool, CallToolResult, CallToolRequest } from '@modelcontextprotocol/server';
 
 export type ToolPolicy = Pick<Config, 'allowedTools' | 'blockedTools'>;
-
-export function isToolBlocked(config: ToolPolicy, name: string): boolean {
-  return config.blockedTools?.includes(name) ?? false;
-}
+export const isToolBlocked = (config: ToolPolicy, name: string): boolean => config.blockedTools?.includes(name) ?? false;
 
 export function assertToolNotBlocked(config: ToolPolicy, name: string): void {
   if (isToolBlocked(config, name))
@@ -43,6 +39,7 @@ export function assertToolNotBlocked(config: ToolPolicy, name: string): void {
 }
 
 const bundledSkillsRoot = path.join(import.meta.dirname, '..', '..', 'skills');
+const serverDebug = debug('pw:mcp:server');
 let bundledSkills: Promise<SkillCatalog> | undefined;
 
 export function loadBundledSkills(): Promise<SkillCatalog> {
@@ -53,18 +50,12 @@ export function loadBundledSkills(): Promise<SkillCatalog> {
   return bundledSkills;
 }
 
-const serverDebug = debug('pw:mcp:server');
-
 export type ClientVersion = { name: string, version: string };
 export type CallToolRequestContext = {
-  signal: AbortSignal;
-  requestId: RequestId;
+  signal: AbortSignal; requestId: RequestId; _meta?: RequestMeta;
   sendNotification: (notification: ServerNotification) => Promise<void>;
-  _meta?: RequestMeta;
 };
-export type ServerBackendContext = {
-  notifyToolListChanged(): Promise<void>;
-};
+export type ServerBackendContext = { notifyToolListChanged(): Promise<void> };
 
 export interface ServerBackend {
   readonly dynamicToolList?: boolean;
@@ -75,79 +66,78 @@ export interface ServerBackend {
 }
 
 type ServerMetadata = {
-  telemetry?: Telemetry;
-  telemetrySession?: (id: string) => object | undefined;
-  title?: string;
-  instructions?: string;
-  redactUrlParams?: readonly string[];
-  toolListCacheHint?: CacheHint;
-  // Agent Skills to serve over MCP (`io.modelcontextprotocol/skills`): adds
-  // `skills/list`, `skills/get` and `skill://` resources next to the tools.
-  skills?: SkillsExtension;
+  telemetry?: Telemetry; telemetrySession?: (id: string) => object | undefined;
+  title?: string; instructions?: string; redactUrlParams?: readonly string[];
+  toolListCacheHint?: CacheHint; skills?: SkillsExtension;
 };
 
 export type ServerBackendFactory = ServerMetadata & {
-  name: string;
-  nameInConfig: string;
-  version: string;
-  create: () => ServerBackend;
-  createStateless?: () => ServerBackend;
+  name: string; nameInConfig: string; version: string;
+  create: () => ServerBackend; createStateless?: () => ServerBackend;
 };
 
 export async function connect(factory: ServerBackendFactory, transport: Transport, runHeartbeat: boolean, heartbeatReady: Promise<void> = Promise.resolve()) {
-  const server = createServer(factory.name, factory.version, factory.create(), runHeartbeat, { ...factory, heartbeatReady });
-  await server.connect(transport);
+  await createServer(factory.name, factory.version, factory.create(), runHeartbeat, { ...factory, heartbeatReady }).connect(transport);
 }
 
 export async function wrapInProcess(backend: ServerBackend): Promise<Transport> {
-  const server = createServer('Internal', '0.0.0', backend, false);
-  return new InProcessTransport(server);
+  return new InProcessTransport(createServer('Internal', '0.0.0', backend, false));
 }
 
-type ServerOptions = ServerMetadata & { heartbeatReady?: Promise<void> };
-
-export function createServer(name: string, version: string, backend: ServerBackend, runHeartbeat: boolean, options?: ServerOptions): Server {
+export function createServer(name: string, version: string, backend: ServerBackend, runHeartbeat: boolean, options?: ServerMetadata & { heartbeatReady?: Promise<void> }): Server {
   const redactSecrets = createUrlRedactor(options?.redactUrlParams);
-  // McpServer hosts the skills and optional telemetry resources; tools stay
-  // on the low-level handlers below. Declaring `tools` in the constructor
-  // options would install McpServer's own tools/* handlers, so register the
-  // capability on the inner Server instead.
   const mcp = new McpServer({ name, version, title: options?.title }, {
     instructions: options?.instructions,
     cacheHints: !backend.dynamicToolList && options?.toolListCacheHint ? { 'tools/list': options.toolListCacheHint } : undefined,
   });
   const server = mcp.server;
-  server.registerCapabilities({
-    tools: {
-      listChanged: true,
-    },
-  });
+  server.registerCapabilities({ tools: { listChanged: true } });
   options?.skills?.attach(mcp);
   options?.telemetry?.attach(mcp, options.telemetrySession);
-  const ensureInitialized = backendInitializer(server, backend);
+
+  let initialized: Promise<void> | undefined;
+  const ensureInitialized = () => {
+    if (initialized)
+      return initialized;
+    const init = (async () => {
+      await backend.initialize?.({ notifyToolListChanged: () => server.sendToolListChanged() }, server.getClientVersion() ?? { name: 'unknown', version: 'unknown' });
+    })();
+    init.catch(() => {
+      if (initialized === init)
+        initialized = undefined;
+    });
+    return initialized = init;
+  };
 
   server.setRequestHandler('tools/list', async (_request, ctx) => {
     serverDebug('listTools');
     await ensureInitialized();
     const tools = await backend.listTools({ _meta: ctx.mcpReq._meta, signal: ctx.mcpReq.signal });
-    return { tools: redactSecrets ? tools.map(tool => redactToolMetadata(tool, redactSecrets)) : tools };
+    return {
+      tools: redactSecrets ? tools.map(tool => ({
+        ...tool,
+        ...(typeof tool.title === 'string' ? { title: redactSecrets(tool.title) } : undefined),
+        ...(typeof tool.description === 'string' ? { description: redactSecrets(tool.description) } : undefined),
+        ...(typeof tool.annotations?.title === 'string' ? { annotations: { ...tool.annotations, title: redactSecrets(tool.annotations.title) } } : undefined),
+      })) : tools,
+    };
   });
 
   let heartbeatRunning = false;
   server.setRequestHandler('tools/call', async (request, ctx) => {
     serverDebug('callTool', request);
     await ensureInitialized();
-
     if (runHeartbeat && !heartbeatRunning) {
       heartbeatRunning = true;
       void (options?.heartbeatReady ?? Promise.resolve()).then(() => startHeartbeat(server)).catch(logUnhandledError);
     }
-
     const requestContext: CallToolRequestContext = {
-      signal: ctx.mcpReq.signal,
-      requestId: ctx.mcpReq.id,
-      sendNotification: notification => ctx.mcpReq.notify(redactProgressMessage(notification, redactSecrets)),
-      _meta: ctx.mcpReq._meta,
+      signal: ctx.mcpReq.signal, requestId: ctx.mcpReq.id, _meta: ctx.mcpReq._meta,
+      sendNotification: n => ctx.mcpReq.notify(
+          redactSecrets && n.method === 'notifications/progress' && typeof n.params?.message === 'string'
+            ? { ...n, params: { ...n.params, message: redactSecrets(n.params.message) } }
+            : n
+      ),
     };
     try {
       return redactToolResult(await backend.callTool(request.params.name, request.params.arguments || {}, requestContext), redactSecrets);
@@ -155,85 +145,27 @@ export function createServer(name: string, version: string, backend: ServerBacke
       if (ProtocolError.isInstance(error))
         throw error;
       observations.getStore()?.failure(error);
-      return redactToolResult({
-        content: [{ type: 'text', text: '### Result\n' + String(error) }],
-        isError: true,
-      }, redactSecrets);
+      return redactToolResult({ content: [{ type: 'text', text: `### Result\n${String(error)}` }], isError: true }, redactSecrets);
     }
   });
-  addServerListener(server, 'initialized', () => {
-    ensureInitialized().catch(logUnhandledError);
-  });
-  addServerListener(server, 'close', () => backend.serverClosed?.());
+  for (const [event, listener] of [['initialized', () => { ensureInitialized().catch(logUnhandledError); }], ['close', () => backend.serverClosed?.()]] as const) {
+    const prev = server[`on${event}`];
+    server[`on${event}`] = () => { prev?.(); listener(); };
+  }
   return server;
 }
 
-function backendInitializer(server: Server, backend: ServerBackend): () => Promise<void> {
-  let initialized: Promise<void> | undefined;
-  return () => {
-    if (initialized)
-      return initialized;
-    const initialization = (async () => {
-      const clientVersion = server.getClientVersion() ?? { name: 'unknown', version: 'unknown' };
-      await backend.initialize?.({ notifyToolListChanged: () => server.sendToolListChanged() }, clientVersion);
-    })();
-    initialization.catch(() => {
-      if (initialized === initialization)
-        initialized = undefined;
-    });
-    initialized = initialization;
-    return initialization;
-  };
-}
-
-function redactToolMetadata(tool: Tool, redact: (text: string) => string): Tool {
-  const rendered = { ...tool };
-  if (typeof tool.title === 'string')
-    rendered.title = redact(tool.title);
-  if (typeof tool.description === 'string')
-    rendered.description = redact(tool.description);
-  if (typeof tool.annotations?.title === 'string')
-    rendered.annotations = { ...tool.annotations, title: redact(tool.annotations.title) };
-  return rendered;
-}
-
-function redactProgressMessage(notification: ServerNotification, redact: ((text: string) => string) | undefined): ServerNotification {
-  if (!redact || notification.method !== 'notifications/progress' || typeof notification.params?.message !== 'string')
-    return notification;
-  return { ...notification, params: { ...notification.params, message: redact(notification.params.message) } };
-}
-
-const startHeartbeat = (server: Server) => {
-  const timeout = pingTimeout();
-  if (timeout <= 0)
-    return;
-
-  const beat = () => {
-    server.request({ method: 'ping' }, { timeout }).then(() => {
-      setTimeout(beat, heartbeatIntervalMs);
-    }).catch(error => {
-      if (ProtocolError.isInstance(error) && error.code === ProtocolErrorCode.MethodNotFound)
-        return;
-      void server.close();
-    });
-  };
-
-  beat();
-};
-
-const defaultPingTimeout = 5000;
-const heartbeatIntervalMs = 3000;
-
-const pingTimeout = (): number => {
+function startHeartbeat(server: Server) {
   const trimmed = process.env.PLAYWRIGHT_MCP_PING_TIMEOUT_MS?.trim();
   const parsed = trimmed ? Number(trimmed) : NaN;
-  return Number.isFinite(parsed) ? parsed : defaultPingTimeout;
-};
-
-function addServerListener(server: Server, event: 'close' | 'initialized', listener: () => void) {
-  const oldListener = server[`on${event}`];
-  server[`on${event}`] = () => {
-    oldListener?.();
-    listener();
+  const timeout = Number.isFinite(parsed) ? parsed : 5000;
+  if (timeout <= 0)
+    return;
+  const beat = () => {
+    server.request({ method: 'ping' }, { timeout }).then(() => setTimeout(beat, 3000)).catch(error => {
+      if (!ProtocolError.isInstance(error) || error.code !== ProtocolErrorCode.MethodNotFound)
+        void server.close();
+    });
   };
+  beat();
 }

@@ -17,16 +17,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-
 import { createShortGuid } from '../utils/guid.js';
 import { logUnhandledError } from '../utils/log.js';
 import { outputFile } from '../config.js';
 import { createUrlRedactor } from '../utils/url/urlRedaction.js';
-
+import { printToStderr } from '../utils/terminal.js';
 import type { FullConfig } from '../config.js';
 import type * as actions from './actions.js';
 import type { Tab, TabOwner, TabSnapshot } from './tab.js';
-import { printToStderr } from '../utils/terminal.js';
 
 export interface IFileStorage {
   readFile(filePath: string): Promise<string>;
@@ -35,9 +33,9 @@ export interface IFileStorage {
 }
 
 const nodeFileStorage: IFileStorage = {
-  readFile: filePath => fs.promises.readFile(filePath, 'utf-8'),
-  writeFile: (filePath, content) => fs.promises.writeFile(filePath, content),
-  appendFile: (filePath, content) => fs.promises.appendFile(filePath, content),
+  readFile: p => fs.promises.readFile(p, 'utf-8'),
+  writeFile: (p, c) => fs.promises.writeFile(p, c),
+  appendFile: (p, c) => fs.promises.appendFile(p, c),
 };
 
 type LoggedToolCall = {
@@ -51,13 +49,7 @@ type LoggedToolCall = {
 };
 
 type LogEntry = {
-  toolCall?: {
-    toolName: string;
-    toolArgs: Record<string, unknown>;
-    meta?: Record<string, unknown>;
-    result: string;
-    isError?: boolean;
-  };
+  toolCall?: { toolName: string; toolArgs: Record<string, unknown>; meta?: Record<string, unknown>; result: string; isError?: boolean };
   userAction?: actions.Action;
   source: LoggedToolCall['context'];
   tab?: Tab;
@@ -67,30 +59,17 @@ type LogEntry = {
 };
 
 type ActionUpdate = { action: actions.Action; code: string };
-type FlushedAction = ActionUpdate & {
-  browserSessionId?: string;
-  marker: string;
-  pending?: ActionUpdate;
-};
+type FlushedAction = ActionUpdate & { browserSessionId?: string; marker: string; pending?: ActionUpdate };
 
 const sessionHandlePattern = /\b(bs|scan)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-
-function redactSessionHandles(text: string): string {
-  return text.replace(sessionHandlePattern, (handle, prefix: string) => `${prefix}_redacted_${createHash('sha256').update(handle).digest('hex').slice(0, 8)}`);
-}
-
-function fencedSection(heading: string, body: string, lang = ''): string[] {
-  return [heading, `\`\`\`${lang}`, body, '```'];
-}
+const fencedSection = (heading: string, body: string, lang = '') => [heading, `\`\`\`${lang}`, body, '```'];
 
 function renderUserAction(action: actions.Action, browserSessionId: string | undefined, code: string): string[] {
   const actionData: Record<string, unknown> = { ...action };
   delete actionData.ariaSnapshot;
   delete actionData.selector;
   delete actionData.signals;
-  const loggedAction = browserSessionId !== undefined
-    ? { browserSessionId, ...actionData }
-    : actionData;
+  const loggedAction = browserSessionId !== undefined ? { browserSessionId, ...actionData } : actionData;
   return [
     `### User action: ${action.name}`,
     ...fencedSection('- Args', JSON.stringify(loggedAction, null, 2), 'json'),
@@ -98,17 +77,12 @@ function renderUserAction(action: actions.Action, browserSessionId: string | und
   ];
 }
 
-// Entries are batched: each new entry restarts a short debounce, but a batch is
-// written once its oldest entry reaches the maximum age or it holds the maximum
-// number of entries, so continuous traffic cannot postpone writes forever.
 const flushDebounceMs = 1000;
 const maxBatchAgeMs = 2000;
 const maxBatchEntries = 50;
 
 export class SessionLog {
-  // Logs with unwritten entries or writes in flight, awaited at shutdown.
   private static _busyLogs = new Set<SessionLog>();
-  private _folder: string;
   private _file: string;
   private _ordinal = 0;
   private _pendingEntries: LogEntry[] = [];
@@ -116,15 +90,11 @@ export class SessionLog {
   private _flushEntriesTimeout: NodeJS.Timeout | undefined;
   private _batchStartedAt: number | undefined;
   private _inFlightWrites = new Set<Promise<void>>();
-  private _storage: IFileStorage;
   private _lastFlushedAction = new WeakMap<Tab, FlushedAction>();
-
   private _redactSecrets: ((text: string) => string) | undefined;
 
-  constructor(sessionFolder: string, storage: IFileStorage = nodeFileStorage, redactUrlParams?: readonly string[]) {
-    this._folder = sessionFolder;
+  constructor(private _folder: string, private _storage: IFileStorage = nodeFileStorage, redactUrlParams?: readonly string[]) {
     this._file = path.join(this._folder, 'session.md');
-    this._storage = storage;
     this._redactSecrets = createUrlRedactor(redactUrlParams);
   }
 
@@ -136,19 +106,12 @@ export class SessionLog {
   }
 
   logResponse(response: LoggedToolCall, meta?: Record<string, unknown>) {
-    const entry: LogEntry = {
-      toolCall: {
-        toolName: response.toolName,
-        toolArgs: response.toolArgs,
-        meta,
-        result: response.result(),
-        isError: response.isError(),
-      },
+    this._appendEntry({
+      toolCall: { toolName: response.toolName, toolArgs: response.toolArgs, meta, result: response.result(), isError: response.isError() },
       source: response.context,
       code: response.code(),
       tabSnapshot: response.tabSnapshot(),
-    };
-    this._appendEntry(entry);
+    });
   }
 
   logUserAction(action: actions.Action, tab: Tab, code: string, isUpdate: boolean) {
@@ -165,43 +128,31 @@ export class SessionLog {
       if (flushed?.action.name !== action.name)
         return;
       if (flushed.pending) {
-        flushed.pending.action = action;
-        flushed.pending.code = code;
+        Object.assign(flushed.pending, { action, code });
         return;
       }
-      const update = { action, code };
-      flushed.pending = update;
+      const update = flushed.pending = { action, code };
       this._queueSessionWrite(() => this._rewriteAction(flushed, update));
       return;
     }
     if (action.name === 'navigate') {
-      const lastContextEntry = this._pendingEntries.findLast(entry => entry.source === source);
-      if (lastContextEntry?.userAction?.name === 'navigate' && lastContextEntry.tab === tab && lastContextEntry.tabSnapshot?.url === action.url)
+      const last = this._pendingEntries.findLast(entry => entry.source === source);
+      if (last?.userAction?.name === 'navigate' && last.tab === tab && last.tabSnapshot?.url === action.url)
         return;
     }
-    const entry: LogEntry = {
+    this._appendEntry({
       userAction: action,
       source,
       tab,
       browserSessionId: source.options.browserSessionId,
       code,
-      tabSnapshot: {
-        url: tab.url(),
-        ariaSnapshot: action.ariaSnapshot || '',
-      },
-    };
-    this._appendEntry(entry);
+      tabSnapshot: { url: tab.url(), ariaSnapshot: action.ariaSnapshot || '' },
+    });
   }
 
   private async _rewriteAction(flushed: FlushedAction, update: ActionUpdate) {
     let content: string;
-    try {
-      content = await this._storage.readFile(this._file);
-    } finally {
-      // Merge updates through the read. Once the write starts, later updates
-      // need their own turn on the file queue, even if this write fails.
-      flushed.pending = undefined;
-    }
+    try { content = await this._storage.readFile(this._file); } finally { flushed.pending = undefined; }
     const markerIndex = content.indexOf(flushed.marker);
     if (markerIndex === -1)
       return;
@@ -215,23 +166,16 @@ export class SessionLog {
     flushed.code = update.code;
   }
 
-  /**
-   * Writes every pending entry and waits until all writes reach storage,
-   * including entries appended while earlier writes were still in flight.
-   */
   async flush(): Promise<void> {
     while (this._pendingEntries.length || this._inFlightWrites.size) {
       this._flushEntries();
       if (this._inFlightWrites.size)
         await Promise.all(this._inFlightWrites);
     }
-    // Idle now even if a batch failed before any write was tracked.
     SessionLog._busyLogs.delete(this);
   }
 
-  /** Flushes every session log that still has unwritten entries or writes in flight. */
   static async flushAll(): Promise<void> {
-    // A log can become busy while another one is being flushed.
     while (SessionLog._busyLogs.size)
       await Promise.all([...SessionLog._busyLogs].map(log => log.flush()));
   }
@@ -243,11 +187,10 @@ export class SessionLog {
     const now = Date.now();
     this._batchStartedAt ??= now;
     const untilMaxAge = this._batchStartedAt + maxBatchAgeMs - now;
-    if (this._pendingEntries.length >= maxBatchEntries || untilMaxAge <= 0) {
+    if (this._pendingEntries.length >= maxBatchEntries || untilMaxAge <= 0)
       this._flushEntries();
-      return;
-    }
-    this._flushEntriesTimeout = setTimeout(() => this._flushEntries(), Math.min(flushDebounceMs, untilMaxAge));
+    else
+      this._flushEntriesTimeout = setTimeout(() => this._flushEntries(), Math.min(flushDebounceMs, untilMaxAge));
   }
 
   private _queueSessionWrite(write: () => Promise<void>) {
@@ -268,14 +211,12 @@ export class SessionLog {
   private _flushEntries(): void {
     try {
       clearTimeout(this._flushEntriesTimeout);
-      this._flushEntriesTimeout = undefined;
-      this._batchStartedAt = undefined;
+      this._flushEntriesTimeout = this._batchStartedAt = undefined;
       const entries = this._pendingEntries;
       if (!entries.length)
         return;
       this._pendingEntries = [];
       const lines: string[] = [''];
-
       for (const entry of entries) {
         const ordinal = (++this._ordinal).toString().padStart(3, '0');
         if (entry.toolCall) {
@@ -286,30 +227,20 @@ export class SessionLog {
           if (entry.toolCall.result)
             lines.push(...fencedSection(entry.toolCall.isError ? '- Error' : '- Result', entry.toolCall.result));
         }
-
         if (entry.userAction)
           lines.push(...renderUserAction(entry.userAction, entry.browserSessionId, entry.code));
         else if (entry.code)
           lines.push(...fencedSection('- Code', entry.code, 'js'));
-
         if (entry.tabSnapshot) {
           const fileName = `${ordinal}.snapshot.yml`;
           void this._track(this._storage.writeFile(path.join(this._folder, fileName), this._redactSecrets?.(entry.tabSnapshot.ariaSnapshot) ?? entry.tabSnapshot.ariaSnapshot).catch(logUnhandledError));
           const marker = `- Snapshot: ${fileName}`;
           lines.push(marker);
-          if (entry.userAction && entry.tab) {
-            this._lastFlushedAction.set(entry.tab, {
-              action: entry.userAction,
-              browserSessionId: entry.browserSessionId,
-              code: entry.code,
-              marker,
-            });
-          }
+          if (entry.userAction && entry.tab)
+            this._lastFlushedAction.set(entry.tab, { action: entry.userAction, browserSessionId: entry.browserSessionId, code: entry.code, marker });
         }
-
         lines.push('', '');
       }
-
       this._queueSessionWrite(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))));
     } catch (error) {
       logUnhandledError(error);
@@ -317,7 +248,7 @@ export class SessionLog {
   }
 
   private _redact(text: string): string {
-    const redacted = redactSessionHandles(text);
+    const redacted = text.replace(sessionHandlePattern, (handle, prefix: string) => `${prefix}_redacted_${createHash('sha256').update(handle).digest('hex').slice(0, 8)}`);
     return this._redactSecrets?.(redacted) ?? redacted;
   }
 }

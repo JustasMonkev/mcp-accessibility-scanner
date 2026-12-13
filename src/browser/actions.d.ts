@@ -14,19 +14,9 @@
  * limitations under the License.
  */
 
-type SelectorAction = {
-  selector: string;
-  ref?: string;
-} & (
-  | {
-    name: 'click';
-    button: 'left' | 'middle' | 'right';
-    modifiers: number;
-    clickCount: number;
-    position?: { x: number; y: number };
-  }
-  | { name: 'check' }
-  | { name: 'uncheck' }
+type SelectorAction = { selector: string; ref?: string } & (
+  | { name: 'click'; button: 'left' | 'middle' | 'right'; modifiers: number; clickCount: number; position?: { x: number; y: number } }
+  | { name: 'check' | 'uncheck' | 'assertVisible' }
   | { name: 'fill'; text: string }
   | { name: 'press'; key: string; modifiers: number }
   | { name: 'select'; options: string[] }
@@ -34,18 +24,13 @@ type SelectorAction = {
   | { name: 'assertText'; text: string; substring: boolean }
   | { name: 'assertValue'; value: string }
   | { name: 'assertChecked'; checked: boolean }
-  | { name: 'assertVisible' }
   | { name: 'assertSnapshot'; ariaSnapshot: string }
 );
 
-export type Action = {
-  signals: Signal[];
-  ariaSnapshot?: string;
-} & (
+export type Action = { signals: Signal[]; ariaSnapshot?: string } & (
   | SelectorAction
   | { name: 'closePage' }
-  | { name: 'openPage'; url: string }
-  | { name: 'navigate'; url: string }
+  | { name: 'openPage' | 'navigate'; url: string }
 );
 
 export type Signal =
@@ -54,22 +39,7 @@ export type Signal =
   | { name: 'download'; downloadAlias: string }
   | { name: 'dialog'; dialogAlias: string };
 
-type FrameDescription = {
-  pageGuid: string;
-  pageAlias: string;
-  framePath: string[];
-};
+type FrameDescription = { pageGuid: string; pageAlias: string; framePath: string[] };
 
-export type ActionInContext = {
-  frame: FrameDescription;
-  description?: string;
-  action: Action;
-  startTime: number;
-  endTime?: number;
-};
-
-export type SignalInContext = {
-  frame: FrameDescription;
-  signal: Signal;
-  timestamp: number;
-};
+export type ActionInContext = { frame: FrameDescription; description?: string; action: Action; startTime: number; endTime?: number };
+export type SignalInContext = { frame: FrameDescription; signal: Signal; timestamp: number };

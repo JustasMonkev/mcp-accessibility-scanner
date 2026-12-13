@@ -15,121 +15,82 @@
  */
 
 import fs from 'node:fs';
-import { assertNetworkPolicySupported } from './networkPolicy.js';
 import os from 'node:os';
 import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright-core';
 import { devices } from 'playwright-core';
+import { assertNetworkPolicySupported } from './networkPolicy.js';
 import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from './optionLists.js';
 import { validateAuthToken } from './utils/authToken.js';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from './utils/fileUtils.js';
 
 import type { Config, ToolCapability } from '../config.js';
 
-export type CLIOptions = {
-    allowedOrigins?: string[];
-    allowedUploadDirs?: string[];
-    authToken?: string;
-    blockedOrigins?: string[];
-    blockServiceWorkers?: boolean;
-    browser?: string;
-    caps?: string[];
-    allowedTools?: string[];
-    blockedTools?: string[];
-    cdpLaunchArgs?: string[];
-    cdpLaunchCommand?: string;
-    cdpLaunchCwd?: string;
-    cdpLaunchPort?: number;
-    cdpLaunchStartupTimeout?: number;
-    cdpEndpoint?: string;
-    cdpHeader?: string[];
-    cdpTimeout?: number;
-    closeTabsOnDisconnect?: boolean;
-    config?: string;
-    device?: string;
-    executablePath?: string;
-    extension?: boolean;
-    headless?: boolean;
-    host?: string;
-    ignoreHttpsErrors?: boolean;
-    isolated?: boolean;
-    imageResponses?: Config['imageResponses'];
-    mobile?: boolean;
-    sandbox?: boolean;
-    tabGroup?: boolean;
-    otel?: boolean;
-    otelDetail?: string;
-    otelScreenshots?: string;
-    otelMaxScreenshots?: number;
-    otelMaxStorageMb?: number;
-    otelMaxTotalStorageMb?: number;
-    otelRetentionDays?: number;
-    outputDir?: string;
-    filePaths?: string;
-    port?: number;
-    profileDirName?: string;
-    proxyBypass?: string;
-    proxyServer?: string;
-    redactUrlParams?: string[];
-    saveSession?: boolean;
-    saveTrace?: boolean;
-    snapshotBoxes?: boolean;
-    storageState?: string;
-    userAgent?: string;
-    userDataDir?: string;
-    viewportSize?: string;
-    navigationTimeout?: number;
-    defaultTimeout?: number;
-    timeoutSettle?: number;
-    timeoutIdle?: number;
+type StringCLIKey = 'authToken' | 'browser' | 'cdpLaunchCommand' | 'cdpLaunchCwd' | 'cdpEndpoint' | 'config' | 'device'
+  | 'executablePath' | 'host' | 'otelDetail' | 'otelScreenshots' | 'outputDir' | 'filePaths' | 'profileDirName'
+  | 'proxyBypass' | 'proxyServer' | 'storageState' | 'userAgent' | 'userDataDir' | 'viewportSize';
+type ListCLIKey = 'allowedOrigins' | 'allowedUploadDirs' | 'blockedOrigins' | 'caps' | 'allowedTools' | 'blockedTools'
+  | 'cdpLaunchArgs' | 'cdpHeader' | 'redactUrlParams';
+type BoolCLIKey = 'blockServiceWorkers' | 'closeTabsOnDisconnect' | 'extension' | 'headless' | 'ignoreHttpsErrors'
+  | 'isolated' | 'mobile' | 'sandbox' | 'tabGroup' | 'otel' | 'saveSession' | 'saveTrace' | 'snapshotBoxes';
+type NumberCLIKey = 'cdpLaunchPort' | 'cdpLaunchStartupTimeout' | 'cdpTimeout' | 'otelMaxScreenshots' | 'otelMaxStorageMb'
+  | 'otelMaxTotalStorageMb' | 'otelRetentionDays' | 'port' | 'navigationTimeout' | 'defaultTimeout' | 'timeoutSettle' | 'timeoutIdle';
+
+export type CLIOptions = Partial<Record<StringCLIKey, string>>
+  & Partial<Record<ListCLIKey, string[]>>
+  & Partial<Record<BoolCLIKey, boolean>>
+  & Partial<Record<NumberCLIKey, number>>
+  & { imageResponses?: Config['imageResponses'] };
+
+type BrowserUserConfig = NonNullable<Config['browser']>;
+type CdpLaunch = NonNullable<BrowserUserConfig['cdpLaunch']>;
+type CdpLaunchSource = 'file' | 'env' | 'cli';
+type ConfigLayers = { file: Config, env: Config, cli: Config, cdpLaunch: CdpLaunch | undefined };
+
+export type FullConfig = Config & {
+  browser: Omit<BrowserUserConfig, 'browserName'> & {
+    browserName: 'chromium' | 'firefox' | 'webkit';
+    chromiumSandboxDefaulted?: boolean;
+    launchOptions: NonNullable<BrowserUserConfig['launchOptions']>;
+    contextOptions: NonNullable<BrowserUserConfig['contextOptions']>;
+  };
+  network: NonNullable<Config['network']>;
+  saveTrace: boolean;
+  closeTabsOnDisconnect: boolean;
+  server: NonNullable<Config['server']>;
+  timeouts: Required<NonNullable<Config['timeouts']>>;
 };
 
 const defaultConfig: FullConfig = {
   browser: {
     browserName: 'chromium',
-    launchOptions: {
-      channel: 'chrome',
-      headless: os.platform() === 'linux' && !process.env.DISPLAY,
-    },
-    contextOptions: {
-      viewport: null,
-    },
+    launchOptions: { channel: 'chrome', headless: os.platform() === 'linux' && !process.env.DISPLAY },
+    contextOptions: { viewport: null },
   },
-  network: {
-    allowedOrigins: undefined,
-    blockedOrigins: undefined,
-  },
+  network: { allowedOrigins: undefined, blockedOrigins: undefined },
   server: {},
   saveTrace: false,
   tabGroup: true,
   closeTabsOnDisconnect: false,
-  timeouts: {
-    navigationTimeout: 60000,
-    defaultTimeout: 5000,
-    settle: 500,
-    idle: 0,
-  },
+  timeouts: { navigationTimeout: 60000, defaultTimeout: 5000, settle: 500, idle: 0 },
 };
 
-type BrowserUserConfig = NonNullable<Config['browser']>;
+const maxTimerDelayMs = 2_147_483_647;
+const maxPort = 65_535;
+const plainBypassEntry = /^\.?[a-z0-9-]+(\.[a-z0-9-]+)*$/i;
+const chromiumChannels = new Set(['chrome', 'chrome-beta', 'chrome-canary', 'chrome-dev', 'chromium', 'msedge', 'msedge-beta', 'msedge-canary', 'msedge-dev']);
+const browserNameMap = new Map<string, 'chromium' | 'firefox' | 'webkit'>([
+  ['firefox', 'firefox'], ['webkit', 'webkit'], ...[...chromiumChannels].map(c => [c, 'chromium'] as const),
+]);
+const cdpLaunchSources: CdpLaunchSource[] = ['file', 'env', 'cli'];
+const cdpLaunchSourceNames: Record<CdpLaunchSource, string> = { file: 'the config file', env: 'the environment', cli: 'the CLI' };
+const defaultOutputDirs = new WeakMap<FullConfig, string>();
+const windowsReservedFileName = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i;
+const endsWithDotOrSpace = /[. ]$/;
+const envBooleans = new Map<string, boolean>([['true', true], ['1', true], ['false', false], ['0', false]]);
 
-export type FullConfig = Config & {
-    browser: Omit<BrowserUserConfig, 'browserName'> & {
-        browserName: 'chromium' | 'firefox' | 'webkit';
-        chromiumSandboxDefaulted?: boolean;
-        launchOptions: NonNullable<BrowserUserConfig['launchOptions']>;
-        contextOptions: NonNullable<BrowserUserConfig['contextOptions']>;
-    },
-    network: NonNullable<Config['network']>,
-    saveTrace: boolean;
-    closeTabsOnDisconnect: boolean;
-    server: NonNullable<Config['server']>,
-    timeouts: Required<NonNullable<Config['timeouts']>>,
-};
-
-export async function resolveConfig(config: Config): Promise<FullConfig> {
-  return validateResolvedConfig(mergeConfig(defaultConfig, config));
-}
+export const resolveConfig = (config: Config): Promise<FullConfig> =>
+  validateResolvedConfig(mergeConfig(defaultConfig, config));
 
 export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConfig> {
   const envOptions = cliOptionsFromEnv();
@@ -143,132 +104,86 @@ export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConf
     envOverrides.tabGroup = !noTabGroup;
   const cdpLaunch = mergeCdpLaunchLayers({ file: configInFile.browser?.cdpLaunch, env: cdpLaunchFromCLI(envOptions), cli: cdpLaunchFromCLI(cliOptions) });
   const layers: ConfigLayers = { file: configInFile, env: envOverrides, cli: configFromCLIOptions(cliOptions), cdpLaunch };
-  const options: OptionLayers = { env: envOptions, cli: cliOptions };
-  return validateResolvedConfig(applyMobileConfig(mergeConfigLayers(layers), layers, options));
+  return validateResolvedConfig(applyMobileConfig(mergeConfigLayers(layers), layers, envOptions, cliOptions));
 }
 
 async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   assertNetworkPolicySupported(config);
-  normalizeRedactUrlParams(config);
-  const telemetry = config.telemetry;
+  const { telemetry, browser, server, timeouts } = config;
+  const checks: [unknown, string][] = [
+    [telemetry?.enabled !== undefined && typeof telemetry.enabled !== 'boolean', 'telemetry.enabled must be a boolean.'],
+    [telemetry?.detail !== undefined && !['standard', 'detailed'].includes(telemetry.detail), 'telemetry.detail must be standard or detailed.'],
+    [telemetry?.screenshots !== undefined && !['off', 'failures', 'audits', 'all'].includes(telemetry.screenshots), 'telemetry.screenshots must be off, failures, audits or all.'],
+    [config.filePaths !== undefined && config.filePaths !== 'relative' && config.filePaths !== 'absolute', 'filePaths must be "relative" or "absolute".'],
+    [!Number.isInteger(timeouts.idle) || timeouts.idle < 0 || timeouts.idle > maxTimerDelayMs, `timeouts.idle must be an integer from 0 to ${maxTimerDelayMs} milliseconds. Use 0 to disable idle shutdown.`],
+    [config.outputDir !== undefined && config.outputDir !== null && !String(config.outputDir).trim(), 'outputDir must not be blank: provide a directory path, or omit the option to use a temp directory.'],
+    [browser.profileDirName !== undefined && (typeof browser.profileDirName !== 'string' || !/^(?:Default|Profile \d+)$/.test(browser.profileDirName)), `Invalid browser profile directory name ${JSON.stringify(browser.profileDirName)}: must be a Chrome profile directory name such as "Default" or "Profile 1" (see "Profile Path" at chrome://version).`],
+    [typeof config.closeTabsOnDisconnect !== 'boolean', `closeTabsOnDisconnect must be a boolean; got ${JSON.stringify(config.closeTabsOnDisconnect)}.`],
+  ];
+  if (config.redactUrlParams !== undefined) {
+    if (!Array.isArray(config.redactUrlParams) || config.redactUrlParams.some(name => typeof name !== 'string' || !name.trim()))
+      throw new Error('redactUrlParams must be an array of non-blank parameter names. Use [] to disable URL parameter redaction.');
+    config.redactUrlParams = config.redactUrlParams.map(name => name.trim());
+  }
+  for (const [failed, message] of checks) {
+    if (failed)
+      throw new Error(message);
+  }
   if (telemetry) {
-    if (telemetry.enabled !== undefined && typeof telemetry.enabled !== 'boolean')
-      throw new Error('telemetry.enabled must be a boolean.');
-    if (telemetry.detail !== undefined && !['standard', 'detailed'].includes(telemetry.detail))
-      throw new Error('telemetry.detail must be standard or detailed.');
-    if (telemetry.screenshots !== undefined && !['off', 'failures', 'audits', 'all'].includes(telemetry.screenshots))
-      throw new Error('telemetry.screenshots must be off, failures, audits or all.');
     for (const key of ['maxScreenshots', 'maxStorageMb', 'maxTotalStorageMb', 'retentionDays'] as const)
       validateIntegerSetting(`telemetry.${key}`, telemetry[key], 1, maxTimerDelayMs);
   }
-  if (config.allowedTools !== undefined || config.blockedTools !== undefined) {
-    const { validateToolPolicy } = await import('./tools.js');
-    validateToolPolicy(config);
-  }
-  validateAuthToken(config.server.authToken);
-  if (config.filePaths !== undefined && config.filePaths !== 'relative' && config.filePaths !== 'absolute')
-    throw new Error('filePaths must be "relative" or "absolute".');
+  if (config.allowedTools !== undefined || config.blockedTools !== undefined)
+    (await import('./tools.js')).validateToolPolicy(config);
+  validateAuthToken(server.authToken);
   applyProxyToClientCertificates(config);
-  validateIdleTimeout(config.timeouts.idle);
-  validateNumericSettings(config);
-  config.browser.allowedUploadDirs = await resolveUploadDirs(config.browser.allowedUploadDirs);
-  if (config.outputDir !== undefined && config.outputDir !== null && !String(config.outputDir).trim())
-    throw new Error('outputDir must not be blank: provide a directory path, or omit the option to use a temp directory.');
-  validateProfileDirName(config.browser.profileDirName);
-  if (typeof config.closeTabsOnDisconnect !== 'boolean')
-    throw new Error(`closeTabsOnDisconnect must be a boolean; got ${JSON.stringify(config.closeTabsOnDisconnect)}.`);
-  applyDefaultChromiumSandbox(config);
+  const numericChecks: [string, string, unknown, number, number, string?][] = [
+    ['browser.cdpTimeout', 'cdp-timeout', browser.cdpTimeout, 0, maxTimerDelayMs, ' Use 0 to disable the CDP connect timeout.'],
+    ['browser.cdpLaunch.startupTimeoutMs', 'cdp-launch-startup-timeout', browser.cdpLaunch?.startupTimeoutMs, 1, maxTimerDelayMs],
+    ['browser.cdpLaunch.port', 'cdp-launch-port', browser.cdpLaunch?.port, 1, maxPort],
+    ['server.port', 'port', server.port, 0, maxPort],
+    ['timeouts.navigationTimeout', 'navigation-timeout', timeouts.navigationTimeout, 0, maxTimerDelayMs],
+    ['timeouts.defaultTimeout', 'default-timeout', timeouts.defaultTimeout, 0, maxTimerDelayMs],
+    ['timeouts.settle', 'timeout-settle', timeouts.settle, 0, maxTimerDelayMs],
+  ];
+  for (const [field, flag, value, min, max, hint] of numericChecks)
+    validateIntegerSetting(`${field} (--${flag}, PLAYWRIGHT_MCP_${flag.toUpperCase().replaceAll('-', '_')})`, value, min, max, hint);
+  if (browser.allowedUploadDirs !== undefined) {
+    if (!Array.isArray(browser.allowedUploadDirs))
+      throw new Error('allowedUploadDirs must be an array of directory paths. Use [] to deny all uploads.');
+    if (browser.allowedUploadDirs.some(dir => typeof dir !== 'string' || !dir.trim()))
+      throw new Error('allowedUploadDirs must not contain blank directory entries. Use [] to deny all uploads.');
+    browser.allowedUploadDirs = await Promise.all(browser.allowedUploadDirs.map(dir => fs.promises.realpath(dir)));
+  }
+  if (browser.browserName === 'chromium' && !browser.remoteEndpoint && browser.launchOptions.chromiumSandbox === undefined) {
+    const { channel, executablePath } = browser.launchOptions;
+    browser.launchOptions.chromiumSandbox = !(os.platform() === 'linux' && executablePath === undefined && (channel === undefined || channel === 'chromium' || channel === 'chrome-for-testing'));
+    browser.chromiumSandboxDefaulted = true;
+  }
   return config;
 }
 
-function normalizeRedactUrlParams(config: FullConfig): void {
-  if (config.redactUrlParams === undefined)
-    return;
-  if (!Array.isArray(config.redactUrlParams) || config.redactUrlParams.some(name => typeof name !== 'string' || !name.trim()))
-    throw new Error('redactUrlParams must be an array of non-blank parameter names. Use [] to disable URL parameter redaction.');
-  config.redactUrlParams = config.redactUrlParams.map(name => name.trim());
-}
-
-const plainBypassEntry = /^\.?[a-z0-9-]+(\.[a-z0-9-]+)*$/i;
-
 function applyProxyToClientCertificates(config: FullConfig): void {
   const { contextOptions, launchOptions } = config.browser;
-  if (!contextOptions.clientCertificates?.length)
+  const proxy = contextOptions.clientCertificates?.length ? (contextOptions.proxy ?? launchOptions.proxy) : undefined;
+  if (!proxy)
     return;
-  const proxy = contextOptions.proxy ?? launchOptions.proxy;
-  const unsupported = proxy?.bypass?.split(',').map(entry => entry.trim()).filter(entry => entry && !plainBypassEntry.test(entry));
+  const unsupported = proxy.bypass?.split(',').map(e => e.trim()).filter(e => e && !plainBypassEntry.test(e));
   if (unsupported?.length)
-    throw new Error(`clientCertificates supports only host and domain entries in proxy.bypass, such as "example.com" or ".example.com"; unsupported: ${unsupported.map(entry => JSON.stringify(entry)).join(', ')}. Wildcards, ports, IP ranges and <local> are not applied by Playwright's certificate interceptor. No browser was started.`);
-  if (proxy)
-    contextOptions.proxy = proxy.bypass ? { ...proxy, bypass: proxy.bypass.toLowerCase() } : proxy;
-}
-
-const maxTimerDelayMs = 2_147_483_647;
-
-function validateIdleTimeout(idle: number): void {
-  if (!Number.isInteger(idle) || idle < 0 || idle > maxTimerDelayMs)
-    throw new Error(`timeouts.idle must be an integer from 0 to ${maxTimerDelayMs} milliseconds. Use 0 to disable idle shutdown.`);
-}
-
-const maxPort = 65_535;
-
-// CLI, environment and config-file numbers all arrive here after the merge: a
-// mistyped value (parseInt/Number of non-numeric text is NaN, a JSON string
-// stays a string) must fail startup instead of silently disabling a deadline.
-function validateNumericSettings(config: FullConfig): void {
-  const { browser, server, timeouts } = config;
-  validateIntegerSetting('browser.cdpTimeout (--cdp-timeout, PLAYWRIGHT_MCP_CDP_TIMEOUT)', browser.cdpTimeout, 0, maxTimerDelayMs, ' Use 0 to disable the CDP connect timeout.');
-  validateIntegerSetting('browser.cdpLaunch.startupTimeoutMs (--cdp-launch-startup-timeout, PLAYWRIGHT_MCP_CDP_LAUNCH_STARTUP_TIMEOUT)', browser.cdpLaunch?.startupTimeoutMs, 1, maxTimerDelayMs);
-  validateIntegerSetting('browser.cdpLaunch.port (--cdp-launch-port, PLAYWRIGHT_MCP_CDP_LAUNCH_PORT)', browser.cdpLaunch?.port, 1, maxPort);
-  validateIntegerSetting('server.port (--port, PLAYWRIGHT_MCP_PORT)', server.port, 0, maxPort);
-  validateIntegerSetting('timeouts.navigationTimeout (--navigation-timeout, PLAYWRIGHT_MCP_NAVIGATION_TIMEOUT)', timeouts.navigationTimeout, 0, maxTimerDelayMs);
-  validateIntegerSetting('timeouts.defaultTimeout (--default-timeout, PLAYWRIGHT_MCP_DEFAULT_TIMEOUT)', timeouts.defaultTimeout, 0, maxTimerDelayMs);
-  validateIntegerSetting('timeouts.settle (--timeout-settle, PLAYWRIGHT_MCP_TIMEOUT_SETTLE)', timeouts.settle, 0, maxTimerDelayMs);
+    throw new Error(`clientCertificates supports only host and domain entries in proxy.bypass, such as "example.com" or ".example.com"; unsupported: ${unsupported.map(e => JSON.stringify(e)).join(', ')}. Wildcards, ports, IP ranges and <local> are not applied by Playwright's certificate interceptor. No browser was started.`);
+  contextOptions.proxy = proxy.bypass ? { ...proxy, bypass: proxy.bypass.toLowerCase() } : proxy;
 }
 
 function validateIntegerSetting(name: string, value: unknown, min: number, max: number, hint = ''): void {
   if (value === undefined)
     return;
-  // JSON null is not "omitted": a null port reached transport selection and
-  // port allocation as if it were set. Omit the key to use the default.
   if (value === null)
     throw new Error(`${name} must be an integer from ${min} to ${max}; got null. Omit the setting to use its default.`);
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max)
     throw new Error(`${name} must be an integer from ${min} to ${max}; got ${typeof value === 'number' ? String(value) : JSON.stringify(value)}.${hint}`);
 }
 
-async function resolveUploadDirs(uploadDirs: string[] | undefined): Promise<string[] | undefined> {
-  if (uploadDirs === undefined)
-    return undefined;
-  if (!Array.isArray(uploadDirs))
-    throw new Error('allowedUploadDirs must be an array of directory paths. Use [] to deny all uploads.');
-  if (uploadDirs.some(dir => typeof dir !== 'string' || !dir.trim()))
-    throw new Error('allowedUploadDirs must not contain blank directory entries. Use [] to deny all uploads.');
-  return await Promise.all(uploadDirs.map(dir => fs.promises.realpath(dir)));
-}
-
-function validateProfileDirName(profileDirName: unknown): void {
-  if (profileDirName !== undefined && (typeof profileDirName !== 'string' || !/^(?:Default|Profile \d+)$/.test(profileDirName)))
-    throw new Error(`Invalid browser profile directory name ${JSON.stringify(profileDirName)}: must be a Chrome profile directory name such as "Default" or "Profile 1" (see "Profile Path" at chrome://version).`);
-}
-
-function applyDefaultChromiumSandbox(config: FullConfig): void {
-  const { browser } = config;
-  if (browser.browserName !== 'chromium' || browser.remoteEndpoint || browser.launchOptions.chromiumSandbox !== undefined)
-    return;
-  const { channel, executablePath } = browser.launchOptions;
-  const bundledChromiumOnLinux = os.platform() === 'linux'
-    && executablePath === undefined
-    && (channel === undefined || channel === 'chromium' || channel === 'chrome-for-testing');
-  browser.launchOptions.chromiumSandbox = !bundledChromiumOnLinux;
-  browser.chromiumSandboxDefaulted = true;
-}
-
-type MobileSource = 'env' | 'cli';
-type ConfigLayers = { file: Config, env: Config, cli: Config, cdpLaunch: CdpLaunch | undefined };
-type OptionLayers = { env: CLIOptions, cli: CLIOptions };
-
-function mergeConfigLayers(layers: ConfigLayers, mobile?: { override: Config, source: MobileSource }): FullConfig {
+function mergeConfigLayers(layers: ConfigLayers, mobile?: { override: Config, source: 'env' | 'cli' }): FullConfig {
   let result = mergeConfig(defaultConfig, layers.file);
   for (const source of ['env', 'cli'] as const) {
     if (mobile?.source === source)
@@ -282,41 +197,25 @@ function mergeConfigLayers(layers: ConfigLayers, mobile?: { override: Config, so
   return result;
 }
 
-type CdpLaunch = NonNullable<BrowserUserConfig['cdpLaunch']>;
-type CdpLaunchSource = 'file' | 'env' | 'cli';
-const cdpLaunchSources: CdpLaunchSource[] = ['file', 'env', 'cli'];
-const cdpLaunchSourceNames: Record<CdpLaunchSource, string> = { file: 'the config file', env: 'the environment', cli: 'the CLI' };
-const appSpecificCdpLaunchFields = ['args', 'cwd', 'env'] as const;
-
-// The launched application (command, args, cwd, env) comes whole from the
-// highest-precedence layer that names a command: arguments and a working
-// directory written for one application are never mixed into another's.
-// port and startupTimeoutMs are generic launch settings and merge field by
-// field (CLI > environment > config file), so they apply with a command set
-// in any layer. JSON null is kept so validation can reject it.
 function mergeCdpLaunchLayers(layers: Record<CdpLaunchSource, Partial<CdpLaunch> | undefined>): CdpLaunch | undefined {
   let app: { source: CdpLaunchSource, command: string, layer: Partial<CdpLaunch> } | undefined;
   for (const source of cdpLaunchSources) {
-    const layer = layers[source];
-    if (layer?.command !== undefined)
-      app = { source, command: layer.command, layer };
+    if (layers[source]?.command !== undefined)
+      app = { source, command: layers[source].command, layer: layers[source] };
   }
   if (!app) {
-    // A launch setting without a command anywhere would be dropped before
-    // validation, hiding both the missing command and a mistyped value.
     const orphaned = cdpLaunchSources.filter(source => layers[source]);
-    if (orphaned.length) {
-      const fields = [...new Set(orphaned.flatMap(source => Object.keys(layers[source] ?? {})))];
-      throw new Error(`browser.cdpLaunch in ${orphaned.map(source => cdpLaunchSourceNames[source]).join(' and ')} needs a command${fields.length ? ` (found ${fields.join(', ')})` : ''}: set browser.cdpLaunch.command, --cdp-launch-command or PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND, or remove the CDP launch settings.`);
-    }
-    return undefined;
+    if (!orphaned.length)
+      return undefined;
+    const fields = [...new Set(orphaned.flatMap(source => Object.keys(layers[source] ?? {})))];
+    throw new Error(`browser.cdpLaunch in ${orphaned.map(s => cdpLaunchSourceNames[s]).join(' and ')} needs a command${fields.length ? ` (found ${fields.join(', ')})` : ''}: set browser.cdpLaunch.command, --cdp-launch-command or PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND, or remove the CDP launch settings.`);
   }
   const merged: CdpLaunch = { command: app.command, ...pickDefined({ args: app.layer.args, cwd: app.layer.cwd, env: app.layer.env }) };
   for (const source of cdpLaunchSources) {
     const layer = layers[source];
     if (!layer)
       continue;
-    const orphaned = layer.command === undefined ? appSpecificCdpLaunchFields.filter(field => layer[field] !== undefined) : [];
+    const orphaned = layer.command === undefined ? (['args', 'cwd', 'env'] as const).filter(f => layer[f] !== undefined) : [];
     if (orphaned.length)
       throw new Error(`browser.cdpLaunch ${orphaned.join(', ')} from ${cdpLaunchSourceNames[source]} would be ignored: they apply only with the command from the same layer, and ${cdpLaunchSourceNames[app.source]} sets the command. Set the command alongside them, or remove them.`);
     if (layer.port !== undefined)
@@ -327,276 +226,162 @@ function mergeCdpLaunchLayers(layers: Record<CdpLaunchSource, Partial<CdpLaunch>
   return merged;
 }
 
-function mobileSourceOf(options: OptionLayers): MobileSource | undefined {
-  if (options.cli.mobile !== undefined)
-    return options.cli.mobile ? 'cli' : undefined;
-  return options.env.mobile ? 'env' : undefined;
-}
-
-function applyMobileConfig(resolved: FullConfig, layers: ConfigLayers, options: OptionLayers): FullConfig {
-  const source = mobileSourceOf(options);
-  if (!source)
+function applyMobileConfig(resolved: FullConfig, layers: ConfigLayers, env: CLIOptions, cli: CLIOptions): FullConfig {
+  if (!(cli.mobile ?? env.mobile))
     return resolved;
-
-  if (options.cli.device || options.env.device)
-    throw new Error('Cannot use --mobile together with --device, pick one.');
-  if (options.cli.extension)
-    throw new Error('Mobile emulation is not supported with --extension.');
-  if (resolved.browser.browserName === 'firefox')
-    throw new Error('--mobile is not supported with the Firefox browser.');
-  if (resolved.browser.cdpEndpoint)
-    throw new Error('Mobile emulation is not supported with cdpEndpoint.');
-  if (resolved.browser.remoteEndpoint)
-    throw new Error('Mobile emulation is not supported with remoteEndpoint.');
-  if (resolved.browser.cdpLaunch)
-    throw new Error('Mobile emulation is not supported with --cdp-launch-command.');
-
-  const device = resolved.browser.browserName === 'webkit' ? 'iPhone 17' : 'Pixel 10';
-  return mergeConfigLayers(layers, { override: { browser: { contextOptions: devices[device] } }, source });
-}
-
-const chromiumChannels = new Set(['chrome', 'chrome-beta', 'chrome-canary', 'chrome-dev', 'chromium', 'msedge', 'msedge-beta', 'msedge-canary', 'msedge-dev']);
-
-function browserFromCLIOption(browser: string | undefined): { browserName?: 'chromium' | 'firefox' | 'webkit', channel?: string } {
-  if (browser && chromiumChannels.has(browser))
-    return { browserName: 'chromium', channel: browser };
-  if (browser === 'firefox' || browser === 'webkit')
-    return { browserName: browser };
-  return {};
-}
-
-function parseViewportSize(viewportSize: string): { width: number, height: number } {
-  const [width, height] = viewportSize.split(',').map(n => +n);
-  if (isNaN(width) || isNaN(height))
-    throw new Error('Invalid viewport size format: use "width,height", for example --viewport-size="800,600"');
-  return { width, height };
-}
-
-function launchOptionsFromCLI(cliOptions: CLIOptions, channel: string | undefined, sandboxTrueIsExplicit: boolean): LaunchOptions {
-  const launchOptions: LaunchOptions = {
-    channel,
-    executablePath: cliOptions.executablePath,
-    headless: cliOptions.headless,
-  };
-  if (cliOptions.sandbox === false || (sandboxTrueIsExplicit && cliOptions.sandbox === true))
-    launchOptions.chromiumSandbox = cliOptions.sandbox;
-  if (cliOptions.proxyServer) {
-    launchOptions.proxy = proxySettingsFromString(cliOptions.proxyServer);
-    if (cliOptions.proxyBypass)
-      launchOptions.proxy.bypass = cliOptions.proxyBypass;
+  const conflicts: [unknown, string][] = [
+    [cli.device || env.device, 'Cannot use --mobile together with --device, pick one.'],
+    [cli.extension, 'Mobile emulation is not supported with --extension.'],
+    [resolved.browser.browserName === 'firefox', '--mobile is not supported with the Firefox browser.'],
+    [resolved.browser.cdpEndpoint, 'Mobile emulation is not supported with cdpEndpoint.'],
+    [resolved.browser.remoteEndpoint, 'Mobile emulation is not supported with remoteEndpoint.'],
+    [resolved.browser.cdpLaunch, 'Mobile emulation is not supported with --cdp-launch-command.'],
+  ];
+  for (const [condition, message] of conflicts) {
+    if (condition)
+      throw new Error(message);
   }
-  return launchOptions;
+  const device = resolved.browser.browserName === 'webkit' ? 'iPhone 17' : 'Pixel 10';
+  return mergeConfigLayers(layers, { override: { browser: { contextOptions: devices[device] } }, source: cli.mobile ? 'cli' : 'env' });
 }
 
-function contextOptionsFromCLI(cliOptions: CLIOptions): BrowserContextOptions {
-  const contextOptions: BrowserContextOptions = cliOptions.device ? { ...devices[cliOptions.device] } : {};
-  if (cliOptions.storageState)
-    contextOptions.storageState = cliOptions.storageState;
-  if (cliOptions.userAgent)
-    contextOptions.userAgent = cliOptions.userAgent;
-  if (cliOptions.viewportSize)
-    contextOptions.viewport = parseViewportSize(cliOptions.viewportSize);
-  if (cliOptions.ignoreHttpsErrors)
-    contextOptions.ignoreHTTPSErrors = true;
-  if (cliOptions.blockServiceWorkers)
-    contextOptions.serviceWorkers = 'block';
-  return contextOptions;
-}
-
-function cdpLaunchFromCLI(cliOptions: CLIOptions): Partial<CdpLaunch> | undefined {
+function cdpLaunchFromCLI(o: CLIOptions): Partial<CdpLaunch> | undefined {
   const launch = pickDefined<Partial<CdpLaunch>>({
-    command: cliOptions.cdpLaunchCommand || undefined,
-    args: cliOptions.cdpLaunchArgs,
-    cwd: cliOptions.cdpLaunchCwd,
-    port: cliOptions.cdpLaunchPort,
-    startupTimeoutMs: cliOptions.cdpLaunchStartupTimeout,
+    command: o.cdpLaunchCommand || undefined, args: o.cdpLaunchArgs, cwd: o.cdpLaunchCwd, port: o.cdpLaunchPort, startupTimeoutMs: o.cdpLaunchStartupTimeout,
   });
   return Object.keys(launch).length ? launch : undefined;
 }
 
-function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = false): Config {
-  if (cliOptions.device && cliOptions.cdpEndpoint)
+function configFromCLIOptions(o: CLIOptions, sandboxTrueIsExplicit = false): Config {
+  if (o.device && o.cdpEndpoint)
     throw new Error('Device emulation is not supported with cdpEndpoint.');
-  if (cliOptions.cdpEndpoint && cliOptions.cdpLaunchCommand)
+  if (o.cdpEndpoint && o.cdpLaunchCommand)
     throw new Error('CDP launch is not supported with cdpEndpoint.');
-
-  const { browserName, channel } = browserFromCLIOption(cliOptions.browser);
+  const launchOptions: LaunchOptions = {
+    channel: o.browser && chromiumChannels.has(o.browser) ? o.browser : undefined,
+    executablePath: o.executablePath, headless: o.headless,
+  };
+  if (o.sandbox === false || (sandboxTrueIsExplicit && o.sandbox === true))
+    launchOptions.chromiumSandbox = o.sandbox;
+  if (o.proxyServer) {
+    launchOptions.proxy = proxySettingsFromString(o.proxyServer);
+    if (o.proxyBypass)
+      launchOptions.proxy.bypass = o.proxyBypass;
+  }
+  let viewport: { width: number, height: number } | undefined;
+  if (o.viewportSize) {
+    const [width, height] = o.viewportSize.split(',').map(n => +n);
+    if (isNaN(width) || isNaN(height))
+      throw new Error('Invalid viewport size format: use "width,height", for example --viewport-size="800,600"');
+    viewport = { width, height };
+  }
   return {
     browser: {
-      browserName,
-      isolated: cliOptions.isolated,
-      userDataDir: cliOptions.userDataDir,
-      profileDirName: cliOptions.profileDirName,
-      allowedUploadDirs: cliOptions.allowedUploadDirs,
-      launchOptions: launchOptionsFromCLI(cliOptions, channel, sandboxTrueIsExplicit),
-      contextOptions: contextOptionsFromCLI(cliOptions),
-      cdpEndpoint: cliOptions.cdpEndpoint,
-      cdpHeaders: parseCdpHeaders(cliOptions.cdpHeader),
-      cdpTimeout: cliOptions.cdpTimeout,
+      browserName: o.browser ? browserNameMap.get(o.browser) : undefined,
+      isolated: o.isolated, userDataDir: o.userDataDir, profileDirName: o.profileDirName, allowedUploadDirs: o.allowedUploadDirs,
+      launchOptions, cdpEndpoint: o.cdpEndpoint, cdpHeaders: parseCdpHeaders(o.cdpHeader), cdpTimeout: o.cdpTimeout,
+      contextOptions: {
+        ...(o.device ? devices[o.device] : undefined),
+        ...pickDefined<BrowserContextOptions>({
+          storageState: o.storageState || undefined, userAgent: o.userAgent || undefined, viewport,
+          ignoreHTTPSErrors: o.ignoreHttpsErrors || undefined, serviceWorkers: o.blockServiceWorkers ? 'block' : undefined,
+        }),
+      },
     },
-    server: {
-      port: cliOptions.port,
-      host: cliOptions.host,
-      authToken: cliOptions.authToken,
-    },
-    capabilities: cliOptions.caps as ToolCapability[],
-    allowedTools: cliOptions.allowedTools,
-    blockedTools: cliOptions.blockedTools,
-    redactUrlParams: cliOptions.redactUrlParams,
-    network: {
-      allowedOrigins: cliOptions.allowedOrigins,
-      blockedOrigins: cliOptions.blockedOrigins,
-    },
-    tabGroup: cliOptions.tabGroup === false ? false : undefined,
-    closeTabsOnDisconnect: cliOptions.closeTabsOnDisconnect,
-    saveSession: cliOptions.saveSession,
-    saveTrace: cliOptions.saveTrace,
-    snapshot: cliOptions.snapshotBoxes !== undefined ? { boxes: cliOptions.snapshotBoxes } : undefined,
+    server: { port: o.port, host: o.host, authToken: o.authToken },
+    capabilities: o.caps as ToolCapability[],
+    allowedTools: o.allowedTools, blockedTools: o.blockedTools, redactUrlParams: o.redactUrlParams,
+    network: { allowedOrigins: o.allowedOrigins, blockedOrigins: o.blockedOrigins },
+    tabGroup: o.tabGroup === false ? false : undefined,
+    closeTabsOnDisconnect: o.closeTabsOnDisconnect, saveSession: o.saveSession, saveTrace: o.saveTrace,
+    snapshot: o.snapshotBoxes !== undefined ? { boxes: o.snapshotBoxes } : undefined,
     telemetry: {
-      enabled: cliOptions.otel, detail: cliOptions.otelDetail, screenshots: cliOptions.otelScreenshots,
-      maxScreenshots: cliOptions.otelMaxScreenshots, maxStorageMb: cliOptions.otelMaxStorageMb,
-      maxTotalStorageMb: cliOptions.otelMaxTotalStorageMb, retentionDays: cliOptions.otelRetentionDays,
+      enabled: o.otel, detail: o.otelDetail, screenshots: o.otelScreenshots, maxScreenshots: o.otelMaxScreenshots,
+      maxStorageMb: o.otelMaxStorageMb, maxTotalStorageMb: o.otelMaxTotalStorageMb, retentionDays: o.otelRetentionDays,
     } as Config['telemetry'],
-    outputDir: cliOptions.outputDir,
-    filePaths: cliOptions.filePaths as Config['filePaths'],
-    imageResponses: cliOptions.imageResponses,
-    timeouts: {
-      navigationTimeout: cliOptions.navigationTimeout,
-      defaultTimeout: cliOptions.defaultTimeout,
-      settle: cliOptions.timeoutSettle,
-      idle: cliOptions.timeoutIdle,
-    }
+    outputDir: o.outputDir, filePaths: o.filePaths as Config['filePaths'], imageResponses: o.imageResponses,
+    timeouts: { navigationTimeout: o.navigationTimeout, defaultTimeout: o.defaultTimeout, settle: o.timeoutSettle, idle: o.timeoutIdle },
   };
 }
 
+const envToNumber = (value: string | undefined): number | undefined => value?.trim() ? +value : undefined;
+const envToString = (value: string | undefined): string | undefined => value ? value.trim() : undefined;
+const envToBoolean = (value: string | undefined): boolean | undefined => value !== undefined ? envBooleans.get(value) : undefined;
+
+const envParserGroups: [readonly (keyof CLIOptions)[], (value: string | undefined) => unknown][] = [
+  [['browser', 'cdpLaunchCommand', 'cdpLaunchCwd', 'cdpEndpoint', 'config', 'device', 'executablePath', 'host',
+    'otelDetail', 'otelScreenshots', 'outputDir', 'filePaths', 'proxyBypass', 'proxyServer', 'storageState',
+    'userAgent', 'userDataDir', 'viewportSize'], envToString],
+  [['blockServiceWorkers', 'closeTabsOnDisconnect', 'headless', 'ignoreHttpsErrors', 'isolated', 'mobile',
+    'sandbox', 'otel', 'saveTrace', 'snapshotBoxes'], envToBoolean],
+  [['cdpLaunchPort', 'cdpLaunchStartupTimeout', 'cdpTimeout', 'otelMaxScreenshots', 'otelMaxStorageMb',
+    'otelMaxTotalStorageMb', 'otelRetentionDays', 'port', 'navigationTimeout', 'defaultTimeout', 'timeoutSettle', 'timeoutIdle'], envToNumber],
+  [['allowedOrigins', 'blockedOrigins'], semicolonSeparatedList],
+  [['caps', 'cdpLaunchArgs'], commaSeparatedList],
+  [['allowedTools', 'blockedTools', 'redactUrlParams'], toolNameList],
+  [['imageResponses'], v => v === 'allow' || v === 'omit' || v === 'auto' || v === 'only' ? v : undefined],
+];
+
 function cliOptionsFromEnv(): CLIOptions {
-  const options: CLIOptions = {};
-  options.allowedOrigins = semicolonSeparatedList(process.env.PLAYWRIGHT_MCP_ALLOWED_ORIGINS);
-  options.allowedUploadDirs = uploadDirectoryList(process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS);
-  options.authToken = process.env.PLAYWRIGHT_MCP_AUTH_TOKEN;
-  options.blockedOrigins = semicolonSeparatedList(process.env.PLAYWRIGHT_MCP_BLOCKED_ORIGINS);
-  options.blockServiceWorkers = envToBoolean(process.env.PLAYWRIGHT_MCP_BLOCK_SERVICE_WORKERS);
-  options.browser = envToString(process.env.PLAYWRIGHT_MCP_BROWSER);
-  options.caps = commaSeparatedList(process.env.PLAYWRIGHT_MCP_CAPS);
-  options.allowedTools = toolNameList(process.env.PLAYWRIGHT_MCP_ALLOWED_TOOLS);
-  options.blockedTools = toolNameList(process.env.PLAYWRIGHT_MCP_BLOCKED_TOOLS);
-  options.redactUrlParams = toolNameList(process.env.PLAYWRIGHT_MCP_REDACT_URL_PARAMS);
-  options.cdpLaunchArgs = commaSeparatedList(process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_ARGS);
-  options.cdpLaunchCommand = envToString(process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND);
-  options.cdpLaunchCwd = envToString(process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_CWD);
-  options.cdpLaunchPort = envToNumber(process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_PORT);
-  options.cdpLaunchStartupTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_STARTUP_TIMEOUT);
-  options.cdpEndpoint = envToString(process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT);
-  options.cdpHeader = newlineSeparatedList(process.env.PLAYWRIGHT_MCP_CDP_HEADERS);
-  options.cdpTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_CDP_TIMEOUT);
-  options.closeTabsOnDisconnect = envToBoolean(process.env.PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT);
-  options.config = envToString(process.env.PLAYWRIGHT_MCP_CONFIG);
-  options.device = envToString(process.env.PLAYWRIGHT_MCP_DEVICE);
-  options.executablePath = envToString(process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH);
-  options.headless = envToBoolean(process.env.PLAYWRIGHT_MCP_HEADLESS);
-  options.host = envToString(process.env.PLAYWRIGHT_MCP_HOST);
-  options.ignoreHttpsErrors = envToBoolean(process.env.PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS);
-  options.isolated = envToBoolean(process.env.PLAYWRIGHT_MCP_ISOLATED);
-  const imageResponses = process.env.PLAYWRIGHT_MCP_IMAGE_RESPONSES;
-  if (imageResponses === 'allow' || imageResponses === 'omit' || imageResponses === 'auto' || imageResponses === 'only')
-    options.imageResponses = imageResponses;
-  options.mobile = envToBoolean(process.env.PLAYWRIGHT_MCP_MOBILE);
-  options.sandbox = envToBoolean(process.env.PLAYWRIGHT_MCP_SANDBOX);
-  options.otel = envToBoolean(process.env.PLAYWRIGHT_MCP_OTEL);
-  options.otelDetail = envToString(process.env.PLAYWRIGHT_MCP_OTEL_DETAIL);
-  options.otelScreenshots = envToString(process.env.PLAYWRIGHT_MCP_OTEL_SCREENSHOTS);
-  options.otelMaxScreenshots = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_MAX_SCREENSHOTS);
-  options.otelMaxStorageMb = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_MAX_STORAGE_MB);
-  options.otelMaxTotalStorageMb = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_MAX_TOTAL_STORAGE_MB);
-  options.otelRetentionDays = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_RETENTION_DAYS);
-  options.outputDir = envToString(process.env.PLAYWRIGHT_MCP_OUTPUT_DIR);
-  options.filePaths = envToString(process.env.PLAYWRIGHT_MCP_FILE_PATHS);
-  options.port = envToNumber(process.env.PLAYWRIGHT_MCP_PORT);
-  options.proxyBypass = envToString(process.env.PLAYWRIGHT_MCP_PROXY_BYPASS);
-  options.proxyServer = envToString(process.env.PLAYWRIGHT_MCP_PROXY_SERVER);
-  options.saveTrace = envToBoolean(process.env.PLAYWRIGHT_MCP_SAVE_TRACE);
-  options.snapshotBoxes = envToBoolean(process.env.PLAYWRIGHT_MCP_SNAPSHOT_BOXES);
-  options.storageState = envToString(process.env.PLAYWRIGHT_MCP_STORAGE_STATE);
-  options.userAgent = envToString(process.env.PLAYWRIGHT_MCP_USER_AGENT);
-  options.userDataDir = envToString(process.env.PLAYWRIGHT_MCP_USER_DATA_DIR);
-  options.profileDirName = envToString(process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME) || undefined;
-  options.viewportSize = envToString(process.env.PLAYWRIGHT_MCP_VIEWPORT_SIZE);
-  options.navigationTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_NAVIGATION_TIMEOUT);
-  options.defaultTimeout = envToNumber(process.env.PLAYWRIGHT_MCP_DEFAULT_TIMEOUT);
-  options.timeoutSettle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_SETTLE);
-  options.timeoutIdle = envToNumber(process.env.PLAYWRIGHT_MCP_TIMEOUT_IDLE);
+  const cdpHeaders = process.env.PLAYWRIGHT_MCP_CDP_HEADERS?.split('\n').map(v => v.trim()).filter(Boolean);
+  const options: CLIOptions = {
+    allowedUploadDirs: uploadDirectoryList(process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS),
+    authToken: process.env.PLAYWRIGHT_MCP_AUTH_TOKEN,
+    cdpHeader: cdpHeaders?.length ? cdpHeaders : undefined,
+    profileDirName: envToString(process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME) || undefined,
+  };
+  for (const [keys, parse] of envParserGroups) {
+    for (const key of keys)
+      (options as Record<string, unknown>)[key] = parse(process.env['PLAYWRIGHT_MCP_' + key.replace(/[A-Z]/g, c => '_' + c).toUpperCase()]);
+  }
   return options;
 }
 
 async function loadConfig(configFile: string | undefined): Promise<Config> {
   if (!configFile)
     return {};
-
   try {
     const config: Config = JSON.parse(await fs.promises.readFile(configFile, 'utf8'));
-    normalizeConfigPaths(config, path.dirname(path.resolve(configFile)));
+    const configDir = path.dirname(path.resolve(configFile));
+    const resolvePath = (value: string) => typeof value === 'string' && value.trim() && !path.isAbsolute(value) ? path.resolve(configDir, value) : value;
+    const resolveFields = <T extends object>(obj: T | undefined, ...keys: (keyof T)[]) => {
+      for (const key of obj ? keys : []) {
+        if (typeof obj?.[key] === 'string')
+          obj[key] = resolvePath(obj[key]) as T[keyof T];
+      }
+    };
+    resolveFields(config, 'outputDir');
+    const { browser } = config;
+    if (browser) {
+      if (Array.isArray(browser.allowedUploadDirs))
+        browser.allowedUploadDirs = browser.allowedUploadDirs.map(resolvePath);
+      resolveFields(browser, 'userDataDir');
+      resolveFields(browser.cdpLaunch, 'cwd');
+      resolveFields(browser.launchOptions, 'executablePath', 'downloadsPath', 'tracesDir', 'artifactsDir');
+      resolveFields(browser.contextOptions, 'storageState');
+      resolveFields(browser.contextOptions?.recordHar, 'path');
+      resolveFields(browser.contextOptions?.recordVideo, 'dir');
+      for (const cert of browser.contextOptions?.clientCertificates ?? [])
+        resolveFields(cert, 'certPath', 'keyPath', 'pfxPath');
+    }
     return config;
   } catch (error) {
     throw new Error(`Failed to load config file: ${configFile}, ${error}`, { cause: error });
   }
 }
 
-function normalizeConfigPaths(config: Config, configDir: string): void {
-  const resolvePath = (value: string) => typeof value === 'string' && value.trim() && !path.isAbsolute(value) ? path.resolve(configDir, value) : value;
-  const resolveFields = <T extends object>(obj: T | undefined, ...keys: (keyof T)[]) => {
-    if (!obj)
-      return;
-    for (const key of keys) {
-      const value = obj[key];
-      if (typeof value === 'string')
-        obj[key] = resolvePath(value) as T[keyof T];
-    }
-  };
-  resolveFields(config, 'outputDir');
-  const browser = config.browser;
-  if (!browser)
-    return;
-  resolveFields(browser, 'userDataDir');
-  if (Array.isArray(browser.allowedUploadDirs))
-    browser.allowedUploadDirs = browser.allowedUploadDirs.map(resolvePath);
-  resolveFields(browser.cdpLaunch, 'cwd');
-  resolveFields(browser.launchOptions, 'executablePath', 'downloadsPath', 'tracesDir', 'artifactsDir');
-  const contextOptions = browser.contextOptions;
-  resolveFields(contextOptions, 'storageState');
-  resolveFields(contextOptions?.recordHar, 'path');
-  resolveFields(contextOptions?.recordVideo, 'dir');
-  for (const certificate of contextOptions?.clientCertificates ?? [])
-    resolveFields(certificate, 'certPath', 'keyPath', 'pfxPath');
-}
-
-const defaultOutputDirs = new WeakMap<FullConfig, string>();
-
 export function resolveOutputDir(config: FullConfig): string {
   if (config.outputDir)
     return config.outputDir;
   let outputDir = defaultOutputDirs.get(config);
-  if (!outputDir) {
-    outputDir = path.join(os.tmpdir(), 'playwright-mcp-output', safeIsoTimestampForFileName());
-    defaultOutputDirs.set(config, outputDir);
-  }
+  if (!outputDir)
+    defaultOutputDirs.set(config, outputDir = path.join(os.tmpdir(), 'playwright-mcp-output', safeIsoTimestampForFileName()));
   return outputDir;
-}
-
-const windowsReservedFileName = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i;
-const endsWithDotOrSpace = /[. ]$/;
-
-function isPortableFileName(requested: string, sanitized: string): boolean {
-  return !!sanitized
-    && sanitized !== '.'
-    && sanitized !== '..'
-    && !endsWithDotOrSpace.test(requested)
-    && !endsWithDotOrSpace.test(sanitized)
-    && !windowsReservedFileName.test(sanitized);
 }
 
 export async function outputFile(config: FullConfig, name: string, exclusive = false): Promise<string> {
   const fileName = name.trim() ? sanitizeForFilePath(name) : '';
-  if (!isPortableFileName(name, fileName))
+  if (!fileName || fileName === '.' || fileName === '..' || endsWithDotOrSpace.test(name) || endsWithDotOrSpace.test(fileName) || windowsReservedFileName.test(fileName))
     throw new Error(`Invalid output filename "${name}": use a portable, non-reserved file name.`);
   const outputDir = resolveOutputDir(config);
   await fs.promises.mkdir(outputDir, { recursive: true });
@@ -604,8 +389,7 @@ export async function outputFile(config: FullConfig, name: string, exclusive = f
   if (!exclusive)
     return filePath;
   try {
-    const handle = await fs.promises.open(filePath, 'wx');
-    await handle.close();
+    await (await fs.promises.open(filePath, 'wx')).close();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST')
       throw new Error(`Output file already exists: ${filePath}. Choose a different filename.`, { cause: error });
@@ -614,61 +398,28 @@ export async function outputFile(config: FullConfig, name: string, exclusive = f
   return filePath;
 }
 
-function pickDefined<T extends object>(obj: T | undefined): Partial<T> {
-  return Object.fromEntries(
-      Object.entries(obj ?? {}).filter(([_, v]) => v !== undefined)
-  ) as Partial<T>;
-}
-
-const undocumentedPlaywrightLaunchOptions = { assistantMode: true };
+const pickDefined = <T extends object>(obj: T | undefined): Partial<T> =>
+  Object.fromEntries(Object.entries(obj ?? {}).filter(([, v]) => v !== undefined)) as Partial<T>;
 
 function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
   if (overrides.telemetry !== undefined && (!overrides.telemetry || typeof overrides.telemetry !== 'object' || Array.isArray(overrides.telemetry)))
     throw new Error('telemetry must be an object.');
   const browser: FullConfig['browser'] = {
-    ...pickDefined(base.browser),
-    ...pickDefined(overrides.browser),
+    ...pickDefined(base.browser), ...pickDefined(overrides.browser),
     browserName: overrides.browser?.browserName ?? base.browser?.browserName ?? 'chromium',
     isolated: overrides.browser?.isolated ?? base.browser?.isolated ?? false,
-    launchOptions: {
-      ...pickDefined(base.browser?.launchOptions),
-      ...pickDefined(overrides.browser?.launchOptions),
-      ...undocumentedPlaywrightLaunchOptions,
-    },
-    contextOptions: {
-      ...pickDefined(base.browser?.contextOptions),
-      ...pickDefined(overrides.browser?.contextOptions),
-    },
+    launchOptions: { ...pickDefined(base.browser?.launchOptions), ...pickDefined(overrides.browser?.launchOptions), assistantMode: true } as LaunchOptions,
+    contextOptions: { ...pickDefined(base.browser?.contextOptions), ...pickDefined(overrides.browser?.contextOptions) },
   };
-
   if (browser.browserName !== 'chromium')
     delete browser.launchOptions.channel;
-
   return {
-    ...pickDefined(base),
-    ...pickDefined(overrides),
+    ...pickDefined(base), ...pickDefined(overrides), browser,
     telemetry: { ...base.telemetry, ...pickDefined(overrides.telemetry) },
-    browser,
-    network: {
-      ...pickDefined(base.network),
-      ...pickDefined(overrides.network),
-    },
-    server: {
-      ...pickDefined(base.server),
-      ...pickDefined(overrides.server),
-    },
-    timeouts: {
-      ...base.timeouts,
-      ...pickDefined(overrides.timeouts),
-    },
+    network: { ...pickDefined(base.network), ...pickDefined(overrides.network) },
+    server: { ...pickDefined(base.server), ...pickDefined(overrides.server) },
+    timeouts: { ...base.timeouts, ...pickDefined(overrides.timeouts) },
   } as FullConfig;
-}
-
-function newlineSeparatedList(value: string | undefined): string[] | undefined {
-  if (!value)
-    return undefined;
-  const entries = value.split('\n').map(v => v.trim()).filter(Boolean);
-  return entries.length ? entries : undefined;
 }
 
 /** @public */
@@ -688,43 +439,13 @@ export function parseCdpHeaders(entries: string[] | undefined): Record<string, s
   return headers;
 }
 
-function envToNumber(value: string | undefined): number | undefined {
-  if (!value?.trim())
-    return undefined;
-  return +value;
-}
-
-function envToBoolean(value: string | undefined): boolean | undefined {
-  if (value === 'true' || value === '1')
-    return true;
-  if (value === 'false' || value === '0')
-    return false;
-  return undefined;
-}
-
 function proxySettingsFromString(proxy: string): NonNullable<LaunchOptions['proxy']> {
   const trimmed = proxy.trim();
   const url = URL.parse(/^\w+:\/\//.test(trimmed) ? trimmed : 'http://' + trimmed);
-  if (url && (url.username || url.password)) {
-    return {
-      server: url.protocol + '//' + url.host,
-      username: decodeProxyCredential(url.username),
-      password: decodeProxyCredential(url.password),
-    };
-  }
-  return { server: proxy };
-}
-
-function decodeProxyCredential(value: string): string {
-  return value.replace(/(?:%[0-9a-fA-F]{2})+/g, escapes => {
-    try {
-      return decodeURIComponent(escapes);
-    } catch {
-      return escapes;
-    }
+  if (!url || (!url.username && !url.password))
+    return { server: proxy };
+  const decode = (value: string) => value.replace(/(?:%[0-9a-fA-F]{2})+/g, escapes => {
+    try { return decodeURIComponent(escapes); } catch { return escapes; }
   });
-}
-
-function envToString(value: string | undefined): string | undefined {
-  return value ? value.trim() : undefined;
+  return { server: url.protocol + '//' + url.host, username: decode(url.username), password: decode(url.password) };
 }

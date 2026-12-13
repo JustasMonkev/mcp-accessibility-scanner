@@ -14,133 +14,43 @@
  * limitations under the License.
  */
 
-import { observations, measure } from '../../utils/telemetry.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import RE2 from 're2';
 import { z } from 'zod';
-import { defineTabTool, defineTool, generateLocator, mouseButtonSchema, resolveLocator } from '../tool.js';
+import { observations, measure } from '../../utils/telemetry.js';
+import { defineTabTool, defineTool, elementSchema, generateLocator, mouseButtonSchema, resolveLocator } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 import { prepareUploadFiles } from './files.js';
 import { axeFilters, axeScanOptions, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, unscannedFrameLines } from '../audits/axe.js';
 import { stageScanFindings } from '../audits/scanFindings.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
-
 import type { AxeViolation } from '../audits/axe.js';
 import type { Response } from '../../response.js';
 import type { Tab } from '../../browser/tab.js';
 import type * as playwright from 'playwright-core';
 
 const maxAnnotatedElements = 50;
+const findContextLines = 3;
 
-const scanPageSchema = z.object({
-  violationsTag: axeScanSchema.shape.violationsTag.describe('Axe tags to scan for. Defaults to the WCAG and Section 508 conformance tags, so a default report means "this fails a conformance criterion". The category tags ("cat.*") and "best-practice" also select rules that are not conformance failures, so they must be requested explicitly.'),
-  includeIncomplete: z
-      .boolean()
-      .default(true)
-      .describe('Include Axe "incomplete" results — checks Axe could not decide automatically (e.g. contrast over an image). Inspect the page yourself to resolve them.'),
-  maxNodesPerViolation: axeScanSchema.shape.maxNodesPerViolation.describe('Maximum inline examples per rule. Set retainFindings to page through all observed findings without rescanning.'),
-  retainFindings: z.boolean().optional().describe('Keep the original deduplicated violation and reported incomplete nodes in this session. Off by default. Later retrieval requires the findings lookup tool to be enabled.'),
-  annotateScreenshot: z
-      .boolean()
-      .default(false)
-      .describe(`Capture a full-page PNG with every violating element outlined and labelled with its rule ids, then remove the markers. Off by default because screenshots are expensive. At most ${maxAnnotatedElements} elements are marked; nodes that are hidden, zero-size, off-canvas, or inside an iframe cannot be marked and are reported as skipped.`),
-  ...axeFilters,
-});
-
-const snapshotSchema = z.object({
-  compress: z.boolean().optional().describe('Collapse repeated non-interactive ARIA nodes in large snapshots when a repeated structural pattern appears more than 100 times. Keeps the first 10 examples of each collapsed pattern. Use browser_evaluate() to retrieve the full list if needed.'),
-  boxes: z.boolean().optional().describe('Include each element\'s bounding box as [box=x,y,width,height]. Coordinates are viewport-relative, in CSS pixels (Element.getBoundingClientRect). Overrides snapshot.boxes for this call.'),
-});
-
-const findSchema = z.object({
-  text: z.string().optional().describe('Plain text to search for in the page snapshot (case-insensitive substring match). Provide either text or regex, not both.'),
-  regex: z.string().optional().refine(value => !value || isValidRegex(value), { message: 'Invalid regular expression' }).describe('Regular expression to search for in the page snapshot. Matching is case-sensitive by default; wrap the pattern in slashes to add flags, e.g. "/error/i" for case-insensitive. Provide either text or regex, not both.'),
-  maxResults: z.number().int().min(1).optional().describe('Maximum number of matching lines to return inline or save to a file. Must be a positive integer. Defaults to returning all matches.'),
-  filename: z.string().optional().describe('Save results to this filename in the configured output directory instead of returning them inline. Existing files are never overwritten. The same maxResults limit applies.'),
-}).superRefine((params, context) => {
-  if (!params.text && !params.regex)
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide either "text" or "regex" to search for.' });
-  if (params.text && params.regex)
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide only one of "text" or "regex", not both.' });
-});
-
-const scanPage = defineTool({
-  capability: 'core',
-  schema: {
-    name: 'scan_page',
-    title: 'Scan page for accessibility violations',
-    description: 'Scan the current page for accessibility violations using Axe',
-    inputSchema: scanPageSchema,
-    type: 'destructive',
-  },
-
-  handle: async (context, params, response) => {
-    const tab = context.currentTabOrDie();
-    const results = await measure('page.scan', () => runAxeScan(tab.page, axeScanOptions(params)));
-
-    const violations = prepareAxeResults(results.violations, params.maxNodesPerViolation);
-    await observations.getStore()?.page(tab.page, false, summarizeAxeViolations(violations.deduped));
-    const incomplete = params.includeIncomplete ? prepareAxeResults(results.incomplete, params.maxNodesPerViolation) : undefined;
-    const annotationLines = params.annotateScreenshot
-      ? await annotateAndScreenshot(tab, violations.deduped, response)
-      : [];
-
-    const incompleteCount = params.includeIncomplete ? `Incomplete: ${results.incomplete.length}, ` : '';
-    response.addResult([
-      `URL: ${results.url}`,
-      '',
-      `Violations: ${results.violations.length}, ${incompleteCount}Passes: ${results.passes.length}, Inapplicable: ${results.inapplicable.length}`,
-      ...unscannedFrameLines(results.unscannedFrames),
-      ...annotationLines,
-    ].join('\n'));
-
-    for (const line of renderAxeRules(violations, violationRuleStyle, params.retainFindings))
-      response.addResult(line);
-
-    if (incomplete?.trimmed.length) {
-      response.addResult(`\nIncomplete (needs review — Axe could not decide, verify these on the page): ${incomplete.trimmed.length} rule(s)`);
-      for (const line of renderAxeRules(incomplete, incompleteRuleStyle, params.retainFindings))
-        response.addResult(line);
-    }
-
-    if (params.retainFindings)
-      stageScanFindings(context, response, violations.deduped, incomplete?.deduped ?? []);
-  },
-});
-
-type AxeRuleStyle = { kind: string, nodesLabel: string, showTags: boolean };
-const violationRuleStyle: AxeRuleStyle = { kind: 'Violation', nodesLabel: 'Violations', showTags: true };
-const incompleteRuleStyle: AxeRuleStyle = { kind: 'Incomplete', nodesLabel: 'Nodes', showTags: false };
-
-function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, { kind, nodesLabel, showTags }: AxeRuleStyle, retainFindings?: boolean): string[] {
+function renderAxeRules(rules: ReturnType<typeof prepareAxeResults>, kind: string, nodesLabel: string, showTags: boolean, retainFindings?: boolean): string[] {
   return rules.trimmed.map((rule, index) => {
     const total = rules.deduped[index].nodes.length;
-    const countSuffix = rule.nodes.length < total ? ` (showing ${rule.nodes.length} of ${total} nodes${retainFindings ? '' : ', raise maxNodesPerViolation for the rest'})` : '';
+    const suffix = rule.nodes.length < total ? ` (showing ${rule.nodes.length} of ${total} nodes${retainFindings ? '' : ', raise maxNodesPerViolation for the rest'})` : '';
     return [
       '',
       `${kind} rule: ${rule.id} (${rule.impact ?? 'unknown'}) — ${rule.help}`,
       `Help: ${rule.helpUrl}`,
       ...(showTags ? [`Tags : ${rule.tags}`] : []),
-      `${nodesLabel}${countSuffix}: ${JSON.stringify(rule.nodes, null, 2)}`,
+      `${nodesLabel}${suffix}: ${JSON.stringify(rule.nodes, null, 2)}`,
     ].join('\n');
   });
 }
 
-type AnnotationMark = { path: string[], labels: string[] };
+type AnnotationMark = { path: string[]; labels: string[] };
 
-function shadowPathOf(target: unknown[]): string[] | undefined {
-  const isInsideIframe = target.length !== 1;
-  if (isInsideIframe)
-    return undefined;
-  const path: unknown[] = [target[0]].flat(Infinity);
-  if (!path.length || !path.every(step => typeof step === 'string'))
-    return undefined;
-  return path;
-}
-
-function buildAnnotationPlan(violations: AxeViolation[]) {
+async function annotateAndScreenshot(tab: Tab, violations: AxeViolation[], response: Response): Promise<string[]> {
   const marksByElement = new Map<string, AnnotationMark>();
   let totalNodes = 0;
   let unreachableNodes = 0;
@@ -148,8 +58,9 @@ function buildAnnotationPlan(violations: AxeViolation[]) {
   for (const violation of violations) {
     for (const node of violation.nodes) {
       totalNodes++;
-      const path = shadowPathOf(node.target ?? []);
-      if (!path) {
+      const target = node.target ?? [];
+      const path: unknown[] | undefined = target.length === 1 ? [target[0]].flat(Infinity) : undefined;
+      if (!path?.length || !path.every(step => typeof step === 'string')) {
         unreachableNodes++;
         continue;
       }
@@ -164,109 +75,43 @@ function buildAnnotationPlan(violations: AxeViolation[]) {
       queuedNodes++;
     }
   }
-  return { marks: [...marksByElement.values()], totalNodes, unreachableNodes, queuedNodes };
-}
-
-async function annotateAndScreenshot(tab: Tab, violations: AxeViolation[], response: Response): Promise<string[]> {
-  const { marks, totalNodes, unreachableNodes, queuedNodes } = buildAnnotationPlan(violations);
-  const { context, page } = tab;
-  const fileName = await context.outputFile(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
+  const marks = [...marksByElement.values()];
+  const fileName = await tab.context.outputFile(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
   const layerId = `mcp-a11y-annotation-layer-${crypto.randomUUID()}`;
   let markedNodes = 0;
   try {
-    markedNodes = await drawAnnotations(page, layerId, marks);
-    await page.screenshot({ path: fileName, fullPage: true });
+    markedNodes = await drawAnnotations(tab.page, layerId, marks);
+    await tab.page.screenshot({ path: fileName, fullPage: true });
   } finally {
-    await removeAnnotations(page, layerId);
+    await tab.page.evaluate(id => {
+      const layer: (HTMLElement & { mcpPausedAnimations?: Animation[] }) | null = document.getElementById(id);
+      layer?.mcpPausedAnimations?.forEach(a => a.play());
+      layer?.remove();
+    }, layerId);
   }
-
-  response.addFileResourceLink(fileName, {
-    name: 'scan-page-annotated-screenshot',
-    title: 'Annotated violation screenshot',
-    description: 'Full-page screenshot with violating elements outlined and labelled with their rule id.',
-    mimeType: 'image/png',
-  });
-
-  const truncatedNodes = totalNodes - unreachableNodes - queuedNodes;
-  const invisibleNodes = queuedNodes - markedNodes;
+  response.addFileResourceLink(fileName, { name: 'scan-page-annotated-screenshot', title: 'Annotated violation screenshot', description: 'Full-page screenshot with violating elements outlined and labelled with their rule id.', mimeType: 'image/png' });
   return [
     '',
     `Annotated screenshot: ${response.formatFilePath(fileName)}`,
     `Marked ${markedNodes} of ${totalNodes} violating nodes.`,
-    ...(markedNodes < totalNodes ? [
-      `Not marked: ${truncatedNodes} over the ${maxAnnotatedElements}-element annotation limit, ${invisibleNodes} hidden, zero-size or off-canvas, ${unreachableNodes} inside an iframe.`,
-    ] : []),
+    ...(markedNodes < totalNodes ? [`Not marked: ${totalNodes - unreachableNodes - queuedNodes} over the ${maxAnnotatedElements}-element annotation limit, ${queuedNodes - markedNodes} hidden, zero-size or off-canvas, ${unreachableNodes} inside an iframe.`] : []),
   ];
-}
-
-async function removeAnnotations(page: playwright.Page, layerId: string): Promise<void> {
-  await page.evaluate(id => {
-    const layer: (HTMLElement & { mcpPausedAnimations?: Animation[] }) | null = document.getElementById(id);
-    layer?.mcpPausedAnimations?.forEach(animation => animation.play());
-    layer?.remove();
-  }, layerId);
 }
 
 async function drawAnnotations(page: playwright.Page, layerId: string, marks: AnnotationMark[]): Promise<number> {
   return await page.evaluate(({ marks, layerId }) => {
     const probeSizePx = 100;
     const markerColor = '#e11d48';
-
-    function freezeRunningAnimations(): Animation[] {
-      const running = document.getAnimations().filter(animation => animation.playState === 'running');
-      for (const animation of running) {
-        animation.pause();
-        const completePendingPauseSynchronously = animation.currentTime;
-        animation.currentTime = completePendingPauseSynchronously;
-      }
-      return running;
+    const running = document.getAnimations().filter(a => a.playState === 'running');
+    for (const a of running) {
+      a.pause();
+      a.currentTime = a.currentTime;
     }
-
-    function importantDeclarations(css: string): string {
-      return css.replace(/;/g, '!important;');
-    }
-
-    function promoteToTopLayer(element: HTMLElement) {
-      try {
-        element.popover = 'manual';
-        element.showPopover();
-      } catch {
-        element.removeAttribute('popover');
-      }
-    }
-
-    function resolveThroughShadowRoots(path: string[]): Element | null {
-      let scope: Document | ShadowRoot | Element = document;
-      let element: Element | null = null;
-      for (const selector of path) {
-        element = scope.querySelector(selector);
-        if (!element)
-          return null;
-        scope = element.shadowRoot ?? element;
-      }
-      return element;
-    }
-
-    function measure(path: string[]): DOMRect | undefined {
-      try {
-        return resolveThroughShadowRoots(path)?.getBoundingClientRect();
-      } catch {
-        return undefined;
-      }
-    }
-
-    function isInsideDocument(rect: DOMRect, pageWidth: number, pageHeight: number): boolean {
-      return rect.right + window.scrollX > 0 && rect.bottom + window.scrollY > 0
-        && rect.left + window.scrollX < pageWidth && rect.top + window.scrollY < pageHeight;
-    }
-
-    const layer = Object.assign(document.createElement('div'), { mcpPausedAnimations: freezeRunningAnimations() });
-    layer.id = layerId;
-    layer.style.cssText = importantDeclarations(`display:block;position:absolute;left:0;top:0;right:auto;bottom:auto;margin:0;border:0;padding:0;background:none;overflow:visible;width:${probeSizePx}px;height:${probeSizePx}px;z-index:2147483647;pointer-events:none;visibility:visible;opacity:1;transform:none;filter:none;clip-path:none;animation:none;transition:none;`);
+    const layer = Object.assign(document.createElement('div'), { id: layerId, mcpPausedAnimations: running });
+    layer.style.cssText = `display:block;position:absolute;left:0;top:0;right:auto;bottom:auto;margin:0;border:0;padding:0;background:none;overflow:visible;width:${probeSizePx}px;height:${probeSizePx}px;z-index:2147483647;pointer-events:none;visibility:visible;opacity:1;transform:none;filter:none;clip-path:none;animation:none;transition:none;`.replace(/;/g, '!important;');
     const markerRoot = layer.attachShadow({ mode: 'open' });
     document.body.appendChild(layer);
-    promoteToTopLayer(layer);
-
+    try { layer.popover = 'manual'; layer.showPopover(); } catch { layer.removeAttribute('popover'); }
     const origin = layer.getBoundingClientRect();
     const scaleX = origin.width / probeSizePx || 1;
     const scaleY = origin.height / probeSizePx || 1;
@@ -274,11 +119,23 @@ async function drawAnnotations(page: playwright.Page, layerId: string, marks: An
     layer.style.setProperty('height', '0px', 'important');
     const pageWidth = document.documentElement.scrollWidth * scaleX;
     const pageHeight = document.documentElement.scrollHeight * scaleY;
-
     let marked = 0;
     for (const mark of marks) {
-      const rect = measure(mark.path);
-      if (!rect || rect.width === 0 || rect.height === 0 || !isInsideDocument(rect, pageWidth, pageHeight))
+      let rect: DOMRect | undefined;
+      try {
+        let scope: Document | ShadowRoot | Element = document;
+        let el: Element | null = null;
+        for (const selector of mark.path) {
+          el = scope.querySelector(selector);
+          if (!el)
+            break;
+          scope = el.shadowRoot ?? el;
+        }
+        rect = el?.getBoundingClientRect();
+      } catch {}
+      if (!rect?.width || !rect.height
+          || rect.right + window.scrollX <= 0 || rect.bottom + window.scrollY <= 0
+          || rect.left + window.scrollX >= pageWidth || rect.top + window.scrollY >= pageHeight)
         continue;
       const left = (rect.left - origin.left) / scaleX;
       const top = (rect.top - origin.top) / scaleY;
@@ -294,87 +151,49 @@ async function drawAnnotations(page: playwright.Page, layerId: string, marks: An
   }, { marks, layerId });
 }
 
-const snapshot = defineTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_snapshot',
-    title: 'Page snapshot',
-    description: 'Capture accessibility snapshot of the current page, this is better than screenshot',
-    inputSchema: snapshotSchema,
-    type: 'readOnly',
-  },
-
-  handle: async (context, params, response) => {
-    await context.ensureTab();
-    response.setIncludeSnapshot(params.compress, params.boxes);
-  },
-});
-
-const find = defineTabTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_find',
-    title: 'Find in page snapshot',
-    description: 'Search the accessibility snapshot of the current page for text or a regular expression. Returns matching snapshot nodes with a few lines of surrounding context, each shown under its path from the root of the tree.',
-    inputSchema: findSchema,
-    type: 'readOnly',
-  },
-
-  handle: async (tab, params, response) => {
-    const { query, matches } = findMatcher(params);
-    const lines = (await tab.page.ariaSnapshot({ mode: 'ai' })).split('\n');
-    const shownMatches: number[] = [];
-    let matchCount = 0;
-    for (let i = 0; i < lines.length; i++) {
-      if (!matches(lines[i]))
-        continue;
-      if (params.maxResults === undefined || matchCount < params.maxResults)
-        shownMatches.push(i);
-      matchCount++;
-    }
-    if (!matchCount) {
-      await writeFindResult(tab.context, params.filename, response, `No matches found for ${query}.`);
-      return;
-    }
-
-    const snippets = renderFindSnippets(lines, shownMatches);
-    const matchWord = matchCount === 1 ? 'match' : 'matches';
-    const header = shownMatches.length < matchCount
-      ? `Found ${matchCount} ${matchWord} for ${query} (showing first ${shownMatches.length}):`
-      : `Found ${matchCount} ${matchWord} for ${query}:`;
-    await writeFindResult(tab.context, params.filename, response, `${header}\n\n${snippets.join('\n\n----\n\n')}`);
-  },
-});
-
-const findContextLines = 3;
-
-function findMatcher(params: { text?: string, regex?: string }): { query: string, matches: (line: string) => boolean } {
-  if (params.regex) {
-    const { regex, display } = compileRegex(params.regex);
-    return { query: display, matches: line => regex.test(line) };
-  }
-  if (params.text === undefined)
-    throw new Error('Provide either text or regex.');
-  const needle = params.text.toLowerCase();
-  return { query: `"${params.text}"`, matches: line => line.toLowerCase().includes(needle) };
+function compileRegex(source: string): { regex: RE2; display: string } {
+  const literal = /^\/(.*)\/([a-z]*)$/.exec(source);
+  const pattern = literal ? literal[1] : source;
+  const flags = literal ? literal[2].replace(/g/g, '') : '';
+  return { regex: new RE2(pattern, flags), display: literal ? `/${pattern}/${flags}` : `/${pattern}/` };
 }
 
 function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
-  // Only the window starts and matches need ancestors, not trailing context.
-  const { indents, parents } = parentIndices(lines, shownMatches[shownMatches.length - 1]);
+  const lastMatch = shownMatches[shownMatches.length - 1];
+  const parents = new Int32Array(lastMatch + 1);
+  const indents = new Uint32Array(lastMatch + 1);
+  const stack: number[] = [];
+  for (let i = 0; i <= lastMatch; i++) {
+    indents[i] = lines[i].length - lines[i].trimStart().length;
+    while (stack.length && indents[stack[stack.length - 1]] >= indents[i])
+      stack.pop();
+    parents[i] = stack[stack.length - 1] ?? -1;
+    if (indents[i] !== lines[i].length)
+      stack.push(i);
+  }
   const pathToMatches = new Uint8Array(parents.length);
   for (const match of shownMatches) {
     for (let current = match; current !== -1 && !pathToMatches[current]; current = parents[current])
       pathToMatches[current] = 1;
   }
-
-  return mergedContextWindows(shownMatches, lines.length).map(window => {
-    const indices = pathIndices(parents, window.start);
+  const windows: { start: number; end: number }[] = [];
+  for (const line of shownMatches) {
+    const start = Math.max(0, line - findContextLines);
+    const end = Math.min(lines.length - 1, line + findContextLines);
+    const last = windows[windows.length - 1];
+    if (last && start <= last.end + 1)
+      last.end = Math.max(last.end, end);
+    else
+      windows.push({ start, end });
+  }
+  return windows.map(window => {
+    const indices: number[] = [];
+    for (let current = window.start; current !== -1; current = parents[current])
+      indices.push(current);
+    indices.reverse();
     const out: string[] = [];
-    indices.forEach((index, position) => {
-      const previous = indices[position - 1];
-      const skippedLines = position > 0 && index > previous + 1;
-      if (skippedLines && !pathToMatches[index] && !pathToMatches[previous])
+    indices.forEach((index, pos) => {
+      if (pos > 0 && index > indices[pos - 1] + 1 && !pathToMatches[index] && !pathToMatches[indices[pos - 1]])
         out.push(' '.repeat(indents[index]) + '...');
       out.push(lines[index]);
     });
@@ -382,20 +201,6 @@ function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
       out.push(lines[i]);
     return truncateDataUrls(out.join('\n'));
   });
-}
-
-function mergedContextWindows(matches: number[], lineCount: number): { start: number, end: number }[] {
-  const windows: { start: number, end: number }[] = [];
-  for (const line of matches) {
-    const start = Math.max(0, line - findContextLines);
-    const end = Math.min(lineCount - 1, line + findContextLines);
-    const last = windows[windows.length - 1];
-    if (last && start <= last.end + 1)
-      last.end = Math.max(last.end, end);
-    else
-      windows.push({ start, end });
-  }
-  return windows;
 }
 
 async function writeFindResult(context: Tab['context'], filename: string | undefined, response: Response, result: string) {
@@ -410,184 +215,186 @@ async function writeFindResult(context: Tab['context'], filename: string | undef
   response.addResult(`Saved find results as ${response.formatFilePath(file)}`);
 }
 
-function compileRegex(source: string): { regex: RE2, display: string } {
-  const literal = /^\/(.*)\/([a-z]*)$/.exec(source);
-  const pattern = literal ? literal[1] : source;
-  const flags = literal ? literal[2].replace(/g/g, '') : '';
-  return {
-    regex: new RE2(pattern, flags),
-    display: literal ? `/${pattern}/${flags}` : `/${pattern}/`,
-  };
-}
-
-function isValidRegex(source: string): boolean {
-  try {
-    compileRegex(source);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function parentIndices(lines: string[], lastMatch: number) {
-  const parents = new Int32Array(lastMatch + 1);
-  const indents = new Uint32Array(lastMatch + 1);
-  const stack: number[] = [];
-  for (let i = 0; i <= lastMatch; i++) {
-    indents[i] = lines[i].length - lines[i].trimStart().length;
-    while (stack.length && indents[stack[stack.length - 1]] >= indents[i])
-      stack.pop();
-    parents[i] = stack[stack.length - 1] ?? -1;
-    if (indents[i] !== lines[i].length)
-      stack.push(i);
-  }
-  return { indents, parents };
-}
-
-function pathIndices(parents: Int32Array, index: number): number[] {
-  const result: number[] = [];
-  for (let current = index; current !== -1; current = parents[current])
-    result.push(current);
-  return result.reverse();
-}
-
-export const elementSchema = z.object({
-  element: z.string().describe('Human-readable element description used to obtain permission to interact with the element'),
-  ref: z.string().describe('Exact target element reference from the page snapshot'),
-});
-
-async function runLocatorAction(
-  tab: Tab,
-  target: { element: string; ref: string },
-  response: Response,
-  formatCall: (code: string) => string,
-  action: (locator: playwright.Locator) => Promise<unknown>
-) {
+async function runLocatorAction(tab: Tab, target: { element: string; ref: string }, response: Response, formatCall: (code: string) => string, action: (locator: playwright.Locator) => Promise<unknown>) {
   response.setIncludeSnapshot();
   const { locator, code } = await resolveLocator(tab, target);
   response.addCode(`await ${formatCall(code)};`);
   await tab.waitForCompletion(() => action(locator));
 }
 
-const clickSchema = elementSchema.extend({
-  doubleClick: z.boolean().optional().describe('Whether to perform a double click instead of a single click'),
-  button: mouseButtonSchema,
-});
-
-const click = defineTabTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_click',
-    title: 'Click',
-    description: 'Perform click on a web page',
-    inputSchema: clickSchema,
-    type: 'destructive',
-  },
-
-  handle: async (tab, params, response) => {
-    const button = params.button;
-    const method = params.doubleClick ? 'dblclick' : 'click';
-    await runLocatorAction(tab, params, response, code => `${code}.${method}(${button ? `{ button: '${button}' }` : ''})`, locator => locator[method]({ button }));
-  },
-});
-
-const drag = defineTabTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_drag',
-    title: 'Drag mouse',
-    description: 'Perform drag and drop between two elements',
-    inputSchema: z.object({
-      startElement: z.string().describe('Human-readable source element description used to obtain the permission to interact with the element'),
-      startRef: z.string().describe('Exact source element reference from the page snapshot'),
-      endElement: z.string().describe('Human-readable target element description used to obtain the permission to interact with the element'),
-      endRef: z.string().describe('Exact target element reference from the page snapshot'),
-    }),
-    type: 'destructive',
-  },
-
-  handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    const [startLocator, endLocator] = await tab.refLocators([
-      { ref: params.startRef, element: params.startElement },
-      { ref: params.endRef, element: params.endElement },
-    ]);
-
-    // Generate the code first: resolving locators waits on page scripts, which a dialog opened by the drag blocks.
-    response.addCode(`await page.${await generateLocator(startLocator)}.dragTo(page.${await generateLocator(endLocator)});`);
-
-    await tab.waitForCompletion(() => startLocator.dragTo(endLocator));
-  },
-});
-
-const dropSchema = elementSchema.extend({
-  paths: z.array(z.string()).optional().describe('The absolute paths of the files to drop onto the element. Can be a single file or multiple files.'),
-  data: z.record(z.string(), z.string()).optional().describe('Clipboard-like payload to drop onto the element, as a map of mime type to value, for example { "text/plain": "hello", "text/uri-list": "https://example.com" }'),
-}).superRefine((params, context) => {
-  if (!params.paths?.length && !Object.keys(params.data ?? {}).length)
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide "paths", "data" or both to describe what to drop onto the element.' });
-});
-
-const drop = defineTabTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_drop',
-    title: 'Drop onto element',
-    description: 'Simulate an external drag and drop of files or clipboard-like data onto an element',
-    inputSchema: dropSchema,
-    type: 'destructive',
-  },
-
-  handle: async (tab, params, response) => {
-    const payload: { files?: string[], data?: Record<string, string> } = {};
-    if (params.paths?.length)
-      payload.files = params.paths;
-    if (Object.keys(params.data ?? {}).length)
-      payload.data = params.data;
-
-    const files = payload.files ? await prepareUploadFiles(tab.context.config, payload.files) : undefined;
-    await runLocatorAction(tab, params, response, code => `${code}.drop(${JSON.stringify(payload)})`, locator => locator.drop(files ? { ...payload, files } : payload));
-  },
-});
-
-const hover = defineTabTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_hover',
-    title: 'Hover mouse',
-    description: 'Hover over element on page',
-    inputSchema: elementSchema,
-    type: 'readOnly',
-  },
-
-  handle: (tab, params, response) => runLocatorAction(tab, params, response, code => `${code}.hover()`, locator => locator.hover()),
-});
-
-const selectOptionSchema = elementSchema.extend({
-  values: z.array(z.string()).describe('Array of values to select in the dropdown. This can be a single value or multiple values.'),
-});
-
-const selectOption = defineTabTool({
-  capability: 'core',
-  schema: {
-    name: 'browser_select_option',
-    title: 'Select option',
-    description: 'Select an option in a dropdown',
-    inputSchema: selectOptionSchema,
-    type: 'destructive',
-  },
-
-  handle: (tab, params, response) => runLocatorAction(tab, params, response, code => `${code}.selectOption(${javascript.formatObject(params.values)})`, locator => locator.selectOption(params.values)),
-});
-
 export default [
-  snapshot,
-  find,
-  click,
-  drag,
-  drop,
-  hover,
-  selectOption,
-  scanPage
+  defineTool({
+    capability: 'core',
+    schema: {
+      name: 'browser_snapshot', title: 'Page snapshot', type: 'readOnly',
+      description: 'Capture accessibility snapshot of the current page, this is better than screenshot',
+      inputSchema: z.object({
+        compress: z.boolean().optional().describe('Collapse repeated non-interactive ARIA nodes in large snapshots when a repeated structural pattern appears more than 100 times. Keeps the first 10 examples of each collapsed pattern. Use browser_evaluate() to retrieve the full list if needed.'),
+        boxes: z.boolean().optional().describe('Include each element\'s bounding box as [box=x,y,width,height]. Coordinates are viewport-relative, in CSS pixels (Element.getBoundingClientRect). Overrides snapshot.boxes for this call.'),
+      }),
+    },
+    handle: async (context, params, response) => {
+      await context.ensureTab();
+      response.setIncludeSnapshot(params.compress, params.boxes);
+    },
+  }),
+  defineTabTool({
+    capability: 'core',
+    schema: {
+      name: 'browser_find', title: 'Find in page snapshot', type: 'readOnly',
+      description: 'Search the accessibility snapshot of the current page for text or a regular expression. Returns matching snapshot nodes with a few lines of surrounding context, each shown under its path from the root of the tree.',
+      inputSchema: z.object({
+        text: z.string().optional().describe('Plain text to search for in the page snapshot (case-insensitive substring match). Provide either text or regex, not both.'),
+        regex: z.string().optional().refine(value => {
+          if (!value)
+            return true;
+          try { compileRegex(value); return true; } catch { return false; }
+        }, { message: 'Invalid regular expression' }).describe('Regular expression to search for in the page snapshot. Matching is case-sensitive by default; wrap the pattern in slashes to add flags, e.g. "/error/i" for case-insensitive. Provide either text or regex, not both.'),
+        maxResults: z.number().int().min(1).optional().describe('Maximum number of matching lines to return inline or save to a file. Must be a positive integer. Defaults to returning all matches.'),
+        filename: z.string().optional().describe('Save results to this filename in the configured output directory instead of returning them inline. Existing files are never overwritten. The same maxResults limit applies.'),
+      }).superRefine((params, ctx) => {
+        if (!params.text && !params.regex)
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide either "text" or "regex" to search for.' });
+        if (params.text && params.regex)
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide only one of "text" or "regex", not both.' });
+      }),
+    },
+    handle: async (tab, params, response) => {
+      const compiled = params.regex ? compileRegex(params.regex) : undefined;
+      if (!compiled && params.text === undefined)
+        throw new Error('Provide either text or regex.');
+      const needle = params.text?.toLowerCase() ?? '';
+      const query = compiled ? compiled.display : `"${params.text}"`;
+      const matches = compiled ? (line: string) => compiled.regex.test(line) : (line: string) => line.toLowerCase().includes(needle);
+      const lines = (await tab.page.ariaSnapshot({ mode: 'ai' })).split('\n');
+      const shownMatches: number[] = [];
+      let matchCount = 0;
+      for (let i = 0; i < lines.length; i++) {
+        if (!matches(lines[i]))
+          continue;
+        if (params.maxResults === undefined || matchCount < params.maxResults)
+          shownMatches.push(i);
+        matchCount++;
+      }
+      if (!matchCount) {
+        await writeFindResult(tab.context, params.filename, response, `No matches found for ${query}.`);
+        return;
+      }
+      const matchWord = matchCount === 1 ? 'match' : 'matches';
+      const header = shownMatches.length < matchCount
+        ? `Found ${matchCount} ${matchWord} for ${query} (showing first ${shownMatches.length}):`
+        : `Found ${matchCount} ${matchWord} for ${query}:`;
+      await writeFindResult(tab.context, params.filename, response, `${header}\n\n${renderFindSnippets(lines, shownMatches).join('\n\n----\n\n')}`);
+    },
+  }),
+  defineTabTool({
+    capability: 'core',
+    schema: {
+      name: 'browser_click', title: 'Click', description: 'Perform click on a web page', type: 'destructive',
+      inputSchema: elementSchema.extend({
+        doubleClick: z.boolean().optional().describe('Whether to perform a double click instead of a single click'),
+        button: mouseButtonSchema,
+      }),
+    },
+    handle: (tab, params, response) => {
+      const { button } = params;
+      const method = params.doubleClick ? 'dblclick' : 'click';
+      return runLocatorAction(tab, params, response, code => `${code}.${method}(${button ? `{ button: '${button}' }` : ''})`, locator => locator[method]({ button }));
+    },
+  }),
+  defineTabTool({
+    capability: 'core',
+    schema: {
+      name: 'browser_drag', title: 'Drag mouse', description: 'Perform drag and drop between two elements', type: 'destructive',
+      inputSchema: z.object({
+        startElement: z.string().describe('Human-readable source element description used to obtain the permission to interact with the element'),
+        startRef: z.string().describe('Exact source element reference from the page snapshot'),
+        endElement: z.string().describe('Human-readable target element description used to obtain the permission to interact with the element'),
+        endRef: z.string().describe('Exact target element reference from the page snapshot'),
+      }),
+    },
+    handle: async (tab, params, response) => {
+      response.setIncludeSnapshot();
+      const [startLocator, endLocator] = await tab.refLocators([
+        { ref: params.startRef, element: params.startElement },
+        { ref: params.endRef, element: params.endElement },
+      ]);
+      response.addCode(`await page.${await generateLocator(startLocator)}.dragTo(page.${await generateLocator(endLocator)});`);
+      await tab.waitForCompletion(() => startLocator.dragTo(endLocator));
+    },
+  }),
+  defineTabTool({
+    capability: 'core',
+    schema: {
+      name: 'browser_drop', title: 'Drop onto element', type: 'destructive',
+      description: 'Simulate an external drag and drop of files or clipboard-like data onto an element',
+      inputSchema: elementSchema.extend({
+        paths: z.array(z.string()).optional().describe('The absolute paths of the files to drop onto the element. Can be a single file or multiple files.'),
+        data: z.record(z.string(), z.string()).optional().describe('Clipboard-like payload to drop onto the element, as a map of mime type to value, for example { "text/plain": "hello", "text/uri-list": "https://example.com" }'),
+      }).superRefine((params, ctx) => {
+        if (!params.paths?.length && !Object.keys(params.data ?? {}).length)
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide "paths", "data" or both to describe what to drop onto the element.' });
+      }),
+    },
+    handle: async (tab, params, response) => {
+      const payload: { files?: string[]; data?: Record<string, string> } = {};
+      if (params.paths?.length)
+        payload.files = params.paths;
+      if (Object.keys(params.data ?? {}).length)
+        payload.data = params.data;
+      const files = payload.files ? await prepareUploadFiles(tab.context.config, payload.files) : undefined;
+      await runLocatorAction(tab, params, response, code => `${code}.drop(${JSON.stringify(payload)})`, locator => locator.drop(files ? { ...payload, files } : payload));
+    },
+  }),
+  defineTabTool({
+    capability: 'core',
+    schema: { name: 'browser_hover', title: 'Hover mouse', description: 'Hover over element on page', inputSchema: elementSchema, type: 'readOnly' },
+    handle: (tab, params, response) => runLocatorAction(tab, params, response, code => `${code}.hover()`, locator => locator.hover()),
+  }),
+  defineTabTool({
+    capability: 'core',
+    schema: {
+      name: 'browser_select_option', title: 'Select option', description: 'Select an option in a dropdown', type: 'destructive',
+      inputSchema: elementSchema.extend({ values: z.array(z.string()).describe('Array of values to select in the dropdown. This can be a single value or multiple values.') }),
+    },
+    handle: (tab, params, response) => runLocatorAction(tab, params, response, code => `${code}.selectOption(${javascript.formatObject(params.values)})`, locator => locator.selectOption(params.values)),
+  }),
+  defineTool({
+    capability: 'core',
+    schema: {
+      name: 'scan_page', title: 'Scan page for accessibility violations', description: 'Scan the current page for accessibility violations using Axe', type: 'destructive',
+      inputSchema: z.object({
+        violationsTag: axeScanSchema.shape.violationsTag.describe('Axe tags to scan for. Defaults to the WCAG and Section 508 conformance tags, so a default report means "this fails a conformance criterion". The category tags ("cat.*") and "best-practice" also select rules that are not conformance failures, so they must be requested explicitly.'),
+        includeIncomplete: z.boolean().default(true).describe('Include Axe "incomplete" results — checks Axe could not decide automatically (e.g. contrast over an image). Inspect the page yourself to resolve them.'),
+        maxNodesPerViolation: axeScanSchema.shape.maxNodesPerViolation.describe('Maximum inline examples per rule. Set retainFindings to page through all observed findings without rescanning.'),
+        retainFindings: z.boolean().optional().describe('Keep the original deduplicated violation and reported incomplete nodes in this session. Off by default. Later retrieval requires the findings lookup tool to be enabled.'),
+        annotateScreenshot: z.boolean().default(false).describe(`Capture a full-page PNG with every violating element outlined and labelled with its rule ids, then remove the markers. Off by default because screenshots are expensive. At most ${maxAnnotatedElements} elements are marked; nodes that are hidden, zero-size, off-canvas, or inside an iframe cannot be marked and are reported as skipped.`),
+        ...axeFilters,
+      }),
+    },
+    handle: async (context, params, response) => {
+      const tab = context.currentTabOrDie();
+      const results = await measure('page.scan', () => runAxeScan(tab.page, axeScanOptions(params)));
+      const violations = prepareAxeResults(results.violations, params.maxNodesPerViolation);
+      await observations.getStore()?.page(tab.page, false, summarizeAxeViolations(violations.deduped));
+      const incomplete = params.includeIncomplete ? prepareAxeResults(results.incomplete, params.maxNodesPerViolation) : undefined;
+      const annotationLines = params.annotateScreenshot ? await annotateAndScreenshot(tab, violations.deduped, response) : [];
+      const incompleteCount = params.includeIncomplete ? `Incomplete: ${results.incomplete.length}, ` : '';
+      response.addResult([
+        `URL: ${results.url}`, '',
+        `Violations: ${results.violations.length}, ${incompleteCount}Passes: ${results.passes.length}, Inapplicable: ${results.inapplicable.length}`,
+        ...unscannedFrameLines(results.unscannedFrames),
+        ...annotationLines,
+      ].join('\n'));
+      for (const line of renderAxeRules(violations, 'Violation', 'Violations', true, params.retainFindings))
+        response.addResult(line);
+      if (incomplete?.trimmed.length) {
+        response.addResult(`\nIncomplete (needs review — Axe could not decide, verify these on the page): ${incomplete.trimmed.length} rule(s)`);
+        for (const line of renderAxeRules(incomplete, 'Incomplete', 'Nodes', false, params.retainFindings))
+          response.addResult(line);
+      }
+      if (params.retainFindings)
+        stageScanFindings(context, response, violations.deduped, incomplete?.deduped ?? []);
+    },
+  }),
 ];

@@ -22,11 +22,8 @@ import { printToStderr } from '../utils/terminal.js';
 import type { ServerBackendFactory } from './server.js';
 
 export async function start(serverBackendFactory: ServerBackendFactory, options: { host?: string; port?: number; authToken?: string }) {
-  if (options.port === undefined) {
-    await connect(serverBackendFactory, new StdioServerTransport(), false);
-    return;
-  }
-
+  if (options.port === undefined)
+    return await connect(serverBackendFactory, new StdioServerTransport(), false);
   const httpServer = await startHttpServer(options);
   try {
     await installHttpTransport(httpServer, serverBackendFactory, { authToken: options.authToken });
@@ -35,17 +32,12 @@ export async function start(serverBackendFactory: ServerBackendFactory, options:
     throw error;
   }
   const url = httpAddressToString(httpServer.address());
-
-  const clientConfig: { url: string; headers?: { Authorization: string } } = {
-    url: `${url}/mcp`
-  };
+  const clientConfig: { url: string; headers?: { Authorization: string } } = { url: `${url}/mcp` };
   if (options.authToken !== undefined)
     clientConfig.headers = { Authorization: 'Bearer <YOUR_AUTH_TOKEN>' };
-  const mcpConfig = { mcpServers: { [serverBackendFactory.nameInConfig]: clientConfig } };
-  const message = [
+  printToStderr([
     `Listening on ${url}`,
     options.authToken !== undefined ? 'Put this in your client config and replace <YOUR_AUTH_TOKEN> locally with your configured token:' : 'Put this in your client config:',
-    JSON.stringify(mcpConfig, undefined, 2),
-  ].join('\n');
-  printToStderr(message);
+    JSON.stringify({ mcpServers: { [serverBackendFactory.nameInConfig]: clientConfig } }, undefined, 2),
+  ].join('\n'));
 }

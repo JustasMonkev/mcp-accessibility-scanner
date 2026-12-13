@@ -1,23 +1,22 @@
-import { observations, measure } from '../../utils/telemetry.js';
 import { createHash } from 'node:crypto';
-import { rejectOnAbort } from '../../utils/timeout.js';
 import RE2 from 're2';
+import { z } from 'zod';
 import type { Page, Request, Response } from 'playwright-core';
 import type { FullConfig } from '../../config.js';
-import { z } from 'zod';
-import { defineTabTool } from '../tool.js';
-import { reserveReportPath, writeJsonReport } from './report.js';
-import type { JsonReportResource } from './report.js';
 import type { Response as ToolResponse } from '../../response.js';
-import { TabEvents, type Tab } from '../../browser/tab.js';
 import type { Context } from '../../browser/context.js';
+import { TabEvents, type Tab } from '../../browser/tab.js';
+import { observations, measure } from '../../utils/telemetry.js';
+import { rejectOnAbort } from '../../utils/timeout.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
-import { HtmlPatternGroups } from '../../utils/crawl/htmlPatterns.js';
 import { errorMessage, logUnhandledError } from '../../utils/log.js';
 import { isHttpUrl } from '../../utils/url/httpUrl.js';
 import { isUrlAllowedByOriginPolicy } from '../../utils/url/originPolicy.js';
+import { HtmlPatternGroups } from '../../utils/crawl/htmlPatterns.js';
 import { extractSitemapPages } from '../../utils/crawl/sitemap.js';
 import { selectRepresentativeUrls } from '../../utils/crawl/representativeUrls.js';
+import { defineTabTool } from '../tool.js';
+import { orNone, reserveReportPath, writeJsonReport } from './report.js';
 import {
   assertRuleOptionsValid,
   axeReportOptions,
@@ -31,20 +30,11 @@ import {
   type AxeViolation,
 } from './axe.js';
 
-type CrawlItem = {
-  url: string;
-  depth: number;
-  discoveredFrom: string | null;
-};
-
+type CrawlItem = { url: string; depth: number; discoveredFrom: string | null };
 type PageScanStatus = 'scanned' | 'error' | 'skipped';
-
-type PageReport = {
-  url: string;
+type PageReport = CrawlItem & {
   auditedUrl: string | null;
   title: string;
-  depth: number;
-  discoveredFrom: string | null;
   status: PageScanStatus;
   error: string | null;
   skipReason: string | null;
@@ -53,10 +43,7 @@ type PageReport = {
   incomplete: AxeViolation[];
   unscannedFrames: string[];
 };
-
-type RuleMetadata = Omit<AxeViolation, 'nodes'>;
-
-type SummaryViolation = RuleMetadata & {
+type SummaryViolation = Omit<AxeViolation, 'nodes'> & {
   pagesAffected: string[];
   totalOccurrences: number;
   uniqueOccurrences: number;
@@ -64,79 +51,44 @@ type SummaryViolation = RuleMetadata & {
   similarPatternsCapped: boolean;
   sampleNodes: (AxeNode & { pageUrl: string })[];
 };
-
-type SummaryReport = {
-  violationWitnessPages: { url: string, newRuleIds: string[] }[];
-  totals: {
-    scannedPages: number;
-    erroredPages: number;
-    skippedUrls: number;
-    queuedUrls: number;
-  };
-  violations: SummaryViolation[];
-  incomplete: SummaryViolation[];
-};
-
-type ViolationSummaryAggregate = {
-  rule: RuleMetadata;
+type ViolationAggregate = {
+  rule: Omit<AxeViolation, 'nodes'>;
   pagesAffected: Set<string>;
   totalOccurrences: number;
   fingerprints: Set<string>;
   patterns: HtmlPatternGroups<SummaryViolation['sampleNodes'][number]>;
 };
+type RepresentativeSelection = { candidates: number; selected: number; complete: boolean };
+type ListedPage = Pick<CrawlItem, 'url' | 'discoveredFrom'>;
+type SessionLoss = { url: string; cookies: string[]; concurrentUrls?: string[] };
 
-const defaultIgnoreQueryParams = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid'];
-const defaultExcludePathPatterns = ['logout|signout'];
-
-const maxExcludeRegexPatternLength = 200;
-
-const maxSampleNodes = 3;
-const maxSimilarPatterns = 50;
-const maxGroupedOccurrences = 500;
-
-const impactPriority: Record<string, number> = {
-  critical: 0,
-  serious: 1,
-  moderate: 2,
-  minor: 3,
-  unknown: 4,
-};
-
-const crawlStrategySchema = z.enum(['links', 'nav', 'sitemap', 'provided']);
-const pageSelectionSchema = z.enum(['discovery', 'representative']);
+const impactPriority: Record<string, number> = { critical: 0, serious: 1, moderate: 2, minor: 3, unknown: 4 };
+const progressVerbs: Record<PageScanStatus, string> = { scanned: 'Scanned', error: 'Failed', skipped: 'Skipped' };
 
 const auditSiteSchema = z.object({
   startUrl: z.string().optional().describe('URL to start the crawl from. Defaults to the current tab URL.'),
-  strategy: crawlStrategySchema.default('links').describe('How to discover pages to scan.'),
+  strategy: z.enum(['links', 'nav', 'sitemap', 'provided']).default('links').describe('How to discover pages to scan.'),
   urls: z.array(z.string()).optional().describe('Explicit URL list when strategy is "provided".'),
   sitemapUrl: z.string().optional().describe('URL of the sitemap to fetch when strategy is "sitemap".'),
   maxPages: z.number().int().min(1).max(200).default(25).describe('Maximum pages to scan.'),
   maxDepth: z.number().int().min(0).max(5).default(2).describe('Maximum crawl depth for link strategy.'),
-  pageSelection: pageSelectionSchema.default('discovery').describe('Which URLs fill maxPages when strategy is "sitemap" or "provided" lists more. "discovery" takes them in listed order; "representative" builds a tree of URL templates (host, path, query; id-like parts masked). Every branch of a group gets a page when its share of the budget covers its branches (so every top-level section is scanned when maxPages is at least their number); the rest go by exact k-median, which favors populous groups.'),
+  pageSelection: z.enum(['discovery', 'representative']).default('discovery').describe('Which URLs fill maxPages when strategy is "sitemap" or "provided" lists more. "discovery" takes them in listed order; "representative" builds a tree of URL templates (host, path, query; id-like parts masked). Every branch of a group gets a page when its share of the budget covers its branches (so every top-level section is scanned when maxPages is at least their number); the rest go by exact k-median, which favors populous groups.'),
   sameOriginOnly: z.boolean().default(true).describe('Restrict crawl to the start origin/host.'),
   includeSubdomains: z.boolean().default(false).describe('Only applies when sameOriginOnly=true. When enabled, also allows subdomains of the start host (e.g. blog.example.com when start host is example.com). Ignored when sameOriginOnly=false.'),
-  excludePathPatterns: z.array(z.string()).default(defaultExcludePathPatterns).describe('Regex patterns applied to pathname+query. Avoid complex nested quantifiers to prevent performance issues.'),
-  ignoreQueryParams: z.array(z.string()).default(defaultIgnoreQueryParams).describe('Query parameters dropped during URL normalization.'),
+  excludePathPatterns: z.array(z.string()).default(['logout|signout']).describe('Regex patterns applied to pathname+query. Avoid complex nested quantifiers to prevent performance issues.'),
+  ignoreQueryParams: z.array(z.string()).default(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid']).describe('Query parameters dropped during URL normalization.'),
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
   waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Extra wait after navigation before scanning.'),
   concurrency: z.number().int().min(1).max(8).default(4).describe('Pages audited at the same time, each in its own temporary tab. Discovered links are queued in visit order, so the same pages are chosen as with 1. Use 1 when pages depend on sessionStorage set by earlier crawled pages, or to pin a lost session cookie on exactly one page.'),
   ...axeScanSchema.shape,
-}).superRefine((value, context) => {
-  if (value.strategy === 'provided' && !value.urls?.length) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['urls'],
-      message: 'urls is required when strategy="provided"',
-    });
-  }
-  if (value.pageSelection === 'representative' && value.strategy !== 'sitemap' && value.strategy !== 'provided') {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['pageSelection'],
-      message: 'pageSelection="representative" requires strategy="sitemap" or strategy="provided"',
-    });
-  }
+}).superRefine((value, ctx) => {
+  if (value.strategy === 'provided' && !value.urls?.length)
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['urls'], message: 'urls is required when strategy="provided"' });
+  if (value.pageSelection === 'representative' && value.strategy !== 'sitemap' && value.strategy !== 'provided')
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['pageSelection'], message: 'pageSelection="representative" requires strategy="sitemap" or strategy="provided"' });
 });
+
+type AuditSiteParams = z.output<typeof auditSiteSchema>;
 
 function resolveStartUrl(params: AuditSiteParams, activeTabUrl: string): URL {
   if (params.startUrl === undefined && params.strategy === 'provided') {
@@ -146,56 +98,104 @@ function resolveStartUrl(params: AuditSiteParams, activeTabUrl: string): URL {
         return candidate;
     }
   }
-  const startUrlValue = params.startUrl ?? activeTabUrl;
-  const startUrl = URL.parse(startUrlValue);
+  const value = params.startUrl ?? activeTabUrl;
+  const startUrl = URL.parse(value);
   if (!startUrl)
-    throw new Error(`Invalid start URL "${startUrlValue}". Provide params.startUrl with an absolute http(s) URL or navigate the active tab (currently "${activeTabUrl}") first.`);
+    throw new Error(`Invalid start URL "${value}". Provide params.startUrl with an absolute http(s) URL or navigate the active tab (currently "${activeTabUrl}") first.`);
   if (!isHttpUrl(startUrl))
-    throw new Error(`Start URL must use http:// or https://. Received "${startUrlValue}" (active tab: "${activeTabUrl}").`);
+    throw new Error(`Start URL must use http:// or https://. Received "${value}" (active tab: "${activeTabUrl}").`);
   return startUrl;
 }
 
-type CrawlCookie = { name: string, expires: number };
-
-function cookieIdentity(cookie: { name: string, domain: string, path: string }): string {
-  return `${cookie.name}\n${cookie.domain}\n${cookie.path}`;
-}
-
-async function readCrawlCookies(page: Page, urls: string[]): Promise<Map<string, CrawlCookie>> {
-  const cookies = await page.context().cookies(urls);
-  return new Map(cookies.map(cookie => [cookieIdentity(cookie), { name: cookie.name, expires: cookie.expires }]));
-}
-
-async function findCookieLoss(
-  page: Page,
-  urls: string[],
-  baseline: Map<string, CrawlCookie>,
-  url: string
-): Promise<{ url: string, cookies: string[], identities: string[] } | null> {
-  const current = await readCrawlCookies(page, urls).catch(() => null);
-  if (!current)
-    return null;
-  const now = Date.now();
-  const missing = [...baseline]
-      .filter(([identity, cookie]) => !current.has(identity) && !(cookie.expires > 0 && cookie.expires * 1000 <= now));
-  if (!missing.length)
-    return null;
+function createCrawlScope(startUrl: URL, params: AuditSiteParams) {
+  const ignoredParams = new Set(params.ignoreQueryParams.map(p => p.toLowerCase()));
+  const excludePatterns = params.excludePathPatterns.map((pattern, index) => {
+    if (pattern.length > 200)
+      throw new Error(`excludePathPatterns[${index}] is too long (${pattern.length}). Maximum supported length is 200.`);
+    try {
+      return new RE2(pattern, 'i');
+    } catch (error) {
+      throw new Error(`Invalid regex in excludePathPatterns[${index}] ("${pattern}"): ${errorMessage(error)}`, { cause: error });
+    }
+  });
+  const allowsOrigin = (url: URL): boolean => {
+    if (!params.sameOriginOnly)
+      return true;
+    if (!params.includeSubdomains)
+      return url.origin === startUrl.origin;
+    return (url.hostname === startUrl.hostname || url.hostname.endsWith(`.${startUrl.hostname}`)) && url.protocol === startUrl.protocol;
+  };
+  const excludesPath = (url: URL) => excludePatterns.some(pattern => pattern.test(url.pathname + url.search));
   return {
-    url,
-    cookies: [...new Set(missing.map(([, cookie]) => cookie.name))],
-    identities: missing.map(([identity]) => identity),
+    startUrl,
+    assertIncludes: (url: URL, description: string) => {
+      if (!allowsOrigin(url) || excludesPath(url))
+        throw new Error(`${description} is outside the allowed crawl scope (start origin ${startUrl.origin}).`);
+    },
+    admit: (rawUrl: string): string | null => {
+      const url = URL.parse(rawUrl, startUrl);
+      if (!url || !isHttpUrl(url))
+        return null;
+      url.hash = '';
+      for (const key of [...url.searchParams.keys()]) {
+        if (ignoredParams.has(key.toLowerCase()))
+          url.searchParams.delete(key);
+      }
+      url.searchParams.sort();
+      return allowsOrigin(url) && !excludesPath(url) ? url.toString() : null;
+    },
   };
 }
 
-async function readPage(page: Page, linkSelector: string): Promise<{ title: string, links: string[] }> {
-  return await page.evaluate(selector => ({
-    title: document.title,
-    links: selector
-      ? Array.from(document.querySelectorAll<HTMLAnchorElement>(selector))
-          .map(anchor => anchor.href)
-          .filter(Boolean)
-      : [],
-  }), linkSelector);
+type CrawlScope = ReturnType<typeof createCrawlScope>;
+
+function createFrontier(scope: CrawlScope, maxPages: number) {
+  const queue: CrawlItem[] = [];
+  const seen = new Set<string>();
+  const state = { queue, skippedUrls: 0, representativeSelection: null as RepresentativeSelection | null };
+  const admitUnseen = (rawUrl: string): string | null => {
+    const url = scope.admit(rawUrl);
+    if (!url || seen.has(url)) {
+      state.skippedUrls++;
+      return null;
+    }
+    return url;
+  };
+  const enqueue = (pages: string[] | ListedPage[], depth = 0, discoveredFrom: string | null = null) => {
+    for (let index = 0; index < pages.length; index++) {
+      if (seen.size >= maxPages) {
+        state.skippedUrls += pages.length - index;
+        return;
+      }
+      const raw = pages[index];
+      const page = typeof raw === 'string' ? { url: raw, discoveredFrom } : raw;
+      const url = admitUnseen(page.url);
+      if (!url)
+        continue;
+      queue.push({ url, depth, discoveredFrom: page.discoveredFrom });
+      seen.add(url);
+    }
+  };
+  const enqueueListed = (pages: string[] | ListedPage[], pageSelection: AuditSiteParams['pageSelection']) => {
+    if (pageSelection !== 'representative')
+      return enqueue(pages);
+    const candidates = new Map<string, string | null>();
+    for (const raw of pages) {
+      const { url, discoveredFrom } = typeof raw === 'string' ? { url: raw, discoveredFrom: null } : raw;
+      const admitted = admitUnseen(url);
+      if (!admitted)
+        continue;
+      if (candidates.has(admitted))
+        state.skippedUrls++;
+      else
+        candidates.set(admitted, discoveredFrom);
+    }
+    const { urls: selected, complete } = selectRepresentativeUrls([...candidates.keys()], maxPages);
+    state.skippedUrls += candidates.size - selected.length;
+    enqueue(selected.map(url => ({ url, discoveredFrom: candidates.get(url) ?? null })));
+    state.representativeSelection = { candidates: candidates.size, selected: selected.length, complete };
+  };
+  return { state, enqueue, enqueueListed };
 }
 
 function parseSitemapUrl(input: string, base: URL, scope: CrawlScope, config: FullConfig): string {
@@ -213,138 +213,92 @@ function parseSitemapUrl(input: string, base: URL, scope: CrawlScope, config: Fu
   return url.href;
 }
 
-function aggregateIntoSummary(
-  summaryByRuleId: Map<string, ViolationSummaryAggregate>,
-  violations: AxeViolation[],
-  pageUrl: string
-) {
+function aggregateIntoSummary(summaryByRuleId: Map<string, ViolationAggregate>, violations: AxeViolation[], pageUrl: string) {
   for (const { nodes, ...rule } of violations) {
     let summary = summaryByRuleId.get(rule.id);
     if (!summary) {
-      summary = {
-        rule: { ...rule, tags: [...rule.tags] },
-        pagesAffected: new Set<string>(),
-        totalOccurrences: 0,
-        fingerprints: new Set<string>(),
-        patterns: new HtmlPatternGroups(maxSimilarPatterns, maxGroupedOccurrences),
-      };
+      summary = { rule: { ...rule, tags: [...rule.tags] }, pagesAffected: new Set(), totalOccurrences: 0, fingerprints: new Set(), patterns: new HtmlPatternGroups(50, 500) };
       summaryByRuleId.set(rule.id, summary);
     }
     summary.pagesAffected.add(pageUrl);
     summary.totalOccurrences += nodes.length;
-
     for (const node of nodes) {
       const normalizedHtml = (node.html ?? '').replace(/\s+/g, ' ').trim();
       const fingerprint = createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64');
       if (summary.fingerprints.has(fingerprint))
         continue;
       summary.fingerprints.add(fingerprint);
-      summary.patterns.add(normalizedHtml, {
-        pageUrl,
-        target: [...(node.target ?? [])],
-        html: node.html ?? '',
-        failureSummary: node.failureSummary ?? null,
-      });
+      summary.patterns.add(normalizedHtml, { pageUrl, target: [...(node.target ?? [])], html: node.html ?? '', failureSummary: node.failureSummary ?? null });
     }
   }
 }
 
-function toSortedSummaryViolations(summaryByRuleId: Map<string, ViolationSummaryAggregate>): SummaryViolation[] {
-  return [...summaryByRuleId.values()].map(summary => {
-    const patterns = summary.patterns.summarize(maxSampleNodes);
+function toSortedSummaryViolations(summaryByRuleId: Map<string, ViolationAggregate>): SummaryViolation[] {
+  return [...summaryByRuleId.values()].map(s => {
+    const patterns = s.patterns.summarize(3);
     return {
-      ...summary.rule,
-      pagesAffected: [...summary.pagesAffected],
-      totalOccurrences: summary.totalOccurrences,
-      uniqueOccurrences: summary.fingerprints.size,
+      ...s.rule,
+      pagesAffected: [...s.pagesAffected],
+      totalOccurrences: s.totalOccurrences,
+      uniqueOccurrences: s.fingerprints.size,
       similarPatterns: patterns.count,
       similarPatternsCapped: patterns.capped,
       sampleNodes: patterns.samples,
     };
-  }).sort((first, second) => {
-    const firstImpact = impactPriority[first.impact ?? 'unknown'] ?? impactPriority.unknown;
-    const secondImpact = impactPriority[second.impact ?? 'unknown'] ?? impactPriority.unknown;
-    if (firstImpact !== secondImpact)
-      return firstImpact - secondImpact;
-    return second.pagesAffected.length - first.pagesAffected.length;
-  });
+  }).sort((a, b) =>
+    (impactPriority[a.impact ?? 'unknown'] ?? impactPriority.unknown) - (impactPriority[b.impact ?? 'unknown'] ?? impactPriority.unknown)
+    || b.pagesAffected.length - a.pagesAffected.length);
 }
 
-function summarizeTopViolations(violations: SummaryViolation[], count: number): string[] {
-  return violations
-      .slice(0, count)
-      .map(violation => `- ${violation.id} (${violation.impact ?? 'unknown'}): ${violation.pagesAffected.length} pages, ${violation.totalOccurrences} nodes, ${violation.similarPatterns} ${violation.similarPatterns === 1 ? 'pattern' : 'patterns'}${violation.similarPatternsCapped ? ' (partial)' : ''}`);
-}
-
-function selectViolationWitnesses(pages: PageReport[]): SummaryReport['violationWitnessPages'] {
-  const candidates = pages.values().filter(page => page.status === 'scanned').map(page => ({
-    url: page.url,
-    remaining: new Set(page.violations.map(violation => violation.id)),
-  })).toArray();
-  const witnesses: SummaryReport['violationWitnessPages'] = [];
+function selectViolationWitnesses(pages: PageReport[]) {
+  const candidates = pages.flatMap(p => p.status === 'scanned' ? [{ url: p.url, remaining: new Set(p.violations.map(v => v.id)) }] : []);
+  const witnesses: { url: string; newRuleIds: string[] }[] = [];
   while (candidates.length) {
-    const best = candidates.reduce((first, next) => next.remaining.size > first.remaining.size ? next : first);
+    const best = candidates.reduce((a, b) => b.remaining.size > a.remaining.size ? b : a);
     if (!best.remaining.size)
       break;
     const newRuleIds = [...best.remaining].sort();
     witnesses.push({ url: best.url, newRuleIds });
-    for (const candidate of candidates) {
+    for (const c of candidates) {
       for (const id of newRuleIds)
-        candidate.remaining.delete(id);
+        c.remaining.delete(id);
     }
   }
   return witnesses;
 }
 
-function openDialog(tab: Tab) {
-  return tab.modalStates().find(state => state.type === 'dialog');
-}
-
-function watchNavigationCommit(page: Page, requestedUrl: string) {
-  let navigationResponse: Response | undefined;
-  let committed = false;
-  const withoutFragment = (url: string) => url.split('#')[0];
-  const requested = withoutFragment(new URL(requestedUrl).href);
-  const isRequestedNavigation = (request: Request) => {
-    for (let hop: Request | null = request; hop; hop = hop.redirectedFrom()) {
-      if (withoutFragment(hop.url()) === requested)
-        return true;
-    }
-    return false;
-  };
-  const onResponse = (response: Response) => {
-    const request = response.request();
-    if (request.isNavigationRequest() && response.frame() === page.mainFrame() && isRequestedNavigation(request))
-      navigationResponse = response;
-  };
-  page.on('response', onResponse);
-  return {
-    detectCommit: () => page.addInitScript(({ onNewDocument }) => {
-      if (window === window.top)
-        void onNewDocument(location.href).catch(() => {});
-    }, {
-      onNewDocument: async (url: string) => {
-        if (navigationResponse && !navigationResponse.request().redirectedTo() && withoutFragment(url) === withoutFragment(navigationResponse.url()))
-          committed = true;
-      },
-    }, { exposeFunctions: true }),
-    committed: () => committed,
-    stop: () => page.off('response', onResponse),
-  };
-}
+const openDialog = (tab: Tab) => tab.modalStates().find(state => state.type === 'dialog');
 
 function watchForDialog(tab: Tab, requestedUrl: string) {
+  const page = tab.page;
+  const withoutFragment = (url: string) => url.split('#')[0];
+  const requested = withoutFragment(new URL(requestedUrl).href);
+  let navResponse: Response | undefined;
+  let committed = false;
   let fired = false;
-  let raisedByOutgoingDocument = false;
-  const hasOutgoingDocument = tab.url() !== 'about:blank';
-  let navigationMayHaveStarted = false;
-  const navigation = watchNavigationCommit(tab.page, requestedUrl);
+  let raisedByOutgoing = false;
+  const hasOutgoing = tab.url() !== 'about:blank';
+  let navMayHaveStarted = false;
+
+  const onResponse = (response: Response) => {
+    const req = response.request();
+    if (!req.isNavigationRequest() || response.frame() !== page.mainFrame())
+      return;
+    for (let hop: Request | null = req; hop; hop = hop.redirectedFrom()) {
+      if (withoutFragment(hop.url()) === requested) {
+        navResponse = response;
+        return;
+      }
+    }
+  };
+  page.on('response', onResponse);
+
   const { promise: failed, reject } = Promise.withResolvers<never>();
-  const listener = (state: { type: string, description: string }) => {
+  const listener = (state: { type: string; description: string }) => {
     if (state.type !== 'dialog')
       return;
     fired = true;
-    raisedByOutgoingDocument = !navigationMayHaveStarted || (hasOutgoingDocument && !navigation.committed());
+    raisedByOutgoing = !navMayHaveStarted || (hasOutgoing && !committed);
     const named = truncateDataUrls(state.description);
     reject(new Error(`The page opened a dialog that the crawl does not answer, so it was not audited: ${named.length > 200 ? `${named.slice(0, 200)}…` : named}`));
   };
@@ -354,317 +308,127 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   else
     tab.on(TabEvents.modalState, listener);
   failed.catch(() => {});
-  const initScript = navigation.detectCommit();
+
+  const initScript = page.addInitScript(({ onNewDocument }) => {
+    if (window === window.top)
+      void onNewDocument(location.href).catch(() => {});
+  }, {
+    onNewDocument: async (url: string) => {
+      if (navResponse && !navResponse.request().redirectedTo() && withoutFragment(url) === withoutFragment(navResponse.url()))
+        committed = true;
+    },
+  }, { exposeFunctions: true });
+
   return {
-    ready: () => Promise.race([initScript.then(() => {
-      navigationMayHaveStarted = true;
-    }), failed]),
+    ready: () => Promise.race([initScript.then(() => { navMayHaveStarted = true; }), failed]),
     guard: <T>(work: Promise<T>): Promise<T> => Promise.race([work, failed]),
     fired: () => fired,
-    raisedByOutgoingDocument: () => raisedByOutgoingDocument,
+    raisedByOutgoingDocument: () => raisedByOutgoing,
     stop: async (signal?: AbortSignal) => {
       if (!fired) {
         const disposal = initScript.then(script => script.dispose()).catch(logUnhandledError);
         await rejectOnAbort(() => Promise.race([disposal, failed]), signal).catch(() => {});
       }
-      navigation.stop();
+      page.off('response', onResponse);
       if (!present)
         tab.off(TabEvents.modalState, listener);
     },
   };
 }
 
-type AuditSiteParams = z.output<typeof auditSiteSchema>;
-type DiscoveredLinks = { links: string[], depth: number, discoveredFrom: string };
+const cookieIdentity = (c: { name: string; domain: string; path: string }) => `${c.name}\n${c.domain}\n${c.path}`;
+const readCrawlCookies = async (page: Page, urls: string[]) =>
+  new Map((await page.context().cookies(urls)).map(c => [cookieIdentity(c), { name: c.name, expires: c.expires }]));
 
-class CrawlScope {
-  private readonly _ignoredParams: Set<string>;
-  private readonly _excludePatterns: RE2[];
+async function createSessionLossDetector(page: Page, scopeUrls: string[], signal?: AbortSignal) {
+  const initialIdentities = new Set((await rejectOnAbort(() => page.context().cookies().catch(() => []), signal)).map(cookieIdentity));
+  const baseline = await rejectOnAbort(() => readCrawlCookies(page, scopeUrls), signal);
+  const scope = new Set(scopeUrls);
+  const untracked = new Set([...initialIdentities].filter(id => !baseline.has(id)));
+  const activeSinceCheck = new Map<number, string>();
+  const inFlight = new Set<number>();
+  const losses: SessionLoss[] = [];
+  let checks: Promise<void> = Promise.resolve();
 
-  constructor(readonly startUrl: URL, private readonly _params: AuditSiteParams) {
-    this._ignoredParams = new Set(_params.ignoreQueryParams.map(param => param.toLowerCase()));
-    this._excludePatterns = _params.excludePathPatterns.map((pattern, index) => {
-      if (pattern.length > maxExcludeRegexPatternLength)
-        throw new Error(`excludePathPatterns[${index}] is too long (${pattern.length}). Maximum supported length is ${maxExcludeRegexPatternLength}.`);
-      try {
-        return new RE2(pattern, 'i');
-      } catch (error) {
-        throw new Error(`Invalid regex in excludePathPatterns[${index}] ("${pattern}"): ${errorMessage(error)}`, { cause: error });
-      }
-    });
-  }
-
-  assertIncludes(url: URL, description: string): void {
-    if (!this._allowsOrigin(url) || this._excludesPath(url))
-      throw new Error(`${description} is outside the allowed crawl scope (start origin ${this.startUrl.origin}).`);
-  }
-
-  private _allowsOrigin(candidate: URL): boolean {
-    if (!this._params.sameOriginOnly)
-      return true;
-    if (!this._params.includeSubdomains)
-      return candidate.origin === this.startUrl.origin;
-    const hostMatch = candidate.hostname === this.startUrl.hostname || candidate.hostname.endsWith(`.${this.startUrl.hostname}`);
-    return hostMatch && candidate.protocol === this.startUrl.protocol;
-  }
-
-  private _excludesPath(candidate: URL): boolean {
-    const path = candidate.pathname + candidate.search;
-    return this._excludePatterns.some(pattern => pattern.test(path));
-  }
-
-  admit(rawUrl: string): string | null {
-    const url = URL.parse(rawUrl, this.startUrl);
-    if (!url || !isHttpUrl(url))
-      return null;
-    url.hash = '';
-    for (const key of [...url.searchParams.keys()]) {
-      if (this._ignoredParams.has(key.toLowerCase()))
-        url.searchParams.delete(key);
-    }
-    url.searchParams.sort();
-    if (!this._allowsOrigin(url) || this._excludesPath(url))
-      return null;
-    return url.toString();
-  }
-}
-
-type RepresentativeSelection = { candidates: number, selected: number, complete: boolean };
-type ListedPage = Pick<CrawlItem, 'url' | 'discoveredFrom'>;
-
-function listedPage(page: string | ListedPage, discoveredFrom: string | null = null): ListedPage {
-  return typeof page === 'string' ? { url: page, discoveredFrom } : page;
-}
-
-class CrawlFrontier {
-  readonly queue: CrawlItem[] = [];
-  skippedUrls = 0;
-  representativeSelection: RepresentativeSelection | null = null;
-  private readonly _seen = new Set<string>();
-
-  constructor(private readonly _scope: CrawlScope, private readonly _maxPages: number) {}
-
-  enqueue(pages: string[] | ListedPage[], depth = 0, discoveredFrom: string | null = null): void {
-    for (let index = 0; index < pages.length; index++) {
-      // Dequeuing never frees a slot. Every remaining entry counts as one
-      // skip, whether it is a duplicate, out of scope or over the limit.
-      if (this._seen.size >= this._maxPages) {
-        this.skippedUrls += pages.length - index;
-        return;
-      }
-      const page = listedPage(pages[index], discoveredFrom);
-      const url = this._admitUnseen(page.url);
-      if (!url)
-        continue;
-      this.queue.push({ url, depth, discoveredFrom: page.discoveredFrom });
-      this._seen.add(url);
-    }
-  }
-
-  enqueueListed(pages: string[] | ListedPage[], pageSelection: AuditSiteParams['pageSelection']): void {
-    if (pageSelection !== 'representative')
-      return this.enqueue(pages);
-    const candidates = new Map<string, string | null>();
-    for (const page of pages) {
-      const { url, discoveredFrom } = listedPage(page);
-      const admitted = this._admitUnseen(url);
-      if (!admitted)
-        continue;
-      if (candidates.has(admitted))
-        this.skippedUrls++;
-      else
-        candidates.set(admitted, discoveredFrom);
-    }
-    const { urls: selected, complete } = selectRepresentativeUrls([...candidates.keys()], this._maxPages);
-    this.skippedUrls += candidates.size - selected.length;
-    this.enqueue(selected.map(url => ({ url, discoveredFrom: candidates.get(url) ?? null })));
-    this.representativeSelection = { candidates: candidates.size, selected: selected.length, complete };
-  }
-
-  private _admitUnseen(rawUrl: string): string | null {
-    const url = this._scope.admit(rawUrl);
-    if (!url || this._seen.has(url)) {
-      this.skippedUrls++;
-      return null;
-    }
-    return url;
-  }
-}
-
-class OrderedLinkCommits {
-  private _dequeued = 0;
-  private _committed = 0;
-  private readonly _pending = new Map<number, DiscoveredLinks>();
-  private readonly _waiters: (() => void)[] = [];
-
-  constructor(private readonly _onCommit: (discovered: DiscoveredLinks) => void) {}
-
-  get allCommitted(): boolean {
-    return this._committed === this._dequeued;
-  }
-
-  nextSequence(): number {
-    return this._dequeued++;
-  }
-
-  commit(sequence: number, discovered: DiscoveredLinks): void {
-    this._pending.set(sequence, discovered);
-    for (let next = this._pending.get(this._committed); next; next = this._pending.get(this._committed)) {
-      this._pending.delete(this._committed);
-      this._committed++;
-      this._onCommit(next);
-    }
-    this.wakeWaiters();
-  }
-
-  waitForCommit(): Promise<void> {
-    return new Promise<void>(resolve => this._waiters.push(resolve));
-  }
-
-  wakeWaiters(): void {
-    for (const wake of this._waiters.splice(0))
-      wake();
-  }
-}
-
-type SessionLoss = { url: string, cookies: string[], concurrentUrls?: string[] };
-
-class SessionLossDetector {
-  readonly losses: SessionLoss[] = [];
-  private readonly _scope: Set<string>;
-  private readonly _untrackedInitialIdentities: Set<string>;
-  private readonly _activeSinceCheck = new Map<number, string>();
-  private readonly _inFlight = new Set<number>();
-  private _checks: Promise<void> = Promise.resolve();
-
-  private constructor(scopeUrls: string[], initialIdentities: Set<string>, private readonly _baseline: Map<string, CrawlCookie>, private readonly _signal?: AbortSignal) {
-    this._scope = new Set(scopeUrls);
-    this._untrackedInitialIdentities = new Set([...initialIdentities].filter(identity => !_baseline.has(identity)));
-  }
-
-  static async create(page: Page, scopeUrls: string[], signal?: AbortSignal): Promise<SessionLossDetector> {
-    const initialIdentities = new Set((await rejectOnAbort(() => page.context().cookies().catch(() => []), signal)).map(cookieIdentity));
-    const baseline = await rejectOnAbort(() => readCrawlCookies(page, scopeUrls), signal);
-    return new SessionLossDetector(scopeUrls, initialIdentities, baseline, signal);
-  }
-
-  async widenScope(page: Page, cookieUrl: string): Promise<void> {
-    if (this._scope.has(cookieUrl))
-      return;
-    this._scope.add(cookieUrl);
-    if (!this._untrackedInitialIdentities.size)
-      return;
-    const discovered = await rejectOnAbort(() => readCrawlCookies(page, [cookieUrl]).catch(() => null), this._signal);
-    for (const [identity, cookie] of discovered ?? []) {
-      if (this._untrackedInitialIdentities.delete(identity))
-        this._baseline.set(identity, cookie);
-    }
-  }
-
-  pageStarted(sequence: number, url: string): void {
-    this._inFlight.add(sequence);
-    this._activeSinceCheck.set(sequence, url);
-  }
-
-  pageFinished(sequence: number): void {
-    this._inFlight.delete(sequence);
-  }
-
-  check(page: Page, sequence: number, url: string, finished: boolean): Promise<void> {
-    const check = this._checks.then(async () => {
-      const activeDuringWindow = [...this._activeSinceCheck];
-      if (this._baseline.size) {
-        const loss = await rejectOnAbort(() => findCookieLoss(page, [...this._scope], new Map(this._baseline), url), this._signal);
-        if (loss)
-          this._recordLoss(loss, sequence);
-      }
-      if (finished)
-        this.pageFinished(sequence);
-      for (const [other] of activeDuringWindow) {
-        if (!this._inFlight.has(other))
-          this._activeSinceCheck.delete(other);
-      }
-    });
-    this._checks = check.catch(() => {});
-    return check;
-  }
-
-  private _recordLoss(loss: { url: string, cookies: string[], identities: string[] }, sequence: number): void {
-    const concurrentUrls = this._activeSinceCheck.entries().filter(([other]) => other !== sequence).map(([, url]) => url).toArray();
-    this.losses.push(concurrentUrls.length ? { url: loss.url, cookies: loss.cookies, concurrentUrls } : { url: loss.url, cookies: loss.cookies });
-    for (const identity of loss.identities) {
-      this._baseline.delete(identity);
-      this._untrackedInitialIdentities.delete(identity);
-    }
-  }
-}
-
-function assertSitemapFetchSupported(config: FullConfig, sharesExternalBrowserContext: boolean): void {
-  const browser = config.browser;
-  if (browser.remoteEndpoint || browser.cdpEndpoint || sharesExternalBrowserContext)
-    throw new Error('Sitemap fetches run on the MCP host and do not support remoteEndpoint, cdpEndpoint, --extension, browser_connect providers, or custom contexts from createConnection(config, contextGetter). Use the provided URL strategy instead.');
-  if (browser.launchOptions.proxy || browser.contextOptions.proxy)
-    throw new Error('Sitemap fetches do not support browser proxies. Use the provided URL strategy when a proxy is required.');
-}
-
-async function seedFrontier(frontier: CrawlFrontier, scope: CrawlScope, params: AuditSiteParams, context: Context, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const startUrl = scope.startUrl;
-  if (params.strategy === 'provided') {
-    frontier.enqueueListed(params.urls ?? [], params.pageSelection);
-    return;
-  }
-  if (params.strategy === 'sitemap') {
-    assertSitemapFetchSupported(context.config, context.sharesExternalBrowserContext());
-    const validateUrl = (input: string, base: URL) => parseSitemapUrl(input, base, scope, context.config);
-    const sitemapUrl = validateUrl(params.sitemapUrl ?? new URL('sitemap.xml', startUrl).toString(), startUrl);
-    frontier.enqueueListed(await extractSitemapPages(sitemapUrl, validateUrl, signal), params.pageSelection);
-    return;
-  }
-  frontier.enqueue([startUrl.toString()]);
-}
-
-function linkSelectorFor(params: AuditSiteParams, depth: number): string {
-  if (params.strategy === 'links' && depth < params.maxDepth)
-    return 'a[href]';
-  if (params.strategy === 'nav' && depth === 0)
-    return 'nav a[href], header a[href], [role="navigation"] a[href]';
-  return '';
-}
-
-function newPageReport(item: CrawlItem): PageReport {
   return {
-    url: item.url,
-    auditedUrl: null,
-    title: '',
-    depth: item.depth,
-    discoveredFrom: item.discoveredFrom,
-    status: 'error',
-    error: null,
-    skipReason: null,
-    summary: null,
-    violations: [],
-    incomplete: [],
-    unscannedFrames: [],
+    losses,
+    widenScope: async (p: Page, cookieUrl: string) => {
+      if (scope.has(cookieUrl))
+        return;
+      scope.add(cookieUrl);
+      if (!untracked.size)
+        return;
+      for (const [id, cookie] of await rejectOnAbort(() => readCrawlCookies(p, [cookieUrl]).catch(() => null), signal) ?? []) {
+        if (untracked.delete(id))
+          baseline.set(id, cookie);
+      }
+    },
+    pageStarted: (seq: number, url: string) => { inFlight.add(seq); activeSinceCheck.set(seq, url); },
+    pageFinished: (seq: number) => { inFlight.delete(seq); },
+    check: (p: Page, seq: number, url: string, finished: boolean) => {
+      const next = checks.then(async () => {
+        const activeDuringWindow = [...activeSinceCheck];
+        if (baseline.size) {
+          const snapshot = new Map(baseline);
+          const current = await rejectOnAbort(() => readCrawlCookies(p, [...scope]).catch(() => null), signal);
+          if (current) {
+            const now = Date.now();
+            const missing = [...snapshot].filter(([id, c]) => !current.has(id) && !(c.expires > 0 && c.expires * 1000 <= now));
+            if (missing.length) {
+              const concurrentUrls = activeSinceCheck.entries().filter(([other]) => other !== seq).map(([, u]) => u).toArray();
+              const cookies = [...new Set(missing.map(([, c]) => c.name))];
+              losses.push(concurrentUrls.length ? { url, cookies, concurrentUrls } : { url, cookies });
+              for (const [id] of missing) {
+                baseline.delete(id);
+                untracked.delete(id);
+              }
+            }
+          }
+        }
+        if (finished)
+          inFlight.delete(seq);
+        for (const [other] of activeDuringWindow) {
+          if (!inFlight.has(other))
+            activeSinceCheck.delete(other);
+        }
+      });
+      checks = next.catch(() => {});
+      return next;
+    },
   };
 }
 
-type PageFindings = { violations: AxeViolation[], incomplete: AxeViolation[] | null };
-type DialogWatch = ReturnType<typeof watchForDialog>;
-type PageVisit = { tab: Tab, item: CrawlItem, report: PageReport, dialogWatch: DialogWatch };
+async function seedFrontier(frontier: ReturnType<typeof createFrontier>, scope: CrawlScope, params: AuditSiteParams, context: Context, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (params.strategy === 'provided')
+    return frontier.enqueueListed(params.urls ?? [], params.pageSelection);
+  if (params.strategy === 'sitemap') {
+    const { browser } = context.config;
+    if (browser.remoteEndpoint || browser.cdpEndpoint || context.sharesExternalBrowserContext())
+      throw new Error('Sitemap fetches run on the MCP host and do not support remoteEndpoint, cdpEndpoint, --extension, browser_connect providers, or custom contexts from createConnection(config, contextGetter). Use the provided URL strategy instead.');
+    if (browser.launchOptions.proxy || browser.contextOptions.proxy)
+      throw new Error('Sitemap fetches do not support browser proxies. Use the provided URL strategy when a proxy is required.');
+    const validateUrl = (input: string, base: URL) => parseSitemapUrl(input, base, scope, context.config);
+    const sitemapUrl = validateUrl(params.sitemapUrl ?? new URL('sitemap.xml', scope.startUrl).toString(), scope.startUrl);
+    return frontier.enqueueListed(await extractSitemapPages(sitemapUrl, validateUrl, signal), params.pageSelection);
+  }
+  frontier.enqueue([scope.startUrl.toString()]);
+}
 
-const progressVerbs: Record<PageScanStatus, string> = { scanned: 'Scanned', error: 'Failed', skipped: 'Skipped' };
-const downloadSkipReason = 'The URL started a file download instead of loading a document, so there was no page to audit.';
-
-// Resolves null when the URL is skipped: a download leaves the previous
-// document in the tab, which must not be read or scanned as this URL.
-async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, scope: CrawlScope, params: AuditSiteParams, commitLinks: (links: string[]) => void, signal?: AbortSignal): Promise<PageFindings | null> {
+async function scanCrawledPage(
+  visit: { tab: Tab; item: CrawlItem; report: PageReport; dialogWatch: ReturnType<typeof watchForDialog> },
+  scope: CrawlScope,
+  params: AuditSiteParams,
+  commitLinks: (links: string[]) => void,
+  signal?: AbortSignal
+) {
+  const { tab, item, report, dialogWatch } = visit;
   signal?.throwIfAborted();
   await rejectOnAbort(() => dialogWatch.ready(), signal);
   const outcome = await rejectOnAbort(() => dialogWatch.guard(measure('page.navigate', () => tab.navigate(item.url))), signal);
   if (outcome === 'download') {
     report.status = 'skipped';
-    report.skipReason = downloadSkipReason;
+    report.skipReason = 'The URL started a file download instead of loading a document, so there was no page to audit.';
     return null;
   }
   await rejectOnAbort(() => dialogWatch.guard(measure('page.ready', () => tab.waitForTimeout(params.waitAfterNavigationMs), true)), signal);
@@ -673,7 +437,15 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
   if (!scope.admit(reachedUrl))
     throw new Error(`Requested URL "${item.url}" reached "${truncateDataUrls(reachedUrl)}", which is outside the allowed crawl scope or matches excludePathPatterns. The destination was not audited.`);
 
-  const { title, links } = await rejectOnAbort(() => dialogWatch.guard(readPage(tab.page, linkSelectorFor(params, item.depth))), signal);
+  let linkSelector = '';
+  if (params.strategy === 'links' && item.depth < params.maxDepth)
+    linkSelector = 'a[href]';
+  else if (params.strategy === 'nav' && item.depth === 0)
+    linkSelector = 'nav a[href], header a[href], [role="navigation"] a[href]';
+  const { title, links } = await rejectOnAbort(() => dialogWatch.guard(tab.page.evaluate(selector => ({
+    title: document.title,
+    links: selector ? Array.from(document.querySelectorAll<HTMLAnchorElement>(selector)).flatMap(a => a.href ? [a.href] : []) : [],
+  }), linkSelector)), signal);
   signal?.throwIfAborted();
   report.title = title;
   commitLinks(links);
@@ -684,7 +456,6 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
   report.unscannedFrames = axeResult.unscannedFrames;
   report.violations = violations.trimmed;
   report.summary = summarizeAxeViolations(violations.deduped);
-
   const incomplete = params.includeIncomplete ? prepareAxeResults(axeResult.incomplete, params.maxNodesPerViolation) : null;
   report.incomplete = incomplete?.trimmed ?? [];
   report.status = 'scanned';
@@ -693,318 +464,155 @@ async function scanCrawledPage({ tab, item, report, dialogWatch }: PageVisit, sc
   return { violations: violations.deduped, incomplete: incomplete?.deduped ?? null };
 }
 
-async function closeTabIfOpen(context: Context, tab: Tab | undefined): Promise<void> {
-  if (tab)
-    await context.closeTabIfOpen(tab).catch(logUnhandledError);
-}
+async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; scope: CrawlScope; frontier: ReturnType<typeof createFrontier>; response: ToolResponse; signal?: AbortSignal }) {
+  const { context, params, scope, frontier, response, signal } = setup;
+  const firstTab = await context.newTab();
+  let session: Awaited<ReturnType<typeof createSessionLossDetector>>;
+  try {
+    session = await createSessionLossDetector(firstTab.page, frontier.state.queue.map(item => item.url), signal);
+  } catch (error) {
+    await context.closeTabIfOpen(firstTab).catch(logUnhandledError);
+    throw error;
+  }
 
-function topSummaryEntries(violations: SummaryViolation[]) {
-  return violations.slice(0, 5).map(violation => ({
-    id: violation.id,
-    impact: violation.impact ?? null,
-    pagesAffected: violation.pagesAffected.length,
-    totalOccurrences: violation.totalOccurrences,
-    similarPatterns: violation.similarPatterns,
-    similarPatternsCapped: violation.similarPatternsCapped,
-    helpUrl: violation.helpUrl,
-  }));
-}
+  const workers = Array.from({ length: Math.min(params.concurrency, params.maxPages) }, (_, i) => ({ tab: i === 0 ? firstTab : undefined as Tab | undefined, abandoned: false }));
+  const retiredTabs: Tab[] = [];
+  const pages: PageReport[] = [];
+  const crawlTabRestarts: { url: string }[] = [];
+  const pageFindings = new Map<PageReport, { violations: AxeViolation[]; incomplete: AxeViolation[] | null }>();
+  const pendingCommits = new Map<number, { links: string[]; depth: number; discoveredFrom: string }>();
+  const commitWaiters: (() => void)[] = [];
+  const failures: unknown[] = [];
+  let dequeued = 0;
+  let committed = 0;
+  let processedPages = 0;
 
-function buildSiteReport(input: { startUrl: URL, params: AuditSiteParams, scanStartedAt: number, crawl: SiteCrawl, frontier: CrawlFrontier, summary: SummaryReport }) {
-  const { startUrl, params, scanStartedAt, crawl, frontier, summary } = input;
-  return {
-    version: 'v2',
-    metadata: {
-      startUrl: startUrl.toString(),
-      strategy: params.strategy,
-      options: {
-        maxPages: params.maxPages,
-        maxDepth: params.maxDepth,
-        pageSelection: params.pageSelection,
-        sameOriginOnly: params.sameOriginOnly,
-        includeSubdomains: params.includeSubdomains,
-        excludePathPatterns: params.excludePathPatterns,
-        ignoreQueryParams: params.ignoreQueryParams,
-        ...axeReportOptions(params),
-        waitAfterNavigationMs: params.waitAfterNavigationMs,
-        concurrency: params.concurrency,
-      },
-      startedAt: new Date(scanStartedAt).toISOString(),
-      finishedAt: new Date().toISOString(),
-      durationMs: Date.now() - scanStartedAt,
-    },
-    pages: crawl.pages,
-    summary,
-    representativeSelection: frontier.representativeSelection,
-    sessionLosses: crawl.sessionLosses,
-    crawlTabRestarts: crawl.crawlTabRestarts,
+  const wakeWaiters = () => {
+    for (const wake of commitWaiters.splice(0))
+      wake();
   };
-}
 
-type SiteReport = ReturnType<typeof buildSiteReport>;
-
-function siteStructuredContent(report: SiteReport, reportResource: JsonReportResource, pagesWithUnscannedFrames: PageReport[], scannedPagesByViolations: PageReport[]) {
-  return {
-    kind: 'audit_site',
-    version: 'v2',
-    report: reportResource,
-    crawl: {
-      startUrl: report.metadata.startUrl,
-      strategy: report.metadata.strategy,
-      durationMs: report.metadata.durationMs,
-    },
-    totals: report.summary.totals,
-    representativeSelection: report.representativeSelection,
-    sessionLosses: report.sessionLosses,
-    crawlTabRestarts: report.crawlTabRestarts,
-    pagesWithUnscannedFrames: pagesWithUnscannedFrames.map(page => ({
-      url: page.url,
-      unscannedFrames: page.unscannedFrames,
-    })),
-    violationWitnessPages: report.summary.violationWitnessPages,
-    topViolations: topSummaryEntries(report.summary.violations),
-    topIncomplete: topSummaryEntries(report.summary.incomplete),
-    topPages: scannedPagesByViolations
-        .slice(0, 5)
-        .map(page => ({
-          url: page.url,
-          auditedUrl: page.auditedUrl,
-          title: page.title,
-          totalViolations: page.summary?.totalRules ?? 0,
-          totalNodes: page.summary?.totalNodes ?? 0,
-        })),
-  };
-}
-
-function orNone(lines: string[]): string[] {
-  return lines.length ? lines : ['- None'];
-}
-
-function representativeSelectionLines(selection: RepresentativeSelection | null): string[] {
-  if (!selection)
-    return [];
-  if (!selection.complete)
-    return [`WARNING: representative selection exceeded its work budget for ${selection.candidates} listed URLs, so the first ${selection.selected} in listed order were queued instead of a spread across site sections and URL templates.`];
-  return [`Representative selection: queued ${selection.selected} of ${selection.candidates} listed URLs, spread across site sections and URL templates.`];
-}
-
-function renderSiteSummary(report: SiteReport, pagesWithUnscannedFrames: PageReport[], scannedPagesByViolations: PageReport[], reportPath: string): string {
-  const { summary, sessionLosses, crawlTabRestarts, representativeSelection } = report;
-  const frameWarning = unscannedFrameLines(
-      pagesWithUnscannedFrames.map(page => `${page.url}: ${page.unscannedFrames.join(', ')}`),
-      { unit: 'page(s)', maxEntries: 10, trailingLines: [''] }
-  );
-  const sessionWarning = sessionLosses.length ? [
-    ...sessionLosses.map(loss => `WARNING: cookie(s) ${loss.cookies.join(', ')} present when the crawl started disappeared while loading ${loss.url}${loss.concurrentUrls ? `, or one of the pages loading at the same time: ${loss.concurrentUrls.join(', ')}` : ''}.`),
-    'If one of these was a session cookie, pages scanned after the URL that dropped it were audited as a signed-out user. Add that URL to excludePathPatterns, sign in again, and re-run.',
-    '',
-  ] : [];
-  const restartWarning = crawlTabRestarts.length ? [
-    ...crawlTabRestarts.map(restart => `WARNING: a dialog froze the crawl tab, so the crawl continued in a fresh tab from ${restart.url}.`),
-    'Per-tab state such as sessionStorage from earlier pages was not carried over; if the site keeps its session there, pages from that URL on may have been audited in a different session.',
-    '',
-  ] : [];
-  return [
-    ...frameWarning,
-    ...sessionWarning,
-    ...restartWarning,
-    ...representativeSelectionLines(representativeSelection),
-    `Scanned pages: ${summary.totals.scannedPages}`,
-    `Errored pages: ${summary.totals.erroredPages}`,
-    `Skipped URLs: ${summary.totals.skippedUrls}`,
-    '',
-    'Top violations by pages affected:',
-    ...orNone(summarizeTopViolations(summary.violations, 10)),
-    ...(report.metadata.options.includeIncomplete ? [
-      '',
-      'Top incomplete (needs review — verify these on the page):',
-      ...orNone(summarizeTopViolations(summary.incomplete, 10)),
-    ] : []),
-    '',
-    'Per-page summary (top 20 by violation count):',
-    ...orNone(scannedPagesByViolations.slice(0, 20).map(page => `- ${page.url}: ${page.summary?.totalRules ?? 0} violations, ${page.summary?.totalNodes ?? 0} nodes`)),
-    '',
-    `JSON report: ${reportPath}`,
-  ].join('\n');
-}
-
-type CrawlSetup = {
-  context: Context;
-  params: AuditSiteParams;
-  scope: CrawlScope;
-  frontier: CrawlFrontier;
-  response: ToolResponse;
-  signal?: AbortSignal;
-};
-
-type CrawlWorker = { tab: Tab | undefined, abandoned: boolean };
-
-class SiteCrawl {
-  readonly pages: PageReport[] = [];
-  readonly crawlTabRestarts: { url: string }[] = [];
-  private readonly _workers: CrawlWorker[];
-  private readonly _retiredTabs: Tab[] = [];
-  private readonly _pageFindings = new Map<PageReport, PageFindings>();
-  private readonly _linkCommits: OrderedLinkCommits;
-  private _processedPages = 0;
-  private _stopped = false;
-
-  static async open(setup: CrawlSetup): Promise<SiteCrawl> {
-    const firstTab = await setup.context.newTab();
-    try {
-      const session = await SessionLossDetector.create(firstTab.page, setup.frontier.queue.map(item => item.url), setup.signal);
-      return new SiteCrawl(setup, firstTab, session);
-    } catch (error) {
-      await closeTabIfOpen(setup.context, firstTab);
-      throw error;
-    }
-  }
-
-  private constructor(private readonly _setup: CrawlSetup, firstTab: Tab, private readonly _session: SessionLossDetector) {
-    const workerCount = Math.min(_setup.params.concurrency, _setup.params.maxPages);
-    this._workers = Array.from({ length: workerCount }, (_, index) => ({ tab: index === 0 ? firstTab : undefined, abandoned: false }));
-    this._linkCommits = new OrderedLinkCommits(({ links, depth, discoveredFrom }) => {
-      _setup.frontier.enqueue(links, depth, discoveredFrom);
-    });
-  }
-
-  get sessionLosses(): SessionLoss[] {
-    return this._session.losses;
-  }
-
-  async run(): Promise<void> {
-    const failures: unknown[] = [];
-    await Promise.all(this._workers.map(worker => this._runWorker(worker).catch(error => {
-      failures.push(error);
-      this._stopped = true;
-      this._linkCommits.wakeWaiters();
-    })));
-    if (failures.length)
-      throw failures[0];
-  }
-
-  async closeTabs(): Promise<void> {
-    const { context } = this._setup;
-    for (const crawlOwnedTab of [...this._workers.map(worker => worker.tab), ...this._retiredTabs])
-      await closeTabIfOpen(context, crawlOwnedTab);
-  }
-
-  aggregatedFindings(): Pick<SummaryReport, 'violations' | 'incomplete'> {
-    const violations = new Map<string, ViolationSummaryAggregate>();
-    const incomplete = new Map<string, ViolationSummaryAggregate>();
-    for (const page of this.pages) {
-      const findings = this._pageFindings.get(page);
-      if (!findings)
-        continue;
-      aggregateIntoSummary(violations, findings.violations, page.url);
-      if (findings.incomplete)
-        aggregateIntoSummary(incomplete, findings.incomplete, page.url);
-    }
-    return { violations: toSortedSummaryViolations(violations), incomplete: toSortedSummaryViolations(incomplete) };
-  }
-
-  private async _runWorker(worker: CrawlWorker): Promise<void> {
-    const { frontier, signal } = this._setup;
-    while (!this._stopped) {
-      signal?.throwIfAborted();
-      const item = frontier.queue.shift();
-      if (!item) {
-        if (this._linkCommits.allCommitted)
-          return;
-        await rejectOnAbort(() => this._linkCommits.waitForCommit(), signal);
-        continue;
-      }
-      await this._auditPage(worker, item, this._linkCommits.nextSequence());
-    }
-  }
-
-  private async _auditPage(worker: CrawlWorker, item: CrawlItem, sequence: number): Promise<void> {
-    const commitLinks = this._linkCommitterFor(item, sequence);
-    this._session.pageStarted(sequence, item.url);
-    try {
-      if (await this._attemptPage(worker, item, sequence, commitLinks) === 'retry')
-        await this._attemptPage(worker, item, sequence, commitLinks, false);
-    } finally {
-      this._session.pageFinished(sequence);
-      commitLinks([]);
-    }
-  }
-
-  private _linkCommitterFor(item: CrawlItem, sequence: number): (links: string[]) => void {
-    let committed = false;
-    return links => {
-      if (committed)
-        return;
-      committed = true;
-      this._linkCommits.commit(sequence, { links, depth: item.depth + 1, discoveredFrom: item.url });
+  const attemptPage = async (worker: typeof workers[number], item: CrawlItem, seq: number, commitLinks: (links: string[]) => void, allowRetry = true): Promise<'done' | 'retry'> => {
+    const report: PageReport = {
+      url: item.url, auditedUrl: null, title: '', depth: item.depth, discoveredFrom: item.discoveredFrom,
+      status: 'error', error: null, skipReason: null, summary: null, violations: [], incomplete: [], unscannedFrames: [],
     };
-  }
-
-  private async _attemptPage(worker: CrawlWorker, item: CrawlItem, sequence: number, commitLinks: (links: string[]) => void, allowRetry = true): Promise<'done' | 'retry'> {
-    const report = newPageReport(item);
-    this.pages[sequence] = report;
-    const tab = await this._readyTab(worker, item);
-    const urlBeforeNavigation = tab.url();
+    pages[seq] = report;
+    worker.tab ??= await context.newTab();
+    await session.widenScope(worker.tab.page, item.url);
+    if (worker.abandoned || openDialog(worker.tab)) {
+      const frozenTab = worker.tab;
+      worker.abandoned = false;
+      retiredTabs.push(frozenTab);
+      worker.tab = await context.newTab();
+      crawlTabRestarts.push({ url: item.url });
+      await context.closeTabIfOpen(frozenTab).catch(logUnhandledError);
+    }
+    const tab = worker.tab;
+    const urlBefore = tab.url();
     const dialogWatch = watchForDialog(tab, item.url);
     let retry = false;
     try {
-      const findings = await measure('page.scan', () => scanCrawledPage({ tab, item, report, dialogWatch }, this._setup.scope, this._setup.params, commitLinks, this._setup.signal), true);
+      const findings = await measure('page.scan', () => scanCrawledPage({ tab, item, report, dialogWatch }, scope, params, commitLinks, signal), true);
       if (findings)
-        this._pageFindings.set(report, findings);
+        pageFindings.set(report, findings);
       else
-        this._setup.frontier.skippedUrls++;
+        frontier.state.skippedUrls++;
     } catch (error) {
-      this._setup.signal?.throwIfAborted();
+      signal?.throwIfAborted();
       retry = allowRetry && dialogWatch.raisedByOutgoingDocument();
       if (!retry) {
         report.status = 'error';
         report.error = errorMessage(error);
       }
     } finally {
-      await dialogWatch.stop(this._setup.signal);
+      await dialogWatch.stop(signal);
       worker.abandoned = dialogWatch.fired();
-      if (!this._setup.signal?.aborted) {
+      if (!signal?.aborted) {
         const reachedUrl = tab.url();
         let url = item.url;
         if (dialogWatch.raisedByOutgoingDocument())
-          url = urlBeforeNavigation;
-        else if (reachedUrl !== urlBeforeNavigation && /^https?:\/\//i.test(reachedUrl))
+          url = urlBefore;
+        else if (reachedUrl !== urlBefore && /^https?:\/\//i.test(reachedUrl))
           url = reachedUrl;
-        await this._session.check(tab.page, sequence, url, !retry);
+        await session.check(tab.page, seq, url, !retry);
       }
-      if (!retry && !this._setup.signal?.aborted)
-        await this._reportPageProgress(report, item.url);
+      if (!retry && !signal?.aborted) {
+        processedPages++;
+        await response.reportProgress({ progress: processedPages, total: params.maxPages, message: `${progressVerbs[report.status]} page ${processedPages}/${params.maxPages}: ${item.url}` });
+      }
     }
     return retry ? 'retry' : 'done';
+  };
+
+  const runWorker = async (worker: typeof workers[number]) => {
+    while (!failures.length) {
+      signal?.throwIfAborted();
+      const item = frontier.state.queue.shift();
+      if (!item) {
+        if (committed === dequeued)
+          return;
+        await rejectOnAbort(() => new Promise<void>(resolve => commitWaiters.push(resolve)), signal);
+        continue;
+      }
+      const seq = dequeued++;
+      let didCommit = false;
+      const commitLinks = (links: string[]) => {
+        if (didCommit)
+          return;
+        didCommit = true;
+        pendingCommits.set(seq, { links, depth: item.depth + 1, discoveredFrom: item.url });
+        for (let next = pendingCommits.get(committed); next; next = pendingCommits.get(committed)) {
+          pendingCommits.delete(committed++);
+          frontier.enqueue(next.links, next.depth, next.discoveredFrom);
+        }
+        wakeWaiters();
+      };
+      session.pageStarted(seq, item.url);
+      try {
+        if (await attemptPage(worker, item, seq, commitLinks) === 'retry')
+          await attemptPage(worker, item, seq, commitLinks, false);
+      } finally {
+        session.pageFinished(seq);
+        commitLinks([]);
+      }
+    }
+  };
+
+  try {
+    await Promise.all(workers.map(worker => runWorker(worker).catch(error => {
+      failures.push(error);
+      wakeWaiters();
+    })));
+    if (failures.length)
+      throw failures[0];
+  } finally {
+    for (const tab of [...workers.map(w => w.tab), ...retiredTabs]) {
+      if (tab)
+        await context.closeTabIfOpen(tab).catch(logUnhandledError);
+    }
   }
 
-  private async _readyTab(worker: CrawlWorker, item: CrawlItem): Promise<Tab> {
-    worker.tab ??= await this._setup.context.newTab();
-    await this._session.widenScope(worker.tab.page, item.url);
-    if (worker.abandoned || openDialog(worker.tab))
-      await this._replaceTabFrozenByDialog(worker, worker.tab, item.url);
-    return worker.tab;
+  const violations = new Map<string, ViolationAggregate>();
+  const incomplete = new Map<string, ViolationAggregate>();
+  for (const page of pages) {
+    const findings = pageFindings.get(page);
+    if (!findings)
+      continue;
+    aggregateIntoSummary(violations, findings.violations, page.url);
+    if (findings.incomplete)
+      aggregateIntoSummary(incomplete, findings.incomplete, page.url);
   }
-
-  private async _replaceTabFrozenByDialog(worker: CrawlWorker, frozenTab: Tab, url: string): Promise<void> {
-    worker.abandoned = false;
-    this._retiredTabs.push(frozenTab);
-    worker.tab = await this._setup.context.newTab();
-    this.crawlTabRestarts.push({ url });
-    await closeTabIfOpen(this._setup.context, frozenTab);
-  }
-
-  private async _reportPageProgress(report: PageReport, url: string): Promise<void> {
-    this._processedPages++;
-    const { params, response } = this._setup;
-    const verb = progressVerbs[report.status];
-    await response.reportProgress({
-      progress: this._processedPages,
-      total: params.maxPages,
-      message: `${verb} page ${this._processedPages}/${params.maxPages}: ${url}`,
-    });
-  }
+  return { pages, crawlTabRestarts, sessionLosses: session.losses, violations: toSortedSummaryViolations(violations), incomplete: toSortedSummaryViolations(incomplete) };
 }
+
+const topSummaryEntries = (violations: SummaryViolation[]) => violations.slice(0, 5).map(v => ({
+  id: v.id, impact: v.impact ?? null, pagesAffected: v.pagesAffected.length, totalOccurrences: v.totalOccurrences,
+  similarPatterns: v.similarPatterns, similarPatternsCapped: v.similarPatternsCapped, helpUrl: v.helpUrl,
+}));
+
+const summarizeTopViolations = (violations: SummaryViolation[], count: number) => violations.slice(0, count).map(v =>
+  `- ${v.id} (${v.impact ?? 'unknown'}): ${v.pagesAffected.length} pages, ${v.totalOccurrences} nodes, ${v.similarPatterns} ${v.similarPatterns === 1 ? 'pattern' : 'patterns'}${v.similarPatternsCapped ? ' (partial)' : ''}`);
 
 const auditSite = defineTabTool({
   capability: 'core',
@@ -1015,52 +623,72 @@ const auditSite = defineTabTool({
     inputSchema: auditSiteSchema,
     type: 'destructive',
   },
-
   handle: async (tab, params, response, signal) => {
     signal?.throwIfAborted();
     assertRuleOptionsValid(axeScanOptions(params));
-
     const context = response.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'audit-site');
     const scanStartedAt = Date.now();
     const startUrl = resolveStartUrl(params, tab.url());
-    const scope = new CrawlScope(startUrl, params);
-    const frontier = new CrawlFrontier(scope, params.maxPages);
+    const scope = createCrawlScope(startUrl, params);
+    const frontier = createFrontier(scope, params.maxPages);
     await seedFrontier(frontier, scope, params, context, signal);
 
     signal?.throwIfAborted();
-    await response.reportProgress({
-      progress: 0,
-      total: params.maxPages,
-      message: `Initialized site audit with ${frontier.queue.length} queued URL(s).`,
-    });
+    await response.reportProgress({ progress: 0, total: params.maxPages, message: `Initialized site audit with ${frontier.state.queue.length} queued URL(s).` });
 
     signal?.throwIfAborted();
-    let crawl: SiteCrawl | undefined;
+    let crawl: Awaited<ReturnType<typeof runSiteCrawl>>;
     try {
-      crawl = await SiteCrawl.open({ context, params, scope, frontier, response, signal });
-      await crawl.run();
+      crawl = await runSiteCrawl({ context, params, scope, frontier, response, signal });
     } finally {
-      await crawl?.closeTabs();
       await context.selectTabIfOpen(tab).catch(logUnhandledError);
     }
 
     signal?.throwIfAborted();
-    const { pages } = crawl;
-    const pagesWithUnscannedFrames = pages.filter(page => page.unscannedFrames.length);
-    const scannedPagesByViolations = pages.filter(page => page.status === 'scanned').sort((a, b) => (b.summary?.totalRules ?? 0) - (a.summary?.totalRules ?? 0));
-    const summary: SummaryReport = {
+    const { pages, sessionLosses, crawlTabRestarts } = crawl;
+    const pagesWithUnscannedFrames = pages.filter(p => p.unscannedFrames.length);
+    const scannedPagesByViolations = pages.filter(p => p.status === 'scanned').sort((a, b) => (b.summary?.totalRules ?? 0) - (a.summary?.totalRules ?? 0));
+    const summary = {
       violationWitnessPages: selectViolationWitnesses(pages),
       totals: {
         scannedPages: scannedPagesByViolations.length,
-        erroredPages: pages.filter(page => page.status === 'error').length,
-        skippedUrls: frontier.skippedUrls,
+        erroredPages: pages.filter(p => p.status === 'error').length,
+        skippedUrls: frontier.state.skippedUrls,
         queuedUrls: pages.length,
       },
-      ...crawl.aggregatedFindings(),
+      violations: crawl.violations,
+      incomplete: crawl.incomplete,
     };
 
-    const report = buildSiteReport({ startUrl, params, scanStartedAt, crawl, frontier, summary });
+    const report = {
+      version: 'v2',
+      metadata: {
+        startUrl: startUrl.toString(),
+        strategy: params.strategy,
+        options: {
+          maxPages: params.maxPages,
+          maxDepth: params.maxDepth,
+          pageSelection: params.pageSelection,
+          sameOriginOnly: params.sameOriginOnly,
+          includeSubdomains: params.includeSubdomains,
+          excludePathPatterns: params.excludePathPatterns,
+          ignoreQueryParams: params.ignoreQueryParams,
+          ...axeReportOptions(params),
+          waitAfterNavigationMs: params.waitAfterNavigationMs,
+          concurrency: params.concurrency,
+        },
+        startedAt: new Date(scanStartedAt).toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - scanStartedAt,
+      },
+      pages,
+      summary,
+      representativeSelection: frontier.state.representativeSelection,
+      sessionLosses,
+      crawlTabRestarts,
+    };
+
     response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
       name: 'audit-site-report',
@@ -1068,13 +696,56 @@ const auditSite = defineTabTool({
       description: 'Aggregated JSON report for the site accessibility crawl.',
     });
     signal?.throwIfAborted();
-    const structuredContent = siteStructuredContent(report, reportResource, pagesWithUnscannedFrames, scannedPagesByViolations);
+
+    const sel = frontier.state.representativeSelection;
+    const markdown = [
+      ...unscannedFrameLines(pagesWithUnscannedFrames.map(p => `${p.url}: ${p.unscannedFrames.join(', ')}`), { unit: 'page(s)', maxEntries: 10, trailingLines: [''] }),
+      ...(sessionLosses.length ? [
+        ...sessionLosses.map(l => `WARNING: cookie(s) ${l.cookies.join(', ')} present when the crawl started disappeared while loading ${l.url}${l.concurrentUrls ? `, or one of the pages loading at the same time: ${l.concurrentUrls.join(', ')}` : ''}.`),
+        'If one of these was a session cookie, pages scanned after the URL that dropped it were audited as a signed-out user. Add that URL to excludePathPatterns, sign in again, and re-run.',
+        '',
+      ] : []),
+      ...(crawlTabRestarts.length ? [
+        ...crawlTabRestarts.map(r => `WARNING: a dialog froze the crawl tab, so the crawl continued in a fresh tab from ${r.url}.`),
+        'Per-tab state such as sessionStorage from earlier pages was not carried over; if the site keeps its session there, pages from that URL on may have been audited in a different session.',
+        '',
+      ] : []),
+      ...(sel ? [sel.complete
+        ? `Representative selection: queued ${sel.selected} of ${sel.candidates} listed URLs, spread across site sections and URL templates.`
+        : `WARNING: representative selection exceeded its work budget for ${sel.candidates} listed URLs, so the first ${sel.selected} in listed order were queued instead of a spread across site sections and URL templates.`] : []),
+      `Scanned pages: ${summary.totals.scannedPages}`,
+      `Errored pages: ${summary.totals.erroredPages}`,
+      `Skipped URLs: ${summary.totals.skippedUrls}`,
+      '',
+      'Top violations by pages affected:',
+      ...orNone(summarizeTopViolations(summary.violations, 10)),
+      ...(params.includeIncomplete ? ['', 'Top incomplete (needs review — verify these on the page):', ...orNone(summarizeTopViolations(summary.incomplete, 10))] : []),
+      '',
+      'Per-page summary (top 20 by violation count):',
+      ...orNone(scannedPagesByViolations.slice(0, 20).map(p => `- ${p.url}: ${p.summary?.totalRules ?? 0} violations, ${p.summary?.totalNodes ?? 0} nodes`)),
+      '',
+      `JSON report: ${reportResource.path}`,
+    ].join('\n');
 
     response.addCode('// Crawled pages in a temporary tab and aggregated Axe violations.');
-    response.addResult(renderSiteSummary(report, pagesWithUnscannedFrames, scannedPagesByViolations, reportResource.path), structuredContent);
+    response.addResult(markdown, {
+      kind: 'audit_site',
+      version: 'v2',
+      report: reportResource,
+      crawl: { startUrl: report.metadata.startUrl, strategy: report.metadata.strategy, durationMs: report.metadata.durationMs },
+      totals: summary.totals,
+      representativeSelection: report.representativeSelection,
+      sessionLosses,
+      crawlTabRestarts,
+      pagesWithUnscannedFrames: pagesWithUnscannedFrames.map(p => ({ url: p.url, unscannedFrames: p.unscannedFrames })),
+      violationWitnessPages: summary.violationWitnessPages,
+      topViolations: topSummaryEntries(summary.violations),
+      topIncomplete: topSummaryEntries(summary.incomplete),
+      topPages: scannedPagesByViolations.slice(0, 5).map(p => ({
+        url: p.url, auditedUrl: p.auditedUrl, title: p.title, totalViolations: p.summary?.totalRules ?? 0, totalNodes: p.summary?.totalNodes ?? 0,
+      })),
+    });
   },
 });
 
-export default [
-  auditSite,
-];
+export default [auditSite];

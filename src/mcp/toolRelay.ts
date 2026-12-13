@@ -50,21 +50,25 @@ export class ToolRelay {
 
   async listTools(client: Client, requestContext?: Partial<Pick<CallToolRequestContext, 'signal' | '_meta'>>): Promise<Tool[]> {
     let discovery = this._discovery.get(client);
-    if (!discovery) {
-      discovery = { pending: 0, changed: false };
-      this._discovery.set(client, discovery);
-    }
+    if (!discovery)
+      this._discovery.set(client, discovery = { pending: 0, changed: false });
     ++discovery.pending;
     try {
-      const response = await client.listTools(requestContext?._meta ? { _meta: requestContext._meta } : undefined, { signal: requestContext?.signal });
-      return response.tools;
+      return (await client.listTools(requestContext?._meta ? { _meta: requestContext._meta } : undefined, { signal: requestContext?.signal })).tools;
     } finally {
-      --discovery.pending;
-      if (!discovery.pending) {
-        if (!this._closed)
-          this._deferDiscoveryCompletion(client, discovery);
-        else
+      if (!--discovery.pending) {
+        if (this._closed) {
           this._discovery.delete(client);
+        } else if (!discovery.notification) {
+          discovery.notification = setImmediate(() => {
+            discovery.notification = undefined;
+            if (this._closed || discovery.pending)
+              return;
+            this._discovery.delete(client);
+            if (discovery.changed)
+              void this._notify(client);
+          });
+        }
       }
     }
   }
@@ -72,11 +76,8 @@ export class ToolRelay {
   async callTool(client: Client, name: string, args: CallToolRequest['params']['arguments'], requestContext?: CallToolRequestContext): Promise<CallToolResult> {
     const options: Parameters<Client['callTool']>[1] = requestContext ? { signal: requestContext.signal } : undefined;
     const progressToken = requestContext?._meta?.progressToken;
-    if (options && requestContext && progressToken !== undefined) {
-      options.onprogress = params => {
-        void this._forwardProgress(requestContext, progressToken, params);
-      };
-    }
+    if (options && requestContext && progressToken !== undefined)
+      options.onprogress = params => { void requestContext.sendNotification({ method: 'notifications/progress', params: { progressToken, ...params } }).catch(this._onError); };
     return await client.callTool({ name, arguments: args, _meta: requestContext?._meta }, options);
   }
 
@@ -87,32 +88,7 @@ export class ToolRelay {
     this._discovery.clear();
   }
 
-  private _deferDiscoveryCompletion(client: Client, discovery: Discovery): void {
-    if (discovery.notification)
-      return;
-    discovery.notification = setImmediate(() => {
-      discovery.notification = undefined;
-      if (this._closed || discovery.pending)
-        return;
-      this._discovery.delete(client);
-      if (discovery.changed)
-        void this._notify(client);
-    });
-  }
-
   private async _notify(client: Client): Promise<void> {
-    try {
-      await this._notifyToolListChanged(client);
-    } catch (error) {
-      this._onError(error);
-    }
-  }
-
-  private async _forwardProgress(requestContext: CallToolRequestContext, progressToken: string | number, params: { progress: number; total?: number; message?: string }): Promise<void> {
-    try {
-      await requestContext.sendNotification({ method: 'notifications/progress', params: { progressToken, ...params } });
-    } catch (error) {
-      this._onError(error);
-    }
+    try { await this._notifyToolListChanged(client); } catch (error) { this._onError(error); }
   }
 }

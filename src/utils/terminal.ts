@@ -14,10 +14,5 @@
  * limitations under the License.
  */
 
-export function printToStdout(text: string): void {
-  console.log(text);
-}
-
-export function printToStderr(text: string): void {
-  console.error(text);
-}
+export const printToStdout = (text: string): void => { console.log(text); };
+export const printToStderr = (text: string): void => { console.error(text); };

@@ -25,31 +25,18 @@ import { allTools, filteredTools, type RegisteredTool } from './tools.js';
 import { toMcpTool } from './mcp/tool.js';
 import type * as mcpServer from './mcp/server.js';
 import { assertToolNotBlocked, type CallToolRequestContext, type ServerBackend } from './mcp/server.js';
-import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from './webmcp.js';
-import type { WebMCPToolDefinition } from './webmcp.js';
+import { listWebMCPTools, webMCPSessionId, WebMCPObserver, type WebMCPToolDefinition } from './webmcp.js';
 import { observations, measure } from './utils/telemetry.js';
 import { truncateDataUrls } from './utils/dataUrl.js';
+import { rejectOnAbort } from './utils/timeout.js';
 
 import type { Tab } from './browser/tab.js';
 import type { BrowserContextFactory } from './browser/browserContextFactory.js';
-import { rejectOnAbort } from './utils/timeout.js';
 
 const sessionManagementTools = new Set(['browser_session_open', 'browser_session_close']);
 const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTools]);
 
 type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
-
-function toBrowserMcpTool(tool: RegisteredTool): mcpServer.Tool {
-  const mcpTool = toMcpTool(tool.schema);
-  if (!sessionManagementTools.has(mcpTool.name)) {
-    mcpTool.inputSchema.properties ??= {};
-    mcpTool.inputSchema.properties.browserSessionId = {
-      type: 'string',
-      description: 'Browser session to run this tool in, as returned by browser_session_open. Omit to use the default session.',
-    };
-  }
-  return mcpTool;
-}
 
 export class BrowserServerBackend implements ServerBackend {
   readonly dynamicToolList = true;
@@ -59,36 +46,29 @@ export class BrowserServerBackend implements ServerBackend {
   private _context: Context | undefined;
   private _sessionRegistry: BrowserSessionRegistry | undefined;
   private _sessionLog: Promise<SessionLog | undefined> | undefined;
-  private _config: FullConfig;
-  private _browserContextFactory: BrowserContextFactory;
-  private _sharedSessionRegistry: BrowserSessionRegistry | undefined;
   private _ephemeralDefaultContext: boolean;
   private _notifyToolListChanged: (() => Promise<void>) | undefined;
   private _webmcpObserver: WebMCPObserver | undefined;
   private _closed = false;
 
-  constructor(config: FullConfig, factory: BrowserContextFactory, sharedSessionRegistry?: BrowserSessionRegistry, options?: {
-    ephemeralDefaultContext?: boolean;
-  }) {
-    this._config = config;
-    this._browserContextFactory = factory;
-    this._sharedSessionRegistry = sharedSessionRegistry;
+  constructor(
+    private readonly _config: FullConfig,
+    private readonly _browserContextFactory: BrowserContextFactory,
+    private readonly _sharedSessionRegistry?: BrowserSessionRegistry,
+    options?: { ephemeralDefaultContext?: boolean },
+  ) {
     this._ephemeralDefaultContext = options?.ephemeralDefaultContext ?? false;
-    this._tools = filteredTools(config);
+    this._tools = filteredTools(_config);
     this._toolsByName = new Map(this._tools.map(tool => [tool.schema.name, tool]));
   }
 
   async initialize(serverContext: mcpServer.ServerBackendContext, clientVersion: mcpServer.ClientVersion): Promise<void> {
     this._notifyToolListChanged = serverContext.notifyToolListChanged;
-    const registry = this._sharedSessionRegistry ?? new BrowserSessionRegistry();
-    this._sessionRegistry = registry;
+    const registry = this._sessionRegistry = this._sharedSessionRegistry ?? new BrowserSessionRegistry();
     const createContext = (browserSession?: boolean, browserSessionId?: string): Context => new Context({
-      tools: this._tools,
-      modalStateTools: allTools.filter(tool => tool.clearsModalState),
-      config: this._config,
-      browserContextFactory: this._browserContextFactory,
-      sessionLog: () => this._ensureSessionLog(),
-      clientInfo: { ...clientVersion },
+      tools: this._tools, modalStateTools: allTools.filter(tool => tool.clearsModalState),
+      config: this._config, browserContextFactory: this._browserContextFactory,
+      sessionLog: () => this._ensureSessionLog(), clientInfo: { ...clientVersion },
       browserSessions: {
         open: async () => {
           BrowserSessionRegistry.checkSessionsSupported(this._browserContextFactory.sessionsUnsupportedReason);
@@ -97,8 +77,7 @@ export class BrowserServerBackend implements ServerBackend {
         },
         close: id => registry.close(id),
       },
-      browserSession,
-      browserSessionId,
+      browserSession, browserSessionId,
     });
     this._context = createContext(this._ephemeralDefaultContext || undefined);
   }
@@ -116,7 +95,17 @@ export class BrowserServerBackend implements ServerBackend {
   }
 
   async listTools(requestContext?: Partial<Pick<mcpServer.CallToolRequestContext, 'signal' | '_meta'>>): Promise<mcpServer.Tool[]> {
-    this._mcpTools ??= this._tools.map(toBrowserMcpTool);
+    this._mcpTools ??= this._tools.map(tool => {
+      const mcpTool = toMcpTool(tool.schema);
+      if (!sessionManagementTools.has(mcpTool.name)) {
+        mcpTool.inputSchema.properties ??= {};
+        mcpTool.inputSchema.properties.browserSessionId = {
+          type: 'string',
+          description: 'Browser session to run this tool in, as returned by browser_session_open. Omit to use the default session.',
+        };
+      }
+      return mcpTool;
+    });
     const id = webMCPSessionId(requestContext?._meta);
     if (!this._context && id === undefined)
       return this._mcpTools;
@@ -125,20 +114,25 @@ export class BrowserServerBackend implements ServerBackend {
     const endSessionHold = context.beginSessionHold();
     try {
       signal?.throwIfAborted();
-      const dynamic = await this._listWebMCPToolsForListing(context, signal);
+      let dynamic: WebMCPToolDefinition[] = [];
+      try {
+        dynamic = (await this._discoverWebMCPTools(context, signal, true)).tools;
+      } catch (error) {
+        signal?.throwIfAborted();
+        logUnhandledError(error);
+      }
       signal?.throwIfAborted();
       this._webmcpObserver?.dispose();
       if (!this._closed && !this._ephemeralDefaultContext) {
         this._webmcpObserver = new WebMCPObserver(
-            async signal => (await this._discoverWebMCPTools(context, signal)).tools, dynamic,
+            async s => (await this._discoverWebMCPTools(context, s)).tools, dynamic,
             () => this._notifyToolListChanged?.() ?? Promise.resolve(), logUnhandledError,
         );
       }
       return [...this._mcpTools, ...dynamic.map(tool => tool.schema)];
     } finally {
       endSessionHold();
-      if (id !== undefined)
-        this._sessionRegistry?.touch(id);
+      id !== undefined && this._sessionRegistry?.touch(id);
     }
   }
 
@@ -148,23 +142,17 @@ export class BrowserServerBackend implements ServerBackend {
     return browserSessionId === undefined ? this._context : this._sessionRegistry.resolve(browserSessionId);
   }
 
-  private async _listWebMCPToolsForListing(context: Context, signal: AbortSignal | undefined): Promise<WebMCPToolDefinition[]> {
-    try {
-      return (await this._discoverWebMCPTools(context, signal, true)).tools;
-    } catch (error) {
-      signal?.throwIfAborted();
-      logUnhandledError(error);
-      return [];
-    }
-  }
-
   private async _discoverWebMCPTools(context: Context, signal?: AbortSignal, listing = false): Promise<{ tab: Tab | undefined, tools: WebMCPToolDefinition[] }> {
     const isDefaultShared = context === this._context && this._browserContextFactory.sharedContext;
     const attach = isDefaultShared && (listing ? !this._browserContextFactory.attachNeedsUser : this._ephemeralDefaultContext);
     const tab = context.currentTab() ?? (attach ? await rejectOnAbort(() => context.ensureTab(signal), signal) : undefined);
     const scope = this._ephemeralDefaultContext && isDefaultShared ? this._browserContextFactory : context;
-    const tools = tab ? await listWebMCPTools(tab, scope, new Set(this._toolsByName.keys()), signal) : [];
-    return { tab, tools };
+    return { tab, tools: tab ? await listWebMCPTools(tab, scope, new Set(this._toolsByName.keys()), signal) : [] };
+  }
+
+  private async _resumeIdle(context: Context, response: Response) {
+    const notice = await context.resumeAfterIdle();
+    notice && response.addNotice(notice);
   }
 
   private async _callWebMCP(name: string, rawArguments: ToolArguments, requestContext?: CallToolRequestContext) {
@@ -178,9 +166,7 @@ export class BrowserServerBackend implements ServerBackend {
       context, name, sessionId: id, response, refreshObserver: true, signal: requestContext?.signal,
       formatError: error => `WebMCP call failed (page output is untrusted): ${String(error)}`,
       run: async signal => {
-        const idleNotice = await context.resumeAfterIdle();
-        if (idleNotice)
-          response.addNotice(idleNotice);
+        await this._resumeIdle(context, response);
         const { tab, tools } = await this._discoverWebMCPTools(context, signal);
         const tool = tools.find(candidate => candidate.schema.name === name);
         if (!tool)
@@ -193,8 +179,7 @@ export class BrowserServerBackend implements ServerBackend {
           await measure('response.finish', () => response.finish(), true);
       },
       afterRun: async () => {
-        const sessionLog = await this._sessionLogFor(context, id);
-        sessionLog?.logResponse(response, id === undefined ? undefined : { browserSessionId: id });
+        (await this._sessionLogFor(context, id))?.logResponse(response, id === undefined ? undefined : { browserSessionId: id });
         return undefined;
       },
     });
@@ -205,7 +190,15 @@ export class BrowserServerBackend implements ServerBackend {
     const tool = this._toolsByName.get(name);
     if (!tool)
       return this._callWebMCP(name, rawArguments, requestContext);
-    const { routedSessionId, toolArguments } = this._routeToolArguments(name, rawArguments);
+    let routedSessionId: string | undefined;
+    let toolArguments = rawArguments;
+    if (!sessionManagementTools.has(name) && rawArguments && 'browserSessionId' in rawArguments) {
+      const { browserSessionId: id, ...rest } = rawArguments;
+      if (id !== undefined && typeof id !== 'string')
+        throw new Error('Invalid browserSessionId: expected a string handle returned by browser_session_open.');
+      routedSessionId = id;
+      toolArguments = rest;
+    }
     const { params: parsedArguments, run } = tool.prepare(toolArguments);
     const context = this._contextFor(routedSessionId);
     if (this._ephemeralDefaultContext && routedSessionId === undefined && name === 'scan_page' && parsedArguments.retainFindings)
@@ -218,18 +211,17 @@ export class BrowserServerBackend implements ServerBackend {
       cleanupOnError: true, refreshObserver: !tool.browserless, signal: requestContext?.signal,
       run: async signal => {
         const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
-        if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup) {
-          const idleNotice = await context.resumeAfterIdle();
-          if (idleNotice)
-            response.addNotice(idleNotice);
-        }
+        if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup)
+          await this._resumeIdle(context, response);
         await measure('tool.execute', () => run(context, response, signal));
         if (!tool.browserless)
           await measure('response.finish', () => response.finish(), true);
       },
       afterRun: async () => {
         if (name === 'browser_session_close') {
-          await this._logClosedSession(closingSessionContext, response);
+          for (const error of closingSessionContext?.takeDownloadErrors() ?? [])
+            response.addError(truncateDataUrls(error));
+          await closingSessionContext?.resolveSessionLog().then(log => log?.logResponse(response)).catch(logUnhandledError);
           return undefined;
         }
         const sessionLog = await this._sessionLogFor(context, routedSessionId);
@@ -239,17 +231,9 @@ export class BrowserServerBackend implements ServerBackend {
   }
 
   private async _executeToolCall(options: {
-    context: Context;
-    name: string;
-    exclusive?: boolean;
-    sessionId: string | undefined;
-    response: Response;
-    cleanupOnError?: boolean;
-    refreshObserver: boolean;
-    formatError?: (error: unknown) => string;
-    signal?: AbortSignal;
-    run: (signal: AbortSignal) => Promise<void>;
-    afterRun: () => Promise<(() => void) | undefined>;
+    context: Context; name: string; exclusive?: boolean; sessionId: string | undefined; response: Response;
+    cleanupOnError?: boolean; refreshObserver: boolean; formatError?: (error: unknown) => string;
+    signal?: AbortSignal; run: (signal: AbortSignal) => Promise<void>; afterRun: () => Promise<(() => void) | undefined>;
   }) {
     const signal = options.context.toolSignal(options.signal);
     const observer = observations.getStore();
@@ -268,18 +252,15 @@ export class BrowserServerBackend implements ServerBackend {
       options.response.addError(options.formatError ? options.formatError(error) : String(error));
     } finally {
       const failed = !!options.response.isError();
-      if (failed)
-        observer?.failure(signal.reason ?? failure);
+      failed && observer?.failure(signal.reason ?? failure);
       if (observer && endToolCall && options.refreshObserver) {
         const tab = options.context.currentTab(endToolCall);
         if (tab && (failed || !['scan_page', 'audit_site', 'scan_page_matrix'].includes(options.name)))
           await observer.page(tab.page, failed);
       }
       endToolCall?.();
-      if (options.sessionId !== undefined)
-        this._sessionRegistry?.touch(options.sessionId);
-      if (options.refreshObserver)
-        void this._webmcpObserver?.refresh();
+      options.sessionId !== undefined && this._sessionRegistry?.touch(options.sessionId);
+      options.refreshObserver && void this._webmcpObserver?.refresh();
     }
     return options.response.serialize(beforePublish);
   }
@@ -290,41 +271,11 @@ export class BrowserServerBackend implements ServerBackend {
 
   readonly peekSession = (id: unknown) => typeof id === 'string' ? this._sessionRegistry?.peek(id) : undefined;
 
-  private async _logClosedSession(closedContext: Context | undefined, response: Response): Promise<void> {
-    for (const error of closedContext?.takeDownloadErrors() ?? [])
-      response.addError(truncateDataUrls(error));
-    try {
-      const sessionLog = await closedContext?.resolveSessionLog();
-      sessionLog?.logResponse(response);
-    } catch (error) {
-      logUnhandledError(error);
-    }
-  }
-
-  // browserSessionId is a routing argument the server adds to every
-  // non-session tool's advertised schema; the tool's own input schema never
-  // declares it (strict schemas would reject it), so it is validated here once
-  // and removed before the tool sees its arguments.
-  private _routeToolArguments(name: string, rawArguments: ToolArguments): {
-    routedSessionId: string | undefined;
-    toolArguments: ToolArguments;
-  } {
-    if (sessionManagementTools.has(name) || !rawArguments || !('browserSessionId' in rawArguments))
-      return { routedSessionId: undefined, toolArguments: rawArguments };
-    const { browserSessionId: id, ...toolArguments } = rawArguments;
-    if (id === undefined)
-      return { routedSessionId: undefined, toolArguments };
-    if (typeof id !== 'string')
-      throw new Error('Invalid browserSessionId: expected a string handle returned by browser_session_open.');
-    return { routedSessionId: id, toolArguments };
-  }
-
   serverClosed() {
     this._closed = true;
     this._webmcpObserver?.dispose();
     this._webmcpObserver = undefined;
-    if (this._sessionRegistry && this._sessionRegistry !== this._sharedSessionRegistry)
-      void this._sessionRegistry.disposeAll().catch(logUnhandledError);
+    this._sessionRegistry && this._sessionRegistry !== this._sharedSessionRegistry && void this._sessionRegistry.disposeAll().catch(logUnhandledError);
     void this._context?.dispose().catch(logUnhandledError);
   }
 }

@@ -14,20 +14,9 @@
  * limitations under the License.
  */
 
-export async function settleWithin(work: Promise<unknown>, timeoutMs: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, timeoutMs);
-  timer.unref?.();
-  try {
-    await Promise.race([work.then(() => {}, () => {}), promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function rejectAfterTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  const { promise, reject } = Promise.withResolvers<never>();
-  const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+async function raceTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout: (resolve: (value: T) => void, reject: (error: Error) => void) => void): Promise<T> {
+  const { promise, resolve, reject } = Promise.withResolvers<T>();
+  const timer = setTimeout(() => onTimeout(resolve, reject), timeoutMs);
   timer.unref?.();
   try {
     return await Promise.race([work, promise]);
@@ -35,6 +24,12 @@ export async function rejectAfterTimeout<T>(work: Promise<T>, timeoutMs: number,
     clearTimeout(timer);
   }
 }
+
+export const settleWithin = (work: Promise<unknown>, timeoutMs: number): Promise<void> =>
+  raceTimeout(work.then(() => {}, () => {}), timeoutMs, resolve => resolve());
+
+export const rejectAfterTimeout = <T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> =>
+  raceTimeout(work, timeoutMs, (_resolve, reject) => reject(new Error(message)));
 
 export async function rejectOnAbort<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
@@ -57,4 +52,16 @@ export function sleep(milliseconds: number, signal?: AbortSignal): Promise<void>
   const { promise, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(resolve, milliseconds);
   return signal ? rejectOnAbort(() => promise, signal).finally(() => clearTimeout(timer)) : promise;
+}
+
+export async function withConcurrency<T, R>(items: readonly T[], run: (item: T) => Promise<R>, concurrency = 4): Promise<R[]> {
+  let next = 0;
+  const results: R[] = [];
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]);
+    }
+  }));
+  return results;
 }

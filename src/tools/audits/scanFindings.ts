@@ -28,14 +28,11 @@ type Findings = { outcome: typeof outcomes[number], ruleId: string, nodes: AxeNo
 const latestScan = new WeakMap<Context, { scanId: string, findings: Findings[] }>();
 const maxEvidenceBytes = 1024 * 1024;
 
-// Count UTF-8 JSON bytes for the index and each node separately: don't serialize
-// an entire oversized scan just to discover that it doesn't fit.
-function fitsBudget(findings: Findings[], indexBytes: number): boolean {
-  let bytes = indexBytes;
+// Count UTF-8 JSON bytes per node so oversized scans are rejected before serializing everything.
+function fitsBudget(findings: Findings[], bytes: number): boolean {
   for (const rule of findings) {
     for (const node of rule.nodes) {
-      bytes += Buffer.byteLength(JSON.stringify(node));
-      if (bytes > maxEvidenceBytes)
+      if ((bytes += Buffer.byteLength(JSON.stringify(node))) > maxEvidenceBytes)
         return false;
     }
   }
@@ -53,7 +50,6 @@ export function stageScanFindings(context: Context, response: Response, violatio
     response.addResult(`Findings not retained: ${reason}`, { scanId: null, rules, reason });
     return;
   }
-
   const scanId = `scan_${randomUUID()}`;
   response.stageResult(`Retained scan: ${scanId} (get_scan_findings)`, { scanId, rules }, () => {
     latestScan.set(context, { scanId, findings });
@@ -80,7 +76,7 @@ export const getScanFindings = defineTool({
     const scan = latestScan.get(context);
     if (!scan || scan.scanId !== scanId)
       throw new Error('Scan unavailable: the ID is unknown, expired, or belongs to a different browser session.');
-    const rule = scan.findings.find(rule => rule.ruleId === ruleId && rule.outcome === outcome);
+    const rule = scan.findings.find(entry => entry.ruleId === ruleId && entry.outcome === outcome);
     if (!rule)
       throw new Error('No retained findings for this rule and outcome.');
     const total = rule.nodes.length;

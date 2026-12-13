@@ -14,20 +14,19 @@
  * limitations under the License.
  */
 
-const whitespace = /\s/;
 const identifierStart = /^[\p{ID_Start}$_][\p{ID_Continue}$]*/u;
+const trivia = /\s+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y;
 
 export function isFunctionSource(source: string): boolean {
   let body = source.slice(skipTrivia(source, 0));
   for (;;) {
-    const afterAsync = /^async\b/.test(body) ? body.slice(skipTrivia(body, 'async'.length)) : body;
+    const afterAsync = /^async\b/.test(body) ? body.slice(skipTrivia(body, 5)) : body;
     if (/^function\b/.test(afterAsync))
       return true;
     if (afterAsync[0] !== '(') {
-      const identifier = identifierStart.exec(afterAsync)?.[0];
-      return identifier !== undefined && afterAsync.startsWith('=>', skipTrivia(afterAsync, identifier.length));
+      const id = identifierStart.exec(afterAsync)?.[0];
+      return id !== undefined && afterAsync.startsWith('=>', skipTrivia(afterAsync, id.length));
     }
-
     const end = matchingDelimiter(afterAsync, 0, '(', ')');
     if (end === -1)
       return true;
@@ -44,19 +43,16 @@ function matchingDelimiter(source: string, start: number, open: string, close: s
   let depth = 0;
   for (let offset = start; offset < source.length; offset++) {
     const char = source[offset];
-    if (char === '/' && (source[offset + 1] === '/' || source[offset + 1] === '*')) {
+    if (char === '/' && (source[offset + 1] === '/' || source[offset + 1] === '*'))
       offset = skipTrivia(source, offset) - 1;
-    } else if (char === '"' || char === '\'' || char === '`') {
+    else if (char === '"' || char === '\'' || char === '`')
       offset = endOfString(source, offset);
-    } else if (char === '/' && startsRegex(source, offset)) {
+    else if (char === '/' && startsRegex(source, offset))
       offset = endOfRegex(source, offset);
-    } else if (char === open) {
+    else if (char === open)
       depth++;
-    } else if (char === close) {
-      depth--;
-      if (!depth)
-        return offset;
-    }
+    else if (char === close && --depth === 0)
+      return offset;
     if (offset === -1)
       return -1;
   }
@@ -67,47 +63,42 @@ function endOfString(source: string, start: number): number {
   const quote = source[start];
   for (let offset = start + 1; offset < source.length; offset++) {
     const char = source[offset];
-    if (char === '\\') {
+    if (char === '\\')
       offset++;
-    } else if (quote === '`' && char === '$' && source[offset + 1] === '{') {
-      const end = matchingDelimiter(source, offset + 1, '{', '}');
-      if (end === -1)
-        return -1;
-      offset = end;
-    } else if (char === quote) {
+    else if (quote === '`' && char === '$' && source[offset + 1] === '{')
+      offset = matchingDelimiter(source, offset + 1, '{', '}');
+    else if (char === quote)
       return offset;
-    }
+    if (offset === -1)
+      return -1;
   }
   return -1;
 }
 
 function startsRegex(source: string, offset: number): boolean {
-  let index = offset - 1;
-  while (index >= 0 && whitespace.test(source[index]))
-    index--;
-  return index < 0 || !/[\w$)\]]/.test(source[index]);
+  let i = offset - 1;
+  while (i >= 0 && /\s/.test(source[i]))
+    i--;
+  return i < 0 || !/[\w$)\]]/.test(source[i]);
 }
 
 function endOfRegex(source: string, start: number): number {
-  let inCharacterClass = false;
-  for (let offset = start + 1; offset < source.length; offset++) {
-    const char = source[offset];
-    if (char === '\\')
-      offset++;
-    else if (char === '\n')
+  let inClass = false;
+  for (let i = start + 1; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\\')
+      i++;
+    else if (c === '\n')
       return -1;
-    else if (inCharacterClass)
-      inCharacterClass = char !== ']';
-    else if (char === '[')
-      inCharacterClass = true;
-    else if (char === '/')
-      return offset;
+    else if (inClass)
+      inClass = c !== ']';
+    else if (c === '[')
+      inClass = true;
+    else if (c === '/')
+      return i;
   }
   return -1;
 }
-
-// An unfinished comment consumes the rest of the input, just like a line comment at EOF.
-const trivia = /\s+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y;
 
 function skipTrivia(source: string, offset: number): number {
   trivia.lastIndex = offset;

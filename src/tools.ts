@@ -41,31 +41,13 @@ import type { FullConfig } from './config.js';
 
 /** @public */
 export const allTools = [
-  ...common,
-  ...dialogs,
-  ...evaluate,
-  ...files,
-  ...install,
-  ...keyboard,
-  ...network,
-  ...mouse,
-  ...screenshot,
-  ...snapshot,
-  ...tabs,
-  ...wait,
-  ...verify,
-  ...auditSite,
-  getScanFindings,
-  ...scanPageMatrix,
-  ...auditKeyboard,
-  ...auditScreenReader,
-  ...auditTextSpacing,
-  ...auditKeyboardOperation,
-  ...auditFormValidation,
+  ...common, ...dialogs, ...evaluate, ...files, ...install, ...keyboard, ...network, ...mouse,
+  ...screenshot, ...snapshot, ...tabs, ...wait, ...verify, ...auditSite, getScanFindings,
+  ...scanPageMatrix, ...auditKeyboard, ...auditScreenReader, ...auditTextSpacing,
+  ...auditKeyboardOperation, ...auditFormValidation,
 ];
 
 export type RegisteredTool = (typeof allTools)[number];
-
 type ToolName = RegisteredTool['schema']['name'];
 export const knownToolNames: ReadonlySet<string> = new Set([...allTools.map(tool => tool.schema.name), 'browser_connect']);
 
@@ -77,11 +59,11 @@ export function validateToolPolicy(config: ToolPolicy): void {
     if (!Array.isArray(names) || names.some(name => typeof name !== 'string' || !name.trim()))
       throw new Error(`${option} must be an array of non-blank exact tool names. Use [] to clear the list.`);
     for (const name of names) {
-      if (knownToolNames.has(name))
-        continue;
-      throw new Error(name.startsWith('webmcp_')
-        ? `Unknown tool in ${option}: ${name}. Page-registered WebMCP tool names are generated for each server run and registration, so they cannot be configured ahead of time.`
-        : `Unknown tool in ${option}: ${name}`);
+      if (!knownToolNames.has(name)) {
+        throw new Error(name.startsWith('webmcp_')
+          ? `Unknown tool in ${option}: ${name}. Page-registered WebMCP tool names are generated for each server run and registration, so they cannot be configured ahead of time.`
+          : `Unknown tool in ${option}: ${name}`);
+      }
     }
   }
 }
@@ -107,11 +89,8 @@ const auditGuidance: [tool: ToolName, purpose: string][] = [
 ];
 
 const interactionTools: [label: string, tool: ToolName][] = [
-  ['click', 'browser_click'],
-  ['type', 'browser_type'],
-  ['snapshot', 'browser_snapshot'],
-  ['screenshot', 'browser_take_screenshot'],
-  ['tabs', 'browser_tabs'],
+  ['click', 'browser_click'], ['type', 'browser_type'], ['snapshot', 'browser_snapshot'],
+  ['screenshot', 'browser_take_screenshot'], ['tabs', 'browser_tabs'],
 ];
 
 const listFormat = new Intl.ListFormat('en');
@@ -122,20 +101,16 @@ export function serverInstructions(policy: ToolPolicy): string {
   const audits = auditGuidance.flatMap(([tool, purpose]) => usable(tool) ? [`\`${tool}\` ${purpose}`] : []);
   const interaction = interactionTools.flatMap(([label, tool]) => usable(tool) ? [label] : []);
   const parts = ['This server runs automated web accessibility audits (axe-core / WCAG) and drives a real browser via Playwright.'];
-  if (canNavigate)
-    parts.push('Use `browser_navigate` to load a page first.');
-  if (audits.length) {
-    parts.push(`${canNavigate ? 'Then use' : 'Use'} ${listFormat.format(audits)}.`);
-    parts.push('Results are returned as markdown with axe-core rule ids, impact levels, failure summaries and remediation links.');
-  }
-  if (usable('scan_page') && usable('get_scan_findings'))
-    parts.push('For all nodes from one observation, set retainFindings on `scan_page` and page through `get_scan_findings`.');
-  if (interaction.length)
-    parts.push(`Regular browser interaction tools (${interaction.join(', ')}) are also available for navigating to the state you want to audit.`);
+  canNavigate && parts.push('Use `browser_navigate` to load a page first.');
+  audits.length && parts.push(`${canNavigate ? 'Then use' : 'Use'} ${listFormat.format(audits)}.`, 'Results are returned as markdown with axe-core rule ids, impact levels, failure summaries and remediation links.');
+  usable('scan_page') && usable('get_scan_findings') && parts.push('For all nodes from one observation, set retainFindings on `scan_page` and page through `get_scan_findings`.');
+  interaction.length && parts.push(`Regular browser interaction tools (${interaction.join(', ')}) are also available for navigating to the state you want to audit.`);
   if (usable('browser_session_open')) {
-    parts.push('To work with several separate browsers at once, `browser_session_open` returns a browserSessionId that the non-session browser tools accept as an optional argument; omit it to use the default session'
-      + (usable('browser_session_close') ? ', and close extra sessions with `browser_session_close` when done.' : '.'));
-    parts.push('Modes that share one live browser context (non-isolated CDP attach, extension) reject browser_session_open instead of handing out a session that is not separate.');
+    parts.push(
+        'To work with several separate browsers at once, `browser_session_open` returns a browserSessionId that the non-session browser tools accept as an optional argument; omit it to use the default session'
+        + (usable('browser_session_close') ? ', and close extra sessions with `browser_session_close` when done.' : '.'),
+        'Modes that share one live browser context (non-isolated CDP attach, extension) reject browser_session_open instead of handing out a session that is not separate.',
+    );
   }
   return parts.join(' ');
 }

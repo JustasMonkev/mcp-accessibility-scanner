@@ -15,20 +15,26 @@
  */
 
 import { logUnhandledError } from '../utils/log.js';
-
 import type { Client } from '@modelcontextprotocol/client';
 
 const disposedError = () => new Error('The client slot was disposed before the replacement could be published.');
 
+function createQueue() {
+  let chain: Promise<unknown> = Promise.resolve();
+  return <T>(step: () => Promise<T>): Promise<T> => {
+    const result = chain.then(step);
+    chain = result.catch(() => {});
+    return result;
+  };
+}
+
 export class SharedClientSlot {
   private _current: Client | undefined;
-  private _chain: Promise<unknown> = Promise.resolve();
+  private _enqueue = createQueue();
   private _leases = new Map<Client, { count: number, retired: boolean }>();
   private _closing = new Set<Promise<void>>();
   private _disposed = false;
 
-  // Once dispose() has been called it hands out nothing: its queued cleanup
-  // closes the current client regardless of leases.
   acquire(): Client | undefined {
     if (this._disposed || !this._current)
       return undefined;
@@ -42,26 +48,18 @@ export class SharedClientSlot {
     const lease = this._leases.get(client);
     if (!lease)
       return;
-    lease.count = Math.max(0, lease.count - 1);
-    if (lease.retired && lease.count === 0) {
+    if ((lease.count = Math.max(0, lease.count - 1)) === 0 && lease.retired) {
       this._leases.delete(client);
       await this._close(client);
     }
   }
 
-  // Tracks the close until it settles, so dispose() waits for a close that
-  // release() started after removing the client from `_leases`.
   private _close(client: Client): Promise<void> {
     const closing = client.close().catch(logUnhandledError).finally(() => this._closing.delete(closing));
     this._closing.add(closing);
     return closing;
   }
 
-  // Holds a lease on `client` while `use` runs, so a replacement published
-  // meanwhile retires it instead of closing it under the pending request; the
-  // close then runs once `use` settles. The lease is taken synchronously, so
-  // read `client` and call this in the same tick. A client this slot does not
-  // track (never published here, or already closed) is used without a lease.
   async withLease<T>(client: Client, use: () => Promise<T>): Promise<T> {
     const lease = this._leases.get(client);
     if (lease)
@@ -74,28 +72,13 @@ export class SharedClientSlot {
     }
   }
 
-  // Replacements run one at a time, in call order. The candidate is connected
-  // before anything is published, so a failed connect leaves the current
-  // client in place. `publish` runs synchronously with the swap, before the
-  // previous client is retired. A caller that is the slot's sole user passes
-  // `lease: false`: it keeps no lease on the published client, which is then
-  // closed as soon as it is replaced, or once the last `withLease` request on
-  // it settles.
-  //
-  // Once dispose() has been called the slot publishes nothing more: a
-  // replacement that has not started is rejected without calling `connect`,
-  // and a candidate that finishes connecting afterwards is closed and
-  // rejected. Clearing (`connect` undefined) then resolves to undefined, as
-  // dispose() clears the slot itself. A backend's owned slot is disposed by
-  // serverClosed(), so a switch still queued then fails instead of starting
-  // a provider nobody would close; the process-wide slot is disposed only by
-  // exit cleanup, after which a switch fails the same way.
-  async replace(connect: (() => Promise<Client>) | undefined, options: { lease?: boolean, publish?: (next: Client | undefined) => void } = {}): Promise<Client | undefined> {
-    return await this._enqueue(async () => {
-      if (this._disposed && !connect)
-        return undefined;
-      if (this._disposed)
+  replace(connect: (() => Promise<Client>) | undefined, options: { lease?: boolean, publish?: (next: Client | undefined) => void } = {}): Promise<Client | undefined> {
+    return this._enqueue(async () => {
+      if (this._disposed) {
+        if (!connect)
+          return undefined;
         throw disposedError();
+      }
       const next = connect ? await connect() : undefined;
       if (this._disposed && next) {
         await this._close(next);
@@ -106,16 +89,8 @@ export class SharedClientSlot {
     });
   }
 
-  // Clears the slot as one serialized step with `prepare`, which readies
-  // whatever the caller moves to instead (a resource of its own, not
-  // published here). The clear runs only once `prepare` succeeds, so a failed
-  // preparation leaves the current client in place, and a replacement queued
-  // meanwhile waits for this step rather than being cleared by it. Like
-  // replace(), a step that starts once dispose() has been called is rejected
-  // without calling `prepare`; a preparation that finishes after dispose()
-  // returns its result, as dispose() clears the slot itself.
-  async clearAfter<T>(prepare: () => Promise<T>): Promise<T> {
-    return await this._enqueue(async () => {
+  clearAfter<T>(prepare: () => Promise<T>): Promise<T> {
+    return this._enqueue(async () => {
       if (this._disposed)
         throw disposedError();
       const prepared = await prepare();
@@ -125,26 +100,20 @@ export class SharedClientSlot {
     });
   }
 
-  private _enqueue<T>(step: () => Promise<T>): Promise<T> {
-    const result = this._chain.then(step);
-    this._chain = result.catch(() => {});
-    return result;
-  }
-
   private async _swap(next: Client | undefined, options: { lease?: boolean, publish?: (next: Client | undefined) => void }): Promise<void> {
     const previous = this._current;
     this._current = next;
     if (next)
       this._leases.set(next, { count: options.lease === false ? 0 : 1, retired: false });
     options.publish?.(next);
-    if (previous) {
-      const lease = this._leases.get(previous);
-      if (lease && lease.count > 0) {
-        lease.retired = true;
-      } else {
-        this._leases.delete(previous);
-        await this._close(previous);
-      }
+    if (!previous)
+      return;
+    const lease = this._leases.get(previous);
+    if (lease && lease.count > 0) {
+      lease.retired = true;
+    } else {
+      this._leases.delete(previous);
+      await this._close(previous);
     }
   }
 
@@ -167,7 +136,7 @@ export abstract class ProxyClientOwner {
   protected _currentClient: Client | undefined;
   protected _currentClientIsDefault = false;
   protected _closed = false;
-  private _transition: Promise<void> = Promise.resolve();
+  private _enqueueTransition = createQueue();
 
   protected abstract _setCurrentClient(connect: () => Promise<Client>, notifyOnChange: boolean, isDefault: boolean): Promise<void>;
 
@@ -178,10 +147,8 @@ export abstract class ProxyClientOwner {
   }
 
   protected _acquireShared(slot: SharedClientSlot | undefined): boolean {
-    if (!slot)
-      return false;
-    const client = slot.acquire();
-    if (!client)
+    const client = slot?.acquire();
+    if (!slot || !client)
       return false;
     this._useClient(slot, client, false);
     return true;
@@ -192,24 +159,13 @@ export abstract class ProxyClientOwner {
       throw new Error('The connection closed before the switch could run.');
   }
 
-  // Serialize the entire transition across the shared and owned slots, not
-  // just each slot's individual replace. A failed switch must not block later ones.
   protected _queueSharedSwitch(apply: () => Promise<void>): Promise<void> {
-    const result = this._transition.then(() => {
-      this._assertOpen();
-      return apply();
-    });
-    this._transition = result.catch(() => {});
-    return result;
+    return this._enqueueTransition(() => { this._assertOpen(); return apply(); });
   }
 
   protected async _applySharedSwitch(slot: SharedClientSlot, connect: () => Promise<Client>, toDefault: boolean): Promise<void> {
     const previousShared = this._currentSlot === this._ownedSlot ? undefined : this._currentClient;
-    const connectWhileOpen = async () => {
-      this._assertOpen();
-      return await connect();
-    };
-    // Don't clear the shared selection until the replacement default is ready.
+    const connectWhileOpen = async () => { this._assertOpen(); return await connect(); };
     const defaultClient = toDefault ? await slot.clearAfter(connectWhileOpen) : undefined;
     const shared = toDefault ? undefined : await slot.replace(connectWhileOpen);
     if (this._closed) {
@@ -236,9 +192,7 @@ export abstract class ProxyClientOwner {
   protected _closeClients(): void {
     this._closed = true;
     void this._ownedSlot.dispose().catch(logUnhandledError);
-    // A switch in flight may still release its previous shared lease. Release
-    // the one this backend actually holds only after the transition settles.
-    this._transition = this._transition.then(async () => {
+    void this._enqueueTransition(async () => {
       if (this._currentSlot !== this._ownedSlot && this._currentClient)
         await this._currentSlot.release(this._currentClient);
     }).catch(logUnhandledError);

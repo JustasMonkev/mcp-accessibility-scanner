@@ -17,14 +17,9 @@
 import { assertStorageStateDoesNotResetUserProfile, existingOrNewBrowserContext } from '../browser/browserContextFactory.js';
 import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browser/browserContextFactory.js';
 import type { FullConfig } from '../config.js';
-import type { BrowserContext } from 'playwright-core';
 
-const allowedBrowserConnectLibs = new Set(['playwright', 'playwright-core']);
-
-function isRemoteBrowserConnectAllowed(): boolean {
-  const value = process.env.PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE?.trim().toLowerCase();
-  return value === '1' || value === 'true' || value === 'yes';
-}
+const ALLOWED_LIBS = new Set(['playwright', 'playwright-core']);
+const EXPECTED_LIB = 'expected one of "playwright", "playwright-core".';
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
@@ -36,18 +31,17 @@ function isLoopbackHostname(hostname: string): boolean {
 
 export function validateBrowserConnectLib(lib: unknown): string | undefined {
   if (typeof lib !== 'string' || !lib)
-    return 'Invalid `lib`: expected one of "playwright", "playwright-core".';
+    return `Invalid \`lib\`: ${EXPECTED_LIB}`;
   if (lib.includes('\0'))
     return 'Invalid `lib`: null bytes are not allowed.';
   if (lib.includes('/') || lib.includes('\\'))
-    return 'Invalid `lib`: path separators are not allowed, expected one of "playwright", "playwright-core".';
+    return `Invalid \`lib\`: path separators are not allowed, ${EXPECTED_LIB}`;
   if (lib.includes(':'))
-    return 'Invalid `lib`: URL schemes are not allowed, expected one of "playwright", "playwright-core".';
+    return `Invalid \`lib\`: URL schemes are not allowed, ${EXPECTED_LIB}`;
   if (lib.startsWith('.'))
-    return 'Invalid `lib`: relative paths are not allowed, expected one of "playwright", "playwright-core".';
-  if (!allowedBrowserConnectLibs.has(lib))
-    return 'Invalid `lib`: expected one of "playwright", "playwright-core".';
-  return undefined;
+    return `Invalid \`lib\`: relative paths are not allowed, ${EXPECTED_LIB}`;
+  if (!ALLOWED_LIBS.has(lib))
+    return `Invalid \`lib\`: ${EXPECTED_LIB}`;
 }
 
 export function validateBrowserConnectConnectionString(connectionString: unknown): string | undefined {
@@ -68,11 +62,11 @@ export function validateBrowserConnectConnectionString(connectionString: unknown
   if (!url.hostname)
     return 'Invalid `connectionString`: missing hostname.';
   const loopback = isLoopbackHostname(url.hostname);
-  if (!isRemoteBrowserConnectAllowed() && !loopback)
+  const remoteAllowed = /^(1|true|yes)$/i.test(process.env.PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE?.trim() ?? '');
+  if (!remoteAllowed && !loopback)
     return 'Invalid `connectionString`: only loopback hosts (localhost, 127.0.0.1, ::1) are allowed. Set PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE=1 to allow remote hosts.';
   if (!loopback && url.protocol !== 'wss:')
     return 'Invalid `connectionString`: remote hosts require wss: to protect connection credentials.';
-  return undefined;
 }
 
 export const vscodeProfileConflictRemedy = 'Drop --storage-state and sign in in the profile, or use a fresh isolated browser outside the VS Code provider.';
@@ -81,39 +75,29 @@ export class VSCodeBrowserContextFactory implements BrowserContextFactory {
   name = 'vscode';
   readonly sharedContext = true;
   readonly appliesStorageState = true;
-  readonly sessionsUnsupportedReason = 'the VS Code extension supplies the browser\'s existing context, which every session would share (same tabs, cookies and storage).';
+  readonly sessionsUnsupportedReason = "the VS Code extension supplies the browser's existing context, which every session would share (same tabs, cookies and storage).";
 
   constructor(private _config: FullConfig, private _playwright: typeof import('playwright-core'), private _connectionString: string) {}
 
-  async createContext(clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<ContextHandle> {
+  async createContext(_clientInfo: ClientInfo, _abortSignal: AbortSignal): Promise<ContextHandle> {
     assertStorageStateDoesNotResetUserProfile(this._config, vscodeProfileConflictRemedy);
-    let launchOptions: Record<string, unknown> = { ...this._config.browser.launchOptions };
-    if (this._config.browser.chromiumSandboxDefaulted)
+    const { browser: browserCfg } = this._config;
+    const launchOptions: Record<string, unknown> = { ...browserCfg.launchOptions };
+    if (browserCfg.chromiumSandboxDefaulted)
       delete launchOptions.chromiumSandbox;
-    if (this._config.browser.userDataDir) {
-      launchOptions = {
-        ...launchOptions,
-        ...this._config.browser.contextOptions,
-        userDataDir: this._config.browser.userDataDir,
-      };
-    }
+    if (browserCfg.userDataDir)
+      Object.assign(launchOptions, browserCfg.contextOptions, { userDataDir: browserCfg.userDataDir });
     const connectionError = validateBrowserConnectConnectionString(this._connectionString);
     if (connectionError)
       throw new Error(connectionError);
-    const connectionString = new URL(this._connectionString);
-    connectionString.searchParams.set('launch-options', JSON.stringify(launchOptions));
-
-    const browserType = this._playwright.chromium;
-    const browser = await browserType.connect(connectionString.toString());
-
-    let context: BrowserContext;
+    const connectionUrl = new URL(this._connectionString);
+    connectionUrl.searchParams.set('launch-options', JSON.stringify(launchOptions));
+    const browser = await this._playwright.chromium.connect(connectionUrl.toString());
     try {
-      context = await existingOrNewBrowserContext(browser, this._config);
+      return { browserContext: await existingOrNewBrowserContext(browser, this._config), close: () => browser.close() };
     } catch (error) {
       await browser.close().catch(() => {});
       throw error;
     }
-
-    return { browserContext: context, close: () => browser.close() };
   }
 }
