@@ -16,76 +16,60 @@
 
 const FIRE_THRESHOLD = 100;
 const KEEP_N = 10;
-
 const KEEP_REF_ALL = /\[ref=[^\]]+\]/g;
 const HAS_REF = /\[ref=[^\]]+\]/;
 const ROLE_PREFIX_RE = /^\s*-\s*['"]?([a-z][a-z0-9-]*)\b/i;
-// Roles whose own line must survive even when their descendants can collapse.
-// Subtree-protected roles below already preserve the line itself.
+
 const PROTECTED_LINE_ROLES = new Set([
   'alert', 'banner', 'columnheader', 'dialog', 'form', 'grid', 'gridcell',
   'heading', 'main', 'navigation', 'region', 'rowheader', 'search', 'status', 'treegrid',
 ]);
-const REF_PROTECTED_DESCENDANT_ROLES = new Set([
-  'columnheader',
-  'gridcell',
-  'rowheader',
-  'scrollbar',
-  'separator',
-]);
+const REF_PROTECTED_DESCENDANT_ROLES = new Set(['columnheader', 'gridcell', 'rowheader', 'scrollbar', 'separator']);
 const PROTECTED_SUBTREE_ROLES = new Set([
-  'button',
-  'checkbox',
-  'combobox',
-  'input',
-  'link',
-  'listbox',
-  'menu',
-  'menuitem',
-  'menuitemcheckbox',
-  'menuitemradio',
-  'option',
-  'radio',
-  'searchbox',
-  'select',
-  'slider',
-  'spinbutton',
-  'switch',
-  'tab',
-  'textbox',
-  'tree',
-  'treeitem',
+  'button', 'checkbox', 'combobox', 'input', 'link', 'listbox', 'menu', 'menuitem', 'menuitemcheckbox',
+  'menuitemradio', 'option', 'radio', 'searchbox', 'select', 'slider', 'spinbutton', 'switch', 'tab', 'textbox', 'tree', 'treeitem',
 ]);
 
 type CompressionGroup = { total: number, seen: number };
-
 type SnapshotLine = {
-  text: string;
-  indent: number;
-  parentIndex: number;
-  role: string | undefined;
-  shape: number;
-  group: CompressionGroup | undefined;
-  protectedLine: boolean;
-  protectedSubtree: boolean;
-  containsProtectedSubtree: boolean;
-  underRowContainer: boolean;
+  text: string; indent: number; parentIndex: number; role: string | undefined; shape: number;
+  group: CompressionGroup | undefined; protectedLine: boolean; protectedSubtree: boolean;
+  containsProtectedSubtree: boolean; underRowContainer: boolean;
 };
 
-export type CompressResult = {
-  output: string;
-  removed: number;
-};
+export type CompressResult = { output: string; removed: number };
+
+const indentOf = (line: string) => line.length - line.trimStart().length;
+const isCandidate = (line: SnapshotLine) => line.indent !== line.text.length && !line.protectedLine && !line.containsProtectedSubtree;
 
 export function compressAriaSnapshot(yaml: string): CompressResult {
+  const unchanged = { output: yaml, removed: 0 };
   let newline = -1;
   for (let count = 0; count < FIRE_THRESHOLD; count++) {
-    newline = yaml.indexOf('\n', newline + 1);
-    if (newline === -1)
-      return { output: yaml, removed: 0 };
+    if ((newline = yaml.indexOf('\n', newline + 1)) === -1)
+      return unchanged;
   }
-  if (!hasCrowdedParent(yaml))
-    return { output: yaml, removed: 0 };
+  const crowStack = [{ indent: -1, children: 0 }];
+  let hasCrowded = false;
+  for (let start = 0; start < yaml.length;) {
+    const nl = yaml.indexOf('\n', start);
+    const end = nl < 0 ? yaml.length : nl;
+    const text = yaml.slice(start, end);
+    const indent = indentOf(text);
+    if (indent !== text.length) {
+      while (crowStack[crowStack.length - 1].indent >= indent)
+        crowStack.pop();
+      if (++crowStack[crowStack.length - 1].children > FIRE_THRESHOLD) {
+        hasCrowded = true;
+        break;
+      }
+      crowStack.push({ indent, children: 0 });
+    }
+    start = end + 1;
+  }
+  if (!hasCrowded)
+    return unchanged;
+
   const lines = parseSnapshotLines(yaml);
   const candidates = new Uint32Array(lines.length + 1);
   let crowded = false;
@@ -94,38 +78,48 @@ export function compressAriaSnapshot(yaml: string): CompressResult {
       crowded = true;
   }
   if (!crowded)
-    return { output: yaml, removed: 0 };
+    return unchanged;
 
-  assignSubtreeShapes(lines);
+  const ids = new Map<string, number>();
+  const children = new Array<number[] | undefined>(lines.length);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.indent === line.text.length)
+      continue;
+    const childShapes = children[i];
+    const key = childShapes ? `${line.role ?? ''}:${childShapes.join(',')}` : (line.role ?? '');
+    let shape = ids.get(key);
+    if (shape === undefined)
+      ids.set(key, shape = ids.size + 1);
+    line.shape = shape;
+    if (line.parentIndex !== -1)
+      (children[line.parentIndex] ??= []).push(shape);
+  }
+
   const groups = new Map<string, CompressionGroup>();
   let maxCount = 0;
   for (const line of lines) {
     if (!isCandidate(line) || candidates[line.parentIndex + 1] <= FIRE_THRESHOLD)
       continue;
-    const key = `${line.parentIndex}:${line.indent}:${line.shape}:${signature(line.text)}`;
+    const sig = line.text.trimEnd().replace(KEEP_REF_ALL, '[ref=?]').replace(/"[^"]*"/g, '""').replace(/'[^']*'/g, "''").replace(/\b\d+\b/g, 'N').trimStart().slice(0, 80);
+    const key = `${line.parentIndex}:${line.indent}:${line.shape}:${sig}`;
     let group = groups.get(key);
-    if (!group) {
-      group = { total: 0, seen: 0 };
-      groups.set(key, group);
-    }
+    if (!group)
+      groups.set(key, group = { total: 0, seen: 0 });
     line.group = group;
     maxCount = Math.max(maxCount, ++group.total);
   }
-
   if (maxCount <= FIRE_THRESHOLD)
-    return { output: yaml, removed: 0 };
+    return unchanged;
 
   const output: string[] = [];
   let totalRemoved = 0;
   let skipBelowIndent: number | undefined;
-
   for (const line of lines) {
     if (line.indent !== line.text.length && skipBelowIndent !== undefined && line.indent <= skipBelowIndent)
       skipBelowIndent = undefined;
-
     if (skipBelowIndent === undefined) {
-      const group = line.group;
-      if (!group || group.total <= FIRE_THRESHOLD || ++group.seen <= KEEP_N) {
+      if (!line.group || line.group.total <= FIRE_THRESHOLD || ++line.group.seen <= KEEP_N) {
         output.push(line.text);
         continue;
       }
@@ -133,32 +127,10 @@ export function compressAriaSnapshot(yaml: string): CompressResult {
     }
     totalRemoved++;
   }
-
-  if (totalRemoved === 0)
-    return { output: yaml, removed: 0 };
-
-  const note = `\n# playwright-compress: ${totalRemoved} repeated ARIA nodes collapsed - use browser_evaluate() to enumerate the full list`;
-  return { output: output.join('\n') + note, removed: totalRemoved };
-}
-
-function hasCrowdedParent(yaml: string): boolean {
-  const root = { indent: -1, children: 0 };
-  const stack = [root];
-  for (let start = 0; start < yaml.length;) {
-    const newline = yaml.indexOf('\n', start);
-    const end = newline < 0 ? yaml.length : newline;
-    const text = yaml.slice(start, end);
-    const indent = indentOf(text);
-    if (indent !== text.length) {
-      while (stack[stack.length - 1].indent >= indent)
-        stack.pop();
-      if (++stack[stack.length - 1].children > FIRE_THRESHOLD)
-        return true;
-      stack.push({ indent, children: 0 });
-    }
-    start = end + 1;
-  }
-  return false;
+  return totalRemoved ? {
+    output: `${output.join('\n')}\n# playwright-compress: ${totalRemoved} repeated ARIA nodes collapsed - use browser_evaluate() to enumerate the full list`,
+    removed: totalRemoved,
+  } : unchanged;
 }
 
 function parseSnapshotLines(yaml: string): SnapshotLine[] {
@@ -175,10 +147,10 @@ function parseSnapshotLines(yaml: string): SnapshotLine[] {
     const parent = lines[parentIndex];
     const role = ROLE_PREFIX_RE.exec(text)?.[1]?.toLowerCase();
     const hasRef = text.includes('[ref=') && HAS_REF.test(text);
-    const hasCursorPointer = hasRef && text.includes('[cursor=pointer]');
-    const protectedRow = role === 'row' && hasRef && !!parent?.underRowContainer;
-    const protectedSubtree = !!parent?.protectedSubtree || protectedRow || hasCursorPointer ||
-        (role !== undefined && (PROTECTED_SUBTREE_ROLES.has(role) || hasRef && REF_PROTECTED_DESCENDANT_ROLES.has(role)));
+    const protectedSubtree = !!parent?.protectedSubtree
+      || (role === 'row' && hasRef && !!parent?.underRowContainer)
+      || (hasRef && text.includes('[cursor=pointer]'))
+      || (role !== undefined && (PROTECTED_SUBTREE_ROLES.has(role) || (hasRef && REF_PROTECTED_DESCENDANT_ROLES.has(role))));
     if (!blank)
       stack.push(lines.length);
     lines.push({
@@ -188,49 +160,9 @@ function parseSnapshotLines(yaml: string): SnapshotLine[] {
       underRowContainer: !!parent?.underRowContainer || role === 'grid' || role === 'treegrid',
     });
   }
-
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index];
-    if (line.containsProtectedSubtree && line.parentIndex !== -1)
-      lines[line.parentIndex].containsProtectedSubtree = true;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].containsProtectedSubtree && lines[i].parentIndex !== -1)
+      lines[lines[i].parentIndex].containsProtectedSubtree = true;
   }
   return lines;
-}
-
-function assignSubtreeShapes(lines: SnapshotLine[]): void {
-  const ids = new Map<string, number>();
-  const children = new Array<number[] | undefined>(lines.length);
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index];
-    if (line.indent === line.text.length)
-      continue;
-    // Roles cannot contain ':', so leaves can reuse their role as the key.
-    const role = line.role ?? '';
-    const childShapes = children[index];
-    const key = childShapes ? `${role}:${childShapes.join(',')}` : role;
-    let shape = ids.get(key);
-    if (shape === undefined) {
-      shape = ids.size + 1;
-      ids.set(key, shape);
-    }
-    line.shape = shape;
-    if (line.parentIndex !== -1)
-      (children[line.parentIndex] ??= []).push(shape);
-  }
-}
-
-function isCandidate(line: SnapshotLine): boolean {
-  return line.indent !== line.text.length && !line.protectedLine && !line.containsProtectedSubtree;
-}
-
-function signature(line: string): string {
-  let result = line.trimEnd().replace(KEEP_REF_ALL, '[ref=?]');
-  result = result.replace(/"[^"]*"/g, '""');
-  result = result.replace(/'[^']*'/g, "''");
-  result = result.replace(/\b\d+\b/g, 'N');
-  return result.trimStart().slice(0, 80);
-}
-
-function indentOf(line: string): number {
-  return line.length - line.trimStart().length;
 }

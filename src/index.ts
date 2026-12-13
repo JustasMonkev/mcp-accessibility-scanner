@@ -37,7 +37,7 @@ export async function createConnection(userConfig: Config = {}, contextGetter?: 
   const factory: BrowserContextFactory = contextGetter ? {
     sharedContext: true,
     sessionsUnsupportedReason: 'this server was created with a custom browser context getter, which supplies a single browser context that every session would share.',
-    async createContext() {
+    createContext: async () => {
       const browserContext = await contextGetter();
       return { browserContext, close: () => browserContext.close() };
     },
@@ -50,13 +50,7 @@ export async function createConnection(userConfig: Config = {}, contextGetter?: 
   });
   if (telemetry) {
     const close = server.close.bind(server);
-    server.close = async () => {
-      try {
-        await close();
-      } finally {
-        await telemetry.shutdown();
-      }
-    };
+    server.close = async () => { try { await close(); } finally { await telemetry.shutdown(); } };
   }
   return server;
 }

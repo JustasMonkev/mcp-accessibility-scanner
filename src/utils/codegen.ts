@@ -14,23 +14,17 @@
  * limitations under the License.
  */
 
-export function quote(text: string): string {
-  const stringified = JSON.stringify(text);
-  const escapedText = stringified.substring(1, stringified.length - 1).replace(/\\"/g, '"');
-  return '\'' + escapedText.replace(/[']/g, '\\\'') + '\'';
-}
+export const quote = (text: string): string =>
+  `'${JSON.stringify(text).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
 
 export function formatObject(value: unknown): string {
   if (typeof value === 'string')
     return quote(value);
   if (Array.isArray(value))
-    return `[${value.map(o => formatObject(o)).join(', ')}]`;
+    return `[${value.map(formatObject).join(', ')}]`;
   if (typeof value === 'object' && value !== null) {
     const entries = Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : 1);
-    if (!entries.length)
-      return '{}';
-    const tokens = entries.map(([key, item]) => `${key}: ${formatObject(item)}`);
-    return `{\n  ${tokens.join(`,\n  `)}\n}`;
+    return entries.length ? `{\n  ${entries.map(([key, item]) => `${key}: ${formatObject(item)}`).join(',\n  ')}\n}` : '{}';
   }
   return String(value);
 }

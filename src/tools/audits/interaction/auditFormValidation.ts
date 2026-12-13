@@ -3,10 +3,10 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import { measure } from '../../../utils/telemetry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElementHandle, Page } from 'playwright-core';
 import { z } from 'zod';
+import { measure } from '../../../utils/telemetry.js';
 import { defineTabTool } from '../../tool.js';
 import { reserveReportPath, writeJsonReport } from '../report.js';
 import { createFeedbackReader, readFeedback, readFields, uniqueElement, type FieldEvidence, type FeedbackEvidence } from './formValidationMeasurement.js';
@@ -28,8 +28,6 @@ const inputSchema = z.object({
   reportFile: z.string().optional().describe('Output JSON report file name.'),
 });
 
-type ScenarioField = { selector: string; value: string };
-
 function focusedTarget(elements: Element[]) {
   if (elements.length !== 1)
     return null;
@@ -37,14 +35,14 @@ function focusedTarget(elements: Element[]) {
   return elements[0].isConnected && (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === elements[0];
 }
 
-async function reachWithTabs(page: Page, selector: string, guard: ScenarioGuard) {
-  const locator = page.locator(`css=${selector}`);
+async function reachWithTabs(page: Page, cssSelector: string, guard: ScenarioGuard) {
+  const locator = page.locator(`css=${cssSelector}`);
   for (let tabs = 0; tabs <= 50; tabs++) {
     const focused = await guard.bounded(() => locator.evaluateAll(focusedTarget));
     if (focused === null)
       break;
     if (focused) {
-      const target = await uniqueElement(page, selector, guard);
+      const target = await uniqueElement(page, cssSelector, guard);
       if (target)
         return target;
       break;
@@ -56,63 +54,31 @@ async function reachWithTabs(page: Page, selector: string, guard: ScenarioGuard)
 }
 
 async function verifyFieldValue(target: ElementHandle<Element>, expected: string, bounded: Bounded) {
-  const matches = await bounded(() => target.evaluate((element, expected) => {
-    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) || !element.isConnected)
+  const matches = await bounded(() => target.evaluate((el, exp) => {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || !el.isConnected)
       return false;
-    return element.value === (element instanceof HTMLTextAreaElement ? expected.replace(/\r\n?/g, '\n') : expected);
+    return el.value === (el instanceof HTMLTextAreaElement ? exp.replace(/\r\n?/g, '\n') : exp);
   }, expected));
   if (!matches)
     throw new Error('field-value-mismatch');
 }
 
-async function enterFieldsWithKeyboard(page: Page, fields: ScenarioField[], guard: ScenarioGuard) {
-  const { bounded } = guard;
-  for (const field of fields) {
-    const target = await reachWithTabs(page, field.selector, guard);
-    try {
-      await assertFocusedEditable(target, bounded);
-      await bounded(() => page.keyboard.press('ControlOrMeta+A'));
-      await assertFocusedEditable(target, bounded);
-      await bounded(() => page.keyboard.press('Backspace'));
-      await typeIntoFocusedElement(page, target, field.value, bounded);
-      await verifyFieldValue(target, field.value, bounded);
-    } finally {
-      await guard.release(target);
-    }
-  }
-}
-
-async function verifyFieldValues(page: Page, fields: ScenarioField[], guard: ScenarioGuard) {
-  for (const field of fields) {
-    const target = await uniqueElement(page, field.selector, guard);
-    if (!target)
-      throw new Error('target-not-reached');
-    try {
-      await verifyFieldValue(target, field.value, guard.bounded);
-    } finally {
-      await guard.release(target);
-    }
-  }
-}
-
 async function validateScenario(page: Page, params: z.output<typeof inputSchema>, bounded: Bounded) {
   const selectors = [params.submitSelector, ...[...params.fields, ...params.expectedFeedback].map(target => target.selector)];
-  await bounded(() => page.evaluate(selectors => {
+  await bounded(() => page.evaluate(list => {
     const fragment = document.createDocumentFragment();
-    for (const selector of selectors)
-      fragment.querySelector(selector);
+    for (const cssSelector of list)
+      fragment.querySelector(cssSelector);
   }, selectors));
   for (const field of params.fields) {
     const problem = await bounded(() => page.locator(`css=${field.selector}`).evaluateAll((elements, multiline) => {
       if (elements.length !== 1)
         return 'Each field selector must match exactly one element.';
-      const element = elements[0];
-      if (multiline && !(element instanceof HTMLTextAreaElement))
+      const el = elements[0];
+      if (multiline && !(el instanceof HTMLTextAreaElement))
         return 'Single-line keyboard form values cannot contain CR or LF.';
-      const textField = element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement && ['text', 'email', 'url', 'tel', 'password', 'search'].includes(element.type);
-      if (!textField || element.matches(':disabled') || element.readOnly)
-        return 'Fields must be enabled, editable text inputs or textareas.';
-      return null;
+      const textField = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && ['text', 'email', 'url', 'tel', 'password', 'search'].includes(el.type));
+      return !textField || el.matches(':disabled') || el.readOnly ? 'Fields must be enabled, editable text inputs or textareas.' : null;
     }, params.interactionMode === 'keyboard' && /[\r\n]/.test(field.value)));
     if (problem)
       throw new Error(problem);
@@ -125,9 +91,7 @@ async function validateScenario(page: Page, params: z.output<typeof inputSchema>
   }
 }
 
-function announcesChanges(live: string | null) {
-  return live === 'polite' || live === 'assertive';
-}
+const announcesChanges = (live: string | null) => live === 'polite' || live === 'assertive';
 
 function findSemanticGaps(fields: FieldEvidence[], feedback: FeedbackEvidence[]) {
   const findings: { check: string; selector: string; evidence: string }[] = [];
@@ -145,7 +109,7 @@ function findSemanticGaps(fields: FieldEvidence[], feedback: FeedbackEvidence[])
       continue;
     if (!point.present || !point.textPresent || !point.exposed)
       findings.push({ check: 'feedback-not-exposed', selector: point.selector, evidence: 'Expected feedback was absent, empty, hidden, or aria-hidden at the end of observation.' });
-    if (point.kind === 'status' && !(point.exposed && point.textPresent && (point.focused || point.changed && announcesChanges(point.baselineLive) && announcesChanges(point.live))))
+    if (point.kind === 'status' && !(point.exposed && point.textPresent && (point.focused || (point.changed && announcesChanges(point.baselineLive) && announcesChanges(point.live)))))
       findings.push({ check: 'status-not-programmatic', selector: point.selector, evidence: 'No focused status or changed, exposed feedback with an active live region at both observations was observed.' });
   }
   return findings;
@@ -178,11 +142,22 @@ const auditFormValidation = defineTabTool({
     try {
       await validateScenario(page, params, bounded);
       actionsStarted = true;
-      if (keyboard) {
-        await enterFieldsWithKeyboard(page, params.fields, guard);
-      } else {
-        for (const field of params.fields)
+      for (const field of params.fields) {
+        if (!keyboard) {
           await bounded(timeout => page.locator(`css=${field.selector}`).fill(field.value, { timeout }));
+          continue;
+        }
+        const target = await reachWithTabs(page, field.selector, guard);
+        try {
+          await assertFocusedEditable(target, bounded);
+          await bounded(() => page.keyboard.press('ControlOrMeta+A'));
+          await assertFocusedEditable(target, bounded);
+          await bounded(() => page.keyboard.press('Backspace'));
+          await typeIntoFocusedElement(page, target, field.value, bounded);
+          await verifyFieldValue(target, field.value, bounded);
+        } finally {
+          await guard.release(target);
+        }
       }
       const submitTarget = keyboard ? await reachWithTabs(page, params.submitSelector, guard) : null;
       let baseline: Awaited<ReturnType<typeof readFeedback>>;
@@ -191,7 +166,12 @@ const auditFormValidation = defineTabTool({
         baseline = await readFeedback(page, params.expectedFeedback, bounded, feedbackReader, 'baseline');
         if (baseline.some(point => point.textTruncated))
           incomplete.push('feedback-text-truncated');
-        await verifyFieldValues(page, params.fields, guard);
+        for (const field of params.fields) {
+          const target = await uniqueElement(page, field.selector, guard);
+          if (!target)
+            throw new Error('target-not-reached');
+          try { await verifyFieldValue(target, field.value, bounded); } finally { await guard.release(target); }
+        }
         if (submitTarget && !await bounded(() => page.evaluate(focusedTarget, [submitTarget])))
           throw new Error('focus-changed');
         await bounded(timeout => {

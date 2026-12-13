@@ -18,10 +18,9 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
-
 import * as playwright from 'playwright-core';
+import type { Browser, BrowserContext, BrowserType, Page } from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
-
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createGuid, createHash, createShortGuid } from '../utils/guid.js';
 import { outputFile } from '../config.js';
@@ -29,12 +28,20 @@ import { ensureNetworkPolicyRoutes } from '../networkPolicy.js';
 import { connectOverCDP } from '../utils/cdpConnection.js';
 import { rejectOnAbort, settleWithin, sleep } from '../utils/timeout.js';
 import { printToStderr } from '../utils/terminal.js';
-
 import type { FullConfig } from '../config.js';
 
 const { registryDirectory } = coreBundle.registry;
 const { startTraceViewerServer } = coreBundle.server;
 const defaultCdpTimeoutMs = 30_000;
+const pageReplacementTimeoutMs = 30_000;
+const cdpAttachTimeoutHint = 'The CDP WebSocket connected, but Playwright did not finish attaching before the timeout. An existing tab can block the attach: a sleeping or unresponsive tab can stall it, and on Playwright 1.63.0 so did a tab without a renderer (crashed, or discarded by Memory Saver). Reload or close that tab in the browser yourself, or attach to a separate browser, then retry; a longer --cdp-timeout helps only when the attach is merely slow.';
+const isCdpAttachTimeout = (error: unknown): error is Error => error instanceof Error && error.name === 'TimeoutError' && error.message.includes('<ws connected>');
+const browserNotInstalledError = (message: string) => {
+  const match = message.match(/Executable doesn't exist at ([^\r\n]+)/);
+  return new Error(`Browser specified in your config is not installed${match ? `; expected executable at ${match[1].trim()}` : ''}. Either install it (likely) or change the config.`);
+};
+
+export const persistentProfileConflictRemedy = 'Drop --user-data-dir (a managed, disposable profile is used for storage-state sessions), or drop the storage state and sign in in that profile instead.';
 
 export function assertStorageStateSupported(config: FullConfig, factory: BrowserContextFactory, remedy: string): void {
   if (config.browser.contextOptions?.storageState && !factory.appliesStorageState)
@@ -46,120 +53,12 @@ export function assertStorageStateDoesNotResetUserProfile(config: FullConfig, re
     throw new Error(`--storage-state and --user-data-dir contradict each other: the profile carries its own session data, and resetting a user-supplied profile to match the recorded state would destroy it. ${remedy}`);
 }
 
-export function contextFactory(config: FullConfig): BrowserContextFactory {
-  const factory = createContextFactory(config);
-  assertStorageStateSupported(config, factory, 'Drop the storage state and sign in interactively before auditing.');
-  return factory;
-}
-
-const pageReplacementTimeoutMs = 30_000;
-
-type ReplacedPage = { page: playwright.Page, url: string };
-
-/**
- * Replaces every open page with a blank tab before a storage state lands.
- * Pages that keep arriving while earlier ones are replaced are swept in
- * further batches, all within one deadline: a context that never stops
- * opening tabs fails the phase instead of stalling the first tool call.
- */
-class OpenPageReplacement {
-  private readonly _inFlight = new Set<Promise<void>>();
-  private _closed = false;
-
-  constructor(private readonly _browserContext: playwright.BrowserContext) {}
-
-  async run(timeoutMs = pageReplacementTimeoutMs): Promise<ReplacedPage[]> {
-    const seen = new Set<playwright.Page>();
-    const arrivals: playwright.Page[] = [];
-    const onPage = (page: playwright.Page) => arrivals.push(page);
-    const replaced: ReplacedPage[] = [];
-    const deadline = Date.now() + timeoutMs;
-    const { promise: expired, resolve: expire } = Promise.withResolvers<'expired'>();
-    const timer = setTimeout(() => expire('expired'), timeoutMs);
-    const timeoutError = () => new Error(`Timed out after ${timeoutMs}ms replacing the pages open in the browser profile before applying the storage state: new pages kept opening. Close the pages the profile restores or opens on startup, then retry.`);
-    this._browserContext.on('page', onPage);
-    try {
-      for (;;) {
-        const pending = [...new Set([...this._browserContext.pages(), ...arrivals.splice(0)])].filter(page => !seen.has(page));
-        if (!pending.length)
-          return replaced;
-        if (Date.now() >= deadline)
-          throw timeoutError();
-        for (const page of pending)
-          seen.add(page);
-        const batch = Promise.all(pending.map(page => this._track(this._replacePage(page, seen, replaced))));
-        if (await Promise.race([batch, expired]) === 'expired')
-          throw timeoutError();
-      }
-    } catch (error) {
-      // Stop admitting work; the caller cancels what is in flight by closing
-      // the context and then waits for settled().
-      this._closed = true;
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      this._browserContext.off('page', onPage);
-    }
-  }
-
-  /** Resolves once no replacement started by run() is still in flight. */
-  async settled(): Promise<void> {
-    while (this._inFlight.size)
-      await Promise.allSettled(this._inFlight);
-  }
-
-  private _track(work: Promise<void>): Promise<void> {
-    this._inFlight.add(work);
-    void work.catch(() => {}).finally(() => this._inFlight.delete(work));
-    return work;
-  }
-
-  private async _replacePage(page: playwright.Page, seen: Set<playwright.Page>, replaced: ReplacedPage[]): Promise<void> {
-    const url = page.url();
-    let fresh: playwright.Page;
-    try {
-      fresh = await this._browserContext.newPage();
-    } catch {
-      await page.close();
-      return;
-    }
-    seen.add(fresh);
-    if (this._closed) {
-      await fresh.close().catch(() => {});
-      return;
-    }
-    try {
-      await page.close();
-    } catch (error) {
-      await fresh.close().catch(() => {});
-      throw error;
-    }
-    replaced.push({ page: fresh, url });
-  }
-}
-
-async function navigateReplacementPages(replaced: ReplacedPage[]): Promise<void> {
-  await Promise.all(replaced.map(async ({ page, url }) => {
-    if (!url || url === 'about:blank')
-      return;
-    try {
-      await page.goto(url);
-    } catch {
-      try {
-        await page.goto('about:blank');
-      } catch {
-        await page.close().catch(() => {});
-      }
-    }
-  }));
-}
-
 function assertReusedContextStorageStateSupported(config: FullConfig): void {
   if (config.browser.contextOptions?.storageState)
     throw new Error('Cannot apply --storage-state to an existing browser context: on Playwright 1.63.0 its rollback snapshot ran service-worker-served scripts and altered storage, and imports into existing contexts stay disabled until revalidated. Use a fresh context (for CDP, add --isolated), or omit --storage-state and sign in interactively. No storage snapshot or reset was attempted.');
 }
 
-export async function existingOrNewBrowserContext(browser: playwright.Browser, config: FullConfig, reuseExisting = true): Promise<playwright.BrowserContext> {
+export async function existingOrNewBrowserContext(browser: Browser, config: FullConfig, reuseExisting = true): Promise<BrowserContext> {
   const existing = reuseExisting ? browser.contexts()[0] : undefined;
   if (!existing)
     return await browser.newContext(config.browser.contextOptions);
@@ -167,36 +66,33 @@ export async function existingOrNewBrowserContext(browser: playwright.Browser, c
   return existing;
 }
 
-function createContextFactory(config: FullConfig): BrowserContextFactory {
-  if (config.browser.remoteEndpoint)
+function resolveContextFactory(config: FullConfig): BrowserContextFactory {
+  const { remoteEndpoint, cdpLaunch, cdpEndpoint, browserName, isolated, contextOptions, launchOptions } = config.browser;
+  if (remoteEndpoint)
     return new RemoteContextFactory(config);
-  if (config.browser.cdpLaunch)
+  if (cdpLaunch)
     return new CdpLaunchContextFactory(config);
-  if (config.browser.cdpEndpoint)
+  if (cdpEndpoint)
     return new CdpContextFactory(config);
-  const { isMobile, screen, viewport } = config.browser.contextOptions;
-  if (config.browser.browserName === 'firefox' && isMobile && screen && viewport
-      && (screen.width !== viewport.width || screen.height !== viewport.height))
+  const { isMobile, screen, viewport, clientCertificates, proxy } = contextOptions;
+  if (browserName === 'firefox' && isMobile && screen && viewport && (screen.width !== viewport.width || screen.height !== viewport.height))
     throw new Error('Firefox 159 mobile emulation cannot honor screen dimensions that differ from the viewport (Playwright 1.65.0). Choose Chromium or WebKit, or explicitly configure equal screen and viewport dimensions. No browser was started.');
-  if (config.browser.isolated)
+  if (isolated)
     return new IsolatedContextFactory(config);
-  if (config.browser.browserName === 'firefox' && config.browser.contextOptions.clientCertificates?.length
-      && (config.browser.contextOptions.proxy ?? config.browser.launchOptions.proxy))
+  if (browserName === 'firefox' && clientCertificates?.length && (proxy ?? launchOptions.proxy))
     throw new Error('Persistent Firefox does not support clientCertificates together with a proxy: Playwright bypasses the certificate interceptor and omits the client certificate. Use --isolated with Firefox, select Chromium explicitly, or remove the proxy. No browser was started.');
   return new PersistentContextFactory(config);
 }
 
-export type ClientInfo = { name?: string, version?: string };
+export function contextFactory(config: FullConfig): BrowserContextFactory {
+  const factory = resolveContextFactory(config);
+  assertStorageStateSupported(config, factory, 'Drop the storage state and sign in interactively before auditing.');
+  return factory;
+}
 
-export type ContextHandle = {
-  browserContext: playwright.BrowserContext;
-  close: () => Promise<void>;
-  closeStarting?: () => void;
-};
-
-export type CreateContextOptions = {
-  browserSession?: boolean;
-};
+export type ClientInfo = { name?: string; version?: string };
+export type ContextHandle = { browserContext: BrowserContext; close: () => Promise<void>; closeStarting?: () => void };
+export type CreateContextOptions = { browserSession?: boolean };
 
 export interface BrowserContextFactory {
   readonly ownsBrowser?: boolean;
@@ -210,56 +106,37 @@ export interface BrowserContextFactory {
 
 abstract class BaseContextFactory implements BrowserContextFactory {
   readonly appliesStorageState = true;
-  private _browserPromise: Promise<playwright.Browser> | undefined;
-
-  private _handoutCounts = new WeakMap<playwright.Browser, number>();
-
-  private _pendingAcquisitions = new Map<Promise<playwright.Browser>, number>();
+  private _browserPromise: Promise<Browser> | undefined;
+  private _handoutCounts = new WeakMap<Browser, number>();
+  private _pendingAcquisitions = new Map<Promise<Browser>, number>();
 
   constructor(private readonly _logName: string, readonly config: FullConfig) {}
 
-  private _obtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser> {
-    if (this._browserPromise)
-      return this._browserPromise;
-    testDebug(`obtain browser (${this._logName})`);
-    const promise = this._doObtainBrowser(clientInfo);
-    this._browserPromise = promise;
-    void promise.then(browser => {
-      browser.on('disconnected', () => this._evictBrowser(promise));
-    }).catch(() => this._evictBrowser(promise));
-    return promise;
+  protected abstract _doObtainBrowser(clientInfo: ClientInfo): Promise<Browser>;
+  protected get _ownsContext(): boolean { return true; }
+  protected _doCreateContext(browser: Browser): Promise<BrowserContext> {
+    return browser.newContext(this.config.browser.contextOptions);
   }
 
-  protected abstract _doObtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser>;
+  private _evictBrowser(promise: Promise<Browser>): void {
+    if (this._browserPromise === promise)
+      this._browserPromise = undefined;
+  }
 
-  private async _acquireBrowser(clientInfo: ClientInfo): Promise<{ browser: playwright.Browser, release: (context?: playwright.BrowserContext) => Promise<void> }> {
-    const obtainedPromise = this._obtainBrowser(clientInfo);
+  async createContext(clientInfo: ClientInfo): Promise<ContextHandle> {
+    testDebug(`create browser context (${this._logName})`);
+    let obtainedPromise = this._browserPromise;
+    if (!obtainedPromise) {
+      testDebug(`obtain browser (${this._logName})`);
+      const promise = this._doObtainBrowser(clientInfo);
+      this._browserPromise = obtainedPromise = promise;
+      void promise.then(b => b.on('disconnected', () => this._evictBrowser(promise))).catch(() => this._evictBrowser(promise));
+    }
     this._pendingAcquisitions.set(obtainedPromise, (this._pendingAcquisitions.get(obtainedPromise) ?? 0) + 1);
+    let browser: Browser;
     try {
-      const browser = await obtainedPromise;
+      browser = await obtainedPromise;
       this._handoutCounts.set(browser, (this._handoutCounts.get(browser) ?? 0) + 1);
-      let released = false;
-      return {
-        browser,
-        release: async context => {
-          if (released)
-            return;
-          released = true;
-          if (this._handoutCounts.get(browser) === 1 && !this._pendingAcquisitions.has(obtainedPromise))
-            this._evictBrowser(obtainedPromise);
-          if (context && this._ownsContext) {
-            testDebug(`close browser context (${this._logName})`);
-            await context.close().catch(logUnhandledError);
-          }
-          const remaining = (this._handoutCounts.get(browser) ?? 0) - 1;
-          this._handoutCounts.set(browser, remaining);
-          if (remaining === 0 && !this._pendingAcquisitions.has(obtainedPromise)) {
-            this._evictBrowser(obtainedPromise);
-            testDebug(`close browser (${this._logName})`);
-            await browser.close().catch(logUnhandledError);
-          }
-        },
-      };
     } finally {
       const pending = (this._pendingAcquisitions.get(obtainedPromise) ?? 0) - 1;
       if (pending > 0)
@@ -267,32 +144,47 @@ abstract class BaseContextFactory implements BrowserContextFactory {
       else
         this._pendingAcquisitions.delete(obtainedPromise);
     }
-  }
-
-  private _evictBrowser(obtainedPromise: Promise<playwright.Browser>): void {
-    if (this._browserPromise === obtainedPromise)
-      this._browserPromise = undefined;
-  }
-
-  protected get _ownsContext(): boolean {
-    return true;
-  }
-
-  async createContext(clientInfo: ClientInfo): Promise<ContextHandle> {
-    testDebug(`create browser context (${this._logName})`);
-    const { browser, release } = await this._acquireBrowser(clientInfo);
-    let browserContext: playwright.BrowserContext;
+    let released = false;
+    const release = async (context?: BrowserContext) => {
+      if (released)
+        return;
+      released = true;
+      if (this._handoutCounts.get(browser) === 1 && !this._pendingAcquisitions.has(obtainedPromise))
+        this._evictBrowser(obtainedPromise);
+      if (context && this._ownsContext)
+        await context.close().catch(logUnhandledError);
+      const remaining = (this._handoutCounts.get(browser) ?? 0) - 1;
+      this._handoutCounts.set(browser, remaining);
+      if (remaining === 0 && !this._pendingAcquisitions.has(obtainedPromise)) {
+        this._evictBrowser(obtainedPromise);
+        await browser.close().catch(logUnhandledError);
+      }
+    };
     try {
-      browserContext = await this._doCreateContext(browser);
+      const browserContext = await this._doCreateContext(browser);
+      return { browserContext, close: () => release(browserContext) };
     } catch (error) {
       await release();
       throw error;
     }
-    return { browserContext, close: () => release(browserContext) };
   }
+}
 
-  protected async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
-    return browser.newContext(this.config.browser.contextOptions);
+async function withCdpLaunchEnv<T>(config: FullConfig, run: (baseOptions: Record<string, unknown>) => Promise<T>): Promise<T> {
+  const tracesDir = await startTraceServer(config);
+  const reserved = config.browser.browserName === 'chromium' ? await reserveFreePort() : undefined;
+  try {
+    const baseOptions: Record<string, unknown> = {
+      tracesDir,
+      ...config.browser.launchOptions,
+      handleSIGINT: false,
+      handleSIGTERM: false,
+    };
+    if (reserved)
+      baseOptions.cdpPort = reserved.port;
+    return await run(baseOptions);
+  } finally {
+    reserved?.release();
   }
 }
 
@@ -300,73 +192,43 @@ class IsolatedContextFactory extends BaseContextFactory {
   readonly ownsBrowser = true;
   readonly createsEmptyContext = true;
 
-  constructor(config: FullConfig) {
-    super('isolated', config);
-  }
+  constructor(config: FullConfig) { super('isolated', config); }
 
-  protected override async _doObtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser> {
-    const { cdpPortOptions, releaseCdpPort } = await allocateCdpPort(this.config.browser);
-    const browserType = playwright[this.config.browser.browserName];
-    try {
-      return await browserType.launch({
-        tracesDir: await startTraceServer(this.config),
-        ...this.config.browser.launchOptions,
-        ...cdpPortOptions,
-        handleSIGINT: false,
-        handleSIGTERM: false,
-      }).catch(error => {
-        if (errorMessage(error).includes('Executable doesn\'t exist'))
+  protected override _doObtainBrowser(): Promise<Browser> {
+    return withCdpLaunchEnv(this.config, baseOptions =>
+      playwright[this.config.browser.browserName].launch(baseOptions).catch(error => {
+        if (errorMessage(error).includes("Executable doesn't exist"))
           throw browserNotInstalledError(errorMessage(error));
         throw error;
-      });
-    } finally {
-      releaseCdpPort();
-    }
+      }));
   }
 }
 
 class CdpContextFactory extends BaseContextFactory {
-  get sharedContext(): boolean {
-    return !this.config.browser.isolated;
-  }
+  private _createdContexts = new WeakSet<BrowserContext>();
+  private _fallbackContext = new WeakMap<Browser, Promise<BrowserContext>>();
 
-  get createsEmptyContext(): boolean {
-    return this.config.browser.isolated === true;
-  }
+  constructor(config: FullConfig) { super('cdp', config); }
 
-  private _createdContexts = new WeakSet<playwright.BrowserContext>();
-  private _fallbackContext = new WeakMap<playwright.Browser, Promise<playwright.BrowserContext>>();
-
-  constructor(config: FullConfig) {
-    super('cdp', config);
-  }
-
+  get sharedContext(): boolean { return !this.config.browser.isolated; }
+  get createsEmptyContext(): boolean { return this.config.browser.isolated === true; }
+  protected override get _ownsContext(): boolean { return !!this.config.browser.isolated; }
   get sessionsUnsupportedReason(): string | undefined {
-    if (this.config.browser.isolated)
-      return undefined;
-    return 'this connection attaches to the browser\'s existing context, which every session would share (same tabs, cookies and storage). Add --isolated to give each session its own browser context.';
+    return this.config.browser.isolated ? undefined : "this connection attaches to the browser's existing context, which every session would share (same tabs, cookies and storage). Add --isolated to give each session its own browser context.";
   }
 
-  protected override get _ownsContext(): boolean {
-    return !!this.config.browser.isolated;
-  }
-
-  protected override async _doObtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser> {
-    const { cdpEndpoint } = this.config.browser;
+  protected override async _doObtainBrowser(clientInfo: ClientInfo): Promise<Browser> {
+    const { cdpEndpoint, cdpTimeout } = this.config.browser;
     if (!cdpEndpoint)
       throw new Error('CDP connection requires browser.cdpEndpoint.');
-    return connectOverCDP(cdpEndpoint, {
-      headers: cdpConnectHeaders(clientInfo, this.config.browser),
-      timeout: this.config.browser.cdpTimeout,
-      noDefaults: true,
-    }).catch(error => {
+    return connectOverCDP(cdpEndpoint, { headers: cdpConnectHeaders(clientInfo, this.config.browser), timeout: cdpTimeout, noDefaults: true }).catch(error => {
       if (isCdpAttachTimeout(error))
         error.message += `\n${cdpAttachTimeoutHint}`;
       throw error;
     });
   }
 
-  protected override async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
+  protected override async _doCreateContext(browser: Browser): Promise<BrowserContext> {
     if (this.config.browser.isolated)
       return await browser.newContext(this.config.browser.contextOptions);
     const existing = browser.contexts()[0];
@@ -392,39 +254,52 @@ class CdpContextFactory extends BaseContextFactory {
 class RemoteContextFactory extends BaseContextFactory {
   readonly createsEmptyContext = true;
 
-  constructor(config: FullConfig) {
-    super('remote', config);
-  }
+  constructor(config: FullConfig) { super('remote', config); }
 
-  protected override async _doObtainBrowser(): Promise<playwright.Browser> {
-    const { remoteEndpoint } = this.config.browser;
+  protected override async _doObtainBrowser(): Promise<Browser> {
+    const { remoteEndpoint, browserName, launchOptions } = this.config.browser;
     if (!remoteEndpoint)
       throw new Error('Remote connection requires browser.remoteEndpoint.');
     const url = new URL(remoteEndpoint);
-    url.searchParams.set('browser', this.config.browser.browserName);
-    if (this.config.browser.launchOptions)
-      url.searchParams.set('launch-options', JSON.stringify(this.config.browser.launchOptions));
-    return playwright[this.config.browser.browserName].connect(String(url));
+    url.searchParams.set('browser', browserName);
+    if (launchOptions)
+      url.searchParams.set('launch-options', JSON.stringify(launchOptions));
+    return playwright[browserName].connect(String(url));
+  }
+}
+
+type SlotClaim = { closing: boolean; released: Promise<void>; release: () => void };
+
+class ExclusiveSlot {
+  current: SlotClaim | undefined;
+
+  claim(): SlotClaim {
+    const { promise: released, resolve } = Promise.withResolvers<void>();
+    const claim: SlotClaim = {
+      closing: false,
+      released,
+      release: () => {
+        if (this.current === claim)
+          this.current = undefined;
+        resolve();
+      },
+    };
+    return this.current = claim;
   }
 }
 
 class CdpLaunchContextFactory implements BrowserContextFactory {
   readonly appliesStorageState = true;
-
-  get createsEmptyContext(): boolean {
-    return this.config.browser.isolated === true;
-  }
-
   private readonly _pinnedPortSlot = new ExclusiveSlot();
 
   constructor(readonly config: FullConfig) {}
 
+  get createsEmptyContext(): boolean { return this.config.browser.isolated === true; }
   get sessionsUnsupportedReason(): string | undefined {
     if (!this.config.browser.isolated)
-      return 'without --isolated each session would attach to a launched application\'s single shared context (same tabs, cookies and storage). Add --isolated to give each session its own browser context.';
+      return "without --isolated each session would attach to a launched application's single shared context (same tabs, cookies and storage). Add --isolated to give each session its own browser context.";
     if (this.config.browser.cdpLaunch?.port !== undefined)
-      return 'the pinned --cdp-launch-port can serve only one launched application at a time, so a second session would attach to the first session\'s instance. Drop --cdp-launch-port (each session then launches on its own free port) or run one session at a time.';
-    return undefined;
+      return "the pinned --cdp-launch-port can serve only one launched application at a time, so a second session would attach to the first session's instance. Drop --cdp-launch-port (each session then launches on its own free port) or run one session at a time.";
   }
 
   async createContext(clientInfo: ClientInfo): Promise<ContextHandle> {
@@ -432,8 +307,6 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     if (!cdpLaunch)
       throw new Error('CDP launch requires browser.cdpLaunch.');
     const startupTimeoutMs = cdpLaunch.startupTimeoutMs ?? defaultCdpTimeoutMs;
-    // A NaN or infinite budget would make the attach loop's deadline check
-    // never fire. Config resolution rejects those; never launch on one anyway.
     if (!Number.isFinite(startupTimeoutMs) || startupTimeoutMs <= 0)
       throw new Error(`Invalid CDP launch startup timeout ${startupTimeoutMs}: expected a positive number of milliseconds. No application was launched.`);
     if (cdpLaunch.port !== undefined) {
@@ -446,29 +319,18 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     const port = cdpLaunch.port ?? (reserved ? reserved.port : 0);
     const endpoint = `http://127.0.0.1:${port}`;
     const args = (cdpLaunch.args ?? []).map(arg => arg.replaceAll('{port}', String(port)));
-    let browser: playwright.Browser;
+    let browser: Browser;
     let childProcess: ReturnType<typeof spawn>;
     let pinnedLaunch: SlotClaim | undefined;
     try {
-      childProcess = spawn(cdpLaunch.command, args, {
-        cwd: cdpLaunch.cwd,
-        env: {
-          ...process.env,
-          ...cdpLaunch.env,
-        },
-        stdio: ['ignore', 'ignore', 'pipe'],
-      });
+      childProcess = spawn(cdpLaunch.command, args, { cwd: cdpLaunch.cwd, env: { ...process.env, ...cdpLaunch.env }, stdio: ['ignore', 'ignore', 'pipe'] });
       const launchFailure = watchLaunchFailure(childProcess, cdpLaunch.command, endpoint);
       if (cdpLaunch.port !== undefined) {
         pinnedLaunch = this._pinnedPortSlot.claim();
         childProcess.once('exit', pinnedLaunch.release);
         childProcess.once('error', pinnedLaunch.release);
       }
-
-      childProcess.stderr?.on('data', data => {
-        testDebug(`cdp-launch stderr: ${String(data).trimEnd()}`);
-      });
-
+      childProcess.stderr?.on('data', data => testDebug(`cdp-launch stderr: ${String(data).trimEnd()}`));
       browser = await this._waitForBrowser(endpoint, clientInfo, childProcess, startupTimeoutMs, launchFailure);
     } catch (error) {
       if (pinnedLaunch)
@@ -491,31 +353,22 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     }
   }
 
-  private async _waitForBrowser(endpoint: string, clientInfo: ClientInfo, childProcess: ReturnType<typeof spawn>, startupTimeoutMs: number, launchFailure: AbortSignal): Promise<playwright.Browser> {
+  private async _waitForBrowser(endpoint: string, clientInfo: ClientInfo, childProcess: ReturnType<typeof spawn>, startupTimeoutMs: number, launchFailure: AbortSignal): Promise<Browser> {
     const deadline = Date.now() + startupTimeoutMs;
     const headers = cdpConnectHeaders(clientInfo, this.config.browser);
     const cdpTimeout = this.config.browser.cdpTimeout ?? defaultCdpTimeoutMs;
-    const failLaunch = () => {
-      childProcess.kill('SIGTERM');
-      return launchFailure.reason;
-    };
+    const failLaunch = () => { childProcess.kill('SIGTERM'); return launchFailure.reason; };
     let attachTimedOut = false;
     for (;;) {
       const remaining = Math.max(1, deadline - Date.now());
-      const attempt = connectOverCDP(endpoint, {
-        headers,
-        timeout: cdpTimeout > 0 ? Math.min(cdpTimeout, remaining) : remaining,
-        noDefaults: true,
-      });
+      const attempt = connectOverCDP(endpoint, { headers, timeout: cdpTimeout > 0 ? Math.min(cdpTimeout, remaining) : remaining, noDefaults: true });
       try {
         return await rejectOnAbort(() => attempt, launchFailure);
       } catch (error) {
         if (launchFailure.aborted) {
-          // The attempt still in flight can no longer be handed out.
-          attempt.then(browser => browser.close(), () => {}).catch(logUnhandledError);
+          attempt.then(b => b.close(), () => {}).catch(logUnhandledError);
           throw failLaunch();
         }
-        testDebug(`connect over CDP failed for ${endpoint}: ${String(error)}`);
         attachTimedOut ||= isCdpAttachTimeout(error);
         if (Date.now() >= deadline) {
           childProcess.kill('SIGTERM');
@@ -531,22 +384,11 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
   }
 }
 
-/**
- * Settles a launch promptly when the launched command cannot run: an async
- * spawn 'error' (for example ENOENT for a missing application) would otherwise
- * be an unhandled EventEmitter error that terminates the server, and a command
- * that dies unsuccessfully would leave the attach loop retrying until its
- * deadline. A clean exit (code 0) is not a failure: launchers such as
- * `open -a <App>` hand off to the application and exit immediately.
- */
 function watchLaunchFailure(childProcess: ReturnType<typeof spawn>, command: string, endpoint: string): AbortSignal {
   const controller = new AbortController();
   let spawned = false;
   childProcess.once('spawn', () => { spawned = true; });
-  // Stays attached for the child's lifetime: a later 'error' (for example a
-  // failed kill) must not become an unhandled EventEmitter error either.
   childProcess.on('error', error => {
-    testDebug(`cdp-launch process error: ${String(error)}`);
     if (controller.signal.aborted)
       return;
     controller.abort(new Error(spawned
@@ -561,59 +403,9 @@ function watchLaunchFailure(childProcess: ReturnType<typeof spawn>, command: str
   return controller.signal;
 }
 
-type SlotClaim = {
-  closing: boolean;
-  released: Promise<void>;
-  release: () => void;
-};
-
-class ExclusiveSlot {
-  current: SlotClaim | undefined;
-
-  claim(): SlotClaim {
-    const { promise: released, resolve } = Promise.withResolvers<void>();
-    const claim: SlotClaim = {
-      closing: false,
-      released,
-      release: () => {
-        if (this.current === claim)
-          this.current = undefined;
-        resolve();
-      },
-    };
-    this.current = claim;
-    return claim;
-  }
-}
-
-function disposableProfileSuffix(hasStorageState: boolean, browserSession: boolean): string {
-  if (hasStorageState)
-    return `-storage-state-${createGuid()}`;
-  if (browserSession)
-    return `-session-${createGuid()}`;
-  return '';
-}
-
-function releasingClaimOnClose(result: ContextHandle, claim: SlotClaim): ContextHandle {
-  return {
-    browserContext: result.browserContext,
-    closeStarting: () => { claim.closing = true; },
-    close: async () => {
-      try {
-        await result.close();
-      } finally {
-        claim.release();
-      }
-    },
-  };
-}
-
-export const persistentProfileConflictRemedy = 'Drop --user-data-dir (a managed, disposable profile is used for storage-state sessions), or drop the storage state and sign in in that profile instead.';
-
 export class PersistentContextFactory implements BrowserContextFactory {
   readonly ownsBrowser = true;
   readonly appliesStorageState = true;
-
   private readonly _stableProfileSlot = new ExclusiveSlot();
 
   constructor(readonly config: FullConfig) {}
@@ -621,67 +413,64 @@ export class PersistentContextFactory implements BrowserContextFactory {
   get sessionsUnsupportedReason(): string | undefined {
     if (this.config.browser.userDataDir)
       return 'the configured --user-data-dir profile can back only one running browser at a time. Drop --user-data-dir (extra sessions run in their own disposable profiles) or use --isolated.';
-    return undefined;
   }
 
-  async createContext(clientInfo: ClientInfo, _abortSignal?: AbortSignal, options?: CreateContextOptions): Promise<ContextHandle> {
-    testDebug('create browser context (persistent)');
+  async createContext(_clientInfo: ClientInfo, _abortSignal?: AbortSignal, options?: CreateContextOptions): Promise<ContextHandle> {
     const { storageState, ...contextOptions } = this.config.browser.contextOptions ?? {};
     assertStorageStateDoesNotResetUserProfile(this.config, persistentProfileConflictRemedy);
-    const tracesDir = await startTraceServer(this.config);
-    const { cdpPortOptions, releaseCdpPort } = await allocateCdpPort(this.config.browser);
-    let claim: SlotClaim | undefined;
-    let userDataDir: string | undefined;
-    let disposableProfile = false;
-    try {
-      const profile = await this._reserveProfile(disposableProfileSuffix(!!storageState, !!options?.browserSession));
-      claim = profile.claim;
-      userDataDir = this.config.browser.userDataDir ?? await this._createUserDataDir(profile.suffix);
-      disposableProfile = !!profile.suffix && !this.config.browser.userDataDir;
-
-      testDebug('lock user data dir', userDataDir);
-
-      const browserContext = await this._launchPersistentContext(userDataDir, {
-        tracesDir,
-        ...this.config.browser.launchOptions,
-        ...cdpPortOptions,
-        ...contextOptions,
-        handleSIGINT: false,
-        handleSIGTERM: false,
-      });
-      const result = await this._applyStorageState(browserContext, storageState, userDataDir, disposableProfile);
-      return claim ? releasingClaimOnClose(result, claim) : result;
-    } catch (error) {
-      claim?.release();
-      if (disposableProfile && userDataDir !== undefined)
-        await fs.promises.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-      throw error;
-    } finally {
-      releaseCdpPort();
-    }
+    return withCdpLaunchEnv(this.config, async baseOptions => {
+      let claim: SlotClaim | undefined;
+      let userDataDir: string | undefined;
+      let disposableProfile = false;
+      try {
+        let suffix = '';
+        if (storageState)
+          suffix = `-storage-state-${createGuid()}`;
+        else if (options?.browserSession)
+          suffix = `-session-${createGuid()}`;
+        if (!suffix && !this.config.browser.userDataDir) {
+          if (this._stableProfileSlot.current?.closing)
+            await this._stableProfileSlot.current.released;
+          if (!this._stableProfileSlot.current)
+            claim = this._stableProfileSlot.claim();
+          else
+            suffix = `-concurrent-${createGuid()}`;
+        }
+        if (this.config.browser.userDataDir) {
+          userDataDir = this.config.browser.userDataDir;
+        } else {
+          const browserToken = this.config.browser.launchOptions?.channel ?? this.config.browser.browserName;
+          userDataDir = path.join(process.env.PWMCP_PROFILES_DIR_FOR_TEST ?? registryDirectory, `mcp-${browserToken}-${createHash(process.cwd())}${suffix}`);
+          await fs.promises.mkdir(userDataDir, { recursive: true });
+          disposableProfile = !!suffix;
+        }
+        const browserContext = await this._launchPersistentContext(userDataDir, { ...baseOptions, ...contextOptions });
+        const result = await this._applyStorageState(browserContext, storageState, userDataDir, disposableProfile);
+        if (!claim)
+          return result;
+        const activeClaim = claim;
+        return {
+          browserContext: result.browserContext,
+          closeStarting: () => { activeClaim.closing = true; },
+          close: async () => { try { await result.close(); } finally { activeClaim.release(); } },
+        };
+      } catch (error) {
+        claim?.release();
+        if (disposableProfile && userDataDir !== undefined)
+          await fs.promises.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+    });
   }
 
-  private async _reserveProfile(suffix: string): Promise<{ suffix: string, claim?: SlotClaim }> {
-    if (suffix || this.config.browser.userDataDir)
-      return { suffix };
-    if (this._stableProfileSlot.current?.closing) {
-      testDebug('stable persistent profile holder is closing; waiting for its release');
-      await this._stableProfileSlot.current.released;
-    }
-    if (!this._stableProfileSlot.current)
-      return { suffix, claim: this._stableProfileSlot.claim() };
-    testDebug('stable persistent profile is in use by a concurrent context; falling back to a disposable profile');
-    return { suffix: `-concurrent-${createGuid()}` };
-  }
-
-  private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<playwright.BrowserType['launchPersistentContext']>[1]): Promise<playwright.BrowserContext> {
+  private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<BrowserType['launchPersistentContext']>[1]): Promise<BrowserContext> {
     const browserType = playwright[this.config.browser.browserName];
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
         return await browserType.launchPersistentContext(userDataDir, launchOptions);
       } catch (error) {
         const message = errorMessage(error);
-        if (message.includes('Executable doesn\'t exist'))
+        if (message.includes("Executable doesn't exist"))
           throw browserNotInstalledError(message);
         if (!message.includes('ProcessSingleton') && !message.includes('Invalid URL'))
           throw error;
@@ -691,50 +480,81 @@ export class PersistentContextFactory implements BrowserContextFactory {
     throw new Error(`Browser is already in use for ${userDataDir}, use --isolated to run multiple instances of the same browser`);
   }
 
-  private async _applyStorageState(browserContext: playwright.BrowserContext, storageState: NonNullable<FullConfig['browser']['contextOptions']>['storageState'], userDataDir: string, disposableProfile: boolean): Promise<ContextHandle> {
+  private async _applyStorageState(browserContext: BrowserContext, storageState: NonNullable<FullConfig['browser']['contextOptions']>['storageState'], userDataDir: string, disposableProfile: boolean): Promise<ContextHandle> {
+    const closeContext = async (afterClose?: () => Promise<void>) => {
+      await browserContext.close().catch(() => {});
+      await afterClose?.();
+      if (disposableProfile)
+        await fs.promises.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
+    };
     if (storageState) {
-      const replacement = new OpenPageReplacement(browserContext);
+      const inFlight = new Set<Promise<void>>();
+      let closed = false;
       try {
-        const replaced = await replacement.run();
+        const replaced = await replaceOpenPages(browserContext, inFlight, () => closed);
         await browserContext.setStorageState(storageState);
         await ensureNetworkPolicyRoutes(this.config, browserContext);
-        await navigateReplacementPages(replaced);
+        await Promise.all(replaced.map(async ({ page, url }) => {
+          if (!url || url === 'about:blank')
+            return;
+          try {
+            await page.goto(url);
+          } catch {
+            try { await page.goto('about:blank'); } catch { await page.close().catch(() => {}); }
+          }
+        }));
       } catch (error) {
-        // Closing the context cancels replacements still in flight; they
-        // settle before the profile directory is removed.
-        await this._closeBrowserContext(browserContext, userDataDir, disposableProfile, () => replacement.settled());
+        closed = true;
+        await closeContext(async () => {
+          while (inFlight.size)
+            await Promise.allSettled(inFlight);
+        });
         throw new Error(errorMessage(error), { cause: error });
       }
     }
-    const close = () => this._closeBrowserContext(browserContext, userDataDir, disposableProfile);
-    return { browserContext, close };
-  }
-
-  private async _closeBrowserContext(browserContext: playwright.BrowserContext, userDataDir: string, disposeUserDataDir = false, afterClose?: () => Promise<void>) {
-    testDebug('close browser context (persistent)');
-    testDebug('release user data dir', userDataDir);
-    await browserContext.close().catch(() => {});
-    await afterClose?.();
-    if (disposeUserDataDir)
-      await fs.promises.rm(userDataDir, { recursive: true, force: true }).catch(() => {});
-    testDebug('close browser context complete (persistent)');
-  }
-
-  private async _createUserDataDir(suffix: string) {
-    const dir = process.env.PWMCP_PROFILES_DIR_FOR_TEST ?? registryDirectory;
-    const browserToken = this.config.browser.launchOptions?.channel ?? this.config.browser?.browserName;
-    const workspaceToken = `-${createHash(process.cwd())}`;
-    const result = path.join(dir, `mcp-${browserToken}${workspaceToken}${suffix}`);
-    await fs.promises.mkdir(result, { recursive: true });
-    return result;
+    return { browserContext, close: () => closeContext() };
   }
 }
 
-async function allocateCdpPort(browserConfig: FullConfig['browser']): Promise<{ cdpPortOptions: { cdpPort?: number }, releaseCdpPort: () => void }> {
-  if (browserConfig.browserName !== 'chromium')
-    return { cdpPortOptions: {}, releaseCdpPort: () => {} };
-  const { port: cdpPort, release } = await reserveFreePort();
-  return { cdpPortOptions: { cdpPort }, releaseCdpPort: release };
+async function replaceOpenPages(browserContext: BrowserContext, inFlight: Set<Promise<void>>, isClosed: () => boolean): Promise<{ page: Page; url: string }[]> {
+  const seen = new Set<Page>();
+  const arrivals: Page[] = [];
+  const onPage = (page: Page) => arrivals.push(page);
+  const replaced: { page: Page; url: string }[] = [];
+  const deadline = Date.now() + pageReplacementTimeoutMs;
+  const { promise: expired, resolve: expire } = Promise.withResolvers<'expired'>();
+  const timer = setTimeout(() => expire('expired'), pageReplacementTimeoutMs);
+  const timeoutError = () => new Error(`Timed out after ${pageReplacementTimeoutMs}ms replacing the pages open in the browser profile before applying the storage state: new pages kept opening. Close the pages the profile restores or opens on startup, then retry.`);
+  browserContext.on('page', onPage);
+  try {
+    for (;;) {
+      const pending = [...new Set([...browserContext.pages(), ...arrivals.splice(0)])].filter(page => !seen.has(page));
+      if (!pending.length)
+        return replaced;
+      if (Date.now() >= deadline)
+        throw timeoutError();
+      pending.forEach(page => seen.add(page));
+      const batch = Promise.all(pending.map(page => {
+        const work = (async () => {
+          const url = page.url();
+          let fresh: Page;
+          try { fresh = await browserContext.newPage(); } catch { await page.close(); return; }
+          seen.add(fresh);
+          if (isClosed()) { await fresh.close().catch(() => {}); return; }
+          try { await page.close(); } catch (error) { await fresh.close().catch(() => {}); throw error; }
+          replaced.push({ page: fresh, url });
+        })();
+        inFlight.add(work);
+        void work.catch(() => {}).finally(() => inFlight.delete(work));
+        return work;
+      }));
+      if (await Promise.race([batch, expired]) === 'expired')
+        throw timeoutError();
+    }
+  } finally {
+    clearTimeout(timer);
+    browserContext.off('page', onPage);
+  }
 }
 
 function cdpConnectHeaders(clientInfo: ClientInfo, browserConfig: FullConfig['browser']): Record<string, string> | undefined {
@@ -746,15 +566,9 @@ function cdpConnectHeaders(clientInfo: ClientInfo, browserConfig: FullConfig['br
   return Object.keys(headers).length ? headers : undefined;
 }
 
-const cdpAttachTimeoutHint = 'The CDP WebSocket connected, but Playwright did not finish attaching before the timeout. An existing tab can block the attach: a sleeping or unresponsive tab can stall it, and on Playwright 1.63.0 so did a tab without a renderer (crashed, or discarded by Memory Saver). Reload or close that tab in the browser yourself, or attach to a separate browser, then retry; a longer --cdp-timeout helps only when the attach is merely slow.';
-
-function isCdpAttachTimeout(error: unknown): error is Error {
-  return error instanceof Error && error.name === 'TimeoutError' && error.message.includes('<ws connected>');
-}
-
 const reservedPorts = new Set<number>();
 
-async function reserveFreePort(): Promise<{ port: number, release: () => void }> {
+async function reserveFreePort(): Promise<{ port: number; release: () => void }> {
   for (;;) {
     const port = await new Promise<number>((resolve, reject) => {
       const server = net.createServer();
@@ -771,12 +585,6 @@ async function reserveFreePort(): Promise<{ port: number, release: () => void }>
   }
 }
 
-function browserNotInstalledError(message: string): Error {
-  const match = message.match(/Executable doesn't exist at ([^\r\n]+)/);
-  const location = match ? `; expected executable at ${match[1].trim()}` : '';
-  return new Error(`Browser specified in your config is not installed${location}. Either install it (likely) or change the config.`);
-}
-
 const traceServers = new WeakMap<FullConfig, Promise<string>>();
 
 async function startTraceServer(config: FullConfig): Promise<string | undefined> {
@@ -784,7 +592,12 @@ async function startTraceServer(config: FullConfig): Promise<string | undefined>
     return undefined;
   let started = traceServers.get(config);
   if (!started) {
-    started = doStartTraceServer(config);
+    started = (async () => {
+      const tracesDir = await outputFile(config, `traces-${Date.now()}-${createShortGuid()}`);
+      const server = await startTraceViewerServer();
+      printToStderr(`\nTrace viewer listening on ${server.urlPrefix('human-readable')}/trace/index.html?trace=${tracesDir}/trace.json`);
+      return tracesDir;
+    })();
     traceServers.set(config, started);
     started.catch(() => {
       if (traceServers.get(config) === started)
@@ -792,13 +605,4 @@ async function startTraceServer(config: FullConfig): Promise<string | undefined>
     });
   }
   return started;
-}
-
-async function doStartTraceServer(config: FullConfig): Promise<string> {
-  const tracesDir = await outputFile(config, `traces-${Date.now()}-${createShortGuid()}`);
-  const server = await startTraceViewerServer();
-  const urlPrefix = server.urlPrefix('human-readable');
-  const url = urlPrefix + '/trace/index.html?trace=' + tracesDir + '/trace.json';
-  printToStderr('\nTrace viewer listening on ' + url);
-  return tracesDir;
 }

@@ -17,6 +17,7 @@
 import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright-core';
+import type { Browser } from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
 
@@ -40,7 +41,7 @@ const presses = [
 
 type RecordedEvent = { type: string, key: string, code: string, location: number, keyCode: number };
 
-let browser: playwright.Browser | undefined;
+let browser: Browser | undefined;
 let backend: BrowserServerBackend | undefined;
 
 afterEach(async () => {

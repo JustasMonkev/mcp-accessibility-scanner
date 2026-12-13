@@ -17,88 +17,77 @@ export async function uniqueElement(page: Page, selector: string, guard: Scenari
   return guard.bounded(timeout => locator.elementHandle({ timeout, signal: guard.signal }));
 }
 
-const concreteAriaRoles = Object.entries(axe.utils.getStandards().ariaRoles)
-  .filter(([, role]) => role.type !== 'abstract')
-  .map(([name]) => name);
+const concreteAriaRoles = Object.entries(axe.utils.getStandards().ariaRoles).flatMap(([name, role]) => role.type !== 'abstract' ? [name] : []);
 
 export function createFeedbackReader(page: Page) {
   return page.evaluateHandle(concreteAriaRoles => {
-    function parentElementAcrossShadow(node: Element) {
+    const parentAcrossShadow = (node: Element) => {
       const root = node.getRootNode();
       return node.assignedSlot ?? node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
-    }
-    function hiddenFromAccessibility(node: Element) {
-      return node.getAttribute('aria-hidden')?.toLowerCase() === 'true' || node.hasAttribute('inert');
-    }
-    function hidesContent(node: Element, child: Element | null) {
-      if (getComputedStyle(node).contentVisibility === 'hidden')
-        return true;
-      return node instanceof HTMLDetailsElement && !node.open && (!child || node.querySelector(':scope > summary') !== child);
-    }
-    function isRendered(node: Element, visibilityProperty: boolean): boolean {
+    };
+    const hiddenFromA11y = (node: Element) => node.getAttribute('aria-hidden')?.toLowerCase() === 'true' || node.hasAttribute('inert');
+    const hidesContent = (node: Element, child: Element | null) =>
+      getComputedStyle(node).contentVisibility === 'hidden'
+      || (node instanceof HTMLDetailsElement && !node.open && (!child || node.querySelector(':scope > summary') !== child));
+    const isRendered = (node: Element, checkVis: boolean): boolean => {
       const style = getComputedStyle(node);
       if (style.display !== 'contents')
-        return node.checkVisibility({ visibilityProperty, checkVisibilityCSS: visibilityProperty });
-      if (visibilityProperty && style.visibility !== 'visible')
+        return node.checkVisibility({ visibilityProperty: checkVis, checkVisibilityCSS: checkVis });
+      if ((checkVis && style.visibility !== 'visible') || (!node.assignedSlot && node.parentElement?.shadowRoot)
+        || (node.parentElement instanceof HTMLSlotElement && node.parentElement.assignedNodes().length))
         return false;
-      if (!node.assignedSlot && node.parentElement?.shadowRoot)
-        return false;
-      if (node.parentElement instanceof HTMLSlotElement && node.parentElement.assignedNodes().length)
-        return false;
-      const parent = parentElementAcrossShadow(node);
-      return !parent || !hidesContent(parent, node) && isRendered(parent, false);
-    }
-    function isAccessible(element: Element) {
-      for (let node: Element | null = element; node; node = parentElementAcrossShadow(node)) {
-        if (hiddenFromAccessibility(node))
+      const parent = parentAcrossShadow(node);
+      return !parent || (!hidesContent(parent, node) && isRendered(parent, false));
+    };
+    const isAccessible = (el: Element) => {
+      for (let node: Element | null = el; node; node = parentAcrossShadow(node)) {
+        if (hiddenFromA11y(node))
           return false;
       }
       return true;
-    }
-    function isExposed(node: Element, accessible: boolean) {
-      return accessible && isRendered(node, true) && getComputedStyle(node).contentVisibility !== 'hidden';
-    }
-    const liveByRole = new Map([
-      ['alert', 'assertive'], ['status', 'polite'], ['log', 'polite'], ['timer', 'off'], ['marquee', 'off'],
-    ]);
-    function liveValue(node: Element) {
+    };
+    const isExposed = (node: Element, accessible: boolean) => accessible && isRendered(node, true) && getComputedStyle(node).contentVisibility !== 'hidden';
+    const liveByRole = new Map([['alert', 'assertive'], ['status', 'polite'], ['log', 'polite'], ['timer', 'off'], ['marquee', 'off']]);
+    const liveValue = (node: Element) => {
       const explicit = node.getAttribute('aria-live')?.trim().toLowerCase() ?? '';
+      if (['off', 'polite', 'assertive'].includes(explicit))
+        return explicit;
       const role = node.getAttribute('role')?.toLowerCase().split(/[\t\n\f\r ]+/).find(token => concreteAriaRoles.includes(token));
-      return ['off', 'polite', 'assertive'].includes(explicit) ? explicit : liveByRole.get(role ?? '');
-    }
+      return liveByRole.get(role ?? '');
+    };
     const initialOwners: ({ owner: Element | null; live: string | null } | undefined)[] = [];
     const candidateOwners = new WeakMap<Element, string>();
-    function rememberCandidates(elements: Element[]) {
-      for (const element of elements) {
-        const live = liveValue(element);
-        if (live !== undefined && isExposed(element, isAccessible(element)))
-          candidateOwners.set(element, live);
+    const rememberCandidates = (elements: Element[]) => {
+      for (const el of elements) {
+        const live = liveValue(el);
+        if (live !== undefined && isExposed(el, isAccessible(el)))
+          candidateOwners.set(el, live);
       }
-    }
-    function read(elements: Element[], index: number, stage: 'baseline' | 'current') {
+    };
+    const read = (elements: Element[], index: number, stage: 'baseline' | 'current') => {
       if (elements.length > 1)
         return null;
-      const element = elements[0];
-      if (!element)
+      const el = elements[0];
+      if (!el)
         return { present: false, text: '', exposed: false, focused: false, live: null, baselineLive: null, textTruncated: false };
-      const accessible = isAccessible(element);
-      const exposed = isExposed(element, accessible);
-      function renderedChildren(node: Element): ArrayLike<Node> {
+      const accessible = isAccessible(el);
+      const exposed = isExposed(el, accessible);
+      const renderedChildren = (node: Element): ArrayLike<Node> => {
         if (node.shadowRoot)
           return node.shadowRoot.childNodes;
         const assigned = node instanceof HTMLSlotElement ? node.assignedNodes() : undefined;
         return assigned?.length ? assigned : node.childNodes;
-      }
+      };
       const sampleLimit = 10_000;
       let text = '';
       let visitedNodes = 0;
-      const frameFor = (node: Element, accessible: boolean) => ({
-        accessible,
+      const frameFor = (node: Element, acc: boolean) => ({
+        accessible: acc,
         children: renderedChildren(node),
-        textExposed: accessible && isRendered(node, true) && !hidesContent(node, null),
+        textExposed: acc && isRendered(node, true) && !hidesContent(node, null),
         index: 0,
       });
-      const stack = [frameFor(element, accessible)];
+      const stack = [frameFor(el, accessible)];
       while (stack.length) {
         const frame = stack[stack.length - 1];
         if (frame.index >= frame.children.length) {
@@ -109,17 +98,16 @@ export function createFeedbackReader(page: Page) {
         if (++visitedNodes > sampleLimit)
           break;
         if (node instanceof Element)
-          stack.push(frameFor(node, frame.accessible && !hiddenFromAccessibility(node)));
+          stack.push(frameFor(node, frame.accessible && !hiddenFromA11y(node)));
         if (node.nodeType === Node.TEXT_NODE && frame.textExposed) {
           text += (node.nodeValue ?? '').slice(0, sampleLimit + 1 - text.length);
           if (text.length > sampleLimit)
             break;
         }
       }
-      const textTruncated = visitedNodes > sampleLimit || text.length > sampleLimit;
       let live: string | undefined;
       let owner: Element | null = null;
-      for (let node: Element | null = element; node; node = parentElementAcrossShadow(node)) {
+      for (let node: Element | null = el; node; node = parentAcrossShadow(node)) {
         live = liveValue(node);
         if (live !== undefined) {
           owner = isExposed(node, isAccessible(node)) ? node : null;
@@ -134,10 +122,18 @@ export function createFeedbackReader(page: Page) {
         baselineLive = initial.live;
       else if (owner && !initial)
         baselineLive = candidateOwners.get(owner) ?? null;
-      const root = element.getRootNode();
+      const root = el.getRootNode();
       const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
-      return { present: true, text: text.slice(0, sampleLimit), textTruncated, exposed, focused: !!active && element.contains(active), live: live ?? null, baselineLive };
-    }
+      return {
+        present: true,
+        text: text.slice(0, sampleLimit),
+        textTruncated: visitedNodes > sampleLimit || text.length > sampleLimit,
+        exposed,
+        focused: !!active && el.contains(active),
+        live: live ?? null,
+        baselineLive,
+      };
+    };
     return { read, rememberCandidates };
   }, concreteAriaRoles);
 }
@@ -152,21 +148,21 @@ export async function readFeedback(
   const result = [];
   for (const [index, target] of targets.entries()) {
     const point = await bounded(() => page.locator(`css=${target.selector}`).evaluateAll(
-      (elements, { reader, index, stage }) => reader.read(elements, index, stage), { reader, index, stage }));
+        (elements, args) => args.reader.read(elements, args.index, args.stage), { reader, index, stage }));
     if (!point)
       throw new Error('Feedback selector became ambiguous.');
     result.push(point);
   }
   if (stage === 'baseline' && result.some(point => !point.present))
-    await bounded(() => page.locator('[role], [aria-live]').evaluateAll((elements, reader) => reader.rememberCandidates(elements), reader));
+    await bounded(() => page.locator('[role], [aria-live]').evaluateAll((elements, feedbackReader) => feedbackReader.rememberCandidates(elements), reader));
   return result;
 }
 
 export async function readFields(page: Page, scenario: { fields: { selector: string }[]; submitSelector: string }, feedback: FeedbackEvidence[], guard: ScenarioGuard) {
   const selectorsWithText = new Set(feedback.values().filter(point => point.textPresent).map(point => point.selector));
   const errorSelectors = feedback.values()
-    .filter(point => point.kind === 'error' && selectorsWithText.has(point.selector))
-    .map(point => point.selector).toArray();
+      .filter(point => point.kind === 'error' && selectorsWithText.has(point.selector))
+      .map(point => point.selector).toArray();
   const handles: (ElementHandle<Element> | null)[] = [];
   try {
     for (const selector of [scenario.submitSelector, ...errorSelectors])
@@ -174,24 +170,23 @@ export async function readFields(page: Page, scenario: { fields: { selector: str
     const [submitTarget, ...expectedTargets] = handles;
     const fields: FieldEvidence[] = [];
     for (const field of scenario.fields) {
-      const { associated, ...evidence } = await guard.bounded(timeout => page.locator(`css=${field.selector}`).evaluate((element, { expectedTargets, submitTarget }) => {
-        const root = element.getRootNode();
+      const { associated, ...evidence } = await guard.bounded(timeout => page.locator(`css=${field.selector}`).evaluate((el, { expectedTargets, submitTarget }) => {
+        const root = el.getRootNode();
         const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
-        const rawAriaInvalid = element.getAttribute('aria-invalid')?.trim().toLowerCase() ?? null;
+        const rawAriaInvalid = el.getAttribute('aria-invalid')?.trim().toLowerCase() ?? null;
         const ariaInvalid = rawAriaInvalid === null || ['', 'false', 'true', 'grammar', 'spelling'].includes(rawAriaInvalid) ? rawAriaInvalid : 'other';
         const ariaIdentified = ariaInvalid !== null && ariaInvalid !== 'false' && ariaInvalid !== '';
-        const ids = [element.getAttribute('aria-describedby') ?? '', ...(ariaIdentified ? [element.getAttribute('aria-errormessage') ?? ''] : [])].join(' ').split(/\s+/);
+        const ids = [el.getAttribute('aria-describedby') ?? '', ...(ariaIdentified ? [el.getAttribute('aria-errormessage') ?? ''] : [])].join(' ').split(/\s+/);
         const associated = expectedTargets.map(target => !!target?.id && ids.includes(target.id) && (root instanceof Document || root instanceof ShadowRoot) && root.getElementById(target.id) === target);
-        const nativeField = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element : null;
+        const nativeField = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
         const nativeInvalid = !!nativeField?.willValidate && !nativeField.validity.valid;
         const nativeSubmit = submitTarget instanceof HTMLButtonElement || submitTarget instanceof HTMLInputElement ? submitTarget : null;
         const form = nativeField?.form;
         const submitsForm = nativeSubmit?.type === 'submit' || nativeSubmit?.type === 'image';
         const nativeValidationPossible = nativeInvalid && !!form && !form.noValidate && submitsForm && !nativeSubmit.formNoValidate && nativeSubmit.form === form;
-        return { ariaInvalid, nativeInvalid, invalid: nativeInvalid || ariaIdentified, focused: active === element, associated, nativeValidationPossible };
+        return { ariaInvalid, nativeInvalid, invalid: nativeInvalid || ariaIdentified, focused: active === el, associated, nativeValidationPossible };
       }, { expectedTargets, submitTarget }, { timeout }));
-      const associatedErrors = errorSelectors.filter((_, index) => associated[index]);
-      fields.push({ selector: field.selector, ...evidence, associatedErrors });
+      fields.push({ selector: field.selector, ...evidence, associatedErrors: errorSelectors.filter((_, index) => associated[index]) });
     }
     return fields;
   } finally {

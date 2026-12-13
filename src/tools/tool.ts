@@ -15,7 +15,7 @@
  */
 
 import { z } from 'zod';
-import type * as playwright from 'playwright-core';
+import type { Locator } from 'playwright-core';
 import type { Context } from '../browser/context.js';
 import type { ToolCapability } from '../../config.js';
 import type { ModalState, Tab } from '../browser/tab.js';
@@ -33,38 +33,37 @@ export type Tool<Input extends ToolInputSchema = ToolInputSchema, Name extends s
   handle: (context: Context, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
-type PreparedCall = {
-  params: Record<string, unknown>;
-  run: (context: Context, response: Response, signal?: AbortSignal) => Promise<void>;
+export type TabTool<Input extends ToolInputSchema = ToolInputSchema, Name extends string = string> = Omit<Tool<Input, Name>, 'handle'> & {
+  handle: (tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
-// Keep validation and invocation paired before tools with different inputs
-// enter the same registry. Dispatch can inspect params, but cannot swap them.
+// Keep validation and invocation paired before tools with different inputs enter the registry.
 export function defineTool<Input extends ToolInputSchema, Name extends string>(tool: Tool<Input, Name>) {
   return {
     ...tool,
-    prepare(rawArguments: unknown): PreparedCall {
+    prepare(rawArguments: unknown) {
       const result = this.schema.inputSchema.safeParse(rawArguments ?? {});
       if (!result.success)
         throw new Error(`Invalid input for tool "${this.schema.name}":\n${z.prettifyError(result.error)}`, { cause: result.error });
       return {
-        params: result.data,
-        run: (context, response, signal) => this.handle(context, result.data, response, signal),
+        params: result.data as Record<string, unknown>,
+        run: (context: Context, response: Response, signal?: AbortSignal) => this.handle(context, result.data, response, signal),
       };
     },
   };
 }
-
-export type TabTool<Input extends ToolInputSchema = ToolInputSchema, Name extends string = string> = Omit<Tool<Input, Name>, 'handle'> & {
-  handle: (tab: Tab, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
-};
 
 export function defineTabTool<Input extends ToolInputSchema, Name extends string>(tool: TabTool<Input, Name>) {
   return defineTool({
     ...tool,
     handle: async (context, params, response, signal) => {
       const tab = context.currentTabOrDie();
-      const modalError = modalStateMismatchError(tool, tab);
+      const openModalTypes = tab.modalStates().map(state => state.type);
+      let modalError: string | undefined;
+      if (tool.clearsModalState && !openModalTypes.includes(tool.clearsModalState))
+        modalError = `Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`;
+      else if (tool.clearsModalState !== 'dialog' && openModalTypes.some(type => type !== tool.clearsModalState))
+        modalError = `Error: Tool "${tool.schema.name}" does not handle the modal state.`;
       if (modalError)
         response.addError(`${modalError}\n${tab.modalStatesMarkdown().join('\n')}`);
       else
@@ -73,31 +72,25 @@ export function defineTabTool<Input extends ToolInputSchema, Name extends string
   });
 }
 
-function modalStateMismatchError<Input extends ToolInputSchema>(tool: TabTool<Input>, tab: Tab): string | undefined {
-  const openModalTypes = tab.modalStates().map(state => state.type);
-  if (tool.clearsModalState && !openModalTypes.includes(tool.clearsModalState))
-    return `Error: The tool "${tool.schema.name}" can only be used when there is related modal state present.`;
-  // A tool is blocked by the modal states it does not clear. The dialog tool is the
-  // exception: an open dialog blocks the page, so it must be answered first.
-  if (tool.clearsModalState !== 'dialog' && openModalTypes.some(type => type !== tool.clearsModalState))
-    return `Error: Tool "${tool.schema.name}" does not handle the modal state.`;
-  return undefined;
-}
-
-export async function generateLocator(locator: playwright.Locator): Promise<string> {
+export async function generateLocator(locator: Locator): Promise<string> {
   try {
     return (await locator.normalize()).toString();
   } catch {
-    const locatorText = String(locator);
-    return locatorText === '[object Object]' ? `locator('<unresolved>')` : locatorText;
+    const text = String(locator);
+    return text === '[object Object]' ? `locator('<unresolved>')` : text;
   }
 }
 
-export async function resolveLocator(tab: Tab, target: { element: string; ref: string }): Promise<{ locator: playwright.Locator; code: string }> {
+export async function resolveLocator(tab: Tab, target: { element: string; ref: string }): Promise<{ locator: Locator; code: string }> {
   const locator = await tab.refLocator(target);
   return { locator, code: `page.${await generateLocator(locator)}` };
 }
 
+export const emptySchema = z.object({});
+export const elementSchema = z.object({
+  element: z.string().describe('Human-readable element description used to obtain permission to interact with the element'),
+  ref: z.string().describe('Exact target element reference from the page snapshot'),
+});
 export const fieldTypeSchema = z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']);
 export const mouseButtonSchema = z.enum(['left', 'right', 'middle']).optional().describe('Button to click, defaults to left');
 

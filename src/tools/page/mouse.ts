@@ -15,102 +15,63 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, mouseButtonSchema } from '../tool.js';
-import { elementSchema as refElementSchema } from './snapshot.js';
+import { defineTabTool, elementSchema as refElementSchema, mouseButtonSchema } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 
-const elementSchema = refElementSchema.pick({ element: true });
-
-const positionSchema = elementSchema.extend({
-  x: z.number().describe('X coordinate'),
-  y: z.number().describe('Y coordinate'),
-});
-
-const mouseMove = defineTabTool({
-  capability: 'vision',
-  schema: {
-    name: 'browser_mouse_move_xy',
-    title: 'Move mouse',
-    description: 'Move mouse to a given position',
-    inputSchema: positionSchema,
-    type: 'readOnly',
-  },
-
-  handle: async (tab, params, response) => {
-    response.addCode(`// Move mouse to (${params.x}, ${params.y})`);
-    response.addCode(`await page.mouse.move(${params.x}, ${params.y});`);
-
-    await tab.waitForCompletion(() => tab.page.mouse.move(params.x, params.y));
-  },
-});
-
-const mouseClick = defineTabTool({
-  capability: 'vision',
-  schema: {
-    name: 'browser_mouse_click_xy',
-    title: 'Click',
-    description: 'Click mouse button at a given position',
-    inputSchema: positionSchema.extend({
-      button: mouseButtonSchema,
-      clickCount: z.number().min(1).optional().describe('Number of clicks, defaults to 1'),
-      delay: z.number().min(0).optional().describe('Time to wait between mouse down and mouse up in milliseconds, defaults to 0'),
-    }),
-    type: 'destructive',
-  },
-
-  handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    const options = {
-      button: params.button,
-      clickCount: params.clickCount,
-      delay: params.delay,
-    };
-    const formatted = javascript.formatObject(options);
-    const optionsArg = formatted === '{}' ? '' : `, ${formatted}`;
-
-    response.addCode(`// Click mouse at coordinates (${params.x}, ${params.y})`);
-    response.addCode(`await page.mouse.click(${params.x}, ${params.y}${optionsArg});`);
-
-    await tab.waitForCompletion(() => tab.page.mouse.click(params.x, params.y, options));
-  },
-});
-
-const mouseDrag = defineTabTool({
-  capability: 'vision',
-  schema: {
-    name: 'browser_mouse_drag_xy',
-    title: 'Drag mouse',
-    description: 'Drag left mouse button to a given position',
-    inputSchema: elementSchema.extend({
-      startX: z.number().describe('Start X coordinate'),
-      startY: z.number().describe('Start Y coordinate'),
-      endX: z.number().describe('End X coordinate'),
-      endY: z.number().describe('End Y coordinate'),
-    }),
-    type: 'destructive',
-  },
-
-  handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    response.addCode(`// Drag mouse from (${params.startX}, ${params.startY}) to (${params.endX}, ${params.endY})`);
-    response.addCode(`await page.mouse.move(${params.startX}, ${params.startY});`);
-    response.addCode(`await page.mouse.down();`);
-    response.addCode(`await page.mouse.move(${params.endX}, ${params.endY});`);
-    response.addCode(`await page.mouse.up();`);
-
-    await tab.waitForCompletion(async () => {
-      await tab.page.mouse.move(params.startX, params.startY);
-      await tab.page.mouse.down();
-      await tab.page.mouse.move(params.endX, params.endY);
-      await tab.page.mouse.up();
-    });
-  },
-});
+const elementOnly = refElementSchema.pick({ element: true });
+const positionSchema = elementOnly.extend({ x: z.number().describe('X coordinate'), y: z.number().describe('Y coordinate') });
 
 export default [
-  mouseMove,
-  mouseClick,
-  mouseDrag,
+  defineTabTool({
+    capability: 'vision',
+    schema: { name: 'browser_mouse_move_xy', title: 'Move mouse', description: 'Move mouse to a given position', inputSchema: positionSchema, type: 'readOnly' },
+    handle: async (tab, params, response) => {
+      response.addCode(`// Move mouse to (${params.x}, ${params.y})`);
+      response.addCode(`await page.mouse.move(${params.x}, ${params.y});`);
+      await tab.waitForCompletion(() => tab.page.mouse.move(params.x, params.y));
+    },
+  }),
+  defineTabTool({
+    capability: 'vision',
+    schema: {
+      name: 'browser_mouse_click_xy', title: 'Click', description: 'Click mouse button at a given position', type: 'destructive',
+      inputSchema: positionSchema.extend({
+        button: mouseButtonSchema,
+        clickCount: z.number().min(1).optional().describe('Number of clicks, defaults to 1'),
+        delay: z.number().min(0).optional().describe('Time to wait between mouse down and mouse up in milliseconds, defaults to 0'),
+      }),
+    },
+    handle: async (tab, params, response) => {
+      response.setIncludeSnapshot();
+      const options = { button: params.button, clickCount: params.clickCount, delay: params.delay };
+      const formatted = javascript.formatObject(options);
+      response.addCode(`// Click mouse at coordinates (${params.x}, ${params.y})`);
+      response.addCode(`await page.mouse.click(${params.x}, ${params.y}${formatted === '{}' ? '' : `, ${formatted}`});`);
+      await tab.waitForCompletion(() => tab.page.mouse.click(params.x, params.y, options));
+    },
+  }),
+  defineTabTool({
+    capability: 'vision',
+    schema: {
+      name: 'browser_mouse_drag_xy', title: 'Drag mouse', description: 'Drag left mouse button to a given position', type: 'destructive',
+      inputSchema: elementOnly.extend({
+        startX: z.number().describe('Start X coordinate'), startY: z.number().describe('Start Y coordinate'),
+        endX: z.number().describe('End X coordinate'), endY: z.number().describe('End Y coordinate'),
+      }),
+    },
+    handle: async (tab, params, response) => {
+      response.setIncludeSnapshot();
+      response.addCode(`// Drag mouse from (${params.startX}, ${params.startY}) to (${params.endX}, ${params.endY})`);
+      response.addCode(`await page.mouse.move(${params.startX}, ${params.startY});`);
+      response.addCode(`await page.mouse.down();`);
+      response.addCode(`await page.mouse.move(${params.endX}, ${params.endY});`);
+      response.addCode(`await page.mouse.up();`);
+      await tab.waitForCompletion(async () => {
+        await tab.page.mouse.move(params.startX, params.startY);
+        await tab.page.mouse.down();
+        await tab.page.mouse.move(params.endX, params.endY);
+        await tab.page.mouse.up();
+      });
+    },
+  }),
 ];

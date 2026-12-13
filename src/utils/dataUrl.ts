@@ -17,9 +17,7 @@
 import { SaxesParser } from '@rubensworks/saxes';
 
 const maxDataUrlMetadataLength = 120;
-
 type ConsoleMessageLike = { text: string; toString(): string };
-
 const compactConsoleMessages = new WeakMap<ConsoleMessageLike, string>();
 
 export function formatConsoleMessage(message: ConsoleMessageLike): string {
@@ -47,147 +45,94 @@ export function truncateDataUrls(text: string): string {
     offset = findDataUrlEnd(text, match);
     dataUrlPrefixPattern.lastIndex = offset;
   }
-  if (!offset)
-    return text;
-  return result + text.slice(offset);
+  return offset ? result + text.slice(offset) : text;
 }
-
-type DataUrlMatch = {
-  payloadStart: number;
-  displayPrefix: string;
-  isBase64: boolean;
-  isEmbeddedQueryValue: boolean;
-  quote: '"' | '\'' | undefined;
-  wrapper: Wrapper | undefined;
-};
 
 type Wrapper = { open: string; close: string };
+type DataUrlMatch = {
+  payloadStart: number; displayPrefix: string; isBase64: boolean; isEmbeddedQueryValue: boolean;
+  quote: '"' | '\'' | undefined; wrapper: Wrapper | undefined;
+};
 
 const bracketClosers: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
-
 const dataUrlPrefixPattern = /data(?::|%3a)/gi;
-
-function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
-  const isEncodedPrefix = text[start + 4] === '%';
-  const metadataStart = start + (isEncodedPrefix ? 'data%3a'.length : 'data:'.length);
-  const delimiter = findDataUrlDelimiter(text, metadataStart);
-  if (!delimiter)
-    return;
-
-  const metadata = text.slice(metadataStart, delimiter.start);
-  const isEncodedMetadata = isEncodedPrefix || /%[0-9a-f]{2}/i.test(metadata);
-  const decodedMetadata = decodeDataUrlMetadata(metadata, isEncodedMetadata);
-  if (!isValidDataUrlMetadata(metadata, decodedMetadata))
-    return;
-
-  const parts = decodedMetadata.split(';');
-  const isBase64 = parts.some(part => part.toLowerCase() === 'base64');
-  let displayPrefix = text.slice(start, delimiter.end);
-  if (metadata.length > maxDataUrlMetadataLength) {
-    const mediaType = parts[0].includes('/') ? parts[0] : '';
-    const compact = mediaType + (isBase64 ? ';base64' : '');
-    const displayMetadata = isEncodedMetadata ? encodeURIComponent(compact) : compact;
-    displayPrefix = text.slice(start, metadataStart) + displayMetadata + text.slice(delimiter.start, delimiter.end);
-  }
-  const preceding = text[start - 1];
-  const quote = preceding === '"' || preceding === "'" ? preceding : undefined;
-  const close = quote ?? bracketClosers[preceding];
-  return {
-    payloadStart: delimiter.end,
-    displayPrefix,
-    isBase64,
-    isEmbeddedQueryValue: preceding === '=',
-    quote,
-    wrapper: close ? { open: preceding, close } : undefined,
-  };
-}
-
 const dataUrlDelimiterPattern = /[,\s"'<>()[\]{}&]|%2c/gi;
-
-function findDataUrlDelimiter(text: string, offset: number): { start: number; end: number } | undefined {
-  dataUrlDelimiterPattern.lastIndex = offset;
-  for (let match = dataUrlDelimiterPattern.exec(text); match; match = dataUrlDelimiterPattern.exec(text)) {
-    if (match[0] === ',' || match[0].length === 3)
-      return { start: match.index, end: match.index + match[0].length };
-    if (match[0] !== '&' || looksLikeQueryParam(text, match.index + 1))
-      return;
-  }
-}
-
-function isValidDataUrlMetadata(metadata: string, decodedMetadata: string): boolean {
-  if (!metadata)
-    return true;
-  if (!decodedMetadata || /[\r\n]/.test(decodedMetadata) || /[\s"'<>()[\]{}]/.test(metadata))
-    return false;
-  if (decodedMetadata.startsWith(';'))
-    return true;
-
-  return /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;|$)/.test(decodedMetadata);
-}
-
-function decodeDataUrlMetadata(metadata: string, isEncoded: boolean): string {
-  if (!isEncoded)
-    return metadata;
-  try {
-    return decodeURIComponent(metadata);
-  } catch {
-    return '';
-  }
-}
-
 const base64PayloadEnd = /[\s"'<>)\]}`:&]|%(?:22|27|29|5d|7d|60)/gi;
 const base64Alphabet = /[A-Za-z0-9+/=]*/y;
 const quotedPayloadBoundary = /["'\r\n]/g;
 const quotedFieldSuffix = /[ \t]*(?:\[ref=|,[ \t]*(?:["'{[\d-]|true\b|false\b|null\b)|[}\]]|$)/y;
 const rawPayloadBoundary = /[\r\n:&)\]}]|[^\S\r\n]+|%(?:22|27|29|5d|7d|60)/gi;
-
-// A delimiter after a child tag is still part of the payload. Let XML decide
-// where a literal SVG ends, stopping before the rest of the console/snapshot line.
 const svgStart = /<svg(?=[\s/>])/iy;
 const svgScanBoundary = /<svg(?=[\s/>])|[>\r\n]/gi;
+const sourceLocationSuffix = /\d+(?=\s|$)/y;
+const queryParamName = /[^\s=&#"'<>)}`]+=/y;
+
+const testSticky = (pattern: RegExp, text: string, offset: number) => { pattern.lastIndex = offset; return pattern.test(text); };
+
+function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
+  const isEncodedPrefix = text[start + 4] === '%';
+  const metadataStart = start + (isEncodedPrefix ? 7 : 5);
+  dataUrlDelimiterPattern.lastIndex = metadataStart;
+  let delimiter: { start: number; end: number } | undefined;
+  for (let match = dataUrlDelimiterPattern.exec(text); match; match = dataUrlDelimiterPattern.exec(text)) {
+    if (match[0] === ',' || match[0].length === 3) {
+      delimiter = { start: match.index, end: match.index + match[0].length };
+      break;
+    }
+    if (match[0] !== '&' || testSticky(queryParamName, text, match.index + 1))
+      return;
+  }
+  if (!delimiter)
+    return;
+  const metadata = text.slice(metadataStart, delimiter.start);
+  const isEncodedMetadata = isEncodedPrefix || /%[0-9a-f]{2}/i.test(metadata);
+  let decodedMetadata = metadata;
+  if (isEncodedMetadata)
+    try { decodedMetadata = decodeURIComponent(metadata); } catch { decodedMetadata = ''; }
+  if (metadata && (!decodedMetadata || /[\r\n]/.test(decodedMetadata) || /[\s"'<>()[\]{}]/.test(metadata)
+      || (!decodedMetadata.startsWith(';') && !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;|$)/.test(decodedMetadata))))
+    return;
+  const parts = decodedMetadata.split(';');
+  const isBase64 = parts.some(part => part.toLowerCase() === 'base64');
+  let displayPrefix = text.slice(start, delimiter.end);
+  if (metadata.length > maxDataUrlMetadataLength) {
+    const compact = (parts[0].includes('/') ? parts[0] : '') + (isBase64 ? ';base64' : '');
+    displayPrefix = text.slice(start, metadataStart) + (isEncodedMetadata ? encodeURIComponent(compact) : compact) + text.slice(delimiter.start, delimiter.end);
+  }
+  const preceding = text[start - 1];
+  const quote = preceding === '"' || preceding === '\'' ? preceding : undefined;
+  const close = quote ?? bracketClosers[preceding];
+  return { payloadStart: delimiter.end, displayPrefix, isBase64, isEmbeddedQueryValue: preceding === '=', quote, wrapper: close ? { open: preceding, close } : undefined };
+}
 
 function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefined): number | undefined {
-  svgStart.lastIndex = start;
-  if (!svgStart.test(text))
+  if (!testSticky(svgStart, text, start))
     return undefined;
   const parser = new SaxesParser({});
   let depth = 0;
   let completed = false;
-  let fieldEnd: SvgFieldEnd | undefined;
+  let fieldEnd: { position: number; depth: number } | undefined;
   let textStart = start;
   const endMarkup = () => { textStart = start + parser.position; };
-  parser.on('opentag', () => {
-    depth++;
-    endMarkup();
-  });
-  parser.on('closetag', () => {
-    completed = --depth === 0;
-    endMarkup();
-  });
-  // Without a wrapper, a source location such as `:19` ends the value.
+  parser.on('opentag', () => { depth++; endMarkup(); });
+  parser.on('closetag', () => { completed = --depth === 0; endMarkup(); });
+  for (const ev of ['comment', 'cdata', 'processinginstruction'] as const)
+    parser.on(ev, endMarkup);
   const close = wrapper?.close ?? ':';
   const isFieldEnd = (position: number, at: number) => {
-    if (!wrapper) {
-      sourceLocationSuffix.lastIndex = position + 1;
-      return sourceLocationSuffix.test(text);
-    }
-    if (wrapper.open !== close)
-      return isRawPayloadBoundarySuffix(text, position + 1);
-    return isQuotedFieldEnd(text, position) || (depth === 1 && at === 0 && /\s/.test(text[position + 1] ?? ''));
+    if (!wrapper)
+      return testSticky(sourceLocationSuffix, text, position + 1);
+    return wrapper.open !== close
+      ? isRawPayloadBoundarySuffix(text, position + 1)
+      : isQuotedFieldEnd(text, position) || (depth === 1 && at === 0 && /\s/.test(text[position + 1] ?? ''));
   };
-  parser.on('comment', endMarkup);
-  parser.on('cdata', endMarkup);
-  parser.on('processinginstruction', endMarkup);
   parser.on('text', value => {
     if (fieldEnd !== undefined || !value.includes(close))
       return;
-    // Saxes reports character data when it consumes the next '<'. Check the
-    // source span, not decoded XML entities or delimiters in attributes/CDATA.
     const raw = text.slice(textStart, start + parser.position - 1);
     for (let at = raw.indexOf(close); at !== -1; at = raw.indexOf(close, at + 1)) {
-      const position = textStart + at;
-      if (isFieldEnd(position, at)) {
-        fieldEnd = { position, depth };
+      if (isFieldEnd(textStart + at, at)) {
+        fieldEnd = { position: textStart + at, depth };
         break;
       }
     }
@@ -198,8 +143,6 @@ function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefin
     for (let end = svgScanBoundary.exec(text); end; end = svgScanBoundary.exec(text)) {
       const next = end[0] === '>' ? end.index + 1 : end.index;
       if (end[0].length > 1) {
-        // Another raw SVG URL starts a separate candidate, not an invitation
-        // to rescan the rest of this line for each unfinished root.
         const preceding = text.slice(offset, end.index);
         if (/(?:,|%2c)$/i.test(preceding) && /data(?::|%3a)/i.test(preceding))
           break;
@@ -208,38 +151,23 @@ function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefin
       }
       parser.write(text.slice(offset, next));
       offset = next;
-      if (completed)
-        return chooseSvgEnd(text, fieldEnd, offset, wrapper);
+      if (completed) {
+        if (!fieldEnd)
+          return offset;
+        const rootEndsValue = wrapper ? text[offset] === wrapper.close : isRawPayloadBoundarySuffix(text, offset);
+        return rootEndsValue && (fieldEnd.depth > 1 || (wrapper && wrapperBalance(text, fieldEnd.position + 1, offset + 1, wrapper) !== 0)) ? offset : fieldEnd.position;
+      }
     }
-  } catch {
-    // Non-XML markup retains the ordinary URL boundary rules.
-  }
+  } catch {}
   return fieldEnd?.position ?? start;
-}
-
-type SvgFieldEnd = { position: number; depth: number };
-
-// A field-like end in the text of a complete root is payload when the root
-// itself ends the value and either the end sits inside a child element whose
-// close tag follows it, or ending there would leave the rest of the line with a
-// different delimiter balance than ending at the root. The two balances differ
-// only by the delimiters from the field end through the root's closer, so only
-// that span is counted.
-function chooseSvgEnd(text: string, fieldEnd: SvgFieldEnd | undefined, rootEnd: number, wrapper: Wrapper | undefined): number {
-  if (!fieldEnd)
-    return rootEnd;
-  const rootEndsValue = wrapper ? text[rootEnd] === wrapper.close : isRawPayloadBoundarySuffix(text, rootEnd);
-  if (rootEndsValue && (fieldEnd.depth > 1 || (wrapper && wrapperBalance(text, fieldEnd.position + 1, rootEnd + 1, wrapper) !== 0)))
-    return rootEnd;
-  return fieldEnd.position;
 }
 
 function wrapperBalance(text: string, from: number, to: number, { open, close }: Wrapper): number {
   let balance = 0;
-  for (let position = from; position < to; position++) {
-    if (text[position] === close && !isEscaped(text, position))
+  for (let pos = from; pos < to; pos++) {
+    if (text[pos] === close && !isEscaped(text, pos))
       balance++;
-    else if (text[position] === open)
+    else if (text[pos] === open)
       balance--;
   }
   return open === close ? balance % 2 : balance;
@@ -252,67 +180,48 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
     base64PayloadEnd.lastIndex = base64Alphabet.lastIndex;
     return base64PayloadEnd.exec(text)?.index ?? text.length;
   }
-
   const boundary = match.quote ? quotedPayloadBoundary : rawPayloadBoundary;
   const svgBoundary = findSvgBoundary(text, match.payloadStart, match.wrapper);
   boundary.lastIndex = svgBoundary ?? match.payloadStart;
   const markup = text[match.payloadStart] === '<' || text.slice(match.payloadStart, match.payloadStart + 3).toLowerCase() === '%3c';
   for (let candidate = boundary.exec(text); candidate; candidate = boundary.exec(text)) {
-    const position = candidate.index;
-    const char = text[position];
+    const pos = candidate.index;
+    const char = text[pos];
     if (char === '\n' || char === '\r')
-      return position;
+      return pos;
     if (match.quote) {
-      if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position) || (svgBoundary !== undefined && isQuotedFieldEnd(text, position))))
-        return position;
+      if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, pos) || (svgBoundary !== undefined && isQuotedFieldEnd(text, pos))))
+        return pos;
     } else if (char === '&') {
-      if (match.isEmbeddedQueryValue && looksLikeQueryParam(text, position + 1) && isRawPayloadCompleteBefore(text, match.payloadStart, position))
-        return position;
-    } else if (isRawPayloadSuffixBoundary(text, match, position, markup)) {
-      return position;
+      if (match.isEmbeddedQueryValue && testSticky(queryParamName, text, pos + 1) && isRawPayloadCompleteBefore(text, match.payloadStart, pos))
+        return pos;
+    } else if (/\s/.test(char)) {
+      if (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, pos))
+        return pos;
+    } else if (char === ':') {
+      if (testSticky(sourceLocationSuffix, text, pos + 1) && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, pos)))
+        return pos;
+    } else if (isRawPayloadCompleteBefore(text, match.payloadStart, pos) || isRawPayloadBoundarySuffix(text, pos + (char === '%' ? 3 : 1))) {
+      return pos;
     }
   }
   return text.length;
 }
 
-function isQuotedFieldEnd(text: string, position: number): boolean {
-  quotedFieldSuffix.lastIndex = position + 1;
-  return quotedFieldSuffix.test(text) && !isEscaped(text, position);
-}
+const isQuotedFieldEnd = (text: string, pos: number) => testSticky(quotedFieldSuffix, text, pos + 1) && !isEscaped(text, pos);
 
-function isEscaped(text: string, position: number): boolean {
-  let start = position;
+function isEscaped(text: string, pos: number): boolean {
+  let start = pos;
   while (text[start - 1] === '\\')
     start--;
-  return (position - start) % 2 === 1;
+  return (pos - start) % 2 === 1;
 }
 
 function isRawPayloadCompleteBefore(text: string, payloadStart: number, end: number): boolean {
-  let position = end - 1;
-  while (position >= payloadStart && /\s/.test(text[position]))
-    position--;
-  return text[position] === '>' || (position >= payloadStart + 2 && text.slice(position - 2, position + 1).toLowerCase() === '%3e');
-}
-
-function isRawPayloadSuffixBoundary(text: string, match: DataUrlMatch, position: number, markup: boolean): boolean {
-  const char = text[position];
-  if (/\s/.test(char))
-    return !markup || isRawPayloadCompleteBefore(text, match.payloadStart, position);
-  if (char === ':') {
-    sourceLocationSuffix.lastIndex = position + 1;
-    return sourceLocationSuffix.test(text) && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, position));
-  }
-  // The remaining candidates are a raw or percent-encoded closing delimiter.
-  const after = position + (char === '%' ? 3 : 1);
-  return isRawPayloadCompleteBefore(text, match.payloadStart, position) || isRawPayloadBoundarySuffix(text, after);
-}
-
-const sourceLocationSuffix = /\d+(?=\s|$)/y;
-const queryParamName = /[^\s=&#"'<>)}`]+=/y;
-
-function looksLikeQueryParam(text: string, offset: number): boolean {
-  queryParamName.lastIndex = offset;
-  return queryParamName.test(text);
+  let pos = end - 1;
+  while (pos >= payloadStart && /\s/.test(text[pos]))
+    pos--;
+  return text[pos] === '>' || (pos >= payloadStart + 2 && text.slice(pos - 2, pos + 1).toLowerCase() === '%3e');
 }
 
 function isDataUrlStartBoundary(text: string, start: number): boolean {
@@ -322,7 +231,5 @@ function isDataUrlStartBoundary(text: string, start: number): boolean {
   return /^%[0-9a-f]{2}$/i.test(before) && !/[\w-]/.test(String.fromCharCode(parseInt(before.slice(1), 16)));
 }
 
-function isRawPayloadBoundarySuffix(text: string, offset: number): boolean {
-  const char = text[offset];
-  return char === undefined || /[\s"')\]}`]/.test(char) || (char === '&' && looksLikeQueryParam(text, offset + 1));
-}
+const isRawPayloadBoundarySuffix = (text: string, offset: number): boolean =>
+  text[offset] === undefined || /[\s"')\]}`]/.test(text[offset]) || (text[offset] === '&' && testSticky(queryParamName, text, offset + 1));

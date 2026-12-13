@@ -1,10 +1,10 @@
+import { z } from 'zod';
+import type { Page } from 'playwright-core';
 import { observations, measure } from '../../utils/telemetry.js';
 import { rejectOnAbort } from '../../utils/timeout.js';
-import { z } from 'zod';
-import type * as playwright from 'playwright-core';
+import { logUnhandledError } from '../../utils/log.js';
 import { defineTabTool } from '../tool.js';
 import { reserveReportPath, writeJsonReport } from './report.js';
-import type { JsonReportResource } from './report.js';
 import {
   assertRuleOptionsValid,
   axeReportOptions,
@@ -16,41 +16,15 @@ import {
   trimAxeResults,
   unscannedFrameLines,
   type AxeNode,
-  type AxeViolation,
 } from './axe.js';
 
 import type { ModalState, Tab } from '../../browser/tab.js';
 import type { Context } from '../../browser/context.js';
 import type { Response } from '../../response.js';
-import { logUnhandledError } from '../../utils/log.js';
-
-type TargetDifference = { count: number, samples: AxeNode['target'][] };
-type RuleTargetChanges = Record<string, { added: TargetDifference, removed: TargetDifference }>;
-
-type VariantResult = {
-  name: string;
-  url: string;
-  applied: {
-    viewport: { width: number; height: number } | null;
-    media: MediaState;
-    zoomPercent: number | null;
-  };
-  summary: ReturnType<typeof summarizeAxeViolations>;
-  violations: AxeViolation[];
-  incomplete: AxeViolation[];
-  unscannedFrames: string[];
-  nodeCountByRuleId: Record<string, number>;
-  comparisonIncompleteRuleIds: string[];
-  targetChangesFromBaseline: RuleTargetChanges | null;
-  diffFromBaseline: ReturnType<typeof computeDiffFromBaseline> | null;
-};
 
 const variantSchema = z.object({
   name: z.string().min(1).describe('Variant name.'),
-  viewport: z.object({
-    width: z.number().int().min(1),
-    height: z.number().int().min(1),
-  }).optional(),
+  viewport: z.object({ width: z.number().int().min(1), height: z.number().int().min(1) }).optional(),
   media: z.object({
     colorScheme: z.enum(['light', 'dark']).optional(),
     forcedColors: z.enum(['active', 'none']).optional(),
@@ -60,7 +34,7 @@ const variantSchema = z.object({
   zoomPercent: z.number().int().min(50).max(400).optional(),
 });
 
-const defaultVariants: z.output<typeof variantSchema>[] = [
+const defaultVariants: Variant[] = [
   { name: 'baseline' },
   { name: 'mobile', viewport: { width: 375, height: 812 } },
   { name: 'desktop', viewport: { width: 1280, height: 720 } },
@@ -77,67 +51,52 @@ const scanPageMatrixSchema = z.object({
   ...axeScanSchema.shape,
 });
 
+type Variant = z.output<typeof variantSchema>;
+type ScanPageMatrixParams = z.output<typeof scanPageMatrixSchema>;
 type VariantMedia = NonNullable<Variant['media']>;
 type MediaState = { [K in keyof VariantMedia]-?: NonNullable<VariantMedia[K]> | null };
+type PageState = { viewport: { width: number; height: number } | null; zoom: string; media: MediaState };
+type TargetDifference = { count: number; samples: AxeNode['target'][] };
+type DialogPhase = { variant: string } | 'capture' | 'finishing' | 'restore';
+type VariantScan = Awaited<ReturnType<typeof scanVariant>>;
+type VariantResult = VariantScan['result'];
 
-async function capturePageState(page: playwright.Page): Promise<PageState> {
+async function capturePageState(page: Page): Promise<PageState> {
   const viewport = page.viewportSize();
   const state = await page.evaluate((): Pick<PageState, 'zoom' | 'media'> => {
-    const firstMatching = <T extends string>(feature: string, values: T[]): T | null =>
+    const first = <T extends string>(feature: string, values: T[]): T | null =>
       values.find(value => matchMedia(`(${feature}: ${value})`).matches) ?? null;
     return {
       zoom: document.documentElement.style.zoom || '',
       media: {
-        colorScheme: firstMatching('prefers-color-scheme', ['dark', 'light']),
-        forcedColors: firstMatching('forced-colors', ['active']) ?? 'none',
-        reducedMotion: firstMatching('prefers-reduced-motion', ['reduce']) ?? 'no-preference',
-        contrast: firstMatching('prefers-contrast', ['more', 'no-preference']),
+        colorScheme: first('prefers-color-scheme', ['dark', 'light']),
+        forcedColors: first('forced-colors', ['active']) ?? 'none',
+        reducedMotion: first('prefers-reduced-motion', ['reduce']) ?? 'no-preference',
+        contrast: first('prefers-contrast', ['more', 'no-preference']),
       },
     };
   });
   return { viewport, ...state };
 }
 
-function normalizeMedia(variantMedia: z.output<typeof variantSchema>['media'] | undefined, original: MediaState): MediaState {
-  return {
-    colorScheme: variantMedia?.colorScheme ?? original.colorScheme,
-    forcedColors: variantMedia?.forcedColors ?? original.forcedColors,
-    contrast: variantMedia?.contrast ?? original.contrast,
-    reducedMotion: variantMedia?.reducedMotion ?? original.reducedMotion,
-  };
-}
-
-function computeDiffFromBaseline(
-  baselineCounts: Record<string, number>,
-  variantCounts: Record<string, number>
-) {
-  const baselineIds = Object.keys(baselineCounts);
-  const variantIds = Object.keys(variantCounts);
-  const newViolationIds = variantIds.filter(id => !baselineCounts[id]).sort();
-  const resolvedViolationIds = baselineIds.filter(id => !variantCounts[id]).sort();
+function computeDiffFromBaseline(baselineCounts: Record<string, number>, variantCounts: Record<string, number>) {
+  const newViolationIds: string[] = [];
+  const resolvedViolationIds: string[] = [];
   const changedCounts: Record<string, { baseline: number; variant: number }> = {};
-  const allIds = new Set([...baselineIds, ...variantIds]);
-  for (const id of allIds) {
+  for (const id of new Set([...Object.keys(baselineCounts), ...Object.keys(variantCounts)])) {
     const baseline = baselineCounts[id] ?? 0;
     const variant = variantCounts[id] ?? 0;
+    if (!baseline && variant)
+      newViolationIds.push(id);
+    else if (baseline && !variant)
+      resolvedViolationIds.push(id);
     if (baseline !== variant)
       changedCounts[id] = { baseline, variant };
   }
-  return { newViolationIds, resolvedViolationIds, changedCounts };
+  return { newViolationIds: newViolationIds.sort(), resolvedViolationIds: resolvedViolationIds.sort(), changedCounts };
 }
 
-type Variant = z.output<typeof variantSchema>;
-type ScanPageMatrixParams = z.output<typeof scanPageMatrixSchema>;
-type PageState = { viewport: { width: number, height: number } | null, zoom: string, media: MediaState };
-type VariantScan = {
-  result: VariantResult;
-  incompleteRuleIds: string[];
-  targetKeysByRule: Map<string, Set<string>>;
-};
-
-// A canceled restore stops at its next step, so a page left to other clients
-// is not reset once a dialog that paused it closes.
-async function applyPageState(page: playwright.Page, state: PageState, signal: AbortSignal | undefined, reload = false): Promise<void> {
+async function applyPageState(page: Page, state: PageState, signal: AbortSignal | undefined, reload = false) {
   signal?.throwIfAborted();
   if (state.viewport)
     await page.setViewportSize(state.viewport);
@@ -151,36 +110,19 @@ async function applyPageState(page: playwright.Page, state: PageState, signal: A
   await page.evaluate(value => { document.documentElement.style.zoom = value; }, state.zoom);
 }
 
-// Where a dialog interrupted the scan. Before any variant was applied there
-// is nothing to restore.
-type DialogPhase = { variant: string } | 'capture' | 'finishing' | 'restore';
-const dialogPhaseWhere = {
-  finishing: 'after the last variant was scanned',
-  restore: 'while the original state was being restored',
-};
+const dialogPhaseWhere = { finishing: 'after the last variant was scanned', restore: 'while the original state was being restored' };
 
-// The modal-state guidance names the tool that answers the dialog, or says
-// this server blocks it; context.tools leaves out blocked tools.
-function dialogInterruption(tab: Tab, context: Context, phase: DialogPhase): Error {
-  if (phase === 'capture') {
-    return new Error([
-      'The page opened a dialog while the matrix scan was reading its original viewport, media and zoom, so the scan stopped before applying any variant; the page was not changed.',
-      ...tab.modalStatesMarkdown(),
-    ].join('\n'));
-  }
-  const where = typeof phase === 'object' ? `during variant "${phase.variant}"` : dialogPhaseWhere[phase];
-  const teardown = context.hasTool('browser_close') ? ' Closing the browser with browser_close cancels the restore instead.' : '';
-  return new Error([
-    `The page opened a dialog ${where} that the matrix scan does not answer, so the scan stopped. The paused page cannot be restored until the dialog closes; the server will attempt to restore the original viewport, media and zoom once it does, so verify them before continuing.${teardown}`,
-    ...tab.modalStatesMarkdown(),
-  ].join('\n'));
-}
-
-// A dialog pauses the page, so every page command issued after it waits.
 function watchForDialog(tab: Tab, context: Context) {
   const controller = new AbortController();
   const { promise: opened, resolve: open } = Promise.withResolvers<void>();
   let dialog: ModalState | undefined;
+  const interruption = (phase: DialogPhase): Error => {
+    if (phase === 'capture')
+      return new Error(['The page opened a dialog while the matrix scan was reading its original viewport, media and zoom, so the scan stopped before applying any variant; the page was not changed.', ...tab.modalStatesMarkdown()].join('\n'));
+    const where = typeof phase === 'object' ? `during variant "${phase.variant}"` : dialogPhaseWhere[phase];
+    const teardown = context.hasTool('browser_close') ? ' Closing the browser with browser_close cancels the restore instead.' : '';
+    return new Error([`The page opened a dialog ${where} that the matrix scan does not answer, so the scan stopped. The paused page cannot be restored until the dialog closes; the server will attempt to restore the original viewport, media and zoom once it does, so verify them before continuing.${teardown}`, ...tab.modalStatesMarkdown()].join('\n'));
+  };
   const onModalState = (state: ModalState) => {
     if (state.type !== 'dialog' || dialog)
       return;
@@ -194,36 +136,92 @@ function watchForDialog(tab: Tab, context: Context) {
     onModalState(present);
   return {
     signal: controller.signal,
-    interruption: (phase: DialogPhase) => dialogInterruption(tab, context, phase),
+    interruption,
     guard: async <T>(work: Promise<T>, phase: DialogPhase): Promise<T> => {
-      // Work can also fail because the dialog aborted it; report the dialog either way.
       const outcome = await Promise.race([work.then(value => ({ value })), opened]).catch((error: unknown) => {
         if (!dialog)
           throw error;
       });
       if (dialog)
-        throw dialogInterruption(tab, context, phase);
+        throw interruption(phase);
       return (outcome as { value: T }).value;
     },
     dispose: () => tab.off('modalState', onModalState),
   };
 }
 
-type MatrixRun = {
-  tab: Tab;
-  variants: Variant[];
-  original: PageState;
-  params: ScanPageMatrixParams;
-  response: Response;
-  dialog: ReturnType<typeof watchForDialog>;
-  signal?: AbortSignal;
-  // Aborted when the browser context closes while the page is still claimed.
-  canceled: AbortSignal;
-};
+async function scanVariant(tab: Tab, variant: Variant, original: PageState, params: ScanPageMatrixParams, signal?: AbortSignal) {
+  const media: MediaState = {
+    colorScheme: variant.media?.colorScheme ?? original.media.colorScheme,
+    forcedColors: variant.media?.forcedColors ?? original.media.forcedColors,
+    contrast: variant.media?.contrast ?? original.media.contrast,
+    reducedMotion: variant.media?.reducedMotion ?? original.media.reducedMotion,
+  };
+  await applyPageState(tab.page, {
+    viewport: variant.viewport ?? original.viewport,
+    media,
+    zoom: variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom,
+  }, signal, params.reloadBetweenVariants);
+  await rejectOnAbort(() => measure('page.ready', () => tab.waitForTimeout(params.waitAfterApplyMs), true), signal);
+  signal?.throwIfAborted();
+  const axeResult = await runAxeScan(tab.page, axeScanOptions(params));
+  signal?.throwIfAborted();
+  const violations = prepareAxeResults(axeResult.violations, params.maxNodesPerViolation);
+  const summary = summarizeAxeViolations(violations.deduped);
+  await observations.getStore()?.page(tab.page, false, summary);
+  return {
+    targetKeysByRule: new Map(violations.deduped.map(({ id, nodes }) => [id, new Set(nodes.map(node => JSON.stringify(node.target)))])),
+    incompleteRuleIds: axeResult.incomplete.map(result => result.id),
+    result: {
+      name: variant.name,
+      url: axeResult.url,
+      applied: { viewport: variant.viewport ?? null, media, zoomPercent: variant.zoomPercent ?? null },
+      summary,
+      unscannedFrames: axeResult.unscannedFrames,
+      violations: violations.trimmed,
+      incomplete: params.includeIncomplete ? trimAxeResults(axeResult.incomplete, { maxNodesPerViolation: params.maxNodesPerViolation }) : [],
+      nodeCountByRuleId: summary.byRuleId,
+      comparisonIncompleteRuleIds: [] as string[],
+      targetChangesFromBaseline: null as Record<string, { added: TargetDifference; removed: TargetDifference }> | null,
+      diffFromBaseline: null as ReturnType<typeof computeDiffFromBaseline> | null,
+    },
+  };
+}
 
-async function scanVariants({ tab, variants, original, params, response, dialog, signal, canceled }: MatrixRun, trackRestore: (restore: Promise<void>) => void): Promise<VariantResult[]> {
-  // A canceled claim may already belong to another scan, so this one stops
-  // changing the page.
+function targetDifference(keys: Set<string> | undefined, other: Set<string> | undefined, sampleLimit: number): TargetDifference {
+  const samples: AxeNode['target'][] = [];
+  let count = 0;
+  for (const key of keys ?? []) {
+    if (!other?.has(key) && ++count <= sampleLimit)
+      samples.push(JSON.parse(key) as AxeNode['target']);
+  }
+  return { count, samples };
+}
+
+function compareWithBaseline(baseline: VariantScan, variant: VariantScan, sampleLimit: number) {
+  const { result } = variant;
+  const violatedRuleIds = new Set([...baseline.targetKeysByRule.keys(), ...variant.targetKeysByRule.keys()]);
+  result.comparisonIncompleteRuleIds = [...new Set([...baseline.incompleteRuleIds, ...variant.incompleteRuleIds])]
+      .filter(id => violatedRuleIds.has(id)).sort();
+  if (result.url !== baseline.result.url || result.unscannedFrames.length || baseline.result.unscannedFrames.length || result.comparisonIncompleteRuleIds.length)
+    return;
+  result.diffFromBaseline = computeDiffFromBaseline(baseline.result.nodeCountByRuleId, result.nodeCountByRuleId);
+  result.targetChangesFromBaseline = {};
+  if (variant === baseline)
+    return;
+  for (const id of violatedRuleIds) {
+    const added = targetDifference(variant.targetKeysByRule.get(id), baseline.targetKeysByRule.get(id), sampleLimit);
+    const removed = targetDifference(baseline.targetKeysByRule.get(id), variant.targetKeysByRule.get(id), sampleLimit);
+    if (added.count || removed.count)
+      result.targetChangesFromBaseline[id] = { added, removed };
+  }
+}
+
+async function scanVariants(
+  run: { tab: Tab; variants: Variant[]; original: PageState; params: ScanPageMatrixParams; response: Response; dialog: ReturnType<typeof watchForDialog>; signal?: AbortSignal; canceled: AbortSignal },
+  trackRestore: (restore: Promise<void>) => void
+): Promise<VariantResult[]> {
+  const { tab, variants, original, params, response, dialog, signal, canceled } = run;
   const scanSignal = AbortSignal.any(signal ? [signal, dialog.signal, canceled] : [dialog.signal, canceled]);
   let inFlight: Promise<unknown> = Promise.resolve();
   const variantResults: VariantResult[] = [];
@@ -238,9 +236,6 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
       baseline ??= scan;
       compareWithBaseline(baseline, scan, params.maxNodesPerViolation);
       variantResults.push(scan.result);
-      // A client that stops reading can leave the notification waiting
-      // indefinitely; a dialog opened meanwhile is still reported, and the
-      // restore started, without waiting for it. reportProgress never rejects.
       await dialog.guard(response.reportProgress({
         progress: variantResults.length,
         total: variants.length,
@@ -248,11 +243,6 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
       }), index === variants.length - 1 ? 'finishing' : { variant: variant.name });
     }
   } finally {
-    // An interrupted variant unwinds at its next step once the dialog closes;
-    // restoring only after that keeps it from reapplying variant state. While
-    // a dialog stays open the restore finishes in the background, still
-    // holding the page claim, so the call can report the dialog now. Closing
-    // the browser context cancels it.
     const restore = inFlight.catch(() => {}).then(() => applyPageState(tab.page, original, canceled));
     trackRestore(restore);
     if (!dialog.signal.aborted) {
@@ -260,168 +250,34 @@ async function scanVariants({ tab, variants, original, params, response, dialog,
       restoredInCall = true;
     }
   }
-  // A dialog opened after the last guarded step left the restore waiting on it.
   if (!restoredInCall)
     throw dialog.interruption('finishing');
   return variantResults;
 }
 
-async function scanVariant(tab: Tab, variant: Variant, original: PageState, params: ScanPageMatrixParams, signal?: AbortSignal): Promise<VariantScan> {
-  const media = normalizeMedia(variant.media, original.media);
-  await applyPageState(tab.page, {
-    viewport: variant.viewport ?? original.viewport,
-    media,
-    zoom: variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom,
-  }, signal, params.reloadBetweenVariants);
-  await rejectOnAbort(() => measure('page.ready', () => tab.waitForTimeout(params.waitAfterApplyMs), true), signal);
-
-  signal?.throwIfAborted();
-  const axeResult = await runAxeScan(tab.page, axeScanOptions(params));
-  signal?.throwIfAborted();
-  const violations = prepareAxeResults(axeResult.violations, params.maxNodesPerViolation);
-  const summary = summarizeAxeViolations(violations.deduped);
-  await observations.getStore()?.page(tab.page, false, summary);
-  return {
-    // JSON preserves frame and shadow boundaries; HTML belongs to node counts, not path identity.
-    targetKeysByRule: new Map(violations.deduped.map(({ id, nodes }) => [
-      id, new Set(nodes.map(node => JSON.stringify(node.target))),
-    ])),
-    incompleteRuleIds: axeResult.incomplete.map(result => result.id),
-    result: {
-      name: variant.name,
-      url: axeResult.url,
-      applied: {
-        viewport: variant.viewport ?? null,
-        media,
-        zoomPercent: variant.zoomPercent ?? null,
-      },
-      summary,
-      unscannedFrames: axeResult.unscannedFrames,
-      violations: violations.trimmed,
-      incomplete: params.includeIncomplete
-        ? trimAxeResults(axeResult.incomplete, { maxNodesPerViolation: params.maxNodesPerViolation })
-        : [],
-      nodeCountByRuleId: summary.byRuleId,
-      comparisonIncompleteRuleIds: [],
-      targetChangesFromBaseline: null,
-      diffFromBaseline: null,
-    },
-  };
-}
-
-function targetDifference(keys: Set<string> | undefined, other: Set<string> | undefined, sampleLimit: number): TargetDifference {
-  const samples: AxeNode['target'][] = [];
-  let count = 0;
-  for (const key of keys ?? []) {
-    if (other?.has(key))
-      continue;
-    ++count;
-    if (samples.length < sampleLimit)
-      samples.push(JSON.parse(key) as AxeNode['target']);
-  }
-  return { count, samples };
-}
-
-function compareWithBaseline(baseline: VariantScan, variant: VariantScan, sampleLimit: number): void {
-  const { result } = variant;
-  const violatedRuleIds = new Set([...baseline.targetKeysByRule.keys(), ...variant.targetKeysByRule.keys()]);
-  result.comparisonIncompleteRuleIds = [...new Set([...baseline.incompleteRuleIds, ...variant.incompleteRuleIds])]
-      .filter(id => violatedRuleIds.has(id)).sort();
-  if (result.url !== baseline.result.url || result.unscannedFrames.length || baseline.result.unscannedFrames.length || result.comparisonIncompleteRuleIds.length)
-    return;
-
-  result.diffFromBaseline = computeDiffFromBaseline(baseline.result.nodeCountByRuleId, result.nodeCountByRuleId);
-  result.targetChangesFromBaseline = {};
-  if (variant === baseline)
-    return;
-  for (const id of violatedRuleIds) {
-    const baselineKeys = baseline.targetKeysByRule.get(id);
-    const variantKeys = variant.targetKeysByRule.get(id);
-    const added = targetDifference(variantKeys, baselineKeys, sampleLimit);
-    const removed = targetDifference(baselineKeys, variantKeys, sampleLimit);
-    if (added.count || removed.count)
-      result.targetChangesFromBaseline[id] = { added, removed };
-  }
-}
-
 function renderMatrixTable(variantResults: VariantResult[], includeIncomplete: boolean, reportPath: string): string {
   const baselineMissedFrames = !!variantResults[0]?.unscannedFrames.length;
-  const variantsWithUnscannedFrames = variantResults.filter(result => result.unscannedFrames.length);
+  const unscanned = variantResults.flatMap(result => result.unscannedFrames.length ? [`${result.name}: ${result.unscannedFrames.join(', ')}`] : []);
   return [
-    ...unscannedFrameLines(
-        variantsWithUnscannedFrames.map(result => `${result.name}: ${result.unscannedFrames.join(', ')}`),
-        {
-          unit: 'variant(s)',
-          trailingLines: [
-            'Baseline deltas are reported as "n/a" wherever the two scans did not cover the same documents.',
-            '',
-          ],
-        }
-    ),
+    ...unscannedFrameLines(unscanned, {
+      unit: 'variant(s)',
+      trailingLines: ['Baseline deltas are reported as "n/a" wherever the two scans did not cover the same documents.', ''],
+    }),
     'Variant | Violations | Nodes | Incomplete | Top new vs baseline | Rules with changed target paths',
     '--- | --- | --- | --- | --- | ---',
     ...variantResults.map(result => {
-      const notComparableReasons: string[] = [];
-      if (result.url !== variantResults[0].url)
-        notComparableReasons.push('page URL differs from baseline');
-      if (result.unscannedFrames.length || baselineMissedFrames)
-        notComparableReasons.push('coverage differs');
-      if (result.comparisonIncompleteRuleIds.length)
-        notComparableReasons.push(`incomplete checks: ${result.comparisonIncompleteRuleIds.join(', ')}`);
-      const topNew = result.diffFromBaseline
-        ? result.diffFromBaseline.newViolationIds.slice(0, 5).join(', ') || '-'
-        : `n/a (${notComparableReasons.join('; ')})`;
-      const incomplete = includeIncomplete ? String(result.incomplete.length) : '-';
+      const reasons = [
+        ...(result.url !== variantResults[0].url ? ['page URL differs from baseline'] : []),
+        ...(result.unscannedFrames.length || baselineMissedFrames ? ['coverage differs'] : []),
+        ...(result.comparisonIncompleteRuleIds.length ? [`incomplete checks: ${result.comparisonIncompleteRuleIds.join(', ')}`] : []),
+      ];
+      const topNew = result.diffFromBaseline ? result.diffFromBaseline.newViolationIds.slice(0, 5).join(', ') || '-' : `n/a (${reasons.join('; ')})`;
       const changedTargets = result.targetChangesFromBaseline ? Object.keys(result.targetChangesFromBaseline).length : 'n/a';
-      return `${result.name} | ${result.summary.totalRules} | ${result.summary.totalNodes} | ${incomplete} | ${topNew} | ${changedTargets}`;
+      return `${result.name} | ${result.summary.totalRules} | ${result.summary.totalNodes} | ${includeIncomplete ? String(result.incomplete.length) : '-'} | ${topNew} | ${changedTargets}`;
     }),
     '',
     `JSON report: ${reportPath}`,
   ].join('\n');
-}
-
-function buildMatrixReport(variantResults: VariantResult[], params: ScanPageMatrixParams) {
-  const baseline = variantResults[0];
-  return {
-    version: 'v2',
-    metadata: {
-      url: baseline.url,
-      baselineVariant: baseline.name,
-      options: {
-        ...axeReportOptions(params),
-        waitAfterApplyMs: params.waitAfterApplyMs,
-        reloadBetweenVariants: params.reloadBetweenVariants,
-      },
-      generatedAt: new Date().toISOString(),
-    },
-    variants: variantResults.map(({ url, ...result }) => ({ ...result, differentPageUrl: url === baseline.url ? null : url })),
-  };
-}
-
-function matrixStructuredContent(report: ReturnType<typeof buildMatrixReport>, reportResource: JsonReportResource, includeIncomplete: boolean) {
-  return {
-    kind: 'scan_page_matrix',
-    version: 'v2',
-    report: reportResource,
-    page: {
-      url: report.metadata.url,
-    },
-    baselineVariant: report.metadata.baselineVariant,
-    variants: report.variants.map(result => ({
-      name: result.name,
-      differentPageUrl: result.differentPageUrl,
-      totalViolations: result.summary.totalRules,
-      totalNodes: result.summary.totalNodes,
-      totalIncomplete: includeIncomplete ? result.incomplete.length : null,
-      unscannedFrames: result.unscannedFrames,
-      comparisonIncompleteRuleIds: result.comparisonIncompleteRuleIds,
-      newViolationIds: result.diffFromBaseline?.newViolationIds ?? null,
-      resolvedViolationIds: result.diffFromBaseline?.resolvedViolationIds ?? null,
-      changedRuleIds: result.diffFromBaseline ? Object.keys(result.diffFromBaseline.changedCounts) : null,
-      changedTargetRuleIds: result.targetChangesFromBaseline ? Object.keys(result.targetChangesFromBaseline).sort() : null,
-      reportUri: reportResource.uri,
-    })),
-  };
 }
 
 const scanPageMatrix = defineTabTool({
@@ -433,24 +289,15 @@ const scanPageMatrix = defineTabTool({
     inputSchema: scanPageMatrixSchema,
     type: 'destructive',
   },
-  // Each call captures and restores viewport, media and zoom; an overlapping
-  // call in the same context would scan the other's variant or restore its
-  // temporary state as the final one.
   exclusive: true,
 
   handle: async (tab, params, response, signal) => {
     signal?.throwIfAborted();
     assertRuleOptionsValid(axeScanOptions(params));
-
     const context = response.context;
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'scan-matrix');
     const variants = params.variants ?? defaultVariants;
-    // Claimed before capturing, so an overlapping scan cannot record another
-    // scan's variant as the original state, and other clients sharing the
-    // page cannot change it under this scan.
     const claim = context.claimPage('scan_page_matrix', tab.page);
-    // Watched before the first page read: a dialog opened by that read pauses
-    // it, and nothing would report it.
     const dialog = watchForDialog(tab, context);
     let restored: Promise<void> = Promise.resolve();
     let variantResults: VariantResult[];
@@ -459,13 +306,9 @@ const scanPageMatrix = defineTabTool({
       if (!original.viewport && variants.some(variant => variant.viewport))
         throw new Error('Viewport variants require a configured viewport (for example --viewport-size=1280,720). Native viewport sizing cannot be restored; use variants without viewport changes on this tab.');
       signal?.throwIfAborted();
-      variantResults = await scanVariants({ tab, variants, original, params, response, dialog, signal, canceled: claim.canceled }, restore => {
-        restored = restore;
-      });
+      variantResults = await scanVariants({ tab, variants, original, params, response, dialog, signal, canceled: claim.canceled }, restorePromise => { restored = restorePromise; });
     } finally {
       dialog.dispose();
-      // After a dialog the restore can outlive this call; until it settles,
-      // other tools could change the page and have their changes overwritten.
       context.holdExclusiveUntil('scan_page_matrix', restored);
       void restored.catch(error => {
         if (!claim.canceled.aborted)
@@ -474,7 +317,17 @@ const scanPageMatrix = defineTabTool({
     }
 
     signal?.throwIfAborted();
-    const report = buildMatrixReport(variantResults, params);
+    const baseline = variantResults[0];
+    const report = {
+      version: 'v2',
+      metadata: {
+        url: baseline.url,
+        baselineVariant: baseline.name,
+        options: { ...axeReportOptions(params), waitAfterApplyMs: params.waitAfterApplyMs, reloadBetweenVariants: params.reloadBetweenVariants },
+        generatedAt: new Date().toISOString(),
+      },
+      variants: variantResults.map(({ url, ...rest }) => ({ ...rest, differentPageUrl: url === baseline.url ? null : url })),
+    };
     response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
       name: 'scan-page-matrix-report',
@@ -482,13 +335,29 @@ const scanPageMatrix = defineTabTool({
       description: 'JSON report containing per-variant Axe results and baseline deltas.',
     });
     signal?.throwIfAborted();
-    const structuredContent = matrixStructuredContent(report, reportResource, params.includeIncomplete);
-
     response.addCode('// Applied viewport/media/zoom variants and compared Axe deltas against baseline.');
-    response.addResult(renderMatrixTable(variantResults, params.includeIncomplete, reportResource.path), structuredContent);
+    response.addResult(renderMatrixTable(variantResults, params.includeIncomplete, reportResource.path), {
+      kind: 'scan_page_matrix',
+      version: 'v2',
+      report: reportResource,
+      page: { url: report.metadata.url },
+      baselineVariant: report.metadata.baselineVariant,
+      variants: report.variants.map(variant => ({
+        name: variant.name,
+        differentPageUrl: variant.differentPageUrl,
+        totalViolations: variant.summary.totalRules,
+        totalNodes: variant.summary.totalNodes,
+        totalIncomplete: params.includeIncomplete ? variant.incomplete.length : null,
+        unscannedFrames: variant.unscannedFrames,
+        comparisonIncompleteRuleIds: variant.comparisonIncompleteRuleIds,
+        newViolationIds: variant.diffFromBaseline?.newViolationIds ?? null,
+        resolvedViolationIds: variant.diffFromBaseline?.resolvedViolationIds ?? null,
+        changedRuleIds: variant.diffFromBaseline ? Object.keys(variant.diffFromBaseline.changedCounts) : null,
+        changedTargetRuleIds: variant.targetChangesFromBaseline ? Object.keys(variant.targetChangesFromBaseline).sort() : null,
+        reportUri: reportResource.uri,
+      })),
+    });
   },
 });
 
-export default [
-  scanPageMatrix,
-];
+export default [scanPageMatrix];

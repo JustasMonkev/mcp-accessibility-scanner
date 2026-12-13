@@ -16,7 +16,6 @@
 
 import path from 'node:path';
 import { z } from 'zod';
-
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import * as mcpServer from '../mcp/server.js';
 import { assertToolNotBlocked, isToolBlocked } from '../mcp/server.js';
@@ -25,14 +24,13 @@ import { ToolRelay } from '../mcp/toolRelay.js';
 import { ProxyClientOwner, SharedClientSlot } from '../mcp/sharedClientSlot.js';
 import { errorMessage, logUnhandledError } from '../utils/log.js';
 import { packageJSON } from '../utils/package.js';
-
 import { resolveOutputDir } from '../config.js';
-import type { FullConfig } from '../config.js';
 import { BrowserServerBackend } from '../browserServerBackend.js';
 import { BrowserSessionRegistry } from '../browser/browserSessions.js';
 import { assertStorageStateDoesNotResetUserProfile, contextFactory } from '../browser/browserContextFactory.js';
 import { validateBrowserConnectConnectionString, validateBrowserConnectLib, vscodeProfileConflictRemedy } from './browserContextFactory.js';
 import { assertNetworkPolicySupported } from '../networkPolicy.js';
+import type { FullConfig } from '../config.js';
 import type { Client, Transport } from '@modelcontextprotocol/client';
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import type { ClientVersion, ServerBackend, ServerBackendContext, Tool, CallToolResult, CallToolRequest } from '../mcp/server.js';
@@ -46,12 +44,7 @@ const contextSwitchTool: Tool = {
   name: 'browser_connect',
   description: 'Do not call, this tool is used in the integration with the Playwright VS Code Extension and meant for programmatic usage only.',
   inputSchema: z.toJSONSchema(contextSwitchOptions) as Tool['inputSchema'],
-  annotations: {
-    title: 'Connect to a browser running in VS Code.',
-    readOnlyHint: false,
-    destructiveHint: true,
-    openWorldHint: false,
-  },
+  annotations: { title: 'Connect to a browser running in VS Code.', readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 };
 
 function resultText(message: string, isError?: boolean): CallToolResult {
@@ -62,7 +55,6 @@ function resultText(message: string, isError?: boolean): CallToolResult {
 /** @public */
 export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBackend {
   readonly dynamicToolList = true;
-
   private _sessionClient: Promise<Client> | undefined;
   private _clientVersion?: ClientVersion;
   private _backendContext: ServerBackendContext | undefined;
@@ -80,21 +72,18 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
   async initialize(context: ServerBackendContext, clientVersion: ClientVersion): Promise<void> {
     this._backendContext = context;
     this._clientVersion = clientVersion;
-    if (this._acquireShared(this._sharedSlot))
-      return;
-    await this._setCurrentClient(() => this._connectDefaultClient(), false, true);
+    if (!this._acquireShared(this._sharedSlot))
+      await this._setCurrentClient(() => this._connectDefaultClient(), false, true);
   }
 
   async listTools(requestContext?: Partial<Pick<mcpServer.CallToolRequestContext, 'signal' | '_meta'>>): Promise<Tool[]> {
     const providerClient = this._currentClient;
     const generation = this._providerGeneration;
     const tools = await this._withToolClient('webmcp_', undefined, requestContext, async client => {
-      const tools = await this._relay.listTools(client, requestContext);
-      const currentProvider = generation === this._providerGeneration && client === this._currentClient;
-      const activeHostSession = client !== providerClient && !this._currentClientIsDefault;
-      if (currentProvider || activeHostSession)
+      const listed = await this._relay.listTools(client, requestContext);
+      if ((generation === this._providerGeneration && client === this._currentClient) || (client !== providerClient && !this._currentClientIsDefault))
         this._listedClient = client;
-      return tools;
+      return listed;
     });
     return [...tools, contextSwitchTool].filter(tool => !isToolBlocked(this._config, tool.name));
   }
@@ -105,18 +94,12 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       const parsed = contextSwitchOptions.safeParse(args ?? {});
       if (!parsed.success)
         throw new Error(`Invalid input for tool "${name}":\n${z.prettifyError(parsed.error)}`);
-      // Parsing strips unknown keys; keep them so a request carrying only
-      // unknown fields is not mistaken for an empty (disconnect) request.
       const unknownFields = Object.keys(args ?? {}).filter(key => !Object.hasOwn(contextSwitchOptions.shape, key));
       return this._callContextSwitchTool(parsed.data, unknownFields);
     }
     return await this._withToolClient(name, args, requestContext, client => this._relay.callTool(client, name, args, requestContext));
   }
 
-  // Runs `use` against the client that serves `name`. A provider client is
-  // leased for the duration, so a switch that publishes a replacement while
-  // the request is still awaiting it closes it only once `use` settles. The
-  // lease is taken in the same tick that reads the current provider.
   private async _withToolClient<T>(name: string, args: CallToolRequest['params']['arguments'], requestContext: Pick<mcpServer.CallToolRequestContext, '_meta'> | undefined, use: (client: Client) => Promise<T>): Promise<T> {
     const sessionTraffic = name.startsWith('webmcp_')
       ? requestContext?._meta?.browserSessionId !== undefined
@@ -127,10 +110,6 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
         throw new Error('Initialize the VS Code backend before running tools.');
       return await this._currentSlot.withLease(client, () => use(client));
     }
-    return await use(await this._sessionClientForTool());
-  }
-
-  private async _sessionClientForTool(): Promise<Client> {
     if (!this._sessionClient) {
       const creation = this._connectDefaultClient();
       creation.catch(() => {
@@ -139,24 +118,19 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       });
       this._sessionClient = creation;
     }
-    return await this._sessionClient;
+    return await use(await this._sessionClient);
   }
 
   serverClosed?(): void {
     if (this._closed)
       return;
     this._relay.close();
-    this._backendContext = undefined;
-    this._listedClient = undefined;
+    this._backendContext = this._listedClient = undefined;
     this._closeClients();
     void this._sessionClient?.then(client => client.close()).catch(logUnhandledError);
   }
 
   private async _callContextSwitchTool(params: z.infer<typeof contextSwitchOptions>, unknownFields: string[]): Promise<CallToolResult> {
-    // Only an empty request disconnects. A request naming either field is a
-    // switch and needs both as non-blank strings; anything partial, or any
-    // other field in place of both, is an error that keeps the current
-    // provider.
     if (params.connectionString === undefined && params.lib === undefined) {
       if (unknownFields.length)
         return resultText(`Invalid input: unknown field(s) ${unknownFields.map(field => `\`${field}\``).join(', ')}. Pass both \`connectionString\` and \`lib\` to switch providers, or omit all fields to disconnect.`, true);
@@ -165,18 +139,15 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
     }
     if (!params.connectionString?.trim() || !params.lib?.trim())
       return resultText('Invalid input: switching providers needs both `connectionString` and `lib` as non-blank strings. Omit both to disconnect.', true);
-
     const validationError = validateBrowserConnectLib(params.lib) || validateBrowserConnectConnectionString(params.connectionString);
     if (validationError)
       return resultText(validationError, true);
-
     try {
       assertNetworkPolicySupported(this._config, false);
       assertStorageStateDoesNotResetUserProfile(this._config, vscodeProfileConflictRemedy);
     } catch (error) {
       return resultText(errorMessage(error), true);
     }
-
     const { connectionString, lib } = params;
     await this._switchProvider(() => this._createSwitchTransport(connectionString, lib));
     return resultText('Successfully connected.');
@@ -198,28 +169,19 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
 
   private _switchProvider(createTransport?: () => Promise<Transport>): Promise<void> {
     const isDefault = !createTransport;
+    const connect = async (checkOpen = false) => {
+      const transport = await (createTransport ?? this._defaultTransportFactory)();
+      if (checkOpen && isDefault)
+        this._assertOpen();
+      return await this._connectClient(transport);
+    };
     if (this._sharedSlot) {
       const slot = this._sharedSlot;
-      return this._queueSharedSwitch(() => this._applySharedSwitch(slot, async () => {
-        if (createTransport)
-          return await this._connectClient(await createTransport());
-        const transport = await this._defaultTransportFactory();
-        this._assertOpen();
-        return await this._connectClient(transport);
-      }, isDefault));
+      return this._queueSharedSwitch(() => this._applySharedSwitch(slot, () => connect(true), isDefault));
     }
-    const connect = createTransport
-      ? async () => this._connectClient(await createTransport())
-      : () => this._connectDefaultClient();
-    return this._setCurrentClient(connect, true, isDefault);
+    return this._setCurrentClient(() => connect(), true, isDefault);
   }
 
-  // The replacement is connected before it is published, and the client it
-  // replaces is closed only afterwards: a failed handshake keeps the working
-  // provider, and overlapping switches apply in call order. The transport is
-  // created inside `connect`, in turn: once serverClosed() has disposed the
-  // owned slot, a replacement still queued is neither created nor published,
-  // and one that finishes connecting afterwards is closed.
   protected async _setCurrentClient(connect: () => Promise<Client>, notifyOnChange: boolean, isDefault = false) {
     await this._ownedSlot.replace(connect, {
       lease: false,
@@ -234,9 +196,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       await this._backendContext?.notifyToolListChanged();
   }
 
-  private async _connectDefaultClient(): Promise<Client> {
-    return await this._connectClient(await this._defaultTransportFactory());
-  }
+  private async _connectDefaultClient(): Promise<Client> { return await this._connectClient(await this._defaultTransportFactory()); }
 
   private async _connectClient(transport: Transport): Promise<Client> {
     if (!this._clientVersion)
@@ -249,12 +209,10 @@ export async function runVSCodeTools(config: FullConfig, registerExitCleanup?: (
   const browserContextFactory = contextFactory(config);
   const sessionRegistry = new BrowserSessionRegistry();
   const sharedSlot = new SharedClientSlot();
-  registerExitCleanup?.(async () => {
-    await sharedSlot.dispose();
-  });
+  registerExitCleanup?.(async () => { await sharedSlot.dispose(); });
   const createBackend = (ephemeralDefaultContext: boolean, slot?: SharedClientSlot) =>
     new VSCodeProxyBackend(config, () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext })), slot);
-  const serverBackendFactory: mcpServer.ServerBackendFactory = {
+  await start({
     name: 'Playwright w/ vscode',
     telemetry,
     telemetrySession: sessionRegistry.peek,
@@ -264,6 +222,5 @@ export async function runVSCodeTools(config: FullConfig, registerExitCleanup?: (
     skills,
     create: () => createBackend(false),
     createStateless: () => createBackend(true, sharedSlot),
-  };
-  await start(serverBackendFactory, config.server);
+  }, config.server);
 }

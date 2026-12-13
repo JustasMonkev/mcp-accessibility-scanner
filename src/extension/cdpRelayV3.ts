@@ -17,22 +17,15 @@
 import { errorMessage } from '../utils/log.js';
 import { ExtensionProtocolBase, type CDPMessage } from './protocol.js';
 
-type SendToExtension = (message: CDPMessage) => void;
-
 // Positive 32-bit integer reserved for the initial Browser.getVersion readiness probe
 // so it never collides with Playwright's sequential 1..N command IDs.
 const INIT_PROBE_ID = 2_147_483_647;
 
-/**
- * Protocol v3 (upstream Playwright PR #44270): the extension WebSocket is a
- * plain flat-session CDP transport where the extension itself handles
- * Target.setAutoAttach, Target.createTarget, Target.closeTarget,
- * Browser.getVersion, and Browser.setDownloadBehavior.
- */
+/** Protocol v3: flat-session CDP transport handled directly by the extension. */
 export class ExtensionProtocolV3 extends ExtensionProtocolBase {
   private _probe: 'initial' | 'pending' | 'done' = 'initial';
 
-  constructor(private readonly _sendToExtension: SendToExtension) {
+  constructor(private readonly _sendToExtension: (message: CDPMessage) => void) {
     super();
   }
 
@@ -71,13 +64,8 @@ export class ExtensionProtocolV3 extends ExtensionProtocolBase {
     try {
       this._sendToExtension(message);
     } catch (error) {
-      if (message.id !== undefined) {
-        this._emit({
-          id: message.id,
-          sessionId: message.sessionId,
-          error: { message: errorMessage(error) },
-        });
-      }
+      if (message.id !== undefined)
+        this._emit({ id: message.id, sessionId: message.sessionId, error: { message: errorMessage(error) } });
     }
   }
 }

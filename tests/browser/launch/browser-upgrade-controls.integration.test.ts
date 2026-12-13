@@ -21,6 +21,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
 import { resolveConfig } from '../../../src/config.js';
 import { settlesWithin } from '../../helpers/settlesWithin.js';
@@ -44,7 +45,7 @@ const versions = {
 const knownOn = (...measured: string[]) => measured.includes(versions.playwrightCore);
 const mac14WebKit = browserName === 'webkit' && process.platform === 'darwin' && os.release().startsWith('23.');
 const knownPageSetupFailure = knownOn('1.65.0') && mac14WebKit;
-let browser: playwright.Browser | undefined;
+let browser: Browser | undefined;
 let backend: BrowserServerBackend | undefined;
 let directory: string | undefined;
 
@@ -74,7 +75,7 @@ async function setup() {
   return { page, backend };
 }
 
-async function fontMetrics(page: playwright.Page) {
+async function fontMetrics(page: Page) {
   const cdp = await page.context().newCDPSession(page);
   try {
     await cdp.send('DOM.enable');

@@ -25,67 +25,29 @@ import { createGuid } from './guid.js';
 import { rejectOnAbort } from './timeout.js';
 
 const maxPayload = 256 * 1024 * 1024;
-const defaultMaxPageAttachTimeMs = 10_000;
-const initialRelayCommandId = 2_147_483_647;
-
 type Upstream = Awaited<ReturnType<typeof coreBundle.server.WebSocketTransport.connect>>;
 type CdpMessage = Record<string, unknown>;
-type CdpConnectOptions = ConnectOverCDPOptions & {
-  maxPageAttachTime?: number;
-};
+type PendingPage = { targetId: string; pendingIds: Set<number>; frameTreeId?: number; frameTreeResolved: boolean; runIfWaitingSent: boolean; navigationCommitted: boolean };
 
-type PendingPage = {
-  targetId: string;
-  pendingIds: Set<number>;
-  frameTreeId?: number;
-  frameTreeResolved: boolean;
-  runIfWaitingSent: boolean;
-  navigationCommitted: boolean;
-};
-
-function isCdpMessage(value: unknown): value is CdpMessage {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function messageSessionId(message: CdpMessage): string | undefined {
-  return typeof message.sessionId === 'string' && message.sessionId ? message.sessionId : undefined;
-}
+const isCdpMessage = (value: unknown): value is CdpMessage => typeof value === 'object' && value !== null && !Array.isArray(value);
+const messageSessionId = (message: CdpMessage): string | undefined => typeof message.sessionId === 'string' && message.sessionId ? message.sessionId : undefined;
 
 function isAttachablePageTarget(targetInfo: unknown): targetInfo is { targetId: string; type: string; browserContextId: string } {
-  if (!isCdpMessage(targetInfo))
-    return false;
-  if (typeof targetInfo.targetId !== 'string' || typeof targetInfo.browserContextId !== 'string' || !targetInfo.browserContextId)
-    return false;
-  if (targetInfo.type === 'page')
-    return true;
-  return targetInfo.type === 'other' && Boolean(process.env.PW_CHROMIUM_ATTACH_TO_OTHER);
+  return isCdpMessage(targetInfo) && typeof targetInfo.targetId === 'string' && typeof targetInfo.browserContextId === 'string' && !!targetInfo.browserContextId
+    && (targetInfo.type === 'page' || (targetInfo.type === 'other' && Boolean(process.env.PW_CHROMIUM_ATTACH_TO_OTHER)));
 }
 
 function frameTreeMainUrl(result: unknown): string | undefined {
-  if (!isCdpMessage(result) || !isCdpMessage(result.frameTree) || !isCdpMessage(result.frameTree.frame))
+  if (!isCdpMessage(result) || !isCdpMessage(result.frameTree) || !isCdpMessage(result.frameTree.frame) || typeof result.frameTree.frame.url !== 'string')
     return undefined;
-  const frame = result.frameTree.frame;
-  if (typeof frame.url !== 'string')
-    return undefined;
-  const fragment = typeof frame.urlFragment === 'string' ? frame.urlFragment : '';
-  return frame.url + fragment;
+  return result.frameTree.frame.url + (typeof result.frameTree.frame.urlFragment === 'string' ? result.frameTree.frame.urlFragment : '');
 }
 
-/**
- * Bounds how long `connectOverCDP` waits for already-open pages to finish
- * initializing. Any page still initializing when the budget expires is
- * temporarily detached from Playwright so the connection proceeds with healthy
- * pages, then re-attached after `connectOverCDP` resolves so it appears once
- * its renderer unblocks.
- */
 class PageAttachLimiter {
-  private readonly _maxPageAttachTime: number;
-  private readonly _sendUpstream: (message: CdpMessage) => void;
-  private readonly _sendPeer: (message: CdpMessage) => void;
   private _connecting = true;
   private _budgetExpired = false;
   private _attachTimer: ReturnType<typeof setTimeout> | undefined;
-  private _nextRelayId = initialRelayCommandId;
+  private _nextRelayId = 2_147_483_647;
   private readonly _relayCommands = new Map<number, string | undefined>();
   private readonly _pendingPages = new Map<string, PendingPage>();
   private readonly _suppressedSessions = new Set<string>();
@@ -93,27 +55,23 @@ class PageAttachLimiter {
   private readonly _deferredTargets = new Map<string, 'detaching' | 'detached'>();
   private readonly _bufferedSessions = new Map<string, CdpMessage[]>();
 
-  constructor(maxPageAttachTime: number, sendUpstream: (message: CdpMessage) => void, sendPeer: (message: CdpMessage) => void) {
-    this._maxPageAttachTime = maxPageAttachTime;
-    this._sendUpstream = sendUpstream;
-    this._sendPeer = sendPeer;
-  }
+  constructor(
+    private readonly _maxPageAttachTime: number,
+    private readonly _sendUpstream: (message: CdpMessage) => void,
+    private readonly _sendPeer: (message: CdpMessage) => void,
+  ) {}
 
   onPeerMessage(message: CdpMessage): boolean {
     const sessionId = messageSessionId(message);
     if (sessionId && this._suppressedSessions.has(sessionId))
       return false;
-    if (this._connecting && sessionId && typeof message.id === 'number') {
-      const entry = this._pendingPages.get(sessionId);
-      if (entry) {
-        const method = typeof message.method === 'string' ? message.method : undefined;
-        if (method !== 'Page.createIsolatedWorld')
-          entry.pendingIds.add(message.id);
-        if (method === 'Page.getFrameTree')
-          entry.frameTreeId = message.id;
-        if (method === 'Runtime.runIfWaitingForDebugger')
-          entry.runIfWaitingSent = true;
-      }
+    const entry = this._connecting && sessionId && typeof message.id === 'number' ? this._pendingPages.get(sessionId) : undefined;
+    if (entry && typeof message.id === 'number') {
+      message.method !== 'Page.createIsolatedWorld' && entry.pendingIds.add(message.id);
+      if (message.method === 'Page.getFrameTree')
+        entry.frameTreeId = message.id;
+      if (message.method === 'Runtime.runIfWaitingForDebugger')
+        entry.runIfWaitingSent = true;
     }
     return true;
   }
@@ -123,49 +81,42 @@ class PageAttachLimiter {
     if (!sessionId && typeof message.id === 'number' && this._relayCommands.has(message.id)) {
       const targetId = this._relayCommands.get(message.id);
       this._relayCommands.delete(message.id);
-      if (targetId !== undefined)
-        this._onDetachComplete(targetId);
+      if (targetId !== undefined && this._deferredTargets.get(targetId) === 'detaching') {
+        if (this._connecting) {
+          this._deferredTargets.set(targetId, 'detached');
+        } else {
+          this._deferredTargets.delete(targetId);
+          this._reattachTarget(targetId);
+        }
+      }
       return false;
     }
     if (sessionId) {
       if (this._suppressedSessions.has(sessionId))
         return false;
       const buffered = this._bufferedSessions.get(sessionId);
-      if (buffered) {
-        buffered.push(message);
-        return false;
-      }
+      if (buffered)
+        return Boolean(buffered.push(message)) && false;
       if (this._connecting)
         this._trackPendingSessionMessage(sessionId, message);
       return true;
     }
     if ((message.method === 'Target.detachedFromTarget' || message.method === 'Target.attachedToTarget') && isCdpMessage(message.params) && typeof message.params.sessionId === 'string') {
-      const targetSessionId = message.params.sessionId;
+      const sid = message.params.sessionId;
       if (message.method === 'Target.detachedFromTarget') {
-        if (this._suppressedDetachEvents.delete(targetSessionId) || this._bufferedSessions.delete(targetSessionId))
+        if (this._suppressedDetachEvents.delete(sid) || this._bufferedSessions.delete(sid))
           return false;
         if (this._connecting)
-          this._pendingPages.delete(targetSessionId);
+          this._pendingPages.delete(sid);
         return true;
       }
-      this._suppressedSessions.delete(targetSessionId);
-      this._suppressedDetachEvents.delete(targetSessionId);
+      this._suppressedSessions.delete(sid);
+      this._suppressedDetachEvents.delete(sid);
       if (this._connecting && isAttachablePageTarget(message.params.targetInfo)) {
-        if (this._budgetExpired) {
-          this._bufferedSessions.set(targetSessionId, [message]);
-          return false;
-        }
-        this._pendingPages.set(targetSessionId, {
-          targetId: message.params.targetInfo.targetId,
-          pendingIds: new Set(),
-          frameTreeResolved: false,
-          runIfWaitingSent: false,
-          navigationCommitted: false,
-        });
-        this._attachTimer ??= setTimeout(() => {
-          this._attachTimer = undefined;
-          this._deferPendingPages();
-        }, this._maxPageAttachTime);
+        if (this._budgetExpired)
+          return Boolean(this._bufferedSessions.set(sid, [message])) && false;
+        this._pendingPages.set(sid, { targetId: message.params.targetInfo.targetId, pendingIds: new Set(), frameTreeResolved: false, runIfWaitingSent: false, navigationCommitted: false });
+        this._attachTimer ??= setTimeout(() => { this._attachTimer = undefined; this._deferPendingPages(); }, this._maxPageAttachTime);
       }
     }
     return true;
@@ -173,13 +124,10 @@ class PageAttachLimiter {
 
   onConnected() {
     this._connecting = false;
-    clearTimeout(this._attachTimer);
-    this._attachTimer = undefined;
+    this.dispose();
     this._pendingPages.clear();
-    for (const queued of this._bufferedSessions.values()) {
-      for (const message of queued)
-        this._sendPeer(message);
-    }
+    for (const queued of this._bufferedSessions.values())
+      queued.forEach(this._sendPeer);
     this._bufferedSessions.clear();
     for (const [targetId, state] of this._deferredTargets) {
       if (state === 'detached') {
@@ -189,10 +137,7 @@ class PageAttachLimiter {
     }
   }
 
-  dispose() {
-    clearTimeout(this._attachTimer);
-    this._attachTimer = undefined;
-  }
+  dispose() { clearTimeout(this._attachTimer); this._attachTimer = undefined; }
 
   private _trackPendingSessionMessage(sessionId: string, message: CdpMessage) {
     const entry = this._pendingPages.get(sessionId);
@@ -207,14 +152,13 @@ class PageAttachLimiter {
           entry.navigationCommitted = true;
       }
     } else if (message.method === 'Inspector.targetCrashed') {
-      this._pendingPages.delete(sessionId);
-      return;
+      return void this._pendingPages.delete(sessionId);
     } else if (message.method === 'Page.frameNavigated' && entry.frameTreeResolved) {
       entry.navigationCommitted = true;
     } else {
       return;
     }
-    if (entry.runIfWaitingSent && entry.pendingIds.size === 0 && entry.navigationCommitted)
+    if (entry.runIfWaitingSent && !entry.pendingIds.size && entry.navigationCommitted)
       this._pendingPages.delete(sessionId);
   }
 
@@ -232,17 +176,6 @@ class PageAttachLimiter {
     this._pendingPages.clear();
   }
 
-  private _onDetachComplete(targetId: string) {
-    if (this._deferredTargets.get(targetId) !== 'detaching')
-      return;
-    if (!this._connecting) {
-      this._deferredTargets.delete(targetId);
-      this._reattachTarget(targetId);
-      return;
-    }
-    this._deferredTargets.set(targetId, 'detached');
-  }
-
   private _reattachTarget(targetId: string) {
     const id = this._nextRelayId--;
     this._relayCommands.set(id, undefined);
@@ -254,11 +187,8 @@ class PageAttachLimiter {
 export function filterAutoAttach(message: Record<string, unknown>): Record<string, unknown> {
   if (message.method !== 'Target.setAutoAttach' || message.sessionId || !isCdpMessage(message.params) || message.params.autoAttach !== true)
     return message;
-  const { params } = message;
-  const filter = Array.isArray(params.filter) ? params.filter : [
-    { type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {},
-  ];
-  return { ...message, params: { ...params, filter: [{ type: 'shared_worker', exclude: true }, ...filter] } };
+  const filter = Array.isArray(message.params.filter) ? message.params.filter : [{ type: 'browser', exclude: true }, { type: 'tab', exclude: true }, {}];
+  return { ...message, params: { ...message.params, filter: [{ type: 'shared_worker', exclude: true }, ...filter] } };
 }
 
 async function websocketEndpoint(endpoint: string, headers: Record<string, string>, signal: AbortSignal): Promise<string> {
@@ -266,9 +196,7 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
     const directory = coreBundle.utils.defaultUserDataDirForChannel(endpoint);
     if (!directory)
       throw new Error(`Connecting to ${endpoint} by channel name is not supported on ${process.platform}.`);
-    const file = path.join(directory, 'DevToolsActivePort');
-    const contents = await rejectOnAbort(() => readFile(file, 'utf8'), signal);
-    const [port, socketPath] = contents.trim().split('\n');
+    const [port, socketPath] = (await rejectOnAbort(() => readFile(path.join(directory, 'DevToolsActivePort'), 'utf8'), signal)).trim().split('\n');
     if (!Number.isInteger(Number(port)) || Number(port) < 1 || Number(port) > 65535)
       throw new Error(`Invalid DevToolsActivePort file for ${endpoint}.`);
     return `ws://localhost:${port}${socketPath?.trim() || '/devtools/browser'}`;
@@ -276,20 +204,14 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
   if (endpoint.startsWith('ws:') || endpoint.startsWith('wss:'))
     return endpoint;
   const url = new URL(endpoint);
-  if (!url.pathname.endsWith('/'))
-    url.pathname += '/';
-  url.pathname += 'json/version/';
+  url.pathname = url.pathname.replace(/\/?$/, '/') + 'json/version/';
   let cancel: ((error?: Error) => void) | undefined;
   const response = new Promise<string>((resolve, reject) => {
     ({ cancel } = coreBundle.utils.httpRequest({ url: url.toString(), headers }, incoming => {
-      if (incoming.statusCode !== 200) {
-        reject(new Error(`CDP endpoint returned HTTP ${incoming.statusCode}. This does not look like a DevTools server; try ws://.`));
-        return;
-      }
+      if (incoming.statusCode !== 200)
+        return reject(new Error(`CDP endpoint returned HTTP ${incoming.statusCode}. This does not look like a DevTools server; try ws://.`));
       let body = '';
-      incoming.on('data', chunk => body += chunk);
-      incoming.on('error', reject);
-      incoming.on('end', () => resolve(body));
+      incoming.on('data', chunk => body += chunk).on('error', reject).on('end', () => resolve(body));
     }, reject));
   });
   let body: string;
@@ -305,8 +227,8 @@ async function websocketEndpoint(endpoint: string, headers: Record<string, strin
   return result.webSocketDebuggerUrl;
 }
 
-export async function connectOverCDP(endpoint: string, options: CdpConnectOptions = {}) {
-  const { maxPageAttachTime = defaultMaxPageAttachTimeMs, ...playwrightOptions } = options;
+export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOptions & { maxPageAttachTime?: number } = {}) {
+  const { maxPageAttachTime = 10_000, ...playwrightOptions } = options;
   const timeout = options.timeout ?? 30000;
   const deadline = timeout > 0 ? Date.now() + timeout : 0;
   const controller = new AbortController();
@@ -324,15 +246,11 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
     pageAttachLimiter = undefined;
     controller.abort(new Error('CDP connection closed.'));
     if (upstream) {
-      upstream.onmessage = undefined;
-      upstream.onclose = undefined;
+      upstream.onmessage = upstream.onclose = undefined;
       upstream.close();
     }
-    if (server) {
-      for (const peer of server.clients)
-        peer.terminate();
-      server.close();
-    }
+    server?.clients.forEach(peer => peer.terminate());
+    server?.close();
     if (listener) {
       const local = listener;
       local.closeAllConnections();
@@ -340,17 +258,14 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
     }
     return disposal;
   };
+  const triggerDispose = () => { void dispose(); };
   const timer = timeout > 0 ? setTimeout(() => {
     const log = upstream ? '\nCall log:\n  - <ws connected> CDP upstream' : '';
     controller.abort(new errors.TimeoutError(`browserType.connectOverCDP: Timeout ${timeout}ms exceeded.${log}`));
   }, timeout) : undefined;
-  const remaining = () => deadline ? Math.max(1, deadline - Date.now()) : 0;
   const progress = {
-    ...coreBundle.server.nullProgress,
-    signal: controller.signal,
-    race<T>(pending: Promise<T> | Promise<T>[]) {
-      return rejectOnAbort(() => Promise.race(Array.isArray(pending) ? pending : [pending]), controller.signal);
-    },
+    ...coreBundle.server.nullProgress, signal: controller.signal,
+    race: <T>(pending: Promise<T> | Promise<T>[]) => rejectOnAbort(() => Promise.race(Array.isArray(pending) ? pending : [pending]), controller.signal),
   };
   try {
     const headers = { ...options.headers };
@@ -358,39 +273,25 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
       headers['User-Agent'] = coreBundle.getUserAgent();
     const address = await websocketEndpoint(endpoint, headers, controller.signal);
     upstream = await coreBundle.server.WebSocketTransport.connect(progress, address, { headers, followRedirects: true });
-    upstream.onclose = () => { void dispose(); };
+    upstream.onclose = triggerDispose;
     controller.signal.throwIfAborted();
     const route = `/${createGuid()}`;
     let accepted = false;
     listener = createServer((_request, response) => { response.writeHead(404).end(); });
     server = new WebSocketServer({
       server: listener, maxPayload,
-      verifyClient: ({ req }: { req: IncomingMessage }) => {
-        if (accepted || req.url !== route || req.headers.origin)
-          return false;
-        accepted = true;
-        return true;
-      },
+      verifyClient: ({ req }: { req: IncomingMessage }) => !accepted && req.url === route && !req.headers.origin && (accepted = true),
     });
-    const relay = server;
     const remote = upstream;
-    relay.on('connection', peer => {
-      const sendPeer = (message: CdpMessage) => {
-        if (!disposed && peer.readyState === WebSocket.OPEN)
-          peer.send(JSON.stringify(message));
-      };
-      const sendUpstream = (message: CdpMessage) => {
-        if (!disposed)
-          remote.send(message);
-      };
+    server.on('connection', peer => {
+      const sendPeer = (message: CdpMessage) => { !disposed && peer.readyState === WebSocket.OPEN && peer.send(JSON.stringify(message)); };
       if (maxPageAttachTime > 0)
-        pageAttachLimiter = new PageAttachLimiter(maxPageAttachTime, sendUpstream, sendPeer);
+        pageAttachLimiter = new PageAttachLimiter(maxPageAttachTime, message => { !disposed && remote.send(message); }, sendPeer);
       remote.onmessage = message => {
-        if (pageAttachLimiter && isCdpMessage(message) && !pageAttachLimiter.onUpstreamMessage(message))
-          return;
-        sendPeer(message as CdpMessage);
+        if (!pageAttachLimiter || !isCdpMessage(message) || pageAttachLimiter.onUpstreamMessage(message))
+          sendPeer(message as CdpMessage);
       };
-      remote.onclose = () => { void dispose(); };
+      remote.onclose = triggerDispose;
       peer.on('message', data => {
         if (disposed)
           return;
@@ -398,17 +299,13 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
           const message: unknown = JSON.parse(data.toString());
           if (!isCdpMessage(message))
             throw new Error('Invalid CDP message.');
-          if (pageAttachLimiter && !pageAttachLimiter.onPeerMessage(message))
-            return;
-          remote.send(filterAutoAttach(message));
+          if (!pageAttachLimiter || pageAttachLimiter.onPeerMessage(message))
+            remote.send(filterAutoAttach(message));
         } catch {
-          void dispose();
+          triggerDispose();
         }
-      });
-      peer.on('close', () => { void dispose(); });
-      peer.on('error', () => { void dispose(); });
-    });
-    relay.on('error', () => { void dispose(); });
+      }).on('close', triggerDispose).on('error', triggerDispose);
+    }).on('error', triggerDispose);
     const listening = once(listener, 'listening');
     listener.listen({ host: '127.0.0.1', port: 0, signal: controller.signal });
     await rejectOnAbort(() => listening, controller.signal);
@@ -416,10 +313,10 @@ export async function connectOverCDP(endpoint: string, options: CdpConnectOption
     if (!localAddress || typeof localAddress === 'string')
       throw new Error('CDP relay did not bind a TCP port.');
     const browser = await rejectOnAbort(() => chromium.connectOverCDP(`ws://127.0.0.1:${localAddress.port}${route}`, {
-      ...playwrightOptions, headers: undefined, timeout: remaining(),
+      ...playwrightOptions, headers: undefined, timeout: deadline ? Math.max(1, deadline - Date.now()) : 0,
     }), controller.signal);
     pageAttachLimiter?.onConnected();
-    browser.once('disconnected', () => { void dispose(); });
+    browser.once('disconnected', triggerDispose);
     return browser;
   } catch (error) {
     await dispose();

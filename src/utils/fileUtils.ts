@@ -16,17 +16,11 @@
 
 import { createShortGuid } from './guid.js';
 
-const unsafeFilePathCharacters = /[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g;
+const sanitize = (value: string) => value.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
 
-function sanitize(s: string): string {
-  return s.replace(unsafeFilePathCharacters, '-');
-}
-
-export function sanitizeForFilePath(s: string) {
-  const separator = s.lastIndexOf('.');
-  if (separator === -1)
-    return sanitize(s);
-  return sanitize(s.substring(0, separator)) + '.' + sanitize(s.substring(separator + 1));
+export function sanitizeForFilePath(value: string) {
+  const separator = value.lastIndexOf('.');
+  return separator === -1 ? sanitize(value) : `${sanitize(value.substring(0, separator))}.${sanitize(value.substring(separator + 1))}`;
 }
 
 export function safeIsoTimestampForFileName(): string {
@@ -48,11 +42,8 @@ export function truncateToUtf8Bytes(value: string, maxBytes: number): string {
   const { read, written } = utf8Encoder.encodeInto(prefix, target);
   if (read === value.length)
     return value;
-  return copyPrefix(prefix.slice(0, read), written === read ? 'ascii' : 'utf16le');
-}
-
-function copyPrefix(prefix: string, encoding: 'ascii' | 'utf16le' = 'utf16le'): string {
-  return Buffer.from(prefix, encoding).toString(encoding);
+  const encoding = written === read ? 'ascii' : 'utf16le';
+  return Buffer.from(prefix.slice(0, read), encoding).toString(encoding);
 }
 
 export function truncateWithMarker(message: string, maxBytes: number): string {

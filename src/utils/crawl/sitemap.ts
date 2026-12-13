@@ -19,11 +19,9 @@ import { errorMessage } from '../log.js';
 
 const maxRequests = 64;
 const maxBytes = 10 * 1024 * 1024;
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
-type ValidateUrl = (input: string, base: URL) => string;
-
-// Only direct urlset/url/loc and sitemapindex/sitemap/loc in the root's
-// namespace are listings. Extension subtrees can have their own loc elements.
+// Only direct urlset/url/loc and sitemapindex/sitemap/loc in the root's namespace are listings.
 function sitemapParser(url: string, onLocation: (location: string, isIndex: boolean) => void) {
   const parser = new SaxesParser({ xmlns: true, fileName: url });
   let depth = 0;
@@ -70,7 +68,7 @@ function sitemapParser(url: string, onLocation: (location: string, isIndex: bool
   return parser;
 }
 
-export async function extractSitemapPages(root: string, validateUrl: ValidateUrl, signal?: AbortSignal) {
+export async function extractSitemapPages(root: string, validateUrl: (input: string, base: URL) => string, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
   const fetchSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const manifests = new Set([root]);
@@ -78,7 +76,6 @@ export async function extractSitemapPages(root: string, validateUrl: ValidateUrl
   const pages: { url: string, discoveredFrom: string }[] = [];
   let bytes = 0;
 
-  // Set iteration visits newly discovered children in insertion order (BFS).
   for (let url of manifests) {
     const chain = new Set<string>();
     try {
@@ -88,7 +85,7 @@ export async function extractSitemapPages(root: string, validateUrl: ValidateUrl
         fetched.add(url);
         chain.add(url);
         const response = await fetch(url, { redirect: 'manual', credentials: 'omit', signal: fetchSignal });
-        if ([301, 302, 303, 307, 308].includes(response.status)) {
+        if (redirectStatuses.has(response.status)) {
           await response.body?.cancel();
           const location = response.headers.get('location');
           if (!location || chain.size > 20)
@@ -102,12 +99,10 @@ export async function extractSitemapPages(root: string, validateUrl: ValidateUrl
           await response.body?.cancel();
           throw new Error(`Failed to fetch sitemap ${url}: ${response.status} ${response.statusText}`);
         }
-
         const base = new URL(url);
         const parser = sitemapParser(url, (location, isIndex) => {
           if (isIndex) {
-            manifests.add(validateUrl(location, base));
-            if (manifests.size > maxRequests)
+            if (manifests.add(validateUrl(location, base)).size > maxRequests)
               throw new Error(`Sitemap expansion exceeds the ${maxRequests}-request limit.`);
           } else {
             pages.push({ url: location, discoveredFrom: url });
@@ -115,8 +110,7 @@ export async function extractSitemapPages(root: string, validateUrl: ValidateUrl
         });
         const decoder = new TextDecoder('utf-8', { fatal: true });
         for await (const chunk of response.body ?? []) {
-          bytes += chunk.byteLength;
-          if (bytes > maxBytes)
+          if ((bytes += chunk.byteLength) > maxBytes)
             throw new Error('Sitemap expansion exceeds the cumulative 10 MiB limit.');
           parser.write(decoder.decode(chunk, { stream: true }));
         }

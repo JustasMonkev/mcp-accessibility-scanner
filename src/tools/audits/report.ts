@@ -1,5 +1,5 @@
-import { measure } from '../../utils/telemetry.js';
 import fs from 'node:fs';
+import { measure } from '../../utils/telemetry.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 
 import type { TabOwner } from '../../browser/tab.js';
@@ -27,13 +27,7 @@ export function fileResource(
   resource: { name: string; title: string; description: string; mimeType: string }
 ): JsonReportResource {
   const link = response.addFileResourceLink(path, resource);
-  return {
-    path: response.formatFilePath(path),
-    uri: link.uri,
-    name: link.name,
-    title: link.title ?? null,
-    mimeType: link.mimeType ?? null,
-  };
+  return { path: response.formatFilePath(path), uri: link.uri, name: link.name, title: link.title ?? null, mimeType: link.mimeType ?? null };
 }
 
 export async function writeJsonReport(
@@ -44,6 +38,10 @@ export async function writeJsonReport(
 ): Promise<JsonReportResource> {
   await measure('report.write', () => fs.promises.writeFile(path, JSON.stringify(report, null, 2), 'utf-8'));
   return fileResource(response, path, { ...resource, mimeType: 'application/json' });
+}
+
+export function orNone(lines: string[]): string[] {
+  return lines.length ? lines : ['- None'];
 }
 
 export function renderCheckSummaryTable(

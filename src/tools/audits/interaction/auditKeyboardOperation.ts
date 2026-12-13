@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import { measure } from '../../../utils/telemetry.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { Page } from 'playwright-core';
+import { measure } from '../../../utils/telemetry.js';
 import { defineTabTool } from '../../tool.js';
 import { reserveReportPath, writeJsonReport } from '../report.js';
 import { scenarioGuard, typeIntoFocusedElement, type Interruption, type ScenarioGuard } from './scenarioGuard.js';
@@ -64,53 +64,44 @@ function measureStep({ groups, expectations }: { groups: Element[][]; expectatio
   let focused = document.activeElement;
   while (focused?.shadowRoot?.activeElement)
     focused = focused.shadowRoot.activeElement;
-  function measureExpectation(elements: Element[], expectation: Expectation): { checks: Check[]; error?: string } {
+  const disableable = [HTMLButtonElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLOptionElement, HTMLOptGroupElement, HTMLFieldSetElement];
+  const ariaBoolean = new Map([['true', true], ['false', false]]);
+  const checks: Check[] = [];
+  for (const [index, expectation] of expectations.entries()) {
+    const elements = groups[index];
     if (elements.length > 1)
       return { checks: [], error: 'Selector matches multiple elements.' };
     const { selector, ...states } = expectation;
     const entries = Object.entries(states);
-    const element = elements[0];
-    if (!element)
-      return { checks: entries.map(([property, expected]) => ({ selector, property, passed: property === 'visible' && expected === false })) };
-    if (!element.isConnected)
+    const el = elements[0];
+    if (!el) {
+      checks.push(...entries.map(([property, expected]) => ({ selector, property, passed: property === 'visible' && expected === false })));
+      continue;
+    }
+    if (!el.isConnected)
       return { checks: [], error: 'A selected element detached before measurement.' };
-
-    const disableableElements = [HTMLButtonElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLOptionElement, HTMLOptGroupElement, HTMLFieldSetElement];
     const readNative = new Map<string, () => string | boolean | null | undefined>([
-      ['focused', () => focused === element],
-      ['visible', () => element.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }) && [...element.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)],
-      ['text', () => element.textContent?.trim() ?? ''],
-      ['value', () => element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement ? element.value : element.getAttribute('aria-valuenow')],
+      ['focused', () => focused === el],
+      ['visible', () => el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }) && [...el.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)],
+      ['text', () => el.textContent?.trim() ?? ''],
+      ['value', () => el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement ? el.value : el.getAttribute('aria-valuenow')],
       ['checked', () => {
-        if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type))
-          return element.indeterminate ? 'mixed' : element.checked;
+        if (el instanceof HTMLInputElement && ['checkbox', 'radio'].includes(el.type))
+          return el.indeterminate ? 'mixed' : el.checked;
       }],
-      ['selected', () => element instanceof HTMLOptionElement ? element.selected : undefined],
-      ['disabled', () => {
-        if (disableableElements.some(type => element instanceof type))
-          return element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true';
-      }],
+      ['selected', () => el instanceof HTMLOptionElement ? el.selected : undefined],
+      ['disabled', () => disableable.some(type => el instanceof type) ? el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true' : undefined],
     ]);
-    const ariaBoolean = new Map([['true', true], ['false', false]]);
-    const checks: Check[] = [];
     for (const [property, expected] of entries) {
       let actual = readNative.get(property)?.();
       if (actual === undefined) {
-        const attribute = element.getAttribute(`aria-${property}`) ?? '';
-        actual = attribute === 'mixed' && (property === 'checked' || property === 'pressed') ? 'mixed' : ariaBoolean.get(attribute);
+        const attr = el.getAttribute(`aria-${property}`) ?? '';
+        actual = attr === 'mixed' && (property === 'checked' || property === 'pressed') ? 'mixed' : ariaBoolean.get(attr);
       }
       if (actual === null || actual === undefined)
-        return { checks, error: `The ${property} state is absent or unsupported on the selected element.` };
+        return { checks: [], error: `The ${property} state is absent or unsupported on the selected element.` };
       checks.push({ selector, property, passed: actual === expected });
     }
-    return { checks };
-  }
-  const checks: Check[] = [];
-  for (const [index, expectation] of expectations.entries()) {
-    const measurement = measureExpectation(groups[index], expectation);
-    if (measurement.error)
-      return { error: measurement.error, checks: [] };
-    checks.push(...measurement.checks);
   }
   return { checks };
 }
@@ -120,22 +111,20 @@ async function observeStep(page: Page, expectations: Expectation[], guard: Scena
   const groups = await bounded(() => page.evaluateHandle((): Element[][] => []));
   try {
     const resolve = (verify: boolean) => bounded(() => Promise.all(expectations.map(({ selector }, index) =>
-      page.locator(`css=${selector}`).evaluateAll((elements, { groups, index, verify }) => {
+      page.locator(`css=${selector}`).evaluateAll((elements, args) => {
         const matches = elements.slice(0, 2);
-        if (verify)
-          return matches.length === groups[index].length && matches.every((element, offset) => element === groups[index][offset]);
-        groups[index] = matches;
+        if (args.verify)
+          return matches.length === args.groups[args.index].length && matches.every((el, offset) => el === args.groups[args.index][offset]);
+        args.groups[args.index] = matches;
         return true;
       }, { groups, index, verify }))));
     await resolve(false);
     const measurement = await bounded(() => page.evaluate(measureStep, { groups, expectations }));
     if (measurement.error)
       return measurement;
-
-    const verified = await resolve(true);
-    if (verified.some(matches => !matches))
-      return { checks: [], error: 'A selector changed matches during expectation measurement.' };
-    return measurement;
+    return (await resolve(true)).some(matches => !matches)
+      ? { checks: [], error: 'A selector changed matches during expectation measurement.' }
+      : measurement;
   } finally {
     await guard.release(groups);
   }
@@ -157,10 +146,12 @@ const auditKeyboardOperation = defineTabTool({
     const page = tab.page;
     const guard = scenarioGuard(tab, signal, 30_000, 2000);
     const { bounded } = guard;
-    const steps = params.steps.map((step, index): StepResult => {
-      const action = 'key' in step ? { key: step.key } : { action: 'type' as const, characterCount: [...step.text].length };
-      return { step: index + 1, ...action, status: 'not-run', checks: [] };
-    });
+    const steps = params.steps.map((step, index): StepResult => ({
+      step: index + 1,
+      ...('key' in step ? { key: step.key } : { action: 'type' as const, characterCount: [...step.text].length }),
+      status: 'not-run',
+      checks: [],
+    }));
     let status: 'passed' | 'failed' | 'incomplete' = 'passed';
     let reason: string | null = null;
     let phase = 'Selector validation';
@@ -175,10 +166,10 @@ const auditKeyboardOperation = defineTabTool({
           await bounded(() => measure('keyboard.press', () => page.keyboard.press(step.key), true));
         } else {
           const focused = await bounded(() => page.evaluateHandle(() => {
-            let element = document.activeElement;
-            while (element?.shadowRoot?.activeElement)
-              element = element.shadowRoot.activeElement;
-            return element;
+            let el = document.activeElement;
+            while (el?.shadowRoot?.activeElement)
+              el = el.shadowRoot.activeElement;
+            return el;
           }));
           try {
             const target = focused.asElement();
@@ -211,12 +202,12 @@ const auditKeyboardOperation = defineTabTool({
     } finally {
       guard.dispose();
     }
-    const findings = steps.flatMap(step => step.status !== 'failed' ? [] : step.checks.filter(check => !check.passed).map(check => ({
+    const findings = steps.flatMap(step => step.status !== 'failed' ? [] : step.checks.flatMap(check => check.passed ? [] : [{
       step: step.step,
       selector: check.selector,
       property: check.property,
       problem: 'The expected keyboard outcome was not observed.',
-    })));
+    }]));
     const report = {
       version: 'v1',
       status,

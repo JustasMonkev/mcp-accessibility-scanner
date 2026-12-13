@@ -17,63 +17,30 @@
 import { sleep } from '../utils/timeout.js';
 import { logUnhandledError } from '../utils/log.js';
 import * as javascript from '../utils/codegen.js';
-
-import type * as playwright from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 import type * as actions from './actions.js';
 import type { SessionLog } from './sessionLog.js';
 import type { Tab } from './tab.js';
 
 export const recorderBufferMs = 500;
 const expectPrelude = "const { expect } = require('playwright/test');";
+const recorderParams = { language: 'javascript' };
 
-export type RecordedAction = { page: playwright.Page, code: string, sequence?: number };
-export type RecordingTarget = {
-  actions: RecordedAction[];
-  pageIndexes: Map<playwright.Page, number>;
-  state: { stopping: boolean };
-};
+export type RecordedAction = { page: Page; code: string; sequence?: number };
+export type RecordingTarget = { actions: RecordedAction[]; pageIndexes: Map<Page, number>; state: { stopping: boolean } };
+export type Recording = { target: RecordingTarget; ready: Promise<BrowserContext>; lastActivityAt: number };
+
 type RecorderHost = {
   readonly sessionLog: SessionLog | undefined;
-  tabForPage(page: playwright.Page): Tab | undefined;
+  tabForPage(page: Page): Tab | undefined;
   isRunningToolForRecording(buffered: boolean): boolean;
   markRecordingActivity(): void;
 };
 
-export type Recording = { target: RecordingTarget, ready: Promise<playwright.BrowserContext>, lastActivityAt: number };
-const actionIsBuffered = (action: actions.Action): boolean =>
-  action.name === 'click' && action.button === 'left' || action.name === 'navigate';
-const pageAliasFromCode = (code: string): string | undefined =>
-  code.match(/^\s*await\s+(page\d*)\./m)?.[1]
-    ?? code.match(/^\s*await\s+expect\((page\d*)(?:\.|\))/m)?.[1];
-const addMissingPageAlias = (
-  recorded: RecordedAction[],
-  page: playwright.Page,
-  code: string,
-  pageIndexes: Map<playwright.Page, number>,
-  browserContext: playwright.BrowserContext,
-) => {
-  const alias = pageAliasFromCode(code);
-  if (!alias || alias === 'page')
-    return;
-  const declaration = new RegExp(`^\\s*const\\s+${alias}\\s*=`, 'm');
-  if (declaration.test(code) || recorded.some(action => declaration.test(action.code)))
-    return;
-  const initialPageIndex = pageIndexes.get(page);
-  const pageIndex = initialPageIndex ?? browserContext.pages().indexOf(page);
-  if (pageIndex === -1)
-    return;
-  const declarationAction = { page, code: `const ${alias} = context.pages()[${pageIndex}];` };
-  if (initialPageIndex === undefined)
-    recorded.push(declarationAction);
-  else
-    recorded.unshift(declarationAction);
-};
-const recorderParams = { language: 'javascript' };
-
 type RecorderSink = {
-  actionAdded: (page: playwright.Page, data: actions.Action | actions.ActionInContext, code: string) => void;
-  actionUpdated: (page: playwright.Page, data: actions.Action | actions.ActionInContext, code: string) => void;
-  signalAdded: (page: playwright.Page, data: actions.Signal | actions.SignalInContext, code: string) => void;
+  actionAdded: (page: Page, data: actions.Action | actions.ActionInContext, code: string) => void;
+  actionUpdated: (page: Page, data: actions.Action | actions.ActionInContext, code: string) => void;
+  signalAdded: (page: Page, data: actions.Signal | actions.SignalInContext, code: string) => void;
 };
 
 type PlaywrightRecorderControl = {
@@ -81,9 +48,22 @@ type PlaywrightRecorderControl = {
   _stopRecording(): Promise<void>;
 };
 
-function supportsRecording(context: playwright.BrowserContext): context is playwright.BrowserContext & PlaywrightRecorderControl {
-  return '_startRecording' in context && typeof context._startRecording === 'function'
-      && '_stopRecording' in context && typeof context._stopRecording === 'function';
+function addMissingPageAlias(recorded: RecordedAction[], page: Page, code: string, pageIndexes: Map<Page, number>, browserContext: BrowserContext) {
+  const alias = code.match(/^\s*await\s+(page\d*)\./m)?.[1] ?? code.match(/^\s*await\s+expect\((page\d*)(?:\.|\))/m)?.[1];
+  if (!alias || alias === 'page')
+    return;
+  const decl = new RegExp(`^\\s*const\\s+${alias}\\s*=`, 'm');
+  if (decl.test(code) || recorded.some(a => decl.test(a.code)))
+    return;
+  const initialIndex = pageIndexes.get(page);
+  const pageIndex = initialIndex ?? browserContext.pages().indexOf(page);
+  if (pageIndex === -1)
+    return;
+  const entry = { page, code: `const ${alias} = context.pages()[${pageIndex}];` };
+  if (initialIndex === undefined)
+    recorded.push(entry);
+  else
+    recorded.unshift(entry);
 }
 
 class RecorderHub {
@@ -91,12 +71,12 @@ class RecorderHub {
   readonly recordings = new Map<RecorderHost, RecordingTarget>();
   starting = 0;
   readonly ready: Promise<void>;
-  private readonly _lastActionSequence = new WeakMap<playwright.Page, number>();
+  private readonly _lastActionSequence = new WeakMap<Page, number>();
   private _actionSequence = 0;
   private _armed = false;
   private _transition = Promise.resolve();
 
-  constructor(private readonly _browserContext: playwright.BrowserContext) {
+  constructor(private readonly _browserContext: BrowserContext) {
     this.ready = this.ensureArmed();
   }
 
@@ -113,18 +93,15 @@ class RecorderHub {
     return this._enqueue(async () => {
       if (this.starting || this.recorders.size || this.recordings.size)
         return;
-      try {
-        await this._control()._stopRecording();
-      } finally {
-        this._armed = false;
-      }
+      try { await this._control()._stopRecording(); } finally { this._armed = false; }
     });
   }
 
   private _control(): PlaywrightRecorderControl {
-    if (!supportsRecording(this._browserContext))
+    const ctx = this._browserContext as BrowserContext & Partial<PlaywrightRecorderControl>;
+    if (typeof ctx._startRecording !== 'function' || typeof ctx._stopRecording !== 'function')
       throw new Error('This Playwright browser context does not support input recording.');
-    return this._browserContext;
+    return ctx as PlaywrightRecorderControl;
   }
 
   private _enqueue(callback: () => Promise<void>): Promise<void> {
@@ -134,16 +111,12 @@ class RecorderHub {
   }
 
   private _dispatch(buffered: boolean, flushable: boolean, log: (recorder: InputRecorder) => void, record: (target: RecordingTarget) => void): void {
-    const contexts = new Set<RecorderHost>(recorderContexts.get(this._browserContext));
-    for (const context of this.recordings.keys())
-      contexts.add(context);
+    const contexts = new Set<RecorderHost>([...recorderContexts.get(this._browserContext) ?? [], ...this.recordings.keys()]);
     const running = [...contexts].filter(context => context.isRunningToolForRecording(buffered));
-    if (!running.length) {
-      for (const recorder of this.recorders)
-        log(recorder);
-    }
+    if (!running.length)
+      this.recorders.forEach(log);
     for (const [context, target] of this.recordings) {
-      if ((!target.state.stopping || flushable) && !running.some(runningContext => runningContext !== context)) {
+      if ((!target.state.stopping || flushable) && !running.some(rc => rc !== context)) {
         record(target);
         context.markRecordingActivity();
       }
@@ -158,63 +131,48 @@ class RecorderHub {
       const isAssertion = action.name.startsWith('assert');
       if (isAssertion)
         code = code.replace(/^(\s*)\/\/ ?/gm, '$1');
-      const buffered = actionIsBuffered(action);
-      this._dispatch(
-          buffered,
-          buffered || action.name === 'closePage',
+      const buffered = (action.name === 'click' && action.button === 'left') || action.name === 'navigate';
+      this._dispatch(buffered, buffered || action.name === 'closePage',
           recorder => recorder.logActionAdded(page, action, isAssertion ? `${expectPrelude}\n${code}` : code, sequence),
           target => {
             if (isAssertion && !target.actions.some(recorded => recorded.code === expectPrelude))
               target.actions.push({ page, code: expectPrelude });
             addMissingPageAlias(target.actions, page, code, target.pageIndexes, this._browserContext);
             target.actions.push({ page, code, sequence });
-          },
-      );
+          });
     },
     actionUpdated: (page, data, code) => {
       const sequence = this._lastActionSequence.get(page);
       if (sequence === undefined)
         return;
       const action = 'action' in data ? data.action : data;
-      this._dispatch(
-          true,
-          true,
-          recorder => recorder.logActionUpdated(page, action, code, sequence),
-          target => {
-            const recorded = target.actions.findLast(candidate => candidate.sequence === sequence);
-            if (recorded)
-              recorded.code = code;
-          },
-      );
+      this._dispatch(true, true, recorder => recorder.logActionUpdated(page, action, code, sequence), target => {
+        const recorded = target.actions.findLast(candidate => candidate.sequence === sequence);
+        if (recorded)
+          recorded.code = code;
+      });
     },
     signalAdded: (page, data, code) => {
       const sequence = this._lastActionSequence.get(page);
       const signal = 'signal' in data ? data.signal : data;
-      this._dispatch(
-          true,
-          true,
-          recorder => recorder.logSignalAdded(page, signal, code, sequence),
-          target => {
-            if (sequence === undefined)
-              return;
-            const recorded = target.actions.findLast(candidate => candidate.sequence === sequence);
-            if (recorded && code)
-              recorded.code = code;
-          },
-      );
+      this._dispatch(true, true, recorder => recorder.logSignalAdded(page, signal, code, sequence), target => {
+        const recorded = sequence === undefined ? undefined : target.actions.findLast(candidate => candidate.sequence === sequence);
+        if (recorded && code)
+          recorded.code = code;
+      });
     },
   };
 }
 
-const recorderHubs = new WeakMap<playwright.BrowserContext, RecorderHub>();
-const recorderContexts = new WeakMap<playwright.BrowserContext, Set<RecorderHost>>();
+const recorderHubs = new WeakMap<BrowserContext, RecorderHub>();
+const recorderContexts = new WeakMap<BrowserContext, Set<RecorderHost>>();
 
 export class InputRecorder {
-  private _lastActions = new WeakMap<playwright.Page, { action: actions.Action, sequence: number }>();
+  private _lastActions = new WeakMap<Page, { action: actions.Action; sequence: number }>();
 
-  private constructor(private readonly _context: RecorderHost, private readonly _browserContext: playwright.BrowserContext) {}
+  private constructor(private readonly _context: RecorderHost, private readonly _browserContext: BrowserContext) {}
 
-  static async create(context: RecorderHost, browserContext: playwright.BrowserContext) {
+  static async create(context: RecorderHost, browserContext: BrowserContext) {
     const recorder = new InputRecorder(context, browserContext);
     const existingHub = recorderHubs.get(browserContext);
     const hub = InputRecorder._ensureHub(browserContext);
@@ -230,17 +188,15 @@ export class InputRecorder {
     return recorder;
   }
 
-  static attachContext(context: RecorderHost, browserContext: playwright.BrowserContext): () => void {
+  static attachContext(context: RecorderHost, browserContext: BrowserContext): () => void {
     let contexts = recorderContexts.get(browserContext);
-    if (!contexts) {
-      contexts = new Set();
-      recorderContexts.set(browserContext, contexts);
-    }
+    if (!contexts)
+      recorderContexts.set(browserContext, contexts = new Set());
     contexts.add(context);
     return () => contexts.delete(context);
   }
 
-  static async startRecording(context: RecorderHost, browserContext: playwright.BrowserContext, target: RecordingTarget): Promise<void> {
+  static async startRecording(context: RecorderHost, browserContext: BrowserContext, target: RecordingTarget): Promise<void> {
     const existingHub = recorderHubs.get(browserContext);
     const hub = InputRecorder._ensureHub(browserContext);
     ++hub.starting;
@@ -250,8 +206,7 @@ export class InputRecorder {
         await sleep(recorderBufferMs);
         await hub.ensureArmed();
       }
-      for (const [index, page] of browserContext.pages().entries())
-        target.pageIndexes.set(page, index);
+      browserContext.pages().forEach((page, index) => target.pageIndexes.set(page, index));
       hub.recordings.set(context, target);
     } catch (error) {
       if (hub.recordings.get(context) === target)
@@ -262,13 +217,12 @@ export class InputRecorder {
     }
   }
 
-  static async stopRecording(context: RecorderHost, browserContext: playwright.BrowserContext, target: RecordingTarget): Promise<void> {
-    const recordings = recorderHubs.get(browserContext)?.recordings;
+  static async stopRecording(context: RecorderHost, browserContext: BrowserContext, target: RecordingTarget): Promise<void> {
+    const hub = recorderHubs.get(browserContext);
     await sleep(recorderBufferMs);
-    if (recordings?.get(context) === target) {
-      recordings.delete(context);
-      const hub = recorderHubs.get(browserContext);
-      await hub?.standbyIfIdle().catch(logUnhandledError);
+    if (hub?.recordings.get(context) === target) {
+      hub.recordings.delete(context);
+      await hub.standbyIfIdle().catch(logUnhandledError);
     }
   }
 
@@ -278,7 +232,7 @@ export class InputRecorder {
     void hub?.standbyIfIdle().catch(logUnhandledError);
   }
 
-  private static _ensureHub(browserContext: playwright.BrowserContext): RecorderHub {
+  private static _ensureHub(browserContext: BrowserContext): RecorderHub {
     const existing = recorderHubs.get(browserContext);
     if (existing)
       return existing;
@@ -291,37 +245,33 @@ export class InputRecorder {
     return created;
   }
 
-  logActionAdded(page: playwright.Page, action: actions.Action, code: string, sequence: number) {
+  logActionAdded(page: Page, action: actions.Action, code: string, sequence: number) {
     this._lastActions.set(page, { action, sequence });
-    const tab = this._context.tabForPage(page);
-    if (tab)
-      this._context.sessionLog?.logUserAction(action, tab, code, false);
+    logToSession(this._context, page, action, code, false);
   }
 
-  logActionUpdated(page: playwright.Page, action: actions.Action, code: string, sequence: number) {
+  logActionUpdated(page: Page, action: actions.Action, code: string, sequence: number) {
     if (this._lastActions.get(page)?.sequence !== sequence)
       return;
     this._lastActions.set(page, { action, sequence });
-    const tab = this._context.tabForPage(page);
-    if (tab)
-      this._context.sessionLog?.logUserAction(action, tab, code, true);
+    logToSession(this._context, page, action, code, true);
   }
 
-  logSignalAdded(page: playwright.Page, signal: actions.Signal, code: string, sequence?: number) {
+  logSignalAdded(page: Page, signal: actions.Signal, code: string, sequence?: number) {
     const lastAction = this._lastActions.get(page);
     if (sequence !== undefined && lastAction?.sequence !== sequence)
       return;
-    const tab = this._context.tabForPage(page);
-    if (signal.name !== 'navigation' && tab && code && lastAction)
-      this._context.sessionLog?.logUserAction(lastAction.action, tab, code, true);
-    if (signal.name !== 'navigation')
+    if (signal.name !== 'navigation') {
+      if (code && lastAction)
+        logToSession(this._context, page, lastAction.action, code, true);
       return;
-    const navigateAction: actions.Action = {
-      name: 'navigate',
-      url: signal.url,
-      signals: [],
-    };
-    if (tab)
-      this._context.sessionLog?.logUserAction(navigateAction, tab, `await page.goto(${javascript.quote(signal.url)});`, false);
+    }
+    logToSession(this._context, page, { name: 'navigate', url: signal.url, signals: [] }, `await page.goto(${javascript.quote(signal.url)});`, false);
   }
+}
+
+function logToSession(context: RecorderHost, page: Page, action: actions.Action, code: string, isUpdate: boolean) {
+  const tab = context.tabForPage(page);
+  if (tab)
+    context.sessionLog?.logUserAction(action, tab, code, isUpdate);
 }

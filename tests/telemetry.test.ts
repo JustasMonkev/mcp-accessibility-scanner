@@ -456,7 +456,7 @@ describe('scanner telemetry', () => {
   });
 
   it('uses the host provider without registering or shutting it down', async () => {
-    const { trace } = await import('@opentelemetry/api');
+    const { trace, createTraceState } = await import('@opentelemetry/api');
     const { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = await import('@opentelemetry/sdk-trace');
     const exporter = new InMemorySpanExporter();
     const host = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
@@ -465,12 +465,17 @@ describe('scanner telemetry', () => {
     const telemetry = await new Telemetry(await resolveConfig({ outputDir, telemetry: { enabled: true } })).initialize(true);
     onTestFinished(() => host.shutdown());
     await telemetry.call({}, 'scan_page', () => measure('axe.execute', async () => ({}), true), undefined, traceparent);
+    const parent = { traceId, spanId: '2222222222222222', traceFlags: 1, isRemote: false };
+    vi.spyOn(trace, 'getActiveSpan').mockReturnValue(trace.wrapSpanContext({ ...parent, traceState: createTraceState('host=private') }));
+    await telemetry.call({}, 'browser_close', async () => ({}));
     await telemetry.shutdown();
     await host.forceFlush();
     expect(close).not.toHaveBeenCalled();
     const spans = exporter.getFinishedSpans();
-    expect(spans.map(span => span.name)).toEqual(['tools/call scan_page']);
+    expect(spans.map(span => span.name)).toEqual(['tools/call scan_page', 'tools/call browser_close']);
     expect(spans[0].spanContext().traceId).toBe(traceId);
+    expect(spans[1].parentSpanContext).toEqual(parent);
+    expect(spans[1].spanContext().traceState).toBeUndefined();
   });
 
   it('waits for pending local telemetry when closing a programmatic connection', async () => {

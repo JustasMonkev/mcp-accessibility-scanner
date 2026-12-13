@@ -22,20 +22,13 @@ type PolicyConfig = Pick<Config, 'network'> & { browser: NonNullable<Config['bro
 
 const policyInstallations = new WeakMap<BrowserContext, Promise<void>>();
 const browserPolicies = new WeakMap<Browser, Promise<CDPSession>>();
+const hasNetworkPolicy = (config: PolicyConfig) => !!(config.network?.allowedOrigins?.length || config.network?.blockedOrigins?.length);
 
 export function assertNetworkPolicySupported(config: PolicyConfig, ownsBrowser = true): void {
   if (!hasNetworkPolicy(config))
     return;
   if (config.browser.browserName !== 'chromium' || !ownsBrowser || config.browser.cdpEndpoint || config.browser.cdpLaunch || config.browser.remoteEndpoint)
     throw new Error('Origin restrictions require a locally launched Chromium browser. Restricted Firefox/WebKit, CDP, remote, extension, VS Code and custom-context connections are unsupported; no network policy was installed on the external browser.');
-}
-
-function hasNetworkPolicy(config: PolicyConfig): boolean {
-  return !!(config.network?.allowedOrigins?.length || config.network?.blockedOrigins?.length);
-}
-
-function isAllowed(config: PolicyConfig, url: string): boolean {
-  return isUrlAllowedByOriginPolicy(config.network, url);
 }
 
 function getOrInstall<K extends object, V>(cache: WeakMap<K, Promise<V>>, key: K, create: () => Promise<V>): Promise<V> {
@@ -49,9 +42,7 @@ function getOrInstall<K extends object, V>(cache: WeakMap<K, Promise<V>>, key: K
 }
 
 export function ensureNetworkPolicyRoutes(config: PolicyConfig, context: BrowserContext): Promise<void> {
-  if (!hasNetworkPolicy(config))
-    return Promise.resolve();
-  return getOrInstall(policyInstallations, context, () => installPolicy(config, context));
+  return hasNetworkPolicy(config) ? getOrInstall(policyInstallations, context, () => installPolicy(config, context)) : Promise.resolve();
 }
 
 async function installPolicy(config: PolicyConfig, context: BrowserContext): Promise<void> {
@@ -59,34 +50,28 @@ async function installPolicy(config: PolicyConfig, context: BrowserContext): Pro
   const browser = context.browser();
   if (browser?.browserType().name() !== 'chromium')
     throw new Error('Origin restrictions require a locally launched Chromium browser.');
-  await getOrInstall(browserPolicies, browser, () => installBrowserPolicy(config, browser));
-  await context.route('**', async route => {
-    if (isAllowed(config, route.request().url()))
-      await route.continue();
-    else
-      await route.abort('blockedbyclient');
+  await getOrInstall(browserPolicies, browser, async () => {
+    const session = await browser.newBrowserCDPSession();
+    session.on('Fetch.requestPaused', event => {
+      const command = isUrlAllowedByOriginPolicy(config.network, event.request.url)
+        ? session.send('Fetch.continueRequest', { requestId: event.requestId })
+        : session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' });
+      void command.catch(() => {});
+    });
+    try {
+      await session.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+      return session;
+    } catch (error) {
+      await session.detach().catch(() => {});
+      throw error;
+    }
   });
+  await context.route('**', async route =>
+    isUrlAllowedByOriginPolicy(config.network, route.request().url()) ? route.continue() : route.abort('blockedbyclient'));
   await context.routeWebSocket('**', async socket => {
-    if (isAllowed(config, socket.url()))
+    if (isUrlAllowedByOriginPolicy(config.network, socket.url()))
       socket.connectToServer();
     else
       await socket.close({ code: 1008, reason: 'Blocked by origin policy' });
   });
-}
-
-async function installBrowserPolicy(config: PolicyConfig, browser: Browser): Promise<CDPSession> {
-  const session = await browser.newBrowserCDPSession();
-  session.on('Fetch.requestPaused', event => {
-    const command = isAllowed(config, event.request.url)
-      ? session.send('Fetch.continueRequest', { requestId: event.requestId })
-      : session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' });
-    void command.catch(() => {});
-  });
-  try {
-    await session.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
-    return session;
-  } catch (error) {
-    await session.detach().catch(() => {});
-    throw error;
-  }
 }

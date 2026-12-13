@@ -14,81 +14,64 @@
  * limitations under the License.
  */
 
-import { measure } from '../utils/telemetry.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-
-import type * as playwright from 'playwright-core';
-
+import { measure } from '../utils/telemetry.js';
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createShortGuid } from '../utils/guid.js';
-import { formatDownloadError, Tab } from './tab.js';
-import type { ToolInfo } from './tab.js';
+import { formatDownloadError, Tab, type ToolInfo } from './tab.js';
 import { outputFile } from '../config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
-import { InputRecorder, recorderBufferMs } from './inputRecorder.js';
+import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from './inputRecorder.js';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '../utils/timeout.js';
-
+import type { BrowserContext, Page } from 'playwright-core';
 import type { FullConfig } from '../config.js';
 import type { BrowserContextFactory, ClientInfo, ContextHandle } from './browserContextFactory.js';
 import type { SessionLog } from './sessionLog.js';
-import type { RecordedAction, Recording, RecordingTarget } from './inputRecorder.js';
 
 const recorderControlTools = new Set(['browser_start_recording', 'browser_stop_recording']);
-// Closing a browser context cancels work an exclusive call left running, so
-// these stay admitted while that work holds the context. They resolve no
-// page, so another client's page claim does not stop them either.
 const teardownTools = new Set(['browser_close', 'browser_session_close']);
 const idleResumeNotice = 'The browser connection was released after inactivity and has been reopened. Use browser_navigate to navigate again if needed; previous element references are no longer valid.';
+const contextClosedWhileOpeningTabMessage = 'The browser context closed while a tab was being opened.';
 const pageCloseTimeoutMs = 5_000;
 const pendingDownloadDrainTimeoutMs = 30_000;
 const maxRetainedDownloadErrors = 20;
-const pendingPageCloses = new WeakMap<playwright.Page, Promise<void>>();
 
-function pendingPageClose(page: playwright.Page): Promise<void> {
-  const pending = pendingPageCloses.get(page);
-  if (pending)
-    return pending;
-  const close = page.close();
-  pendingPageCloses.set(page, close);
-  const clear = () => {
-    if (pendingPageCloses.get(page) === close)
-      pendingPageCloses.delete(page);
-  };
-  void close.then(clear, clear);
-  return close;
+const pendingPageCloses = new WeakMap<Page, Promise<void>>();
+const liveContexts = new Set<Context>();
+
+type RunningTool = { name: string; exclusive: boolean; context: Context; held?: boolean; pages: Set<Page> };
+type PageClaim = { name: string; context: Context; canceled: AbortController };
+type TraceHub = { users: number; ready: Promise<unknown> };
+type IdleGroup = { browserContext: BrowserContext; contexts: Set<Context>; timer?: ReturnType<typeof setTimeout>; closing?: Promise<void> };
+type BrowserSessionBroker = { open(): Promise<string>; close(id: string): Promise<void> };
+
+type ContextOptions = {
+  tools: ToolInfo[];
+  modalStateTools?: ToolInfo[];
+  config: FullConfig;
+  browserContextFactory: BrowserContextFactory;
+  sessionLog: (() => Promise<SessionLog | undefined>) | undefined;
+  clientInfo: ClientInfo;
+  browserSessions?: BrowserSessionBroker;
+  browserSession?: boolean;
+  browserSessionId?: string;
+};
+
+const pageClaims = new WeakMap<Page, PageClaim>();
+const pageCalls = new WeakMap<Page, Set<RunningTool>>();
+const activeToolCall = new AsyncLocalStorage<RunningTool>();
+const traceHubs = new WeakMap<BrowserContext, TraceHub>();
+const idleGroups = new WeakMap<BrowserContext, IdleGroup>();
+
+function getOrCreate<K extends object, V>(map: WeakMap<K, V>, key: K, create: () => V): V {
+  let value = map.get(key);
+  if (!value)
+    map.set(key, value = create());
+  return value;
 }
 
-async function closePage(page: playwright.Page, timeoutMs: number): Promise<void> {
-  const maxAttempts = 3;
-  const deadline = Date.now() + timeoutMs;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0)
-      break;
-    try {
-      await rejectAfterTimeout(pendingPageClose(page), remaining, `Timed out after ${timeoutMs}ms while closing the page.`);
-    } catch (error) {
-      if (!page.isClosed())
-        throw error;
-    }
-    if (page.isClosed())
-      return;
-  }
-  throw new Error(`Failed to close the page after ${maxAttempts} attempts within ${timeoutMs}ms.`);
-}
-
-function contextClosedWhileOpeningTabError(): Error {
-  return new Error('The browser context closed while a tab was being opened.');
-}
-
-function pageClaimedError(name: string, claim: PageClaim): Error {
-  return new Error(`Tool "${name}" is busy because "${claim.name}", started by another client sharing this browser, requires exclusive access to this page until it finishes and restores the page.`);
-}
-
-function pageInUseError(name: string, call: RunningTool, claimant: Context): Error {
-  const owner = call.context === claimant ? '' : ', started by another client sharing this browser,';
-  return new Error(`Tool "${name}" is busy because "${call.name}"${owner} is still running on this page, and "${name}" requires exclusive access to it. Retry once that call finishes.`);
-}
+const pageClaimedError = (name: string, claim: PageClaim) =>
+  new Error(`Tool "${name}" is busy because "${claim.name}", started by another client sharing this browser, requires exclusive access to this page until it finishes and restores the page.`);
 
 function releaseOnce(release: () => void): () => void {
   let released = false;
@@ -100,52 +83,46 @@ function releaseOnce(release: () => void): () => void {
   };
 }
 
-const liveContexts = new Set<Context>();
+async function closePage(page: Page, timeoutMs: number): Promise<void> {
+  const maxAttempts = 3;
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0)
+      break;
+    const close = getOrCreate(pendingPageCloses, page, () => {
+      const closePromise = page.close();
+      const clear = () => {
+        if (pendingPageCloses.get(page) === closePromise)
+          pendingPageCloses.delete(page);
+      };
+      void closePromise.then(clear, clear);
+      return closePromise;
+    });
+    try {
+      await rejectAfterTimeout(close, remaining, `Timed out after ${timeoutMs}ms while closing the page.`);
+    } catch (error) {
+      if (!page.isClosed())
+        throw error;
+    }
+    if (page.isClosed())
+      return;
+  }
+  throw new Error(`Failed to close the page after ${maxAttempts} attempts within ${timeoutMs}ms.`);
+}
 
-type RunningTool = { name: string, exclusive: boolean, context: Context, held?: boolean, pages: Set<playwright.Page> };
-type PageClaim = { name: string, context: Context, canceled: AbortController };
-
-// A page's viewport, media and zoom are shared by every MCP context attached
-// to its browser context (separate clients on a non-isolated connection), so
-// per-context admission alone cannot keep them from changing a claimed page.
-// Admission cannot tell which page a call will use, so both the claim and the
-// calls using a page are checked where a call resolves the page it acts on.
-const pageClaims = new WeakMap<playwright.Page, PageClaim>();
-const pageCalls = new WeakMap<playwright.Page, Set<RunningTool>>();
-// The tool call whose handler is running, so the pages it resolves are
-// attributed to it.
-const activeToolCall = new AsyncLocalStorage<RunningTool>();
-
-type TraceHub = { users: number, ready: Promise<unknown> };
-const traceHubs = new WeakMap<playwright.BrowserContext, TraceHub>();
-
-type IdleGroup = {
-  browserContext: playwright.BrowserContext;
-  contexts: Set<Context>;
-  timer?: ReturnType<typeof setTimeout>;
-  closing?: Promise<void>;
-};
-const idleGroups = new WeakMap<playwright.BrowserContext, IdleGroup>();
-
-async function acquireTrace(browserContext: playwright.BrowserContext): Promise<void> {
-  let hub = traceHubs.get(browserContext);
-  if (!hub) {
+async function acquireTrace(browserContext: BrowserContext): Promise<void> {
+  const hub = getOrCreate(traceHubs, browserContext, () => {
     const created: TraceHub = {
       users: 0,
-      ready: browserContext.tracing.start({
-        name: `trace-${createShortGuid()}`,
-        screenshots: false,
-        snapshots: true,
-        sources: false,
-      }),
+      ready: browserContext.tracing.start({ name: `trace-${createShortGuid()}`, screenshots: false, snapshots: true, sources: false }),
     };
-    traceHubs.set(browserContext, created);
     created.ready.catch(() => {
       if (traceHubs.get(browserContext) === created)
         traceHubs.delete(browserContext);
     });
-    hub = created;
-  }
+    return created;
+  });
   hub.users++;
   try {
     await hub.ready;
@@ -155,7 +132,7 @@ async function acquireTrace(browserContext: playwright.BrowserContext): Promise<
   }
 }
 
-async function releaseTrace(browserContext: playwright.BrowserContext): Promise<void> {
+async function releaseTrace(browserContext: BrowserContext): Promise<void> {
   const hub = traceHubs.get(browserContext);
   if (!hub || --hub.users)
     return;
@@ -171,23 +148,6 @@ async function releaseTrace(browserContext: playwright.BrowserContext): Promise<
   }
 }
 
-type BrowserSessionBroker = {
-  open(): Promise<string>;
-  close(id: string): Promise<void>;
-};
-
-type ContextOptions = {
-  tools: ToolInfo[];
-  modalStateTools?: ToolInfo[];
-  config: FullConfig;
-  browserContextFactory: BrowserContextFactory;
-  sessionLog: (() => Promise<SessionLog | undefined>) | undefined;
-  clientInfo: ClientInfo;
-  browserSessions?: BrowserSessionBroker;
-  browserSession?: boolean;
-  browserSessionId?: string;
-};
-
 export class Context {
   readonly tools: ToolInfo[];
   readonly modalStateTools: ToolInfo[];
@@ -198,16 +158,15 @@ export class Context {
   private _tabs: Tab[] = [];
   private _currentTab: Tab | undefined;
   private _clientInfo: ClientInfo;
-
   private _closeBrowserContextPromise: Promise<void> | undefined;
   private _runningTools: RunningTool[] = [];
   private _callsByRelease = new WeakMap<() => void, RunningTool>();
-  private _pageClaims = new Map<playwright.Page, PageClaim>();
+  private _pageClaims = new Map<Page, PageClaim>();
   private _sessionHolds = 0;
   private _lastToolCallEndedAt = -Infinity;
   private _pendingDownloads = new Set<Promise<unknown>>();
   private _openingPages = new Set<Promise<unknown>>();
-  private _openingTab: { attaching: Promise<unknown>, request: Promise<void>, waiting: (AbortSignal | undefined)[] } | undefined;
+  private _openingTab: { attaching: Promise<unknown>; request: Promise<void>; waiting: (AbortSignal | undefined)[] } | undefined;
   private _downloadErrors: string[] = [];
   private _omittedDownloadErrors = 0;
   private _abortController = new AbortController();
@@ -232,33 +191,28 @@ export class Context {
     liveContexts.add(this);
   }
 
-  static async disposeAll() {
-    await Promise.all([...liveContexts].map(ctx => ctx.dispose()));
-  }
+  static async disposeAll() { await Promise.all([...liveContexts].map(ctx => ctx.dispose())); }
 
-  get sessionLog(): SessionLog | undefined {
-    return this._sessionLog;
-  }
+  get sessionLog(): SessionLog | undefined { return this._sessionLog; }
+  tabs(): Tab[] { return this._tabs; }
+  tabListing() { return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() })); }
+  useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
+  tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
+  toolSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal; }
+  recordingActivityAt(): number | undefined { return this._recording?.lastActivityAt; }
+  outputFile(name: string, exclusive = false): Promise<string> { return outputFile(this.config, name, exclusive); }
+  hasPendingDownloads(): boolean { return this._pendingDownloads.size > 0; }
+  hasTool(name: string): boolean { return this.tools.some(tool => tool.schema.name === name); }
+  sharesExternalBrowserContext(): boolean { return !!this._browserContextFactory.sharedContext || ('name' in this._browserContextFactory && this._browserContextFactory.name === 'vscode'); }
+  private _answersDialog(name: string): boolean { return this.modalStateTools.some(tool => tool.schema.name === name && tool.clearsModalState === 'dialog'); }
 
   async resolveSessionLog(): Promise<SessionLog | undefined> {
     this._sessionLog ??= await this.options.sessionLog?.();
     return this._sessionLog;
   }
 
-  tabs(): Tab[] {
-    return this._tabs;
-  }
-
-  tabListing(): { title: string, url: string, current: boolean }[] {
-    return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() }));
-  }
-
   async updateTabTitles(except?: Tab): Promise<void> {
     await Promise.allSettled(this._tabs.filter(tab => tab !== except).map(tab => tab.updateTitle()));
-  }
-
-  useTabs(): Tab[] {
-    return this._tabs.map(tab => this._useTab(tab));
   }
 
   currentTab(forCall?: () => void): Tab | undefined {
@@ -271,33 +225,20 @@ export class Context {
     return open.length === 1 ? open[0] : undefined;
   }
 
-  tabForPage(page: playwright.Page): Tab | undefined {
-    return this._tabs.find(tab => tab.page === page);
-  }
-
   currentTabOrDie(): Tab {
     if (!this._currentTab)
       throw new Error('No open pages available. Use the "browser_navigate" tool to navigate to a page first.');
     return this._useTab(this._currentTab);
   }
 
-  /**
-   * Records that the running tool call acts on `tab`'s page, so a matrix scan
-   * cannot claim it meanwhile, and rejects the call when another context's
-   * scan has claimed it. Outside a tool call this only returns the tab.
-   */
   private _useTab(tab: Tab): Tab {
     const call = activeToolCall.getStore();
     if (call?.context !== this || !this._runningTools.includes(call))
       return tab;
     const claim = pageClaims.get(tab.page);
-    // An open dialog pauses the claimed page until it is answered.
     if (claim && claim.context !== this && !this._answersDialog(call.name))
       throw pageClaimedError(call.name, claim);
-    let calls = pageCalls.get(tab.page);
-    if (!calls)
-      pageCalls.set(tab.page, calls = new Set());
-    calls.add(call);
+    getOrCreate(pageCalls, tab.page, () => new Set()).add(call);
     call.pages.add(tab.page);
     return tab;
   }
@@ -306,28 +247,19 @@ export class Context {
     const attaching = this._ensureBrowserContext();
     const { browserContext } = await attaching;
     if (this._browserContextPromise !== attaching)
-      throw contextClosedWhileOpeningTabError();
+      throw new Error(contextClosedWhileOpeningTabMessage);
     const opening = browserContext.newPage().then(async page => {
       if (this._browserContextPromise !== attaching) {
         await closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
-        throw contextClosedWhileOpeningTabError();
+        throw new Error(contextClosedWhileOpeningTabMessage);
       }
       const tab = this.tabForPage(page);
       if (!tab)
         throw new Error('Failed to register the newly opened tab.');
-      this._currentTab = this._useTab(tab);
-      return tab;
+      return this._currentTab = this._useTab(tab);
     });
     this._openingPages.add(opening);
-    try {
-      return await opening;
-    } finally {
-      this._openingPages.delete(opening);
-    }
-  }
-
-  toolSignal(signal?: AbortSignal) {
-    return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal;
+    try { return await opening; } finally { this._openingPages.delete(opening); }
   }
 
   async manageExistingTab(action: 'select' | 'close', index: number | undefined, actionSignal = this._abortController.signal): Promise<string | undefined> {
@@ -342,7 +274,6 @@ export class Context {
     }
     if (!this._browserContextPromise && this._browserContextFactory.createsEmptyContext)
       throw new Error(`Tab ${index} not found`);
-
     const idleClosing = this._idleClosePromise;
     if (idleClosing)
       await rejectOnAbort(() => idleClosing, actionSignal);
@@ -352,10 +283,7 @@ export class Context {
     actionSignal.throwIfAborted();
     if (this._browserContextPromise !== attaching)
       throw new Error('The browser context closed during tab lookup.');
-    if (action === 'select')
-      await this.selectTab(index);
-    else
-      await this.closeTab(index);
+    await (action === 'select' ? this.selectTab(index) : this.closeTab(index));
     if (idleClosing === this._idleClosePromise)
       this._idleClosePromise = undefined;
     return idleClosing ? idleResumeNotice : undefined;
@@ -367,8 +295,7 @@ export class Context {
       throw new Error(`Tab ${index} not found`);
     this._useTab(tab);
     await tab.page.bringToFront();
-    this._currentTab = tab;
-    return tab;
+    return this._currentTab = tab;
   }
 
   async ensureTab(signal?: AbortSignal): Promise<Tab> {
@@ -377,7 +304,7 @@ export class Context {
     if (!this._currentTab) {
       signal?.throwIfAborted();
       if (this._browserContextPromise !== attaching)
-        throw contextClosedWhileOpeningTabError();
+        throw new Error(contextClosedWhileOpeningTabMessage);
       let opening = this._openingTab;
       if (opening?.attaching !== attaching) {
         const waiting: (AbortSignal | undefined)[] = [];
@@ -387,9 +314,7 @@ export class Context {
           if (this._browserContextPromise === attaching && waiting.some(waiter => !waiter?.aborted))
             return;
           await closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
-          if (this._browserContextPromise !== attaching)
-            throw contextClosedWhileOpeningTabError();
-          throw new Error('The tab request was cancelled.');
+          throw new Error(this._browserContextPromise !== attaching ? contextClosedWhileOpeningTabMessage : 'The tab request was cancelled.');
         });
         opening = this._openingTab = { attaching, request, waiting };
         this._openingPages.add(request);
@@ -410,38 +335,35 @@ export class Context {
   }
 
   async startRecordingOnCurrentTab(): Promise<void> {
-    this._assertRecordingCanStart();
+    this._assertRecordingCanPersist();
+    if (this._recording || this._recordingStartFinished)
+      throw new Error('Recording is already in progress.');
     const { promise: startFinished, resolve: finishStart } = Promise.withResolvers<void>();
     this._recordingStartFinished = startFinished;
     try {
       const tab = await this.ensureTab();
       await tab.page.bringToFront();
-      await this._startRecording();
+      const target: RecordingTarget = { actions: [] as RecordedAction[], pageIndexes: new Map(), state: { stopping: false } };
+      const ready = this._ensureBrowserContext().then(async ({ browserContext }) => {
+        await InputRecorder.startRecording(this, browserContext, target);
+        return browserContext;
+      });
+      const recording: Recording = { target, ready, lastActivityAt: Date.now() };
+      this._recording = recording;
+      try {
+        await ready;
+      } catch (error) {
+        if (this._recording === recording)
+          this._recording = undefined;
+        this._scheduleIdleTimeout();
+        this._closeBrowserContextAfterRecording();
+        throw error;
+      }
     } finally {
       if (this._recordingStartFinished === startFinished)
         this._recordingStartFinished = undefined;
       finishStart();
       this._scheduleIdleTimeout();
-    }
-  }
-
-  private async _startRecording(): Promise<void> {
-    const actions: RecordedAction[] = [];
-    const target: RecordingTarget = { actions, pageIndexes: new Map(), state: { stopping: false } };
-    const ready = this._ensureBrowserContext().then(async ({ browserContext }) => {
-      await InputRecorder.startRecording(this, browserContext, target);
-      return browserContext;
-    });
-    const recording: Recording = { target, ready, lastActivityAt: Date.now() };
-    this._recording = recording;
-    try {
-      await ready;
-    } catch (error) {
-      if (this._recording === recording)
-        this._recording = undefined;
-      this._scheduleIdleTimeout();
-      this._closeBrowserContextAfterRecording();
-      throw error;
     }
   }
 
@@ -457,8 +379,7 @@ export class Context {
     const { promise: stopFinished, resolve: finishStop } = Promise.withResolvers<void>();
     this._recordingStops.add(stopFinished);
     try {
-      const browserContext = await recording.ready;
-      await InputRecorder.stopRecording(this, browserContext, recording.target);
+      await InputRecorder.stopRecording(this, await recording.ready, recording.target);
       return recording.target.actions.map(action => action.code.trim()).filter(Boolean);
     } finally {
       this._recordingStops.delete(stopFinished);
@@ -466,10 +387,6 @@ export class Context {
       this._markActivity();
       this._closeBrowserContextAfterRecording();
     }
-  }
-
-  recordingActivityAt(): number | undefined {
-    return this._recording?.lastActivityAt;
   }
 
   markRecordingActivity(): void {
@@ -482,22 +399,16 @@ export class Context {
       throw new Error('Recording over stateless HTTP requires a browserSessionId. Call browser_session_open, then pass its browserSessionId to browser_start_recording and browser_stop_recording. Shared-context modes that cannot open browser sessions require a stateful MCP connection.');
   }
 
-  private _assertRecordingCanStart(): void {
-    this._assertRecordingCanPersist();
-    if (this._recording || this._recordingStartFinished)
-      throw new Error('Recording is already in progress.');
-  }
-
   async selectTabIfOpen(tab: Tab): Promise<void> {
-    const index = this._tabs.indexOf(tab);
-    if (index !== -1)
-      await this.selectTab(index);
+    const i = this._tabs.indexOf(tab);
+    if (i !== -1)
+      await this.selectTab(i);
   }
 
   async closeTabIfOpen(tab: Tab): Promise<void> {
-    const index = this._tabs.indexOf(tab);
-    if (index !== -1)
-      await this.closeTab(index);
+    const i = this._tabs.indexOf(tab);
+    if (i !== -1)
+      await this.closeTab(i);
   }
 
   async closeTab(index: number | undefined): Promise<string> {
@@ -510,38 +421,30 @@ export class Context {
     return url;
   }
 
-  async outputFile(name: string, exclusive = false): Promise<string> {
-    return outputFile(this.config, name, exclusive);
-  }
-
   browserSessions(): BrowserSessionBroker {
     if (!this.options.browserSessions)
       throw new Error('Browser session management is not available in this environment.');
     return this.options.browserSessions;
   }
 
-  private _onPageCreated(page: playwright.Page) {
+  private _onPageCreated(page: Page) {
     this._closeAfterRecording = false;
-    const tab = new Tab(this, page, tab => this._onPageClosed(tab));
+    const tab = new Tab(this, page, closedTab => {
+      const index = this._tabs.indexOf(closedTab);
+      if (index === -1)
+        return;
+      this._tabs.splice(index, 1);
+      if (this._currentTab === closedTab)
+        this._currentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
+      if (!this._tabs.length) {
+        if (this._recording || this._recordingStops.size)
+          this._closeAfterRecording = true;
+        else
+          void this.closeBrowserContext();
+      }
+    });
     this._tabs.push(tab);
-    if (!this._currentTab)
-      this._currentTab = tab;
-  }
-
-  private _onPageClosed(tab: Tab) {
-    const index = this._tabs.indexOf(tab);
-    if (index === -1)
-      return;
-    this._tabs.splice(index, 1);
-
-    if (this._currentTab === tab)
-      this._currentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
-    if (!this._tabs.length) {
-      if (this._recording || this._recordingStops.size)
-        this._closeAfterRecording = true;
-      else
-        void this.closeBrowserContext();
-    }
+    this._currentTab ??= tab;
   }
 
   async closeBrowserContext() {
@@ -549,8 +452,7 @@ export class Context {
       await this._idleClosePromise;
       this._idleClosePromise = undefined;
     }
-    if (!this._closeBrowserContextPromise)
-      this._closeBrowserContextPromise = this._closeBrowserContextImpl().catch(logUnhandledError);
+    this._closeBrowserContextPromise ??= this._closeBrowserContextImpl().catch(logUnhandledError);
     await this._closeBrowserContextPromise;
     this._closeBrowserContextPromise = undefined;
   }
@@ -562,27 +464,21 @@ export class Context {
     void this.closeBrowserContext();
   }
 
-  /**
-   * With `ignoreCancelableHolds`, work held past its call (a restore waiting
-   * on a dialog) does not count: closing the browser context cancels it.
-   */
   isRunningTool(options?: { ignoreCancelableHolds?: boolean }) {
     const calls = options?.ignoreCancelableHolds ? this._runningTools.filter(call => !call.held) : this._runningTools;
     return calls.length > 0 || this._sessionHolds > 0;
   }
 
   isRunningToolForRecording(buffered: boolean): boolean {
-    return this._runningTools.some(({ name }) => !recorderControlTools.has(name)) || buffered && Date.now() - this._lastToolCallEndedAt <= recorderBufferMs;
+    return this._runningTools.some(({ name }) => !recorderControlTools.has(name)) || (buffered && Date.now() - this._lastToolCallEndedAt <= recorderBufferMs);
   }
 
   trackPendingDownload(promise: Promise<unknown>, filename?: string): void {
     const settled = promise.catch(error => {
-      if (this._downloadErrors.length < maxRetainedDownloadErrors) {
-        const label = filename ? ` "${filename}"` : '';
-        this._downloadErrors.push(formatDownloadError(`Failed to save download${label}: ${errorMessage(error)}`));
-      } else {
+      if (this._downloadErrors.length < maxRetainedDownloadErrors)
+        this._downloadErrors.push(formatDownloadError(`Failed to save download${filename ? ` "${filename}"` : ''}: ${errorMessage(error)}`));
+      else
         ++this._omittedDownloadErrors;
-      }
       logUnhandledError(error);
     });
     this._pendingDownloads.add(settled);
@@ -593,10 +489,6 @@ export class Context {
     });
   }
 
-  hasPendingDownloads(): boolean {
-    return this._pendingDownloads.size > 0;
-  }
-
   takeDownloadErrors(): string[] {
     const errors = this._downloadErrors.splice(0);
     if (this._omittedDownloadErrors)
@@ -605,27 +497,10 @@ export class Context {
     return errors;
   }
 
-  private async _waitForOpeningPages(): Promise<void> {
-    if (this._openingPages.size)
-      await settleWithin(Promise.allSettled([...this._openingPages]), pageCloseTimeoutMs);
-  }
-
-  private async _waitForPendingDownloads(): Promise<void> {
-    const deadline = Date.now() + pendingDownloadDrainTimeoutMs;
-    while (this._pendingDownloads.size) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0)
-        return;
-      await settleWithin(Promise.all([...this._pendingDownloads]), remaining);
-    }
-  }
-
   beginToolCall(name: string, exclusive = false): () => void {
     if (exclusive && this._runningTools.length > 0)
       throw new Error(`Tool "${name}" is busy because it requires exclusive access to this browser context and other tool calls are running.`);
     const exclusiveCall = this._runningTools.find(call => call.exclusive);
-    // An open dialog pauses the page, so the exclusive call cannot progress
-    // until it is answered; the dialog tool only answers it.
     if (exclusiveCall && !this._answersDialog(name) && !(exclusiveCall.held && teardownTools.has(name)))
       throw new Error(`Tool "${name}" is busy because "${exclusiveCall.name}" requires exclusive access to this browser context.`);
     const call: RunningTool = { name, exclusive, context: this, pages: new Set() };
@@ -644,22 +519,12 @@ export class Context {
     return release;
   }
 
-  /**
-   * Runs the handler of the call `endToolCall` admitted, so the pages it
-   * resolves through this context are checked against, and block, page claims.
-   */
   runToolCall<T>(endToolCall: () => void, work: () => Promise<T>): Promise<T> {
     const call = this._callsByRelease.get(endToolCall);
     return call ? activeToolCall.run(call, work) : work();
   }
 
-  /**
-   * Keeps a tool's exclusive access after its call returns, until work it left
-   * running settles or the browser context closes.
-   */
   holdExclusiveUntil(name: string, work: Promise<unknown>): void {
-    // Registered directly: the call that owns the work is still running and
-    // would itself make an exclusive admission check fail.
     const hold: RunningTool = { name, exclusive: true, context: this, held: true, pages: new Set() };
     this._runningTools.push(hold);
     this._scheduleIdleTimeout();
@@ -671,20 +536,16 @@ export class Context {
     });
   }
 
-  /**
-   * Claims a page for an exclusive call, so calls from other MCP contexts
-   * sharing it are rejected until the claim is released or this context's
-   * browser context closes, which aborts `canceled`. Refused while another
-   * call, in any context, is still using the page.
-   */
-  claimPage(name: string, page: playwright.Page): { release: () => void, canceled: AbortSignal } {
+  claimPage(name: string, page: Page): { release: () => void; canceled: AbortSignal } {
     const existing = pageClaims.get(page);
     if (existing)
       throw pageClaimedError(name, existing);
     const self = activeToolCall.getStore();
     const busy = [...pageCalls.get(page) ?? []].find(call => call !== self);
-    if (busy)
-      throw pageInUseError(name, busy, this);
+    if (busy) {
+      const owner = busy.context === this ? '' : ', started by another client sharing this browser,';
+      throw new Error(`Tool "${name}" is busy because "${busy.name}"${owner} is still running on this page, and "${name}" requires exclusive access to it. Retry once that call finishes.`);
+    }
     const claim: PageClaim = { name, context: this, canceled: new AbortController() };
     pageClaims.set(page, claim);
     this._pageClaims.set(page, claim);
@@ -697,26 +558,10 @@ export class Context {
     return { release, canceled: claim.canceled.signal };
   }
 
-  sharesExternalBrowserContext(): boolean {
-    const factory = this._browserContextFactory;
-    return !!factory.sharedContext || ('name' in factory && factory.name === 'vscode');
-  }
-
-  hasTool(name: string): boolean {
-    return this.tools.some(tool => tool.schema.name === name);
-  }
-
-  private _answersDialog(name: string): boolean {
-    return this.modalStateTools.some(tool => tool.schema.name === name && tool.clearsModalState === 'dialog');
-  }
-
   beginSessionHold(): () => void {
     this._sessionHolds++;
     this._scheduleIdleTimeout();
-    return releaseOnce(() => {
-      this._sessionHolds--;
-      this._markActivity();
-    });
+    return releaseOnce(() => { this._sessionHolds--; this._markActivity(); });
   }
 
   async resumeAfterIdle(): Promise<string | undefined> {
@@ -742,19 +587,17 @@ export class Context {
     if (group.closing || !group.contexts.size)
       return;
     let deadline = 0;
-    for (const context of group.contexts) {
-      if (!context.config.timeouts.idle || context.options.browserSession || context.isRunningTool() || context.hasPendingDownloads() || context._recording || context._recordingStartFinished || context._recordingStops.size)
+    for (const ctx of group.contexts) {
+      if (!ctx.config.timeouts.idle || ctx.options.browserSession || ctx.isRunningTool() || ctx.hasPendingDownloads() || ctx._recording || ctx._recordingStartFinished || ctx._recordingStops.size)
         return;
-      deadline = Math.max(deadline, context._lastActivityAt + context.config.timeouts.idle);
+      deadline = Math.max(deadline, ctx._lastActivityAt + ctx.config.timeouts.idle);
     }
     group.timer = setTimeout(() => {
       group.timer = undefined;
       const contexts = [...group.contexts];
-      group.closing = Promise.all(contexts.map(context => context.closeBrowserContext())).then(() => {
-        idleGroups.delete(group.browserContext);
-      });
-      for (const context of contexts)
-        context._idleClosePromise = group.closing;
+      group.closing = Promise.all(contexts.map(ctx => ctx.closeBrowserContext())).then(() => { idleGroups.delete(group.browserContext); });
+      for (const ctx of contexts)
+        ctx._idleClosePromise = group.closing;
       void group.closing.catch(logUnhandledError);
     }, Math.max(0, deadline - Date.now()));
     group.timer.unref?.();
@@ -763,19 +606,22 @@ export class Context {
   private async _closeBrowserContextImpl() {
     if (!this._browserContextPromise)
       return;
-
-    testDebug('close context');
-
     const promise = this._browserContextPromise;
     this._browserContextPromise = undefined;
-
     await promise.then(async ({ browserContext, close, closeStarting }) => {
       closeStarting?.();
-      await this._waitForPendingDownloads();
+      const drainDeadline = Date.now() + pendingDownloadDrainTimeoutMs;
+      while (this._pendingDownloads.size) {
+        const remaining = drainDeadline - Date.now();
+        if (remaining <= 0)
+          break;
+        await settleWithin(Promise.all([...this._pendingDownloads]), remaining);
+      }
       if (this._recording)
         await this.stopRecording().catch(logUnhandledError);
       await Promise.all(this._recordingStops);
-      await this._waitForOpeningPages();
+      if (this._openingPages.size)
+        await settleWithin(Promise.allSettled([...this._openingPages]), pageCloseTimeoutMs);
       this._detachFromBrowserContext();
       try {
         if (this.config.saveTrace)
@@ -796,8 +642,6 @@ export class Context {
   }
 
   private _detachFromBrowserContext() {
-    // Work held past its call cannot finish on a closed context; dropping it
-    // keeps this context usable and other contexts' pages unclaimed.
     this._runningTools = this._runningTools.filter(call => !call.held);
     for (const [page, claim] of this._pageClaims) {
       claim.canceled.abort(new Error('The browser context closed.'));
@@ -824,9 +668,7 @@ export class Context {
   private _ensureBrowserContext() {
     if (!this._browserContextPromise) {
       this._browserContextPromise = this._setupBrowserContext();
-      this._browserContextPromise.catch(() => {
-        this._browserContextPromise = undefined;
-      });
+      this._browserContextPromise.catch(() => { this._browserContextPromise = undefined; });
     }
     return this._browserContextPromise;
   }
@@ -842,11 +684,7 @@ export class Context {
       await closingGroup;
       return this._setupBrowserContext();
     }
-    let group = idleGroups.get(result.browserContext);
-    if (!group) {
-      group = { browserContext: result.browserContext, contexts: new Set() };
-      idleGroups.set(result.browserContext, group);
-    }
+    const group = getOrCreate(idleGroups, result.browserContext, () => ({ browserContext: result.browserContext, contexts: new Set<Context>() }));
     group.contexts.add(this);
     this._idleGroup = group;
     this._markActivity();
@@ -861,7 +699,7 @@ export class Context {
       }
       for (const page of browserContext.pages())
         this._onPageCreated(page);
-      const onPage = (page: playwright.Page) => this._onPageCreated(page);
+      const onPage = (page: Page) => this._onPageCreated(page);
       browserContext.on('page', onPage);
       this._contextCleanups.push(() => browserContext.off('page', onPage));
       if (this.config.saveTrace)

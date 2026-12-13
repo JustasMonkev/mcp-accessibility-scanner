@@ -26,49 +26,37 @@ const debugLogger = debug('pw:mcp:relay');
 
 export class ExtensionContextFactory implements BrowserContextFactory {
   readonly sharedContext = true;
+  readonly appliesStorageState = false;
+  readonly sessionsUnsupportedReason = '--extension works through the browser you are already running and uses its existing context, which every session would share (same tabs, cookies and storage).';
+
+  constructor(private readonly _browser: ExtensionBrowserOptions) {}
+
   get attachNeedsUser(): boolean {
     return !process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
   }
-  readonly appliesStorageState = false;
-  readonly sessionsUnsupportedReason = '--extension works through the browser you are already running and uses its existing context, which every session would share (same tabs, cookies and storage).';
-  private readonly _browser: ExtensionBrowserOptions;
-
-  constructor(browser: ExtensionBrowserOptions) {
-    this._browser = browser;
-  }
 
   async createContext(clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<ContextHandle> {
-    const browser = await this._obtainBrowser(clientInfo, abortSignal);
-    return {
-      browserContext: browser.contexts()[0],
-      close: async () => {
-        debugLogger('close() called for browser context');
-        await browser.close();
-      }
-    };
-  }
-
-  private async _obtainBrowser(clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<playwright.Browser> {
-    const relay = await this._startRelay(abortSignal);
+    abortSignal.throwIfAborted();
+    const httpServer = await startHttpServer({}, abortSignal);
+    const relay = new CDPRelayServer(httpServer, this._browser);
+    const stop = () => relay.stop();
+    abortSignal.addEventListener('abort', stop, { once: true });
+    httpServer.once('close', () => abortSignal.removeEventListener('abort', stop));
+    debugLogger(`CDP relay server started, extension endpoint: ${relay.extensionEndpoint()}.`);
     try {
       await relay.ensureExtensionConnectionForMCPContext(clientInfo, abortSignal);
       const browser = await playwright.chromium.connectOverCDP(relay.cdpEndpoint());
-      browser.on('disconnected', () => relay.stop());
-      return browser;
+      browser.on('disconnected', stop);
+      return {
+        browserContext: browser.contexts()[0],
+        close: async () => {
+          debugLogger('close() called for browser context');
+          await browser.close();
+        },
+      };
     } catch (error) {
       relay.stop();
       throw error;
     }
-  }
-
-  private async _startRelay(abortSignal: AbortSignal) {
-    abortSignal.throwIfAborted();
-    const httpServer = await startHttpServer({}, abortSignal);
-    const cdpRelayServer = new CDPRelayServer(httpServer, this._browser);
-    const stop = () => cdpRelayServer.stop();
-    abortSignal.addEventListener('abort', stop, { once: true });
-    httpServer.once('close', () => abortSignal.removeEventListener('abort', stop));
-    debugLogger(`CDP relay server started, extension endpoint: ${cdpRelayServer.extensionEndpoint()}.`);
-    return cdpRelayServer;
   }
 }

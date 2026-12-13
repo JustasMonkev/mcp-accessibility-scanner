@@ -15,16 +15,12 @@
  */
 
 const splitList = (separator: string) => (value: string | undefined): string[] | undefined =>
-  value ? value.split(separator).map(v => v.trim()) : undefined;
+  value ? value.split(separator).map(item => item.trim()) : undefined;
 
 export const semicolonSeparatedList = splitList(';');
-
-export function uploadDirectoryList(value: string | undefined): string[] | undefined {
-  return value === '' ? [] : semicolonSeparatedList(value);
-}
-
 export const commaSeparatedList = splitList(',');
-
+export const uploadDirectoryList = (value: string | undefined): string[] | undefined =>
+  value === '' ? [] : semicolonSeparatedList(value);
 export function toolNameList(value: string | undefined): string[] | undefined {
   if (value === undefined)
     return undefined;

@@ -38,17 +38,10 @@ import { runVSCodeTools } from './vscode/host.js';
 
 import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
 import type { CLIOptions, FullConfig } from './config.js';
-import type { BrowserContextFactory } from './browser/browserContextFactory.js';
 
 export type ProgramOptions = CLIOptions & { connectTool?: boolean; vscode?: boolean };
 
-type ProgramContext = {
-  config: FullConfig;
-  browserContextFactory: BrowserContextFactory;
-  extensionContextFactory: ExtensionContextFactory;
-};
-
-async function resolveProgramContext(options: ProgramOptions, extensionProviderReachable?: boolean): Promise<ProgramContext> {
+async function resolveProgramContext(options: ProgramOptions, extensionProviderReachable?: boolean) {
   const config = await resolveCLIConfig(options);
   assertNetworkPolicySupported(config, !options.extension);
   const reachable = extensionProviderReachable ?? Boolean(options.extension || (options.connectTool && !options.vscode));
@@ -72,12 +65,9 @@ async function resolveProgramContext(options: ProgramOptions, extensionProviderR
     assertExtensionOptionReachable('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION');
   const extensionContextFactory = new ExtensionContextFactory({
     browserChannel: config.browser.launchOptions.channel || 'chrome',
-    userDataDir: config.browser.userDataDir,
-    executablePath: config.browser.launchOptions.executablePath,
-    profileDirName: config.browser.profileDirName,
-    tabGroup: config.tabGroup,
-    closeTabsOnDisconnect: config.closeTabsOnDisconnect,
-    protocolVersion: extensionProtocolVersion,
+    userDataDir: config.browser.userDataDir, executablePath: config.browser.launchOptions.executablePath,
+    profileDirName: config.browser.profileDirName, tabGroup: config.tabGroup,
+    closeTabsOnDisconnect: config.closeTabsOnDisconnect, protocolVersion: extensionProtocolVersion,
   });
   if (options.extension)
     assertStorageStateSupported(config, extensionContextFactory, '--extension attaches to the browser you are already running and uses the context it already has; --isolated does not change that. Drop the storage state and sign in in that browser before auditing.');
@@ -87,90 +77,56 @@ async function resolveProgramContext(options: ProgramOptions, extensionProviderR
   return { config, browserContextFactory, extensionContextFactory };
 }
 
-function browserBackendFactory(
-  config: FullConfig,
-  browserContextFactory: BrowserContextFactory,
-  names: Pick<mcpServer.ServerBackendFactory, 'name' | 'title' | 'nameInConfig' | 'skills' | 'telemetry'>
-): mcpServer.ServerBackendFactory {
-  const sessionRegistry = new BrowserSessionRegistry();
-  return {
-    ...names,
-    telemetrySession: sessionRegistry.peek,
-    version: packageJSON.version,
-    instructions: serverInstructions(config),
-    redactUrlParams: config.redactUrlParams,
-    create: () => new BrowserServerBackend(config, browserContextFactory, sessionRegistry),
-    createStateless: () => new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext: true }),
-  };
-}
-
-function parseInteractiveLine(line: string): { toolName: string, json: string } {
-  const spaceIndex = line.indexOf(' ');
-  if (spaceIndex === -1)
-    return { toolName: line, json: '{}' };
-  return { toolName: line.substring(0, spaceIndex), json: line.substring(spaceIndex + 1).trim() };
-}
-
 const startTelemetry = async (config: FullConfig) =>
   config.telemetry?.enabled ? new (await import('./telemetry.js')).Telemetry(config).initialize() : undefined;
 
 export async function runServer(options: ProgramOptions): Promise<void> {
   const exitCleanups: Array<() => Promise<void>> = [];
   setupExitWatchdog(exitCleanups);
-
   const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(options);
-
   const telemetry = await startTelemetry(config);
   if (telemetry)
     exitCleanups.push(() => telemetry.shutdown());
   const skills = await mcpServer.loadBundledSkills();
-  if (options.vscode) {
-    await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);
-    return;
-  }
+  if (options.vscode)
+    return await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);
 
+  const sessionRegistry = new BrowserSessionRegistry();
+  const baseFactory = { telemetry, skills, telemetrySession: sessionRegistry.peek, version: packageJSON.version, redactUrlParams: config.redactUrlParams };
   if (options.connectTool) {
-    const sessionRegistry = new BrowserSessionRegistry();
-    const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => [
-      {
-        name: 'default',
-        description: 'Starts standalone browser',
-        connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext })),
-      },
-      {
-        name: 'extension',
-        description: 'Connect to a browser using the Playwright MCP extension',
-        validate: () => {
-          assertNetworkPolicySupported(config, false);
-          assertStorageStateSupported(config, extensionContextFactory, 'The "extension" method works through the browser you are already running and uses the context it already has. Stay on the "default" method, or restart without the storage state and sign in in that browser.');
+    const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => {
+      const connect = (contextFactory: typeof browserContextFactory | typeof extensionContextFactory) =>
+        () => mcpServer.wrapInProcess(new BrowserServerBackend(config, contextFactory, sessionRegistry, { ephemeralDefaultContext }));
+      return [
+        { name: 'default', description: 'Starts standalone browser', connect: connect(browserContextFactory) },
+        {
+          name: 'extension', description: 'Connect to a browser using the Playwright MCP extension',
+          validate: () => {
+            assertNetworkPolicySupported(config, false);
+            assertStorageStateSupported(config, extensionContextFactory, 'The "extension" method works through the browser you are already running and uses the context it already has. Stay on the "default" method, or restart without the storage state and sign in in that browser.');
+          },
+          connect: connect(extensionContextFactory),
         },
-        connect: () => mcpServer.wrapInProcess(new BrowserServerBackend(config, extensionContextFactory, sessionRegistry, { ephemeralDefaultContext })),
-      },
-    ];
+      ];
+    };
     const sharedSelection: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders(false) };
     exitCleanups.push(() => sharedSelection.slot.dispose());
-    const factory: mcpServer.ServerBackendFactory = {
-      name: 'Playwright w/ switch',
-      telemetry,
-      telemetrySession: sessionRegistry.peek,
-      nameInConfig: 'playwright-switch',
-      version: packageJSON.version,
-      redactUrlParams: config.redactUrlParams,
-      skills,
+    return await start({
+      ...baseFactory, name: 'Playwright w/ switch', nameInConfig: 'playwright-switch',
       create: () => new ProxyBackend(makeProviders(false), undefined, config),
       createStateless: () => new ProxyBackend(makeProviders(true), sharedSelection, config),
-    };
-    await start(factory, config.server);
-    return;
+    }, config.server);
   }
 
   const factory = options.extension ? extensionContextFactory : browserContextFactory;
-  await start(browserBackendFactory(config, factory, {
-    skills, telemetry,
+  await start({
+    ...baseFactory, instructions: serverInstructions(config),
     ...(options.extension
       ? { name: 'Playwright w/ extension', title: 'Accessibility Scanner (browser extension)', nameInConfig: 'playwright-extension' }
       : { name: 'Playwright', title: 'Accessibility Scanner', nameInConfig: 'playwright' }),
-  }), config.server);
+    create: () => new BrowserServerBackend(config, factory, sessionRegistry),
+    createStateless: () => new BrowserServerBackend(config, factory, sessionRegistry, { ephemeralDefaultContext: true }),
+  }, config.server);
 }
 
 export async function listTools(parentOptions: ProgramOptions): Promise<void> {
@@ -186,41 +142,25 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
   const backend = new BrowserServerBackend(config, parentOptions.extension ? extensionContextFactory : browserContextFactory);
   const redactSecrets = createUrlRedactor(config.redactUrlParams);
   const inFlightLines = new Set<Promise<void>>();
-  // Signals and Ctrl+C cancel: shutdown starts at once, without waiting
-  // for running calls. Only the natural end of input waits for them (below).
   const telemetry = await startTelemetry(config);
   const handleExit = setupExitWatchdog([async () => telemetry?.shutdown()], { exitOnStdinClose: false });
-  await backend.initialize(
-      { notifyToolListChanged: async () => {} },
-      { name: 'interactive-cli', version: packageJSON.version },
-  );
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'interactive-cli', version: packageJSON.version });
 
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   printToStdout('Interactive mode. Type "<tool-name> <json>" to call a tool. Ctrl+D to exit.');
-
-  const prompt = () => rl.prompt();
   rl.setPrompt('> ');
-  prompt();
+  rl.prompt();
 
   const handleLine = async (line: string) => {
     try {
       const trimmed = line.trim();
       if (!trimmed)
         return;
-
-      const { toolName, json: jsonStr } = parseInteractiveLine(trimmed);
+      const spaceIndex = trimmed.indexOf(' ');
+      const toolName = spaceIndex === -1 ? trimmed : trimmed.slice(0, spaceIndex);
+      const jsonStr = spaceIndex === -1 ? '{}' : trimmed.slice(spaceIndex + 1).trim();
       let args: Record<string, unknown>;
-      try {
-        args = JSON.parse(jsonStr) as Record<string, unknown>;
-      } catch {
-        printToStderr(`Invalid JSON: ${jsonStr}`);
-        return;
-      }
-
+      try { args = JSON.parse(jsonStr) as Record<string, unknown>; } catch { return printToStderr(`Invalid JSON: ${jsonStr}`); }
       try {
         const call = () => backend.callTool(toolName, args);
         const session = telemetry && !toolName.startsWith('webmcp_') && typeof args?.browserSessionId === 'string' ? backend.peekSession(args.browserSessionId) ?? {} : backend;
@@ -233,24 +173,14 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
         printToStderr(`Error: ${String(error)}`);
       }
     } finally {
-      prompt();
+      rl.prompt();
     }
   };
   rl.on('line', line => {
     const handled = handleLine(line).catch(logUnhandledError);
     inFlightLines.add(handled);
     void handled.finally(() => inFlightLines.delete(handled));
-  });
-
-  // Ctrl+C at the prompt reaches readline, not the process: cancel too.
-  rl.on('SIGINT', () => {
-    void handleExit();
-  });
-  rl.on('close', () => {
-    // End of input: calls still running finish (and are logged) under
-    // their own tool deadlines. Shutdown, and with it the watchdog, starts
-    // only afterwards, so the watchdog bounds disposal and log flushing
-    // instead of cutting a long call (and that cleanup) short.
+  }).on('SIGINT', () => { void handleExit(); }).on('close', () => {
     void (async () => {
       while (inFlightLines.size)
         await Promise.all(inFlightLines);
@@ -259,12 +189,12 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
   });
 }
 
-// Test hook: subprocess tests shorten the watchdog to prove it no longer
-// races running calls.
 const exitWatchdogMs = Number(process.env.PWMCP_EXIT_WATCHDOG_MS_FOR_TEST) || 15000;
 
 function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdinClose = true } = {}) {
   let isExiting = false;
+  const flushed = (stream: NodeJS.WriteStream) => new Promise<void>(resolve =>
+    stream.writable ? stream.once('error', () => resolve()).write('', () => resolve()) : resolve());
   const handleExit = async () => {
     if (isExiting)
       return;
@@ -274,33 +204,13 @@ function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdi
     const disposing = Context.disposeAll().catch(logUnhandledError);
     await Promise.all(cleanups.map(cleanup => cleanup().catch(logUnhandledError)));
     await disposing;
-    // Session recording batches its writes; persist the final batch and
-    // its snapshot files before the process exits.
     await SessionLog.flushAll().catch(logUnhandledError);
-    // Printed output may still sit in the stream buffers of a piped stdout or
-    // stderr whose reader is slow; process.exit() would drop it. The watchdog
-    // above bounds this wait.
     await Promise.all([flushed(process.stdout), flushed(process.stderr)]);
     process.exit(0);
   };
-
   const onExit = () => { void handleExit(); };
   if (exitOnStdinClose)
     process.stdin.on('close', onExit);
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
-    process.on(signal, onExit);
+  (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).forEach(signal => process.on(signal, onExit));
   return handleExit;
-}
-
-// Resolves once everything written to the stream before it has been handed to
-// the OS: writes complete in order, so the callback of an empty write marks it.
-// A reader that already went away (EPIPE) has nothing left to receive; the
-// error listener keeps that from crashing the exit.
-function flushed(stream: NodeJS.WriteStream): Promise<void> {
-  return new Promise(resolve => {
-    if (!stream.writable)
-      resolve();
-    else
-      stream.once('error', () => resolve()).write('', () => resolve());
-  });
 }

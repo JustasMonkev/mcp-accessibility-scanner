@@ -15,9 +15,7 @@
  */
 
 import crypto from 'node:crypto';
-
 import { logUnhandledError } from '../utils/log.js';
-
 import type { Context } from './context.js';
 
 const defaultSessionTtlMs = 30 * 60 * 1000;
@@ -29,25 +27,22 @@ export function browserSessionTtlMs(): number {
   return Number.isFinite(parsed) ? parsed : defaultSessionTtlMs;
 }
 
-type SessionEntry = {
-  context: Context;
-  lastUsedAt: number;
-};
+type SessionEntry = { context: Context; lastUsedAt: number };
 
 export class BrowserSessionRegistry {
   private _sessions = new Map<string, SessionEntry>();
-  private _ttlMs: number;
   private _reaper: NodeJS.Timeout | undefined;
 
-  constructor(ttlMs: number = browserSessionTtlMs()) {
-    this._ttlMs = ttlMs;
-  }
+  constructor(private _ttlMs = browserSessionTtlMs()) {}
 
   open(createContext: (id: string) => Context, sessionsUnsupportedReason?: string): string {
     BrowserSessionRegistry.checkSessionsSupported(sessionsUnsupportedReason);
     const id = `bs_${crypto.randomUUID()}`;
     this._sessions.set(id, { context: createContext(id), lastUsedAt: Date.now() });
-    this._ensureReaper();
+    if (!this._reaper && this._ttlMs > 0 && this._sessions.size) {
+      this._reaper = setInterval(() => this._reap(), Math.min(this._ttlMs, 60_000));
+      this._reaper.unref?.();
+    }
     return id;
   }
 
@@ -95,14 +90,6 @@ export class BrowserSessionRegistry {
     return entry;
   }
 
-  private _ensureReaper(): void {
-    if (this._reaper || this._ttlMs <= 0 || !this._sessions.size)
-      return;
-    const interval = Math.min(this._ttlMs, 60_000);
-    this._reaper = setInterval(() => this._reap(), interval);
-    this._reaper.unref?.();
-  }
-
   private _stopReaperIfIdle(): void {
     if (!this._sessions.size && this._reaper) {
       clearInterval(this._reaper);
@@ -117,13 +104,11 @@ export class BrowserSessionRegistry {
         entry.lastUsedAt = now;
         continue;
       }
-      const recordingActivityAt = entry.context.recordingActivityAt();
-      if (recordingActivityAt !== undefined && now - recordingActivityAt < this._ttlMs)
-        continue;
+      const recordingAt = entry.context.recordingActivityAt();
       const idleFor = now - entry.lastUsedAt;
-      if (idleFor < this._ttlMs)
-        continue;
-      if (entry.context.hasPendingDownloads() && idleFor < this._ttlMs * 2)
+      if ((recordingAt !== undefined && now - recordingAt < this._ttlMs)
+          || idleFor < this._ttlMs
+          || (entry.context.hasPendingDownloads() && idleFor < this._ttlMs * 2))
         continue;
       this._sessions.delete(id);
       void entry.context.dispose().catch(logUnhandledError);

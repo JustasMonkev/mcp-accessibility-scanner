@@ -19,49 +19,32 @@ import { defineTabTool } from '../tool.js';
 
 const dialogAlreadyClosedMessage = /no dialog is showing|dialog which is already handled/i;
 
-function isDialogAlreadyClosedError(error: unknown): boolean {
-  return error instanceof Error && dialogAlreadyClosedMessage.test(error.message);
-}
-
-const handleDialog = defineTabTool({
-  capability: 'core',
-
-  schema: {
-    name: 'browser_handle_dialog',
-    title: 'Handle a dialog',
-    description: 'Handle a dialog',
-    inputSchema: z.object({
-      accept: z.boolean().describe('Whether to accept the dialog.'),
-      promptText: z.string().optional().describe('The text of the prompt in case of a prompt dialog.'),
-    }),
-    type: 'destructive',
-  },
-
-  handle: async (tab, params, response) => {
-    response.setIncludeSnapshot();
-
-    const dialogState = tab.modalStates().find(state => state.type === 'dialog');
-    if (!dialogState)
-      throw new Error('No dialog visible');
-
-    tab.clearModalState(dialogState);
-    await tab.waitForCompletionWithModalOpen(async () => {
-      try {
-        if (params.accept)
-          await dialogState.dialog.accept(params.promptText);
-        else
-          await dialogState.dialog.dismiss();
-      } catch (error) {
-        if (!isDialogAlreadyClosedError(error))
-          throw error;
-        response.addResult('The dialog was already closed out of band; cleared its leftover state.');
-      }
-    });
-  },
-
-  clearsModalState: 'dialog',
-});
-
 export default [
-  handleDialog,
+  defineTabTool({
+    capability: 'core',
+    clearsModalState: 'dialog',
+    schema: {
+      name: 'browser_handle_dialog', title: 'Handle a dialog', description: 'Handle a dialog', type: 'destructive',
+      inputSchema: z.object({
+        accept: z.boolean().describe('Whether to accept the dialog.'),
+        promptText: z.string().optional().describe('The text of the prompt in case of a prompt dialog.'),
+      }),
+    },
+    handle: async (tab, params, response) => {
+      response.setIncludeSnapshot();
+      const dialogState = tab.modalStates().find(state => state.type === 'dialog');
+      if (!dialogState)
+        throw new Error('No dialog visible');
+      tab.clearModalState(dialogState);
+      await tab.waitForCompletionWithModalOpen(async () => {
+        try {
+          await (params.accept ? dialogState.dialog.accept(params.promptText) : dialogState.dialog.dismiss());
+        } catch (error) {
+          if (!(error instanceof Error) || !dialogAlreadyClosedMessage.test(error.message))
+            throw error;
+          response.addResult('The dialog was already closed out of band; cleared its leftover state.');
+        }
+      });
+    },
+  }),
 ];

@@ -17,13 +17,6 @@
 import debug from 'debug';
 
 const errorsDebug = debug('pw:mcp:errors');
-
-export function logUnhandledError(error: unknown) {
-  errorsDebug(error);
-}
-
+export const logUnhandledError = (error: unknown) => { errorsDebug(error); };
 export const testDebug = debug('pw:mcp:test');
-
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);

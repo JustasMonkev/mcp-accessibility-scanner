@@ -18,33 +18,22 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as mcpServer from '../mcp/server.js';
 import { BrowserServerBackend } from '../browserServerBackend.js';
 import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from './browserContextFactory.js';
-import type { FullConfig } from '../config.js';
 import { printToStderr } from '../utils/terminal.js';
+import type { FullConfig } from '../config.js';
 
-async function main(config: FullConfig, connectionString: string, lib: string) {
-  const error = validateBrowserConnectLib(lib) ?? validateBrowserConnectConnectionString(connectionString);
-  if (error) {
-    printToStderr(`browser_connect: ${error}`);
-    process.exit(1);
-  }
-  // Both supported library names use the same bundled runtime.
-  const playwright = await import('playwright-core');
-  const factory = new VSCodeBrowserContextFactory(config, playwright, connectionString);
-  await mcpServer.connect(
-      {
-        name: 'Playwright MCP',
-        nameInConfig: 'playwright-vscode',
-        create: () => new BrowserServerBackend(config, factory),
-        redactUrlParams: config.redactUrlParams,
-        version: 'unused'
-      },
-      new StdioServerTransport(),
-      false
-  );
+const config: FullConfig = JSON.parse(process.argv[2]);
+const connectionString = process.argv[3];
+const lib = process.argv[4];
+const error = validateBrowserConnectLib(lib) ?? validateBrowserConnectConnectionString(connectionString);
+if (error) {
+  printToStderr(`browser_connect: ${error}`);
+  process.exit(1);
 }
-
-await main(
-    JSON.parse(process.argv[2]),
-    process.argv[3],
-    process.argv[4]
+// Both supported library names use the same bundled runtime.
+const playwright = await import('playwright-core');
+const factory = new VSCodeBrowserContextFactory(config, playwright, connectionString);
+await mcpServer.connect(
+    { name: 'Playwright MCP', nameInConfig: 'playwright-vscode', create: () => new BrowserServerBackend(config, factory), redactUrlParams: config.redactUrlParams, version: 'unused' },
+    new StdioServerTransport(),
+    false,
 );

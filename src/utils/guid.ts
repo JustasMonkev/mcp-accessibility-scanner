@@ -29,14 +29,6 @@ function randomHex(bytes: number): string {
   return randomPool.toString('hex', start, randomOffset);
 }
 
-export function createGuid(): string {
-  return randomHex(16);
-}
-
-export function createShortGuid(): string {
-  return randomHex(4);
-}
-
-export function createHash(data: string): string {
-  return crypto.hash('sha256', data).slice(0, 7);
-}
+export const createGuid = (): string => randomHex(16);
+export const createShortGuid = (): string => randomHex(4);
+export const createHash = (data: string): string => crypto.hash('sha256', data).slice(0, 7);
