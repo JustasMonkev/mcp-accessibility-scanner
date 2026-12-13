@@ -1,4 +1,5 @@
 import { defineRule } from "@oxlint/plugins";
+import { resolveVariable } from "../shared/scope.ts";
 
 import type { ESTree } from "@oxlint/plugins";
 
@@ -55,34 +56,23 @@ export const noPlaywrightNamespaceTypesRule = defineRule({
 		},
 	},
 	createOnce(context) {
-		const playwrightNamespaces = new Map<string, string>();
-
 		return {
-			Program() {
-				playwrightNamespaces.clear();
-			},
 			ImportDeclaration(node) {
 				const source = node.source.value;
-				if (typeof source !== "string" || !playwrightPackages.has(source)) return;
-				for (const specifier of node.specifiers) {
-					if (specifier.type !== "ImportNamespaceSpecifier") continue;
-					playwrightNamespaces.set(specifier.local.name, source);
-					if (node.importKind === "type") {
-						context.report({
-							node,
-							messageId: "namespaceTypeImport",
-							data: { source },
-						});
-					}
-				}
+				if (node.importKind !== "type" || !playwrightPackages.has(source)) return;
+				if (node.specifiers.some(specifier => specifier.type === "ImportNamespaceSpecifier"))
+					context.report({ node, messageId: "namespaceTypeImport", data: { source } });
 			},
 			TSQualifiedName(node) {
 				if (node.parent?.type === "TSQualifiedName") return;
 				if (isInsideTypeQuery(node)) return;
 				const root = leftmostIdentifier(node);
 				if (root === null) return;
-				const source = playwrightNamespaces.get(root.name);
-				if (source === undefined) return;
+				const binding = resolveVariable(context.sourceCode, root)?.defs[0];
+				if (binding?.type !== "ImportBinding" || binding.node.type !== "ImportNamespaceSpecifier") return;
+				if (binding.parent?.type !== "ImportDeclaration") return;
+				const source = binding.parent.source.value;
+				if (!playwrightPackages.has(source)) return;
 				context.report({
 					node,
 					messageId: "namespaceTypeRef",
@@ -94,7 +84,7 @@ export const noPlaywrightNamespaceTypesRule = defineRule({
 				});
 			},
 			TSImportType(node) {
-				if (!node.qualifier) return;
+				if (!node.qualifier || isInsideTypeQuery(node)) return;
 				const source = node.source.value;
 				if (!playwrightPackages.has(source)) return;
 				context.report({

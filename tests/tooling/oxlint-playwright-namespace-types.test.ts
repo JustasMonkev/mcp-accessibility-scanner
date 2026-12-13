@@ -23,7 +23,7 @@ import { makeTempDir } from '../helpers/fixtures.js';
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
-const oxlintBin = path.join(repoRoot, 'node_modules', '.bin', process.platform === 'win32' ? 'oxlint.cmd' : 'oxlint');
+const oxlintBin = path.join(repoRoot, 'node_modules', 'oxlint', 'bin', 'oxlint');
 const oxlintConfig = path.join(repoRoot, '.oxlintrc.json');
 
 async function lintSnippet(code: string, relativePath = 'sample.ts') {
@@ -32,7 +32,7 @@ async function lintSnippet(code: string, relativePath = 'sample.ts') {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `// Copyright\n${code}\n`, 'utf8');
   try {
-    const { stdout } = await execFileAsync(oxlintBin, ['--config', oxlintConfig, '--format', 'json', file], { cwd: repoRoot });
+    const { stdout } = await execFileAsync(process.execPath, [oxlintBin, '--config', oxlintConfig, '--format', 'json', file], { cwd: repoRoot });
     return JSON.parse(stdout).diagnostics as { code: string; message: string }[];
   } catch (error) {
     const stdout = (error as { stdout?: string }).stdout ?? '';
@@ -62,6 +62,20 @@ export function fn(page: playwright.Page) { return [page, playwright.chromium]; 
     expect(matches[0].message).toContain('`Page` directly instead of `playwright.Page`');
   });
 
+  it('resolves later namespace imports without flagging shadowed names', async () => {
+    const diagnostics = await lintSnippet(`
+export type Alias = pw.Page;
+import * as pw from 'playwright-core';
+export namespace Local {
+  export namespace pw { export type Browser = string; }
+  export type Alias = pw.Browser;
+}
+`);
+    const matches = diagnostics.filter(d => d.code === 'anti-slop(no-playwright-namespace-types)');
+    expect(matches).toHaveLength(1);
+    expect(matches[0].message).toContain('pw.Page');
+  });
+
   it('rejects inline import("playwright-core").Page types', async () => {
     const diagnostics = await lintSnippet(`
 export type P = import('playwright-core').Page;
@@ -76,6 +90,7 @@ export type P = import('playwright-core').Page;
 import * as playwright from 'playwright-core';
 import type { Browser, Page } from 'playwright-core';
 export type Mod = typeof import('playwright-core');
+export type InlineChromium = typeof import('playwright-core').chromium;
 export type Chromium = typeof playwright.chromium;
 export function fn(page: Page, browser: Browser) { return [page, browser, playwright.chromium]; }
 `);
@@ -96,7 +111,7 @@ async function lintSrcRuleSnippet(code: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `// Copyright\n${code}\n`, 'utf8');
   try {
-    const { stdout } = await execFileAsync(oxlintBin, ['--config', configPath, '--format', 'json', file], { cwd: dir });
+    const { stdout } = await execFileAsync(process.execPath, [oxlintBin, '--config', configPath, '--format', 'json', file], { cwd: dir });
     return JSON.parse(stdout).diagnostics as { code: string; message: string }[];
   } catch (error) {
     const stdout = (error as { stdout?: string }).stdout ?? '';

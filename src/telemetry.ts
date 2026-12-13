@@ -250,7 +250,8 @@ export class Telemetry {
     if (remote && isSpanContextValid(remote))
       return remote;
     const active = this._otlp === 'host' ? trace.getActiveSpan()?.spanContext() : undefined;
-    return active && isSpanContextValid(active) ? active : undefined;
+    if (active && isSpanContextValid(active))
+      return { traceId: active.traceId, spanId: active.spanId, traceFlags: active.traceFlags, isRemote: active.isRemote };
   }
 
   private _startSpan(session: Session, name: string, attributes: Attributes, parent?: SpanContext, kind = SpanKind.INTERNAL) {
