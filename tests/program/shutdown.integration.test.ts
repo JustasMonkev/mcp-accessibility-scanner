@@ -86,7 +86,9 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
     const sentinel = path.join(profile, 'caller-owned.txt');
     await fs.writeFile(sentinel, 'retain');
     await fs.writeFile(path.join(directory, 'config.json'), JSON.stringify({ browser: { isolated, userDataDir: isolated ? undefined : profile, launchOptions: { channel: 'chromium' } } }));
-    const child = spawn(process.execPath, [path.join(buildDir, 'cli.js'), '--headless', '--browser', 'chromium', '--config', path.join(directory, 'config.json')], {
+    const interruptCall = isolated && trigger === 'SIGTERM';
+    const args = interruptCall ? ['--otel', '--output-dir', directory] : [];
+    const child = spawn(process.execPath, [path.join(buildDir, 'cli.js'), '--headless', '--browser', 'chromium', '--config', path.join(directory, 'config.json'), ...args], {
       stdio: 'pipe',
       env: { PATH: process.env.PATH, TMPDIR: temporary, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH },
     });
@@ -144,6 +146,11 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       pids = descendants(child.pid!);
       expect(pids.length).toBeGreaterThan(0);
       const browserDirectories = (await fs.readdir(temporary)).filter(name => name.startsWith('playwright')).map(name => path.join(temporary, name));
+      if (interruptCall) {
+        const params = { name: 'browser_evaluate', arguments: { function: '() => new Promise(() => {})' } };
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params }) + '\n');
+        expect((await call('ping', {})).error, stderr).toBeUndefined();
+      }
       if (trigger === 'stdin') {
         child.stdin.end();
       } else if (Array.isArray(trigger)) {
@@ -158,6 +165,15 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       for (const browserDirectory of browserDirectories)
         await expect(fs.stat(browserDirectory)).rejects.toThrow();
       expect(await fs.readFile(sentinel, 'utf8')).toBe('retain');
+      if (interruptCall) {
+        const root = path.join(directory, 'telemetry');
+        const [run] = (await fs.readdir(root)).filter(name => name.startsWith('run-'));
+        const events = await fs.readFile(path.join(root, run, 'events.jsonl'), 'utf8');
+        expect(events.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
+          { tool: 'browser_navigate', status: 'success' },
+          { tool: 'browser_evaluate', status: 'cancelled' },
+        ]);
+      }
     } finally {
       await cleanup();
     }

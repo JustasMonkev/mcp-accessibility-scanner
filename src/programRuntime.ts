@@ -90,11 +90,12 @@ async function resolveProgramContext(options: ProgramOptions, extensionProviderR
 function browserBackendFactory(
   config: FullConfig,
   browserContextFactory: BrowserContextFactory,
-  names: Pick<mcpServer.ServerBackendFactory, 'name' | 'title' | 'nameInConfig' | 'skills'>
+  names: Pick<mcpServer.ServerBackendFactory, 'name' | 'title' | 'nameInConfig' | 'skills' | 'telemetry'>
 ): mcpServer.ServerBackendFactory {
   const sessionRegistry = new BrowserSessionRegistry();
   return {
     ...names,
+    telemetrySession: sessionRegistry.peek,
     version: packageJSON.version,
     instructions: serverInstructions(config),
     redactUrlParams: config.redactUrlParams,
@@ -110,19 +111,21 @@ function parseInteractiveLine(line: string): { toolName: string, json: string } 
   return { toolName: line.substring(0, spaceIndex), json: line.substring(spaceIndex + 1).trim() };
 }
 
+const startTelemetry = async (config: FullConfig) =>
+  config.telemetry?.enabled ? new (await import('./telemetry.js')).Telemetry(config).initialize() : undefined;
+
 export async function runServer(options: ProgramOptions): Promise<void> {
   const exitCleanups: Array<() => Promise<void>> = [];
-  setupExitWatchdog(async () => {
-    for (const cleanup of exitCleanups)
-      await cleanup().catch(logUnhandledError);
-    await Context.disposeAll();
-  });
+  setupExitWatchdog(exitCleanups);
 
   const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(options);
 
+  const telemetry = await startTelemetry(config);
+  if (telemetry)
+    exitCleanups.push(() => telemetry.shutdown());
   const skills = await mcpServer.loadBundledSkills();
   if (options.vscode) {
-    await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills);
+    await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);
     return;
   }
 
@@ -148,6 +151,8 @@ export async function runServer(options: ProgramOptions): Promise<void> {
     exitCleanups.push(() => sharedSelection.slot.dispose());
     const factory: mcpServer.ServerBackendFactory = {
       name: 'Playwright w/ switch',
+      telemetry,
+      telemetrySession: sessionRegistry.peek,
       nameInConfig: 'playwright-switch',
       version: packageJSON.version,
       redactUrlParams: config.redactUrlParams,
@@ -160,16 +165,11 @@ export async function runServer(options: ProgramOptions): Promise<void> {
   }
 
   const factory = options.extension ? extensionContextFactory : browserContextFactory;
-  await start(browserBackendFactory(config, factory, options.extension ? {
-    name: 'Playwright w/ extension',
-    title: 'Accessibility Scanner (browser extension)',
-    nameInConfig: 'playwright-extension',
-    skills,
-  } : {
-    name: 'Playwright',
-    title: 'Accessibility Scanner',
-    nameInConfig: 'playwright',
-    skills,
+  await start(browserBackendFactory(config, factory, {
+    skills, telemetry,
+    ...(options.extension
+      ? { name: 'Playwright w/ extension', title: 'Accessibility Scanner (browser extension)', nameInConfig: 'playwright-extension' }
+      : { name: 'Playwright', title: 'Accessibility Scanner', nameInConfig: 'playwright' }),
   }), config.server);
 }
 
@@ -188,7 +188,8 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
   const inFlightLines = new Set<Promise<void>>();
   // Signals and Ctrl+C cancel: shutdown starts at once, without waiting
   // for running calls. Only the natural end of input waits for them (below).
-  const handleExit = setupExitWatchdog(undefined, { exitOnStdinClose: false });
+  const telemetry = await startTelemetry(config);
+  const handleExit = setupExitWatchdog([async () => telemetry?.shutdown()], { exitOnStdinClose: false });
   await backend.initialize(
       { notifyToolListChanged: async () => {} },
       { name: 'interactive-cli', version: packageJSON.version },
@@ -221,7 +222,9 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
       }
 
       try {
-        const result = redactToolResult(await backend.callTool(toolName, args), redactSecrets);
+        const call = () => backend.callTool(toolName, args);
+        const session = telemetry && !toolName.startsWith('webmcp_') && typeof args?.browserSessionId === 'string' ? backend.peekSession(args.browserSessionId) ?? {} : backend;
+        const result = redactToolResult(await (telemetry ? telemetry.call(session, toolName, call) : call()), redactSecrets);
         for (const item of result.content ?? []) {
           if (item.type === 'text')
             printToStdout(item.text);
@@ -260,14 +263,17 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
 // races running calls.
 const exitWatchdogMs = Number(process.env.PWMCP_EXIT_WATCHDOG_MS_FOR_TEST) || 15000;
 
-function setupExitWatchdog(cleanup: () => Promise<void> = () => Context.disposeAll(), { exitOnStdinClose = true } = {}) {
+function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdinClose = true } = {}) {
   let isExiting = false;
   const handleExit = async () => {
     if (isExiting)
       return;
     isExiting = true;
     setTimeout(() => process.exit(0), exitWatchdogMs);
-    await Promise.resolve().then(cleanup).catch(logUnhandledError);
+    process.stdin.pause();
+    const disposing = Context.disposeAll().catch(logUnhandledError);
+    await Promise.all(cleanups.map(cleanup => cleanup().catch(logUnhandledError)));
+    await disposing;
     // Session recording batches its writes; persist the final batch and
     // its snapshot files before the process exits.
     await SessionLog.flushAll().catch(logUnhandledError);

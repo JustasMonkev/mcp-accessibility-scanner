@@ -1,3 +1,4 @@
+import { measure } from '../../utils/telemetry.js';
 import fs from 'node:fs';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 
@@ -41,7 +42,7 @@ export async function writeJsonReport(
   report: unknown,
   resource: { name: string; title: string; description: string }
 ): Promise<JsonReportResource> {
-  await fs.promises.writeFile(path, JSON.stringify(report, null, 2), 'utf-8');
+  await measure('report.write', () => fs.promises.writeFile(path, JSON.stringify(report, null, 2), 'utf-8'));
   return fileResource(response, path, { ...resource, mimeType: 'application/json' });
 }
 

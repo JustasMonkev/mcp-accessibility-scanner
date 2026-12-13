@@ -303,6 +303,16 @@ describe('CLI server startup, stdio clients and process lifecycle', () => {
     expect(stderr).toContain('"Authorization": "Bearer <YOUR_AUTH_TOKEN>"');
   });
 
+  it('survives a telemetry warning when the stderr reader is already gone', async () => {
+    const child = spawn(process.execPath, [...cliArgs, '--otel', 'interactive'], {
+      env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid', OTEL_SDK_DISABLED: 'false' },
+      timeout: 15_000,
+    });
+    child.stderr.destroy();
+    child.stdin.end();
+    expect(await new Promise(resolve => child.once('exit', resolve))).toBe(0);
+  });
+
   it('exits cleanly on SIGTERM when the stdout reader is already gone', async () => {
     // Flushing stdout at exit must not turn a closed pipe (EPIPE) into a crash.
     const child = spawn(process.execPath, [...cliArgs, '--host', '127.0.0.1', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -407,7 +417,7 @@ describe('interactive session recording', () => {
   }
 
   const sessionText = (outputDir: string) => {
-    const [sessionFolder] = fs.readdirSync(outputDir);
+    const [sessionFolder] = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
     return fs.readFileSync(path.join(outputDir, sessionFolder, 'session.md'), 'utf-8');
   };
 
@@ -439,9 +449,9 @@ describe('interactive session recording', () => {
     expect(repl.child.exitCode).toBe(0);
   }, 40_000);
 
-  it('starts shutdown on SIGTERM without waiting for a running call', async () => {
+  it('records an interrupted call on SIGTERM without waiting for its tool timeout', async () => {
     const outputDir = makeTempDirSync('mcp-interactive-sigterm-');
-    const repl = await startNavigatedRepl(outputDir);
+    const repl = await startNavigatedRepl(outputDir, { PLAYWRIGHT_MCP_OTEL: '1', OTEL_SDK_DISABLED: 'true' });
     repl.child.stdin.write('browser_wait_for {"time":20}\nbrowser_wait_for {not json}\n');
     await vi.waitFor(() => expect(repl.stderr()).toContain('Invalid JSON: {not json}'));
     repl.child.kill('SIGTERM');
@@ -449,6 +459,13 @@ describe('interactive session recording', () => {
     await repl.exited;
     expect(repl.stdout()).not.toContain('Waited for 20 seconds');
     expect(sessionText(outputDir)).toContain('### Tool call: browser_navigate');
+    const root = path.join(outputDir, 'telemetry');
+    const [run] = fs.readdirSync(root).filter(name => name.startsWith('run-'));
+    const events = fs.readFileSync(path.join(root, run, 'events.jsonl'), 'utf8');
+    expect(events.trim().split('\n').map(line => JSON.parse(line))).toMatchObject([
+      { tool: 'browser_navigate', status: 'success' },
+      { tool: 'browser_wait_for', status: 'cancelled' },
+    ]);
   }, 40_000);
 });
 

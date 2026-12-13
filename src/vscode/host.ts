@@ -245,7 +245,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
   }
 }
 
-export async function runVSCodeTools(config: FullConfig, registerExitCleanup?: (cleanup: () => Promise<void>) => void, skills?: SkillsExtension) {
+export async function runVSCodeTools(config: FullConfig, registerExitCleanup?: (cleanup: () => Promise<void>) => void, skills?: SkillsExtension, telemetry?: mcpServer.ServerBackendFactory['telemetry']) {
   const browserContextFactory = contextFactory(config);
   const sessionRegistry = new BrowserSessionRegistry();
   const sharedSlot = new SharedClientSlot();
@@ -256,6 +256,8 @@ export async function runVSCodeTools(config: FullConfig, registerExitCleanup?: (
     new VSCodeProxyBackend(config, () => mcpServer.wrapInProcess(new BrowserServerBackend(config, browserContextFactory, sessionRegistry, { ephemeralDefaultContext })), slot);
   const serverBackendFactory: mcpServer.ServerBackendFactory = {
     name: 'Playwright w/ vscode',
+    telemetry,
+    telemetrySession: sessionRegistry.peek,
     nameInConfig: 'playwright-vscode',
     version: packageJSON.version,
     redactUrlParams: config.redactUrlParams,

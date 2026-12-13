@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { measure } from '../utils/telemetry.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type * as playwright from 'playwright-core';
@@ -260,8 +261,14 @@ export class Context {
     return this._tabs.map(tab => this._useTab(tab));
   }
 
-  currentTab(): Tab | undefined {
-    return this._currentTab;
+  currentTab(forCall?: () => void): Tab | undefined {
+    if (!forCall)
+      return this._currentTab;
+    const pages = this._callsByRelease.get(forCall)?.pages;
+    const open = this._tabs.filter(tab => pages?.has(tab.page) && !tab.page.isClosed());
+    if (this._currentTab && open.includes(this._currentTab))
+      return this._currentTab;
+    return open.length === 1 ? open[0] : undefined;
   }
 
   tabForPage(page: playwright.Page): Tab | undefined {
@@ -319,8 +326,11 @@ export class Context {
     }
   }
 
-  async manageExistingTab(action: 'select' | 'close', index: number | undefined, signal?: AbortSignal): Promise<string | undefined> {
-    const actionSignal = signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal;
+  toolSignal(signal?: AbortSignal) {
+    return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal;
+  }
+
+  async manageExistingTab(action: 'select' | 'close', index: number | undefined, actionSignal = this._abortController.signal): Promise<string | undefined> {
     actionSignal.throwIfAborted();
     if (index === undefined) {
       if (action === 'select')
@@ -780,7 +790,7 @@ export class Context {
   }
 
   async dispose() {
-    this._abortController.abort('MCP context disposed');
+    this._abortController.abort(new DOMException('MCP context disposed', 'AbortError'));
     await this.closeBrowserContext();
     liveContexts.delete(this);
   }
@@ -825,7 +835,7 @@ export class Context {
     if (this._closeBrowserContextPromise)
       throw new Error('Another browser context is being closed.');
     assertNetworkPolicySupported(this.config, this._browserContextFactory.ownsBrowser === true);
-    const result = await this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession });
+    const result = await measure('browser.initialize', () => this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession }));
     const closingGroup = idleGroups.get(result.browserContext)?.closing;
     if (closingGroup) {
       await result.close();

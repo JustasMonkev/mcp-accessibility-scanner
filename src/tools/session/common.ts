@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { measure } from '../../utils/telemetry.js';
 import { z } from 'zod';
 import { defineTabTool, defineTool } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
@@ -101,7 +102,7 @@ const navigate = defineTool({
   },
   handle: async (context, params, response) => {
     const tab = await context.ensureTab();
-    await tab.navigate(params.url, { returnOnDialog: true });
+    await measure('page.navigate', () => tab.navigate(params.url, { returnOnDialog: true }));
     response.setIncludeSnapshot();
     if (!tab.modalStates().length)
       response.addCode(`await page.goto(${javascript.quote(params.url)});`);

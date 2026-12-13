@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { observations, measure } from '../../utils/telemetry.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import RE2 from 're2';
@@ -21,7 +22,7 @@ import { z } from 'zod';
 import { defineTabTool, defineTool, generateLocator, mouseButtonSchema, resolveLocator } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 import { prepareUploadFiles } from './files.js';
-import { axeFilters, axeScanOptions, axeScanSchema, prepareAxeResults, runAxeScan, unscannedFrameLines } from '../audits/axe.js';
+import { axeFilters, axeScanOptions, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, unscannedFrameLines } from '../audits/axe.js';
 import { stageScanFindings } from '../audits/scanFindings.js';
 import { truncateDataUrls } from '../../utils/dataUrl.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
@@ -77,9 +78,10 @@ const scanPage = defineTool({
 
   handle: async (context, params, response) => {
     const tab = context.currentTabOrDie();
-    const results = await runAxeScan(tab.page, axeScanOptions(params));
+    const results = await measure('page.scan', () => runAxeScan(tab.page, axeScanOptions(params)));
 
     const violations = prepareAxeResults(results.violations, params.maxNodesPerViolation);
+    await observations.getStore()?.page(tab.page, false, summarizeAxeViolations(violations.deduped));
     const incomplete = params.includeIncomplete ? prepareAxeResults(results.incomplete, params.maxNodesPerViolation) : undefined;
     const annotationLines = params.annotateScreenshot
       ? await annotateAndScreenshot(tab, violations.deduped, response)

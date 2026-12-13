@@ -22,10 +22,12 @@ import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import { InProcessTransport } from './inProcessTransport.js';
 import { createUrlRedactor, redactToolResult } from '../utils/url/urlRedaction.js';
 import { logUnhandledError } from '../utils/log.js';
+import { observations } from '../utils/telemetry.js';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
 import type { SkillCatalog, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import type { Config } from '../../config.js';
+import type { Telemetry } from '../telemetry.js';
 export type { Server } from '@modelcontextprotocol/server';
 export type { Tool, CallToolResult, CallToolRequest } from '@modelcontextprotocol/server';
 
@@ -73,6 +75,8 @@ export interface ServerBackend {
 }
 
 type ServerMetadata = {
+  telemetry?: Telemetry;
+  telemetrySession?: (id: string) => object | undefined;
   title?: string;
   instructions?: string;
   redactUrlParams?: readonly string[];
@@ -104,7 +108,7 @@ type ServerOptions = ServerMetadata & { heartbeatReady?: Promise<void> };
 
 export function createServer(name: string, version: string, backend: ServerBackend, runHeartbeat: boolean, options?: ServerOptions): Server {
   const redactSecrets = createUrlRedactor(options?.redactUrlParams);
-  // McpServer only to host the skills extension's resource template; tools stay
+  // McpServer hosts the skills and optional telemetry resources; tools stay
   // on the low-level handlers below. Declaring `tools` in the constructor
   // options would install McpServer's own tools/* handlers, so register the
   // capability on the inner Server instead.
@@ -119,6 +123,7 @@ export function createServer(name: string, version: string, backend: ServerBacke
     },
   });
   options?.skills?.attach(mcp);
+  options?.telemetry?.attach(mcp, options.telemetrySession);
   const ensureInitialized = backendInitializer(server, backend);
 
   server.setRequestHandler('tools/list', async (_request, ctx) => {
@@ -149,6 +154,7 @@ export function createServer(name: string, version: string, backend: ServerBacke
     } catch (error) {
       if (ProtocolError.isInstance(error))
         throw error;
+      observations.getStore()?.failure(error);
       return redactToolResult({
         content: [{ type: 'text', text: '### Result\n' + String(error) }],
         isError: true,

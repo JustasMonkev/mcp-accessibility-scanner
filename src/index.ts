@@ -42,5 +42,21 @@ export async function createConnection(userConfig: Config = {}, contextGetter?: 
       return { browserContext, close: () => browserContext.close() };
     },
   } : contextFactory(config);
-  return mcpServer.createServer('Playwright', packageJSON.version, new BrowserServerBackend(config, factory), false, { title: 'Accessibility Scanner', instructions: serverInstructions(config), redactUrlParams: config.redactUrlParams, skills: await mcpServer.loadBundledSkills() });
+  const telemetry = config.telemetry?.enabled ? await new (await import('./telemetry.js')).Telemetry(config).initialize(true) : undefined;
+  const backend = new BrowserServerBackend(config, factory);
+  const server = mcpServer.createServer('Playwright', packageJSON.version, backend, false, {
+    title: 'Accessibility Scanner', instructions: serverInstructions(config), redactUrlParams: config.redactUrlParams,
+    skills: await mcpServer.loadBundledSkills(), telemetry, telemetrySession: backend.peekSession,
+  });
+  if (telemetry) {
+    const close = server.close.bind(server);
+    server.close = async () => {
+      try {
+        await close();
+      } finally {
+        await telemetry.shutdown();
+      }
+    };
+  }
+  return server;
 }

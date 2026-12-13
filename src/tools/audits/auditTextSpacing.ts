@@ -3,6 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
+import { measure } from '../../utils/telemetry.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { defineTabTool } from '../tool.js';
@@ -244,7 +245,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
 
   let completed = 0;
   const outcomes = await withConcurrency(frames, async frame => {
-    const outcome = await measureFrame(frame, params.maxElements, layerName);
+    const outcome = await measure('spacing.measure', () => measureFrame(frame, params.maxElements, layerName), true);
     completed++;
     await response.reportProgress({ progress: completed, total: frames.length, message: `Measured text spacing in ${completed}/${frames.length} frame(s)` });
     return outcome;

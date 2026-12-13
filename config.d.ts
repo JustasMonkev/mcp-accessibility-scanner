@@ -41,6 +41,17 @@ export type ToolCapability =
  * relative to the server working directory. CLI > environment > config file.
  */
 export type Config = {
+  /** Optional, local-first observability. Screenshots can contain sensitive data. */
+  telemetry?: {
+    enabled?: boolean;
+    detail?: 'standard' | 'detailed';
+    screenshots?: 'off' | 'failures' | 'audits' | 'all';
+    maxScreenshots?: number;
+    maxStorageMb?: number;
+    maxTotalStorageMb?: number;
+    retentionDays?: number;
+  };
+
   tabGroup?: boolean;
 
   /**

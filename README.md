@@ -470,6 +470,59 @@ When the server runs with `--port`, it sends MCP heartbeat pings after a Streama
 
 Clients on the MCP 2026-07-28 revision no longer send the `initialize` handshake. With `--port`, requests carrying the revision's per-request `_meta` envelope are served natively on the 2026-07-28 protocol: `server/discover` is answered (so clients negotiating with `versionNegotiation: 'auto'` or a `2026-07-28` pin connect directly), results carry `resultType` and the SEP-2549 cache fields — dynamic browser tool lists use the conservative `ttlMs: 0` default instead of a one-hour cache — and the SEP-2243 standard headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`) are validated against the request body. Older handshake-free clients (2025-era requests without the envelope) are served statelessly as before. In both cases requests receive no heartbeat pings, and in the modes where the server creates browser contexts itself each request runs against a fresh default browser session: with the default persistent profile the per-request default context runs in its own disposable profile (like an explicit browser session), so parallel handshake-free requests do not contend for the stable profile — and the stable profile's sign-in state is not visible to them — while `--isolated`, remote endpoints and isolated CDP modes mint a fresh context per request anyway. Modes that reuse one live browser context are the exception: `--extension` (and a `browser_connect` or VS Code session switched to a connected-browser provider) and CDP attach without `--isolated` serve every handshake-free request from the same shared context, so its tabs, cookies and storage persist across requests — the same sharing that makes these modes refuse `browser_session_open` (in `--vscode` serving the session tools are the exception: they are host-scoped and keep running against the default provider even while switched — see [Browser Session Tools](#browser-session-tools)). With a pinned `--cdp-launch-port`, only one launched application can be served at a time, so a second handshake-free request arriving while another request's browser context is still live is rejected with a clear error instead of silently attaching to the first request's application. With `--user-data-dir`, each handshake-free request launches a browser in the one configured profile: the profile's state persists across requests, and parallel requests contend for its browser lock and can fail with "Browser is already in use". Elsewhere, browser state that must persist across handshake-free requests belongs in an explicit browser session — a `browserSessionId` handle minted by `browser_session_open` in one request resolves in later ones (see [Browser Session Tools](#browser-session-tools)). Clients that do send `initialize` keep the classic `Mcp-Session-Id` session behavior unchanged. When several such stateful clients are connected at once in the default persistent-profile mode, the first client's default context holds the stable profile — concurrent clients' default contexts run in their own disposable profiles (without the stable profile's sign-in state) until it is freed, instead of failing with "Browser is already in use".
 
+## Tool telemetry and OpenTelemetry
+
+Telemetry is **off by default** and independent of Playwright traces and session logging. No collector is required. For local-only recording, unset any inherited `OTEL_EXPORTER_OTLP_ENDPOINT` or set `OTEL_SDK_DISABLED=true` in the scanner environment. Add `--otel`, restart the scanner with the updated settings, then reconnect. Reconnecting to a running HTTP server does not reload its arguments or environment.
+
+```json
+{
+  "mcpServers": {
+    "accessibility-scanner": {
+      "command": "mcp-accessibility-scanner",
+      "args": ["--headless", "--isolated", "--otel", "--output-dir", "./a11y-output"]
+    }
+  }
+}
+```
+
+**Local privacy:** by default this captures viewport PNGs for audits, each scanned crawl page and matrix variant, and failed actions where a page is available. Screenshots may show credentials, form entries or private data. Use `--otel-screenshots off` before scanning sensitive pages. Local HTTP(S) URLs keep the origin and path, not credentials, query strings or fragments. Paths can still identify people or contain secrets. Use a private output directory; keep it out of source control and public CI artifacts.
+
+| CLI | Environment | JSON field under `telemetry` | Default |
+| --- | --- | --- | --- |
+| `--otel` | `PLAYWRIGHT_MCP_OTEL` | `enabled` | `false` |
+| `--otel-detail` | `PLAYWRIGHT_MCP_OTEL_DETAIL` | `detail` | `standard` or opt into `detailed` |
+| `--otel-screenshots` | `PLAYWRIGHT_MCP_OTEL_SCREENSHOTS` | `screenshots` | `audits`; also `off`, `failures`, `all` |
+| `--otel-max-screenshots` | `PLAYWRIGHT_MCP_OTEL_MAX_SCREENSHOTS` | `maxScreenshots` | 100 per run |
+| `--otel-max-storage-mb` | `PLAYWRIGHT_MCP_OTEL_MAX_STORAGE_MB` | `maxStorageMb` | 250 MiB of screenshots per run |
+| `--otel-max-total-storage-mb` | `PLAYWRIGHT_MCP_OTEL_MAX_TOTAL_STORAGE_MB` | `maxTotalStorageMb` | 2048 MiB per output directory |
+| `--otel-retention-days` | `PLAYWRIGHT_MCP_OTEL_RETENTION_DAYS` | `retentionDays` | unset: no automatic deletion |
+
+CLI overrides environment, then config file, per field. Numeric limits must be positive integers. The screenshot policy affects only telemetry images, not screenshots requested by tools. `failures` captures failed calls and Axe scans with violations. For a failed call, the scanner uses the current tab if the call used it. Otherwise, it takes a screenshot only if exactly one tab used by that call is still open. A scan that finds violations still counts as a successful execution. Screenshots take time; their separate phase is included in elapsed wall time.
+
+### Inspect a run
+
+Each connection or explicit browser session gets its own run, rotated after 30 minutes idle, never during an active tool call. A stateless HTTP request without an explicit browser session starts fresh. Look under `<outputDir>/telemetry/run-*/` for `summary.md`, `summary.json`, `events.jsonl` and optional `screenshots/`. Set a persistent `--output-dir` to compare runs; the default temporary path changes between launches. Each completed call updates the in-memory summary and queues disk writes. Counts by severity are affected Axe nodes across pages/variants, not unique defects. Nested and concurrent phases overlap.
+
+When VS Code switches to a separate browser provider process, the host records call timing and outcomes, but not that process's internal phases, page statistics or screenshots.
+
+Read these session-scoped, uncached MCP resources while the scanner runs:
+
+- `telemetry://current/summary` — calls, Axe counts, timing and outcomes.
+- `telemetry://current/performance` — per-tool totals, means, maxima, phase totals and slow-call diagnostics.
+- `telemetry://current/errors` — errors, cancellations and timeouts by tool.
+
+For an explicit browser session, pass its live handle in `params._meta.browserSessionId` on resource reads. Without a handle, only the connection's default run is visible. Resources never serve screenshots, URLs or historical files. The bundled `telemetry-analysis` skill explains how to compare authorized local runs without repeating scans.
+
+Storage limits cover scanner telemetry, not ordinary reports. The scanner skips screenshots first, then drops records if necessary. Limits are per output directory, not machine-wide. Temporary summary files left by an interrupted write count toward the limit. Optional age-based cleanup runs during writes and only removes known telemetry files in expired runs whose owning process has exited. Use a local filesystem, not a directory shared between hosts. Persistence and export are best effort: bounded queues, deduplicated stderr warnings and a bounded shutdown flush protect scanning when a collector or disk is unavailable.
+
+### Export traces and metrics
+
+On a shutdown signal or MCP stdin closure, the CLI cancels browser work before flushing telemetry. Interactive EOF still waits for running commands. Telemetry allows up to one second for interrupted calls to finish, records any still pending as cancelled, then flushes local writes and CLI exporters within a three-second total budget. If the collector rejects the final batch, the scanner updates export health in both local summaries from `configured` to `degraded` within that budget. When embedding the scanner, await `server.close()` on the server returned by `createConnection()`. Host providers stay running.
+
+To send CLI traces and metrics, enable `--otel` **and** set `OTEL_EXPORTER_OTLP_ENDPOINT` to an OTLP/HTTP base URL (for example `http://127.0.0.1:4318`). The built-in exporters append `/v1/traces` and `/v1/metrics`. Without that variable the CLI stays local. Use HTTPS for remote collectors. The scanner does not start a collector. For programmatic use, `createConnection({ telemetry: { enabled: true, detail: 'detailed' } })` writes local artifacts and uses the host's registered OpenTelemetry providers; it never installs or shuts down global providers.
+
+The MCP `tools/call` middleware emits allowlisted spans, duration histograms (`mcp.server.operation.duration`, seconds) and counters (`scanner.tool.calls`, `scanner.pages.scanned`, `scanner.violations`). Standard tracing includes tool execution, browser initialization, navigation, reports and screenshots where applicable. Detailed tracing adds individual crawl pages, variants, Axe injection/execution and interaction phases. Supply a W3C version-00 `traceparent` in request `_meta` to link a parent trace. The scanner propagates trace IDs, not baggage or trace state. Scanner exports exclude tool arguments, results, URL paths, images, raw exceptions, session handles and page-defined tool names. Host instrumentation, existing debug logs and ordinary audit artifacts have their own data policies.
+
 ## Auditing pages behind a login
 
 Most real audits target pages that only exist for a signed-in user. There are two ways to get there.
@@ -568,11 +621,12 @@ The server also publishes [Agent Skills](https://agentskills.io/specification) a
 | Skill | What it covers |
 |-------|----------------|
 | `accessibility-audit` | How to scope, run and report a WCAG audit with this server's tools: single pages, interactive flows and whole sites. Bundles a copyable Markdown evidence report template (`references/evidence-report-template.md`), a worked local-demo example with real JSON and annotated screenshot artifacts (`references/worked-example/evidence-report.md`), and a reference list of the success criteria automation cannot check (`references/manual-checks.md`). |
+| `telemetry-analysis` | Inspect current-session statistics and compare local telemetry runs without rerunning audits. |
 
 The skills are served in every server mode (stdio and HTTP, standalone, `--extension`, `--connect-tool` and `--vscode`) and by `createConnection`. The server declares the extension, with `directoryRead`, next to `tools` and `resources`, and answers:
 
 - `skills/list` and `skills/get`, with a SHA-256 digest of every file;
-- `resources/read` for `skill://accessibility-audit/SKILL.md` and its supporting files;
+- `resources/read` for `skill://telemetry-analysis/SKILL.md`, `skill://accessibility-audit/SKILL.md` and its supporting files;
 - `resources/directory/read` to browse a skill's folder.
 
 `SKILL.md` also appears in `resources/list`, so clients without skills support can still read it as an ordinary resource. The skill sources are in the [`skills/`](skills/) folder of the package. The root `SKILL.md` is different: it is a separate skill for driving the CLI's `interactive` REPL, and it is not served over MCP.

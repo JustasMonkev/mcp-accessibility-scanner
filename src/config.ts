@@ -57,6 +57,13 @@ export type CLIOptions = {
     mobile?: boolean;
     sandbox?: boolean;
     tabGroup?: boolean;
+    otel?: boolean;
+    otelDetail?: string;
+    otelScreenshots?: string;
+    otelMaxScreenshots?: number;
+    otelMaxStorageMb?: number;
+    otelMaxTotalStorageMb?: number;
+    otelRetentionDays?: number;
     outputDir?: string;
     filePaths?: string;
     port?: number;
@@ -143,6 +150,17 @@ export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConf
 async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   assertNetworkPolicySupported(config);
   normalizeRedactUrlParams(config);
+  const telemetry = config.telemetry;
+  if (telemetry) {
+    if (telemetry.enabled !== undefined && typeof telemetry.enabled !== 'boolean')
+      throw new Error('telemetry.enabled must be a boolean.');
+    if (telemetry.detail !== undefined && !['standard', 'detailed'].includes(telemetry.detail))
+      throw new Error('telemetry.detail must be standard or detailed.');
+    if (telemetry.screenshots !== undefined && !['off', 'failures', 'audits', 'all'].includes(telemetry.screenshots))
+      throw new Error('telemetry.screenshots must be off, failures, audits or all.');
+    for (const key of ['maxScreenshots', 'maxStorageMb', 'maxTotalStorageMb', 'retentionDays'] as const)
+      validateIntegerSetting(`telemetry.${key}`, telemetry[key], 1, maxTimerDelayMs);
+  }
   if (config.allowedTools !== undefined || config.blockedTools !== undefined) {
     const { validateToolPolicy } = await import('./tools.js');
     validateToolPolicy(config);
@@ -434,6 +452,11 @@ function configFromCLIOptions(cliOptions: CLIOptions, sandboxTrueIsExplicit = fa
     saveSession: cliOptions.saveSession,
     saveTrace: cliOptions.saveTrace,
     snapshot: cliOptions.snapshotBoxes !== undefined ? { boxes: cliOptions.snapshotBoxes } : undefined,
+    telemetry: {
+      enabled: cliOptions.otel, detail: cliOptions.otelDetail, screenshots: cliOptions.otelScreenshots,
+      maxScreenshots: cliOptions.otelMaxScreenshots, maxStorageMb: cliOptions.otelMaxStorageMb,
+      maxTotalStorageMb: cliOptions.otelMaxTotalStorageMb, retentionDays: cliOptions.otelRetentionDays,
+    } as Config['telemetry'],
     outputDir: cliOptions.outputDir,
     filePaths: cliOptions.filePaths as Config['filePaths'],
     imageResponses: cliOptions.imageResponses,
@@ -479,6 +502,13 @@ function cliOptionsFromEnv(): CLIOptions {
     options.imageResponses = imageResponses;
   options.mobile = envToBoolean(process.env.PLAYWRIGHT_MCP_MOBILE);
   options.sandbox = envToBoolean(process.env.PLAYWRIGHT_MCP_SANDBOX);
+  options.otel = envToBoolean(process.env.PLAYWRIGHT_MCP_OTEL);
+  options.otelDetail = envToString(process.env.PLAYWRIGHT_MCP_OTEL_DETAIL);
+  options.otelScreenshots = envToString(process.env.PLAYWRIGHT_MCP_OTEL_SCREENSHOTS);
+  options.otelMaxScreenshots = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_MAX_SCREENSHOTS);
+  options.otelMaxStorageMb = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_MAX_STORAGE_MB);
+  options.otelMaxTotalStorageMb = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_MAX_TOTAL_STORAGE_MB);
+  options.otelRetentionDays = envToNumber(process.env.PLAYWRIGHT_MCP_OTEL_RETENTION_DAYS);
   options.outputDir = envToString(process.env.PLAYWRIGHT_MCP_OUTPUT_DIR);
   options.filePaths = envToString(process.env.PLAYWRIGHT_MCP_FILE_PATHS);
   options.port = envToNumber(process.env.PLAYWRIGHT_MCP_PORT);
@@ -593,6 +623,8 @@ function pickDefined<T extends object>(obj: T | undefined): Partial<T> {
 const undocumentedPlaywrightLaunchOptions = { assistantMode: true };
 
 function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
+  if (overrides.telemetry !== undefined && (!overrides.telemetry || typeof overrides.telemetry !== 'object' || Array.isArray(overrides.telemetry)))
+    throw new Error('telemetry must be an object.');
   const browser: FullConfig['browser'] = {
     ...pickDefined(base.browser),
     ...pickDefined(overrides.browser),
@@ -615,6 +647,7 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
   return {
     ...pickDefined(base),
     ...pickDefined(overrides),
+    telemetry: { ...base.telemetry, ...pickDefined(overrides.telemetry) },
     browser,
     network: {
       ...pickDefined(base.network),

@@ -37,6 +37,32 @@ describe('Context', () => {
   });
 
   describe('isRunningTool', () => {
+    it('uses only an unambiguous open tab from the call after a tab switch', async () => {
+      const context = openContext();
+      const first = await context.newTab();
+      const second = await context.newTab();
+      const unrelated = await context.newTab();
+      for (const tab of context.tabs()) {
+        tab.page.bringToFront = vi.fn().mockResolvedValue(undefined);
+        tab.page.isClosed = () => false;
+      }
+      const end = context.beginToolCall('browser_wait_for');
+      expect(context.currentTab(end)).toBeUndefined();
+      await context.runToolCall(end, () => context.selectTab(0));
+      await context.selectTab(2);
+      expect(context.currentTab(end)).toBe(first);
+      expect(context.currentTab()).toBe(unrelated);
+      await context.runToolCall(end, () => context.selectTab(1));
+      expect(context.currentTab(end)).toBe(second);
+      await context.selectTab(2);
+      expect(context.currentTab(end)).toBeUndefined();
+      second.page.isClosed = () => true;
+      expect(context.currentTab(end)).toBe(first);
+      first.page.isClosed = () => true;
+      expect(context.currentTab(end)).toBeUndefined();
+      end();
+    });
+
     it('tracks overlapping calls idempotently and enforces exclusive access with dialog-only bypass', () => {
       const context = openContext({ modalStateTools: [dialogTool, fileTool] });
 

@@ -1,3 +1,4 @@
+import { measure } from '../../utils/telemetry.js';
 import axe from 'axe-core/axe.min.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -543,8 +544,8 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
 
   const context = include.length || exclude.length ? { include: [...include], exclude: [...exclude] } : null;
 
-  const unscannedFrames = await injectAxeIntoFrames(page, include, exclude);
-  const results = await page.evaluate(runAxeInPage, { context, options: axeOptions });
+  const unscannedFrames = await measure('axe.inject', () => injectAxeIntoFrames(page, include, exclude), true);
+  const results = await measure('axe.execute', () => page.evaluate(runAxeInPage, { context, options: axeOptions }), true);
   const decodeFindings = (rules: typeof results.violations): AxeViolation[] => rules.map(rule => ({
     ...rule,
     nodes: typeof rule.nodes === 'string' ? JSON.parse(rule.nodes) as AxeNode[] : rule.nodes,
