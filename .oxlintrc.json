@@ -258,6 +258,7 @@
     "oxc/no-accumulating-spread": "error",
     "anti-slop/no-array-filter-map": "error",
     "anti-slop/no-conditional-empty-object-spread": "error",
+    "anti-slop/no-playwright-namespace-types": "error",
     "anti-slop/no-reduce-accumulator-copy": "error",
     "anti-slop/no-reflect-apply": "error",
     "anti-slop/no-reflect-get": "error",
@@ -323,6 +324,27 @@
         "src/**/*.ts"
       ],
       "rules": {
+        "id-length": [
+          "error",
+          {
+            "min": 2,
+            "properties": "never",
+            "exceptions": [
+              "_",
+              "a",
+              "b",
+              "i",
+              "j",
+              "k",
+              "x",
+              "y",
+              "z"
+            ],
+            "exceptionPatterns": [
+              "^[A-Z]$"
+            ]
+          }
+        ],
         "no-nested-ternary": "error",
         "typescript/no-non-null-assertion": "error",
         "max-params": [

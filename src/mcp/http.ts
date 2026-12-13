@@ -129,7 +129,7 @@ function sendInternalError(req: http.IncomingMessage, res: http.ServerResponse, 
     return void res.destroy();
   let responseBody: unknown = jsonRpcError(-32603, 'Internal server error');
   if (parsedBody !== undefined) {
-    const responses = (Array.isArray(parsedBody) ? parsedBody : [parsedBody]).filter(isJSONRPCRequest).map(m => jsonRpcError(-32603, 'Internal server error', m.id));
+    const responses = (Array.isArray(parsedBody) ? parsedBody : [parsedBody]).filter(isJSONRPCRequest).map(request => jsonRpcError(-32603, 'Internal server error', request.id));
     responseBody = Array.isArray(parsedBody) ? responses : responses[0];
     if (!responses.length)
       responseBody = undefined;

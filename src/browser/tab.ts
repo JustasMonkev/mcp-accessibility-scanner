@@ -16,8 +16,7 @@
 
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
-import type * as playwright from 'playwright-core';
-import type { Request, Response } from 'playwright-core';
+import type { ConsoleMessage as PlaywrightConsoleMessage, Dialog, Download, FileChooser, Frame, Locator, Page, Request, Response } from 'playwright-core';
 import { errorMessage, logUnhandledError } from '../utils/log.js';
 import { isToolBlocked } from '../mcp/server.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
@@ -26,8 +25,8 @@ import { rejectAfterTimeout, settleWithin, sleep } from '../utils/timeout.js';
 import type { FullConfig } from '../config.js';
 
 export type ModalState =
-  | { type: 'fileChooser'; description: string; fileChooser: playwright.FileChooser }
-  | { type: 'dialog'; description: string; dialog: playwright.Dialog };
+  | { type: 'fileChooser'; description: string; fileChooser: FileChooser }
+  | { type: 'dialog'; description: string; dialog: Dialog };
 
 export type ToolInfo = { schema: { name: string }; clearsModalState?: ModalState['type'] };
 
@@ -42,7 +41,7 @@ export type TabOwner = {
 
 export const TabEvents = { modalState: 'modalState' };
 export type TabEventsInterface = { [TabEvents.modalState]: [modalState: ModalState] };
-export type ConsoleMessage = { type: ReturnType<playwright.ConsoleMessage['type']> | undefined; text: string; toString(): string };
+export type ConsoleMessage = { type: ReturnType<PlaywrightConsoleMessage['type']> | undefined; text: string; toString(): string };
 
 export type TabSnapshot = {
   url: string;
@@ -52,7 +51,7 @@ export type TabSnapshot = {
   modalStates: ModalState[];
   consoleMessages: ConsoleMessage[];
   omittedConsoleMessages?: number;
-  downloads: { download: playwright.Download; finished: boolean; outputFile: string; error?: string }[];
+  downloads: { download: Download; finished: boolean; outputFile: string; error?: string }[];
 };
 
 class StaleAriaSnapshotError extends Error {}
@@ -60,7 +59,7 @@ class StaleAriaSnapshotError extends Error {}
 const defaultActionTimeoutMs = 5000;
 const defaultNavigationTimeoutMs = 60000;
 const fallbackOperationTimeoutMs = 5000;
-const pageDefaultTimeouts = new WeakMap<playwright.Page, number>();
+const pageDefaultTimeouts = new WeakMap<Page, number>();
 const maxRetainedRequests = 200;
 const maxCurrentPageRequests = 200;
 const maxRetainedConsoleMessages = 200;
@@ -89,7 +88,7 @@ function retainRecent<T>(list: T[], item: T, limit: number): number {
   return 1;
 }
 
-function listenAll(page: playwright.Page, handlers: [string, (...args: any[]) => void][]): () => void {
+function listenAll(page: Page, handlers: [string, (...args: any[]) => void][]): () => void {
   for (const [event, listener] of handlers)
     page.on(event as any, listener);
   return () => {
@@ -118,20 +117,20 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _pageGeneration = 0;
   private _unlisten: (() => void) | undefined;
 
-  constructor(readonly context: TabOwner, readonly page: playwright.Page, private _onPageClose: (tab: Tab) => void) {
+  constructor(readonly context: TabOwner, readonly page: Page, private _onPageClose: (tab: Tab) => void) {
     super();
     this._unlisten = listenAll(page, [
-      ['framenavigated', (frame: playwright.Frame) => {
+      ['framenavigated', (frame: Frame) => {
         if (!frame.parentFrame()) {
           ++this._pageGeneration;
           this._invalidateAriaSnapshot();
           this._modalStates = [];
         }
       }],
-      ['console', (m: playwright.ConsoleMessage) => this._handleConsoleMessage({
-        type: m.type(),
-        text: m.text(),
-        toString: () => `[${m.type().toUpperCase()}] ${m.text()} @ ${m.location().url}:${m.location().lineNumber + 1}`,
+      ['console', (message: PlaywrightConsoleMessage) => this._handleConsoleMessage({
+        type: message.type(),
+        text: message.text(),
+        toString: () => `[${message.type().toUpperCase()}] ${message.text()} @ ${message.location().url}:${message.location().lineNumber + 1}`,
       })],
       ['pageerror', (err: unknown) => {
         const text = errorMessage(err);
@@ -146,14 +145,14 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this._clearCollectedArtifacts();
         this._onPageClose(this);
       }],
-      ['filechooser', (fileChooser: playwright.FileChooser) => this.setModalState({ type: 'fileChooser', description: 'File chooser', fileChooser })],
-      ['dialog', (dialog: playwright.Dialog) => this.setModalState({ type: 'dialog', description: `"${dialog.type()}" dialog with message "${dialog.message()}"`, dialog })],
-      ['dialogclosed', (dialog: playwright.Dialog) => {
-        const state = this._modalStates.find(s => s.type === 'dialog' && s.dialog === dialog);
+      ['filechooser', (fileChooser: FileChooser) => this.setModalState({ type: 'fileChooser', description: 'File chooser', fileChooser })],
+      ['dialog', (dialog: Dialog) => this.setModalState({ type: 'dialog', description: `"${dialog.type()}" dialog with message "${dialog.message()}"`, dialog })],
+      ['dialogclosed', (dialog: Dialog) => {
+        const state = this._modalStates.find(candidate => candidate.type === 'dialog' && candidate.dialog === dialog);
         if (state)
           this.clearModalState(state);
       }],
-      ['download', (download: playwright.Download) => this.context.trackPendingDownload(this._downloadStarted(download), download.suggestedFilename())],
+      ['download', (download: Download) => this.context.trackPendingDownload(this._downloadStarted(download), download.suggestedFilename())],
     ]);
     if (!pageDefaultTimeouts.has(page)) {
       const defaultTimeout = context.config.timeouts.defaultTimeout ?? defaultActionTimeoutMs;
@@ -188,7 +187,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._modalStates = this._modalStates.filter(state => state !== modalState);
   }
 
-  private async _downloadStarted(download: playwright.Download) {
+  private async _downloadStarted(download: Download) {
     const entry: TabSnapshot['downloads'][number] = {
       download,
       finished: false,
@@ -310,7 +309,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _navigate(url: string): Promise<'document' | 'download'> {
-    const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<playwright.Download>();
+    const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<Download>();
     this.page.once('download', downloadListener);
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -328,12 +327,12 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return 'document';
   }
 
-  goBack(options?: Parameters<playwright.Page['goBack']>[0]) {
+  goBack(options?: Parameters<Page['goBack']>[0]) {
     this._mainDocumentStatus = undefined;
     return this.page.goBack(options);
   }
 
-  goBackReturningOnDialog(options?: Parameters<playwright.Page['goBack']>[0]): Promise<ModalState[]> {
+  goBackReturningOnDialog(options?: Parameters<Page['goBack']>[0]): Promise<ModalState[]> {
     return this._navigateReturningOnDialog(() => this.goBack(options));
   }
 
@@ -433,11 +432,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     await this._raceAgainstNewModalState(() => waitForCompletion(this, callback));
   }
 
-  async refLocator(params: { element: string; ref: string }): Promise<playwright.Locator> {
+  async refLocator(params: { element: string; ref: string }): Promise<Locator> {
     return (await this.refLocators([params]))[0];
   }
 
-  async refLocators(params: { element: string; ref: string }[]): Promise<playwright.Locator[]> {
+  async refLocators(params: { element: string; ref: string }[]): Promise<Locator[]> {
     const cached = this._lastAriaSnapshot;
     const snapshot = cached && await this._refsMatchSnapshot(params, cached) ? cached : await this._captureAriaSnapshot();
     return params.map(param => {
@@ -484,7 +483,7 @@ export function renderModalStates(context: Pick<TabOwner, 'config' | 'modalState
   if (!modalStates.length)
     result.push('- There is no modal state present');
   for (const state of modalStates) {
-    const tool = context.modalStateTools.find(t => t.clearsModalState === state.type);
+    const tool = context.modalStateTools.find(candidate => candidate.clearsModalState === state.type);
     const description = truncateDataUrls(state.description);
     result.push(tool && isToolBlocked(context.config, tool.schema.name)
       ? `- [${description}]: would be handled by the "${tool.schema.name}" tool, but this server blocks it (blockedTools)`
@@ -519,7 +518,7 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     ['request', (request: Request) => { sawRequest = true; inFlight.add(request); firstActivity.resolve(); }],
     ['requestfinished', onSettled],
     ['requestfailed', onSettled],
-    ['framenavigated', (frame: playwright.Frame) => {
+    ['framenavigated', (frame: Frame) => {
       firstActivity.resolve();
       if (frame.parentFrame())
         return;
@@ -555,7 +554,7 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
 }
 
 /** @public */
-export async function callOnPageNoTrace<T>(page: playwright.Page, callback: (page: playwright.Page) => Promise<T>): Promise<T> {
-  const internalPage = page as playwright.Page & { _wrapApiCall: (callback: () => Promise<T>, options: { internal: boolean }) => Promise<T> };
+export async function callOnPageNoTrace<T>(page: Page, callback: (page: Page) => Promise<T>): Promise<T> {
+  const internalPage = page as Page & { _wrapApiCall: (callback: () => Promise<T>, options: { internal: boolean }) => Promise<T> };
   return await internalPage._wrapApiCall(() => callback(page), { internal: true });
 }

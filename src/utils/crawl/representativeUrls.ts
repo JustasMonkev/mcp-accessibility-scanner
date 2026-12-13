@@ -17,7 +17,7 @@ const branchCount = (node: TreeNode) => Number(node.terminal.length > 0) + node.
 
 function templateSegments(url: string): string[] {
   const parsed = new URL(url);
-  const path = parsed.pathname === '/' ? [] : parsed.pathname.slice(1).split('/').map(s => idSegment.test(s) ? '/' : s);
+  const path = parsed.pathname === '/' ? [] : parsed.pathname.slice(1).split('/').map(segment => idSegment.test(segment) ? '/' : segment);
   if (!parsed.search)
     return [parsed.host, ...path];
   const entries = [...parsed.searchParams].sort(([a], [b]) => a < b ? -1 : Number(a > b));

@@ -95,8 +95,8 @@ export async function runServer(options: ProgramOptions): Promise<void> {
   const baseFactory = { telemetry, skills, telemetrySession: sessionRegistry.peek, version: packageJSON.version, redactUrlParams: config.redactUrlParams };
   if (options.connectTool) {
     const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => {
-      const connect = (f: typeof browserContextFactory | typeof extensionContextFactory) =>
-        () => mcpServer.wrapInProcess(new BrowserServerBackend(config, f, sessionRegistry, { ephemeralDefaultContext }));
+      const connect = (contextFactory: typeof browserContextFactory | typeof extensionContextFactory) =>
+        () => mcpServer.wrapInProcess(new BrowserServerBackend(config, contextFactory, sessionRegistry, { ephemeralDefaultContext }));
       return [
         { name: 'default', description: 'Starts standalone browser', connect: connect(browserContextFactory) },
         {
@@ -211,6 +211,6 @@ function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdi
   const onExit = () => { void handleExit(); };
   if (exitOnStdinClose)
     process.stdin.on('close', onExit);
-  (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).forEach(s => process.on(s, onExit));
+  (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).forEach(signal => process.on(signal, onExit));
   return handleExit;
 }

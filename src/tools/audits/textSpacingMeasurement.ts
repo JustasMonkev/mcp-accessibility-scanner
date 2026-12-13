@@ -46,18 +46,18 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
 
   const composedParent = (el: Element): Element | null =>
     el.assignedSlot ?? el.parentElement ?? (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
-  const hasOwnText = (el: Element) => [...el.childNodes].some(c => c.nodeType === Node.TEXT_NODE && /\S/.test(c.nodeValue ?? ''));
+  const hasOwnText = (el: Element) => [...el.childNodes].some(child => child.nodeType === Node.TEXT_NODE && /\S/.test(child.nodeValue ?? ''));
   const isVisible = (el: Element, checkVis = true): boolean => {
-    const s = getComputedStyle(el);
-    if (s.display === 'contents') {
-      if (checkVis && s.visibility !== 'visible')
+    const style = getComputedStyle(el);
+    if (style.display === 'contents') {
+      if (checkVis && style.visibility !== 'visible')
         return false;
       const parent = composedParent(el);
       return !parent || isVisible(parent, false);
     }
     return typeof el.checkVisibility === 'function'
       ? el.checkVisibility({ opacityProperty: true, visibilityProperty: checkVis, contentVisibilityAuto: true })
-      : (!checkVis || s.visibility !== 'hidden') && s.display !== 'none';
+      : (!checkVis || style.visibility !== 'hidden') && style.display !== 'none';
   };
 
   const collect = (root: Document | ShadowRoot) => {
@@ -98,9 +98,9 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
   };
   collect(document);
 
-  const clips = (v: string) => v === 'hidden' || v === 'clip';
-  const scrolls = (v: string) => v === 'auto' || v === 'scroll';
-  const paintContains = (s: CSSStyleDeclaration) => /\b(paint|strict|content)\b/.test(s.contain) || (s.contentVisibility ?? 'visible') !== 'visible';
+  const clips = (value: string) => value === 'hidden' || value === 'clip';
+  const scrolls = (value: string) => value === 'auto' || value === 'scroll';
+  const paintContains = (style: CSSStyleDeclaration) => /\b(paint|strict|content)\b/.test(style.contain) || (style.contentVisibility ?? 'visible') !== 'visible';
   const unclippable = new Set(['contents', 'inline', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'table-column', 'table-column-group']);
   let regionCache = new Map<Element, Region | null>();
   let bodyPropagates = false;
@@ -111,19 +111,19 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       return cached;
     let region: Region | null = null;
     if (cur !== document.documentElement && !(cur === document.body && bodyPropagates)) {
-      const s = getComputedStyle(cur);
-      const pc = paintContains(s);
-      const lossX = clips(s.overflowX) || (pc && !scrolls(s.overflowX));
-      const lossY = clips(s.overflowY) || (pc && !scrolls(s.overflowY));
-      const paintX = pc || lossX || scrolls(s.overflowX);
-      const paintY = pc || lossY || scrolls(s.overflowY);
-      if ((paintX || paintY) && !unclippable.has(s.display)) {
-        const r = cur.getBoundingClientRect();
+      const style = getComputedStyle(cur);
+      const pc = paintContains(style);
+      const lossX = clips(style.overflowX) || (pc && !scrolls(style.overflowX));
+      const lossY = clips(style.overflowY) || (pc && !scrolls(style.overflowY));
+      const paintX = pc || lossX || scrolls(style.overflowX);
+      const paintY = pc || lossY || scrolls(style.overflowY);
+      if ((paintX || paintY) && !unclippable.has(style.display)) {
+        const rect = cur.getBoundingClientRect();
         const html = cur as HTMLElement;
-        const sx = html.offsetWidth ? r.width / html.offsetWidth : 1;
-        const sy = html.offsetHeight ? r.height / html.offsetHeight : 1;
-        const left = r.left + cur.clientLeft * sx;
-        const top = r.top + cur.clientTop * sy;
+        const sx = html.offsetWidth ? rect.width / html.offsetWidth : 1;
+        const sy = html.offsetHeight ? rect.height / html.offsetHeight : 1;
+        const left = rect.left + cur.clientLeft * sx;
+        const top = rect.top + cur.clientTop * sy;
         region = { element: cur, box: { left, top, right: left + cur.clientWidth * sx, bottom: top + cur.clientHeight * sy }, lossX, lossY, paintX, paintY };
       }
     }
@@ -131,12 +131,12 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
     return region;
   };
 
-  const containsFixed = (s: CSSStyleDeclaration) => s.display !== 'contents' && (
-    s.transform !== 'none' || s.translate !== 'none' || s.rotate !== 'none' || s.scale !== 'none'
-    || s.perspective !== 'none' || s.filter !== 'none' || (s.backdropFilter ?? 'none') !== 'none'
-    || /\b(layout|paint|strict|content)\b/.test(s.contain) || (s.contentVisibility ?? 'visible') !== 'visible'
-    || /\b(transform|translate|rotate|scale|perspective|filter)\b/.test(s.willChange));
-  const containsAbsolute = (s: CSSStyleDeclaration) => (s.display !== 'contents' && s.position !== 'static') || containsFixed(s);
+  const containsFixed = (style: CSSStyleDeclaration) => style.display !== 'contents' && (
+    style.transform !== 'none' || style.translate !== 'none' || style.rotate !== 'none' || style.scale !== 'none'
+    || style.perspective !== 'none' || style.filter !== 'none' || (style.backdropFilter ?? 'none') !== 'none'
+    || /\b(layout|paint|strict|content)\b/.test(style.contain) || (style.contentVisibility ?? 'visible') !== 'visible'
+    || /\b(transform|translate|rotate|scale|perspective|filter)\b/.test(style.willChange));
+  const containsAbsolute = (style: CSSStyleDeclaration) => (style.display !== 'contents' && style.position !== 'static') || containsFixed(style);
 
   const clippingRegions = (element: HTMLElement): Region[] => {
     const regions: Region[] = [];
@@ -144,8 +144,8 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       const region = regionOf(cur);
       if (region)
         regions.push(region);
-      const s = getComputedStyle(cur);
-      const pos = s.display === 'contents' ? 'static' : s.position;
+      const style = getComputedStyle(cur);
+      const pos = style.display === 'contents' ? 'static' : style.position;
       let next = composedParent(cur);
       if (pos === 'absolute' || pos === 'fixed') {
         const contains = pos === 'absolute' ? containsAbsolute : containsFixed;
@@ -159,20 +159,20 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
 
   const startPhase = () => {
     regionCache = new Map();
-    const s = getComputedStyle(document.documentElement);
-    bodyPropagates = s.overflowX === 'visible' && s.overflowY === 'visible';
+    const style = getComputedStyle(document.documentElement);
+    bodyPropagates = style.overflowX === 'visible' && style.overflowY === 'visible';
   };
   const area = (b: Box) => Math.max(0, b.right - b.left) * Math.max(0, b.bottom - b.top);
   const clipTo = (box: Box, regions: Region[], mode: 'loss' | 'paint' = 'loss'): Box => {
     let { left, top, right, bottom } = box;
-    for (const r of regions) {
-      if (mode === 'loss' ? r.lossX : r.paintX) {
-        left = Math.max(left, r.box.left);
-        right = Math.min(right, r.box.right);
+    for (const region of regions) {
+      if (mode === 'loss' ? region.lossX : region.paintX) {
+        left = Math.max(left, region.box.left);
+        right = Math.min(right, region.box.right);
       }
-      if (mode === 'loss' ? r.lossY : r.paintY) {
-        top = Math.max(top, r.box.top);
-        bottom = Math.min(bottom, r.box.bottom);
+      if (mode === 'loss' ? region.lossY : region.paintY) {
+        top = Math.max(top, region.box.top);
+        bottom = Math.min(bottom, region.box.bottom);
       }
     }
     return { left, top, right: Math.max(left, right), bottom: Math.max(top, bottom) };
@@ -184,9 +184,9 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       if (child.nodeType !== Node.TEXT_NODE || !/\S/.test(child.nodeValue ?? ''))
         continue;
       range.selectNodeContents(child);
-      for (const r of range.getClientRects()) {
-        if (r.width > 0.5 && r.height > 0.5)
-          lines.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      for (const rect of range.getClientRects()) {
+        if (rect.width > 0.5 && rect.height > 0.5)
+          lines.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
       }
     }
     const regions = clippingRegions(element);
@@ -202,7 +202,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
     }
     return { lines, visibleLines, area: total, hidden: Math.max(0, total - visible), regions };
   };
-  const round1 = (v: number) => Math.round(v * 10) / 10;
+  const round1 = (value: number) => Math.round(value * 10) / 10;
   const union = (boxes: Box[]): TextSpacingRect => {
     if (!boxes.length)
       return { x: 0, y: 0, width: 0, height: 0 };
@@ -226,8 +226,8 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       }
       const parent = cur.parentElement;
       if (parent && !siblingPositions.has(cur)) {
-        for (const siblings of Map.groupBy(Array.from(parent.children), c => c.localName).values())
-          siblings.forEach((c, i) => siblingPositions.set(c, siblings.length > 1 ? i + 1 : 0));
+        for (const siblings of Map.groupBy(Array.from(parent.children), child => child.localName).values())
+          siblings.forEach((sibling, i) => siblingPositions.set(sibling, siblings.length > 1 ? i + 1 : 0));
       }
       const pos = siblingPositions.get(cur);
       parts.unshift(pos ? `${cur.localName}:nth-of-type(${pos})` : cur.localName);
@@ -240,7 +240,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
     return selector;
   };
   const textSample = (el: Element) => {
-    const own = [...el.childNodes].flatMap(c => c.nodeType === Node.TEXT_NODE ? [c.nodeValue ?? ''] : []).join('');
+    const own = [...el.childNodes].flatMap(child => child.nodeType === Node.TEXT_NODE ? [child.nodeValue ?? ''] : []).join('');
     const text = own.replace(/\s+/g, ' ').trim() || (el.textContent ?? '').replace(/\s+/g, ' ').trim();
     return text.length > 80 ? `${text.slice(0, 77)}...` : text;
   };
@@ -293,7 +293,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
     startPhase();
 
     const after = candidates.map(el => el.isConnected ? measurePhase(el) : null);
-    const stale = after.filter(p => !p).length;
+    const stale = after.filter(phase => !phase).length;
 
     const blockedByEl = new Map<HTMLElement, TextSpacingBlocked>();
     const recordBlocked = (el: HTMLElement, prop: string) => {
@@ -304,28 +304,28 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       if (el.style.getPropertyPriority(prop) === 'important')
         entry.inlineImportant.push(prop);
     };
-    const px = (v: string) => v === 'normal' ? 0 : parseFloat(v);
+    const px = (value: string) => value === 'normal' ? 0 : parseFloat(value);
     candidates.forEach((el, i) => {
       if (!after[i])
         return;
-      const s = getComputedStyle(el);
-      const fs = parseFloat(s.fontSize);
+      const style = getComputedStyle(el);
+      const fs = parseFloat(style.fontSize);
       if (!(fs > 0))
         return;
-      if (!(px(s.letterSpacing) >= fs * overrides.letterSpacingEm - 0.1))
+      if (!(px(style.letterSpacing) >= fs * overrides.letterSpacingEm - 0.1))
         recordBlocked(el, 'letter-spacing');
-      if (!(px(s.wordSpacing) >= fs * overrides.wordSpacingEm - 0.1))
+      if (!(px(style.wordSpacing) >= fs * overrides.wordSpacingEm - 0.1))
         recordBlocked(el, 'word-spacing');
-      if (s.lineHeight === 'normal' || !(parseFloat(s.lineHeight) >= fs * overrides.lineHeight - 0.5))
+      if (style.lineHeight === 'normal' || !(parseFloat(style.lineHeight) >= fs * overrides.lineHeight - 0.5))
         recordBlocked(el, 'line-height');
     });
-    for (const p of paragraphs) {
-      if (!p.isConnected)
+    for (const paragraph of paragraphs) {
+      if (!paragraph.isConnected)
         continue;
-      const s = getComputedStyle(p);
-      const fs = parseFloat(s.fontSize);
-      if (fs > 0 && !(parseFloat(s.marginBottom) >= fs * overrides.paragraphSpacingEm - 0.5))
-        recordBlocked(p, 'margin-bottom');
+      const style = getComputedStyle(paragraph);
+      const fs = parseFloat(style.fontSize);
+      if (fs > 0 && !(parseFloat(style.marginBottom) >= fs * overrides.paragraphSpacingEm - 0.5))
+        recordBlocked(paragraph, 'margin-bottom');
     }
 
     const clipped: TextSpacingClip[] = [];
@@ -350,14 +350,14 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       }
       let clippedBy: TextSpacingClipper | null = null;
       if (worst) {
-        const s = getComputedStyle(worst.element);
+        const style = getComputedStyle(worst.element);
         const typedSize = (prop: 'width' | 'height') => {
-          try { return (worst.element as HTMLElement).computedStyleMap?.().get(prop)?.toString() || s[prop]; } catch { return s[prop]; }
+          try { return (worst.element as HTMLElement).computedStyleMap?.().get(prop)?.toString() || style[prop]; } catch { return style[prop]; }
         };
         clippedBy = {
-          selector: selectorFor(worst.element), overflowX: s.overflowX, overflowY: s.overflowY,
-          width: typedSize('width'), height: typedSize('height'), maxWidth: s.maxWidth, maxHeight: s.maxHeight,
-          whiteSpace: s.whiteSpace, textOverflow: s.textOverflow, lineClamp: s.getPropertyValue('-webkit-line-clamp') || 'none',
+          selector: selectorFor(worst.element), overflowX: style.overflowX, overflowY: style.overflowY,
+          width: typedSize('width'), height: typedSize('height'), maxWidth: style.maxWidth, maxHeight: style.maxHeight,
+          whiteSpace: style.whiteSpace, textOverflow: style.textOverflow, lineClamp: style.getPropertyValue('-webkit-line-clamp') || 'none',
         };
       }
       clipped.push({

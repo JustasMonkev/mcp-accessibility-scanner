@@ -286,7 +286,7 @@ export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOp
     server.on('connection', peer => {
       const sendPeer = (message: CdpMessage) => { !disposed && peer.readyState === WebSocket.OPEN && peer.send(JSON.stringify(message)); };
       if (maxPageAttachTime > 0)
-        pageAttachLimiter = new PageAttachLimiter(maxPageAttachTime, m => { !disposed && remote.send(m); }, sendPeer);
+        pageAttachLimiter = new PageAttachLimiter(maxPageAttachTime, message => { !disposed && remote.send(message); }, sendPeer);
       remote.onmessage = message => {
         if (!pageAttachLimiter || !isCdpMessage(message) || pageAttachLimiter.onUpstreamMessage(message))
           sendPeer(message as CdpMessage);

@@ -23,7 +23,7 @@ import { outputFile } from '../config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
 import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from './inputRecorder.js';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '../utils/timeout.js';
-import type * as playwright from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 import type { FullConfig } from '../config.js';
 import type { BrowserContextFactory, ClientInfo, ContextHandle } from './browserContextFactory.js';
 import type { SessionLog } from './sessionLog.js';
@@ -36,13 +36,13 @@ const pageCloseTimeoutMs = 5_000;
 const pendingDownloadDrainTimeoutMs = 30_000;
 const maxRetainedDownloadErrors = 20;
 
-const pendingPageCloses = new WeakMap<playwright.Page, Promise<void>>();
+const pendingPageCloses = new WeakMap<Page, Promise<void>>();
 const liveContexts = new Set<Context>();
 
-type RunningTool = { name: string; exclusive: boolean; context: Context; held?: boolean; pages: Set<playwright.Page> };
+type RunningTool = { name: string; exclusive: boolean; context: Context; held?: boolean; pages: Set<Page> };
 type PageClaim = { name: string; context: Context; canceled: AbortController };
 type TraceHub = { users: number; ready: Promise<unknown> };
-type IdleGroup = { browserContext: playwright.BrowserContext; contexts: Set<Context>; timer?: ReturnType<typeof setTimeout>; closing?: Promise<void> };
+type IdleGroup = { browserContext: BrowserContext; contexts: Set<Context>; timer?: ReturnType<typeof setTimeout>; closing?: Promise<void> };
 type BrowserSessionBroker = { open(): Promise<string>; close(id: string): Promise<void> };
 
 type ContextOptions = {
@@ -57,11 +57,11 @@ type ContextOptions = {
   browserSessionId?: string;
 };
 
-const pageClaims = new WeakMap<playwright.Page, PageClaim>();
-const pageCalls = new WeakMap<playwright.Page, Set<RunningTool>>();
+const pageClaims = new WeakMap<Page, PageClaim>();
+const pageCalls = new WeakMap<Page, Set<RunningTool>>();
 const activeToolCall = new AsyncLocalStorage<RunningTool>();
-const traceHubs = new WeakMap<playwright.BrowserContext, TraceHub>();
-const idleGroups = new WeakMap<playwright.BrowserContext, IdleGroup>();
+const traceHubs = new WeakMap<BrowserContext, TraceHub>();
+const idleGroups = new WeakMap<BrowserContext, IdleGroup>();
 
 function getOrCreate<K extends object, V>(map: WeakMap<K, V>, key: K, create: () => V): V {
   let value = map.get(key);
@@ -83,7 +83,7 @@ function releaseOnce(release: () => void): () => void {
   };
 }
 
-async function closePage(page: playwright.Page, timeoutMs: number): Promise<void> {
+async function closePage(page: Page, timeoutMs: number): Promise<void> {
   const maxAttempts = 3;
   const deadline = Date.now() + timeoutMs;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -91,13 +91,13 @@ async function closePage(page: playwright.Page, timeoutMs: number): Promise<void
     if (remaining <= 0)
       break;
     const close = getOrCreate(pendingPageCloses, page, () => {
-      const p = page.close();
+      const closePromise = page.close();
       const clear = () => {
-        if (pendingPageCloses.get(page) === p)
+        if (pendingPageCloses.get(page) === closePromise)
           pendingPageCloses.delete(page);
       };
-      void p.then(clear, clear);
-      return p;
+      void closePromise.then(clear, clear);
+      return closePromise;
     });
     try {
       await rejectAfterTimeout(close, remaining, `Timed out after ${timeoutMs}ms while closing the page.`);
@@ -111,7 +111,7 @@ async function closePage(page: playwright.Page, timeoutMs: number): Promise<void
   throw new Error(`Failed to close the page after ${maxAttempts} attempts within ${timeoutMs}ms.`);
 }
 
-async function acquireTrace(browserContext: playwright.BrowserContext): Promise<void> {
+async function acquireTrace(browserContext: BrowserContext): Promise<void> {
   const hub = getOrCreate(traceHubs, browserContext, () => {
     const created: TraceHub = {
       users: 0,
@@ -132,7 +132,7 @@ async function acquireTrace(browserContext: playwright.BrowserContext): Promise<
   }
 }
 
-async function releaseTrace(browserContext: playwright.BrowserContext): Promise<void> {
+async function releaseTrace(browserContext: BrowserContext): Promise<void> {
   const hub = traceHubs.get(browserContext);
   if (!hub || --hub.users)
     return;
@@ -161,7 +161,7 @@ export class Context {
   private _closeBrowserContextPromise: Promise<void> | undefined;
   private _runningTools: RunningTool[] = [];
   private _callsByRelease = new WeakMap<() => void, RunningTool>();
-  private _pageClaims = new Map<playwright.Page, PageClaim>();
+  private _pageClaims = new Map<Page, PageClaim>();
   private _sessionHolds = 0;
   private _lastToolCallEndedAt = -Infinity;
   private _pendingDownloads = new Set<Promise<unknown>>();
@@ -197,7 +197,7 @@ export class Context {
   tabs(): Tab[] { return this._tabs; }
   tabListing() { return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() })); }
   useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
-  tabForPage(page: playwright.Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
+  tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
   toolSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal; }
   recordingActivityAt(): number | undefined { return this._recording?.lastActivityAt; }
   outputFile(name: string, exclusive = false): Promise<string> { return outputFile(this.config, name, exclusive); }
@@ -427,7 +427,7 @@ export class Context {
     return this.options.browserSessions;
   }
 
-  private _onPageCreated(page: playwright.Page) {
+  private _onPageCreated(page: Page) {
     this._closeAfterRecording = false;
     const tab = new Tab(this, page, closedTab => {
       const index = this._tabs.indexOf(closedTab);
@@ -536,7 +536,7 @@ export class Context {
     });
   }
 
-  claimPage(name: string, page: playwright.Page): { release: () => void; canceled: AbortSignal } {
+  claimPage(name: string, page: Page): { release: () => void; canceled: AbortSignal } {
     const existing = pageClaims.get(page);
     if (existing)
       throw pageClaimedError(name, existing);
@@ -699,7 +699,7 @@ export class Context {
       }
       for (const page of browserContext.pages())
         this._onPageCreated(page);
-      const onPage = (page: playwright.Page) => this._onPageCreated(page);
+      const onPage = (page: Page) => this._onPageCreated(page);
       browserContext.on('page', onPage);
       this._contextCleanups.push(() => browserContext.off('page', onPage));
       if (this.config.saveTrace)

@@ -133,7 +133,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
   private async _callContextSwitchTool(params: z.infer<typeof contextSwitchOptions>, unknownFields: string[]): Promise<CallToolResult> {
     if (params.connectionString === undefined && params.lib === undefined) {
       if (unknownFields.length)
-        return resultText(`Invalid input: unknown field(s) ${unknownFields.map(f => `\`${f}\``).join(', ')}. Pass both \`connectionString\` and \`lib\` to switch providers, or omit all fields to disconnect.`, true);
+        return resultText(`Invalid input: unknown field(s) ${unknownFields.map(field => `\`${field}\``).join(', ')}. Pass both \`connectionString\` and \`lib\` to switch providers, or omit all fields to disconnect.`, true);
       await this._switchProvider();
       return resultText('Successfully disconnected.');
     }

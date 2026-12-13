@@ -41,31 +41,31 @@ const maxOverlapLines = 200;
 const frameLabel = (frame: Frame): string | null => frame.parentFrame() === null ? null : truncateDataUrls(frame.url()) || 'about:blank';
 const frameName = (frame: Frame) => frameLabel(frame) ?? 'main frame';
 const frameTimeoutMs = (frame: Frame) => frame.parentFrame() === null ? 15_000 : 5_000;
-const stoppedByDesc = (s: NonNullable<TextSpacingFrameMeasurement['stoppedEarly']>) =>
-  s === 'time-limit' ? 'in-page time budget reached' : `more than ${maxDiscoveryNodes} elements`;
+const stoppedByDesc = (reason: NonNullable<TextSpacingFrameMeasurement['stoppedEarly']>) =>
+  reason === 'time-limit' ? 'in-page time budget reached' : `more than ${maxDiscoveryNodes} elements`;
 const firstErrorLine = (error: unknown) => errorMessage(error).split('\n')[0];
 
-function clipperDescription(c: TextSpacingClipper): string {
+function clipperDescription(clipper: TextSpacingClipper): string {
   return [
-    `overflow: ${c.overflowX === c.overflowY ? c.overflowX : `${c.overflowX} ${c.overflowY}`}`,
-    ...(c.height !== 'auto' ? [`height: ${c.height}`] : []),
-    ...(c.maxHeight !== 'none' ? [`max-height: ${c.maxHeight}`] : []),
-    ...(c.whiteSpace === 'nowrap' || c.whiteSpace === 'pre' ? [`white-space: ${c.whiteSpace}`] : []),
-    ...(c.textOverflow !== 'clip' ? [`text-overflow: ${c.textOverflow}`] : []),
-    ...(c.lineClamp !== 'none' ? [`-webkit-line-clamp: ${c.lineClamp}`] : []),
+    `overflow: ${clipper.overflowX === clipper.overflowY ? clipper.overflowX : `${clipper.overflowX} ${clipper.overflowY}`}`,
+    ...(clipper.height !== 'auto' ? [`height: ${clipper.height}`] : []),
+    ...(clipper.maxHeight !== 'none' ? [`max-height: ${clipper.maxHeight}`] : []),
+    ...(clipper.whiteSpace === 'nowrap' || clipper.whiteSpace === 'pre' ? [`white-space: ${clipper.whiteSpace}`] : []),
+    ...(clipper.textOverflow !== 'clip' ? [`text-overflow: ${clipper.textOverflow}`] : []),
+    ...(clipper.lineClamp !== 'none' ? [`-webkit-line-clamp: ${clipper.lineClamp}`] : []),
   ].join(', ');
 }
 
-function clipFix(c: TextSpacingClipper | null): string {
-  if (!c)
+function clipFix(clipper: TextSpacingClipper | null): string {
+  if (!clipper)
     return 'Let the text\'s container grow with its content instead of clipping it.';
   const steps = [
-    ...(c.lineClamp !== 'none' ? ['drop the -webkit-line-clamp limit (or offer the full text another way)'] : []),
-    ...(c.whiteSpace === 'nowrap' || c.whiteSpace === 'pre' || c.textOverflow !== 'clip' ? ['allow the text to wrap instead of truncating it on one line'] : []),
-    ...(c.height !== 'auto' || c.maxHeight !== 'none' ? ['replace the fixed height/max-height with min-height so the box grows with its text'] : []),
+    ...(clipper.lineClamp !== 'none' ? ['drop the -webkit-line-clamp limit (or offer the full text another way)'] : []),
+    ...(clipper.whiteSpace === 'nowrap' || clipper.whiteSpace === 'pre' || clipper.textOverflow !== 'clip' ? ['allow the text to wrap instead of truncating it on one line'] : []),
+    ...(clipper.height !== 'auto' || clipper.maxHeight !== 'none' ? ['replace the fixed height/max-height with min-height so the box grows with its text'] : []),
     'or stop hiding the overflow (overflow: visible, or auto if a scrollbar is acceptable)',
   ];
-  return `On ${c.selector}: ${steps.join('; ')}.`;
+  return `On ${clipper.selector}: ${steps.join('; ')}.`;
 }
 
 /** @public */
@@ -115,13 +115,13 @@ async function measureFrame(frame: Frame, maxElements: number, layerName: string
 }
 
 async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerName: string, cleanupFailures: string[]): Promise<{ path: string | null; error: string | null }> {
-  const styled = outcomes.flatMap(o => o.measurement !== null ? [o.frame] : []);
+  const styled = outcomes.flatMap(outcome => outcome.measurement !== null ? [outcome.frame] : []);
   let path: string | null = null;
   let error: string | null = null;
   try {
-    const applied = await Promise.all(styled.map(f =>
-      rejectAfterTimeout(f.evaluate(applyTextSpacing, { layerName, overrides: textSpacingOverrides }), frameTimeoutMs(f), 'timed out').then(() => true, () => false)));
-    const unstyled = styled.flatMap((f, i) => applied[i] ? [] : [frameName(f)]);
+    const applied = await Promise.all(styled.map(frame =>
+      rejectAfterTimeout(frame.evaluate(applyTextSpacing, { layerName, overrides: textSpacingOverrides }), frameTimeoutMs(frame), 'timed out').then(() => true, () => false)));
+    const unstyled = styled.flatMap((frame, index) => applied[index] ? [] : [frameName(frame)]);
     if (unstyled.length) {
       error = `the overrides could not be re-applied to ${unstyled.join(', ')}`;
     } else {
@@ -160,25 +160,25 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
     return outcome;
   });
 
-  const cleanupFailures = (await Promise.all(outcomes.filter(o => o.error !== null && !o.frame.isDetached()).map(async o => {
+  const cleanupFailures = (await Promise.all(outcomes.filter(outcome => outcome.error !== null && !outcome.frame.isDetached()).map(async outcome => {
     let ended = false;
-    await settleWithin(o.evaluation.finally(() => { ended = true; }), cleanupTimeoutMs);
-    const cleaned = await cleanupFrame(o.frame);
-    return ended && cleaned ? null : o.frameUrl ?? 'main frame';
-  }))).filter(f => f !== null);
+    await settleWithin(outcome.evaluation.finally(() => { ended = true; }), cleanupTimeoutMs);
+    const cleaned = await cleanupFrame(outcome.frame);
+    return ended && cleaned ? null : outcome.frameUrl ?? 'main frame';
+  }))).filter(failure => failure !== null);
 
   const reloadWarning = cleanupFailures.length ? ` The page may still carry the spacing overrides (${cleanupFailures.join(', ')}): reload it.` : '';
-  const main = outcomes.find(o => o.frame === page.mainFrame());
+  const main = outcomes.find(outcome => outcome.frame === page.mainFrame());
   if (!main?.measurement)
     throw new Error(`Text spacing could not be measured in the main frame (${main?.error ?? 'frame not found'}); nothing was evaluated.${reloadWarning}`);
 
   const sum = (key: 'candidates' | 'measured' | 'truncated' | 'stale' | 'overlapLinesTruncated' | 'paragraphsTruncated') =>
-    outcomes.reduce((total, o) => total + (o.measurement?.[key] ?? 0), 0);
+    outcomes.reduce((total, outcome) => total + (outcome.measurement?.[key] ?? 0), 0);
   const totals = { candidates: sum('candidates'), measured: sum('measured'), truncated: sum('truncated'), stale: sum('stale'), overlapLinesTruncated: sum('overlapLinesTruncated'), paragraphsTruncated: sum('paragraphsTruncated') };
-  const partialFrames = outcomes.flatMap(o => o.measurement?.stoppedEarly ? [{ frameUrl: o.frameUrl ?? 'main frame', stoppedBy: o.measurement.stoppedEarly }] : []);
+  const partialFrames = outcomes.flatMap(outcome => outcome.measurement?.stoppedEarly ? [{ frameUrl: outcome.frameUrl ?? 'main frame', stoppedBy: outcome.measurement.stoppedEarly }] : []);
   if (totals.measured === 0) {
     if (partialFrames.length)
-      throw new Error(`Text spacing measurement stopped before any text was measured (${partialFrames.map(e => `${e.frameUrl}: ${stoppedByDesc(e.stoppedBy)}`).join('; ')}), so nothing was evaluated: the page is too large or slow to measure within audit_text_spacing's in-page budgets.${reloadWarning}`);
+      throw new Error(`Text spacing measurement stopped before any text was measured (${partialFrames.map(entry => `${entry.frameUrl}: ${stoppedByDesc(entry.stoppedBy)}`).join('; ')}), so nothing was evaluated: the page is too large or slow to measure within audit_text_spacing's in-page budgets.${reloadWarning}`);
     if (totals.stale)
       throw new Error(`Every text element was removed from the page while it was being measured (the page re-rendered), so nothing was evaluated. Wait for the page to settle and run audit_text_spacing again.${reloadWarning}`);
     throw new Error(`No visible text was found to measure, so nothing was evaluated. Navigate to a page with rendered text (or wait for it to load) and run audit_text_spacing again.${reloadWarning}`);
@@ -186,13 +186,13 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
 
   const findings = buildTextSpacingFindings(outcomes);
   const countByCheck: Record<TextSpacingCheck, number> = { 'text-clipped': 0, 'text-overlap': 0 };
-  for (const f of findings)
-    countByCheck[f.check]++;
+  for (const finding of findings)
+    countByCheck[finding.check]++;
   const checks = Object.keys(countByCheck) as TextSpacingCheck[];
-  const truncatedChecks = checks.filter(c => countByCheck[c] > params.maxFindingsPerCheck);
-  const listedFindings = checks.flatMap(c => findings.filter(f => f.check === c).slice(0, params.maxFindingsPerCheck));
-  const blocked = outcomes.flatMap(o => (o.measurement?.blocked ?? []).map(entry => ({ ...entry, frameUrl: o.frameUrl })));
-  const unmeasuredFrames = outcomes.flatMap(o => o.error === null ? [] : [{ frameUrl: o.frameUrl ?? 'main frame', error: o.error }]);
+  const truncatedChecks = checks.filter(check => countByCheck[check] > params.maxFindingsPerCheck);
+  const listedFindings = checks.flatMap(check => findings.filter(finding => finding.check === check).slice(0, params.maxFindingsPerCheck));
+  const blocked = outcomes.flatMap(outcome => (outcome.measurement?.blocked ?? []).map(entry => ({ ...entry, frameUrl: outcome.frameUrl })));
+  const unmeasuredFrames = outcomes.flatMap(outcome => outcome.error === null ? [] : [{ frameUrl: outcome.frameUrl ?? 'main frame', error: outcome.error }]);
   const { path: screenshotPath, error: screenshotError } = params.screenshot ? await captureWithOverrides(tab, outcomes, layerName, cleanupFailures) : { path: null, error: null };
 
   const totalFindings = findings.length;
@@ -220,18 +220,18 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   response.addResult([
     `Text spacing overrides (WCAG 1.4.12): line-height ${textSpacingOverrides.lineHeight}, letter-spacing ${textSpacingOverrides.letterSpacingEm}em, word-spacing ${textSpacingOverrides.wordSpacingEm}em, paragraph spacing ${textSpacingOverrides.paragraphSpacingEm}em`,
     `Text elements measured: ${totals.measured}${totals.truncated ? ` (truncated: ${totals.truncated} more visible text elements were not measured${partialFrames.length ? '' : '; raise maxElements'})` : ''}`,
-    ...(partialFrames.length ? [`WARNING: measurement stopped early in ${partialFrames.length} frame(s), so coverage is partial and findings cover only the elements measured:`, ...partialFrames.map(e => `- ${e.frameUrl}: ${stoppedByDesc(e.stoppedBy)}`)] : []),
+    ...(partialFrames.length ? [`WARNING: measurement stopped early in ${partialFrames.length} frame(s), so coverage is partial and findings cover only the elements measured:`, ...partialFrames.map(entry => `- ${entry.frameUrl}: ${stoppedByDesc(entry.stoppedBy)}`)] : []),
     ...(totals.paragraphsTruncated ? [`WARNING: paragraph spacing was not verified on ${totals.paragraphsTruncated} paragraph(s) past maxElements.`] : []),
     ...(totals.overlapLinesTruncated ? [`WARNING: ${totals.overlapLinesTruncated} element(s) have more than ${maxOverlapLines} text lines; overlap was checked on their first ${maxOverlapLines} lines only (clipping was checked on every line).`] : []),
     ...(totals.stale ? [`WARNING: ${totals.stale} element(s) were removed from the page while it was being measured and were not evaluated; re-run once the page is stable.`] : []),
-    ...(unmeasuredFrames.length ? [`WARNING: ${unmeasuredFrames.length} frame(s) could not be measured and contribute no findings:`, ...unmeasuredFrames.map(e => `- ${e.frameUrl}: ${e.error}`)] : []),
-    ...(blocked.length ? [`WARNING: the overrides did not take effect on ${blocked.length} element(s) (the page's own styles, e.g. inline !important, won the cascade over this tool's author-level stylesheet), so the audit did not cover the full text spacing there. A user stylesheet's !important rules outrank author !important, so this is a coverage gap, not proof that users cannot adjust spacing:`, ...blocked.slice(0, 20).map(e => `- ${e.selector}${e.frameUrl ? ` [frame ${e.frameUrl}]` : ''}: ${e.properties.join(', ')}${e.inlineImportant.length ? ` (inline !important: ${e.inlineImportant.join(', ')})` : ''}`), ...(blocked.length > 20 ? [`- ... ${blocked.length - 20} more in the JSON report`] : [])] : []),
+    ...(unmeasuredFrames.length ? [`WARNING: ${unmeasuredFrames.length} frame(s) could not be measured and contribute no findings:`, ...unmeasuredFrames.map(entry => `- ${entry.frameUrl}: ${entry.error}`)] : []),
+    ...(blocked.length ? [`WARNING: the overrides did not take effect on ${blocked.length} element(s) (the page's own styles, e.g. inline !important, won the cascade over this tool's author-level stylesheet), so the audit did not cover the full text spacing there. A user stylesheet's !important rules outrank author !important, so this is a coverage gap, not proof that users cannot adjust spacing:`, ...blocked.slice(0, 20).map(entry => `- ${entry.selector}${entry.frameUrl ? ` [frame ${entry.frameUrl}]` : ''}: ${entry.properties.join(', ')}${entry.inlineImportant.length ? ` (inline !important: ${entry.inlineImportant.join(', ')})` : ''}`), ...(blocked.length > 20 ? [`- ... ${blocked.length - 20} more in the JSON report`] : [])] : []),
     ...(screenshotError ? [`WARNING: no screenshot was saved: ${screenshotError}.`] : []),
     ...(cleanupFailures.length ? [`WARNING: the spacing overrides could not be removed from ${cleanupFailures.join(', ')}; reload the page before further testing.`] : []),
     ...renderCheckSummaryTable(totalFindings, countByCheck, truncatedChecks, params.maxFindingsPerCheck),
     '',
     ...(listedFindings.length
-      ? listedFindings.map(f => `- [${f.check}] WCAG ${f.wcag} — ${f.problem}\n  Fix: ${f.fix}\n  Selector: ${f.selector}${f.frameUrl ? `\n  Frame: ${f.frameUrl}` : ''}`)
+      ? listedFindings.map(finding => `- [${finding.check}] WCAG ${finding.wcag} — ${finding.problem}\n  Fix: ${finding.fix}\n  Selector: ${finding.selector}${finding.frameUrl ? `\n  Frame: ${finding.frameUrl}` : ''}`)
       : ['- No text was clipped or overlapping under the text spacing overrides. This is a heuristic result, not a WCAG 1.4.12 pass: check the screenshot or the page for lost meaning or function.']),
     '',
     `JSON report: ${reportResource.path}`,

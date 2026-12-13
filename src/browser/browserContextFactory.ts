@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import * as playwright from 'playwright-core';
+import type { Browser, BrowserContext, BrowserType, Page } from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createGuid, createHash, createShortGuid } from '../utils/guid.js';
@@ -57,7 +58,7 @@ function assertReusedContextStorageStateSupported(config: FullConfig): void {
     throw new Error('Cannot apply --storage-state to an existing browser context: on Playwright 1.63.0 its rollback snapshot ran service-worker-served scripts and altered storage, and imports into existing contexts stay disabled until revalidated. Use a fresh context (for CDP, add --isolated), or omit --storage-state and sign in interactively. No storage snapshot or reset was attempted.');
 }
 
-export async function existingOrNewBrowserContext(browser: playwright.Browser, config: FullConfig, reuseExisting = true): Promise<playwright.BrowserContext> {
+export async function existingOrNewBrowserContext(browser: Browser, config: FullConfig, reuseExisting = true): Promise<BrowserContext> {
   const existing = reuseExisting ? browser.contexts()[0] : undefined;
   if (!existing)
     return await browser.newContext(config.browser.contextOptions);
@@ -90,7 +91,7 @@ export function contextFactory(config: FullConfig): BrowserContextFactory {
 }
 
 export type ClientInfo = { name?: string; version?: string };
-export type ContextHandle = { browserContext: playwright.BrowserContext; close: () => Promise<void>; closeStarting?: () => void };
+export type ContextHandle = { browserContext: BrowserContext; close: () => Promise<void>; closeStarting?: () => void };
 export type CreateContextOptions = { browserSession?: boolean };
 
 export interface BrowserContextFactory {
@@ -105,19 +106,19 @@ export interface BrowserContextFactory {
 
 abstract class BaseContextFactory implements BrowserContextFactory {
   readonly appliesStorageState = true;
-  private _browserPromise: Promise<playwright.Browser> | undefined;
-  private _handoutCounts = new WeakMap<playwright.Browser, number>();
-  private _pendingAcquisitions = new Map<Promise<playwright.Browser>, number>();
+  private _browserPromise: Promise<Browser> | undefined;
+  private _handoutCounts = new WeakMap<Browser, number>();
+  private _pendingAcquisitions = new Map<Promise<Browser>, number>();
 
   constructor(private readonly _logName: string, readonly config: FullConfig) {}
 
-  protected abstract _doObtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser>;
+  protected abstract _doObtainBrowser(clientInfo: ClientInfo): Promise<Browser>;
   protected get _ownsContext(): boolean { return true; }
-  protected _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
+  protected _doCreateContext(browser: Browser): Promise<BrowserContext> {
     return browser.newContext(this.config.browser.contextOptions);
   }
 
-  private _evictBrowser(promise: Promise<playwright.Browser>): void {
+  private _evictBrowser(promise: Promise<Browser>): void {
     if (this._browserPromise === promise)
       this._browserPromise = undefined;
   }
@@ -132,7 +133,7 @@ abstract class BaseContextFactory implements BrowserContextFactory {
       void promise.then(b => b.on('disconnected', () => this._evictBrowser(promise))).catch(() => this._evictBrowser(promise));
     }
     this._pendingAcquisitions.set(obtainedPromise, (this._pendingAcquisitions.get(obtainedPromise) ?? 0) + 1);
-    let browser: playwright.Browser;
+    let browser: Browser;
     try {
       browser = await obtainedPromise;
       this._handoutCounts.set(browser, (this._handoutCounts.get(browser) ?? 0) + 1);
@@ -144,7 +145,7 @@ abstract class BaseContextFactory implements BrowserContextFactory {
         this._pendingAcquisitions.delete(obtainedPromise);
     }
     let released = false;
-    const release = async (context?: playwright.BrowserContext) => {
+    const release = async (context?: BrowserContext) => {
       if (released)
         return;
       released = true;
@@ -193,7 +194,7 @@ class IsolatedContextFactory extends BaseContextFactory {
 
   constructor(config: FullConfig) { super('isolated', config); }
 
-  protected override _doObtainBrowser(): Promise<playwright.Browser> {
+  protected override _doObtainBrowser(): Promise<Browser> {
     return withCdpLaunchEnv(this.config, baseOptions =>
       playwright[this.config.browser.browserName].launch(baseOptions).catch(error => {
         if (errorMessage(error).includes("Executable doesn't exist"))
@@ -204,8 +205,8 @@ class IsolatedContextFactory extends BaseContextFactory {
 }
 
 class CdpContextFactory extends BaseContextFactory {
-  private _createdContexts = new WeakSet<playwright.BrowserContext>();
-  private _fallbackContext = new WeakMap<playwright.Browser, Promise<playwright.BrowserContext>>();
+  private _createdContexts = new WeakSet<BrowserContext>();
+  private _fallbackContext = new WeakMap<Browser, Promise<BrowserContext>>();
 
   constructor(config: FullConfig) { super('cdp', config); }
 
@@ -216,7 +217,7 @@ class CdpContextFactory extends BaseContextFactory {
     return this.config.browser.isolated ? undefined : "this connection attaches to the browser's existing context, which every session would share (same tabs, cookies and storage). Add --isolated to give each session its own browser context.";
   }
 
-  protected override async _doObtainBrowser(clientInfo: ClientInfo): Promise<playwright.Browser> {
+  protected override async _doObtainBrowser(clientInfo: ClientInfo): Promise<Browser> {
     const { cdpEndpoint, cdpTimeout } = this.config.browser;
     if (!cdpEndpoint)
       throw new Error('CDP connection requires browser.cdpEndpoint.');
@@ -227,7 +228,7 @@ class CdpContextFactory extends BaseContextFactory {
     });
   }
 
-  protected override async _doCreateContext(browser: playwright.Browser): Promise<playwright.BrowserContext> {
+  protected override async _doCreateContext(browser: Browser): Promise<BrowserContext> {
     if (this.config.browser.isolated)
       return await browser.newContext(this.config.browser.contextOptions);
     const existing = browser.contexts()[0];
@@ -255,7 +256,7 @@ class RemoteContextFactory extends BaseContextFactory {
 
   constructor(config: FullConfig) { super('remote', config); }
 
-  protected override async _doObtainBrowser(): Promise<playwright.Browser> {
+  protected override async _doObtainBrowser(): Promise<Browser> {
     const { remoteEndpoint, browserName, launchOptions } = this.config.browser;
     if (!remoteEndpoint)
       throw new Error('Remote connection requires browser.remoteEndpoint.');
@@ -318,7 +319,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     const port = cdpLaunch.port ?? (reserved ? reserved.port : 0);
     const endpoint = `http://127.0.0.1:${port}`;
     const args = (cdpLaunch.args ?? []).map(arg => arg.replaceAll('{port}', String(port)));
-    let browser: playwright.Browser;
+    let browser: Browser;
     let childProcess: ReturnType<typeof spawn>;
     let pinnedLaunch: SlotClaim | undefined;
     try {
@@ -352,7 +353,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     }
   }
 
-  private async _waitForBrowser(endpoint: string, clientInfo: ClientInfo, childProcess: ReturnType<typeof spawn>, startupTimeoutMs: number, launchFailure: AbortSignal): Promise<playwright.Browser> {
+  private async _waitForBrowser(endpoint: string, clientInfo: ClientInfo, childProcess: ReturnType<typeof spawn>, startupTimeoutMs: number, launchFailure: AbortSignal): Promise<Browser> {
     const deadline = Date.now() + startupTimeoutMs;
     const headers = cdpConnectHeaders(clientInfo, this.config.browser);
     const cdpTimeout = this.config.browser.cdpTimeout ?? defaultCdpTimeoutMs;
@@ -462,7 +463,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
     });
   }
 
-  private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<playwright.BrowserType['launchPersistentContext']>[1]): Promise<playwright.BrowserContext> {
+  private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<BrowserType['launchPersistentContext']>[1]): Promise<BrowserContext> {
     const browserType = playwright[this.config.browser.browserName];
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
@@ -479,7 +480,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
     throw new Error(`Browser is already in use for ${userDataDir}, use --isolated to run multiple instances of the same browser`);
   }
 
-  private async _applyStorageState(browserContext: playwright.BrowserContext, storageState: NonNullable<FullConfig['browser']['contextOptions']>['storageState'], userDataDir: string, disposableProfile: boolean): Promise<ContextHandle> {
+  private async _applyStorageState(browserContext: BrowserContext, storageState: NonNullable<FullConfig['browser']['contextOptions']>['storageState'], userDataDir: string, disposableProfile: boolean): Promise<ContextHandle> {
     const closeContext = async (afterClose?: () => Promise<void>) => {
       await browserContext.close().catch(() => {});
       await afterClose?.();
@@ -515,11 +516,11 @@ export class PersistentContextFactory implements BrowserContextFactory {
   }
 }
 
-async function replaceOpenPages(browserContext: playwright.BrowserContext, inFlight: Set<Promise<void>>, isClosed: () => boolean): Promise<{ page: playwright.Page; url: string }[]> {
-  const seen = new Set<playwright.Page>();
-  const arrivals: playwright.Page[] = [];
-  const onPage = (page: playwright.Page) => arrivals.push(page);
-  const replaced: { page: playwright.Page; url: string }[] = [];
+async function replaceOpenPages(browserContext: BrowserContext, inFlight: Set<Promise<void>>, isClosed: () => boolean): Promise<{ page: Page; url: string }[]> {
+  const seen = new Set<Page>();
+  const arrivals: Page[] = [];
+  const onPage = (page: Page) => arrivals.push(page);
+  const replaced: { page: Page; url: string }[] = [];
   const deadline = Date.now() + pageReplacementTimeoutMs;
   const { promise: expired, resolve: expire } = Promise.withResolvers<'expired'>();
   const timer = setTimeout(() => expire('expired'), pageReplacementTimeoutMs);
@@ -536,7 +537,7 @@ async function replaceOpenPages(browserContext: playwright.BrowserContext, inFli
       const batch = Promise.all(pending.map(page => {
         const work = (async () => {
           const url = page.url();
-          let fresh: playwright.Page;
+          let fresh: Page;
           try { fresh = await browserContext.newPage(); } catch { await page.close(); return; }
           seen.add(fresh);
           if (isClosed()) { await fresh.close().catch(() => {}); return; }

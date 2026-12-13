@@ -298,8 +298,8 @@ export class CDPRelayServer {
       const handled = await handler.handleCDPCommand(method, params, sessionId);
       const result = handled ? handled.result : await handler.forwardToExtension(method, params, sessionId);
       this._sendToPlaywright({ id, sessionId, result });
-    } catch (e) {
-      this._sendToPlaywright({ id, sessionId, error: { message: errorMessage(e) } });
+    } catch (error) {
+      this._sendToPlaywright({ id, sessionId, error: { message: errorMessage(error) } });
     }
   }
 
@@ -309,8 +309,8 @@ export class CDPRelayServer {
   }
 }
 
-const pathExists = (p: string) => fs.access(p).then(() => true, () => false);
-const readJson = (p: string): Promise<any> => fs.readFile(p, 'utf8').then(s => JSON.parse(s)).catch(() => undefined);
+const pathExists = (filePath: string) => fs.access(filePath).then(() => true, () => false);
+const readJson = (filePath: string): Promise<any> => fs.readFile(filePath, 'utf8').then(content => JSON.parse(content)).catch(() => undefined);
 
 async function isExtensionInstalledInProfile(userDataDir: string, profile: string): Promise<boolean> {
   const profileDir = path.join(userDataDir, profile);
@@ -335,12 +335,12 @@ async function findPlaywrightExtensionProfile(userDataDir: string): Promise<stri
   if (!entries)
     return;
   let profiles = entries
-      .filter(e => e.isDirectory() && (e.name === 'Default' || /^Profile \d+$/.test(e.name)))
-      .map(e => e.name)
+      .filter(entry => entry.isDirectory() && (entry.name === 'Default' || /^Profile \d+$/.test(entry.name)))
+      .map(entry => entry.name)
       .sort((a, b) => order(a) - order(b));
   const lastUsed = (await readJson(path.join(userDataDir, 'Local State')))?.profile?.last_used;
   if (typeof lastUsed === 'string' && profiles.includes(lastUsed))
-    profiles = [lastUsed, ...profiles.filter(p => p !== lastUsed)];
+    profiles = [lastUsed, ...profiles.filter(profile => profile !== lastUsed)];
   for (const profile of profiles) {
     if (await isExtensionInstalledInProfile(userDataDir, profile))
       return profile;
@@ -352,7 +352,7 @@ type ExtensionMessages =
   | { event: <M extends keyof ExtensionEventsV2>(method: M, params: ExtensionEventsV2[M]['params']) => void };
 
 class ExtensionConnection {
-  private readonly _callbacks = new Map<number, { resolve: (o: any) => void; reject: (e: Error) => void; error: Error }>();
+  private readonly _callbacks = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; error: Error }>();
   private _lastId = 0;
 
   constructor(private readonly _ws: WebSocket, private readonly _messages: ExtensionMessages, onDisconnect: (reason: string) => void) {

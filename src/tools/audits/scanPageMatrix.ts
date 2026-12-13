@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type * as playwright from 'playwright-core';
+import type { Page } from 'playwright-core';
 import { observations, measure } from '../../utils/telemetry.js';
 import { rejectOnAbort } from '../../utils/timeout.js';
 import { logUnhandledError } from '../../utils/log.js';
@@ -61,7 +61,7 @@ type DialogPhase = { variant: string } | 'capture' | 'finishing' | 'restore';
 type VariantScan = Awaited<ReturnType<typeof scanVariant>>;
 type VariantResult = VariantScan['result'];
 
-async function capturePageState(page: playwright.Page): Promise<PageState> {
+async function capturePageState(page: Page): Promise<PageState> {
   const viewport = page.viewportSize();
   const state = await page.evaluate((): Pick<PageState, 'zoom' | 'media'> => {
     const first = <T extends string>(feature: string, values: T[]): T | null =>
@@ -96,7 +96,7 @@ function computeDiffFromBaseline(baselineCounts: Record<string, number>, variant
   return { newViolationIds: newViolationIds.sort(), resolvedViolationIds: resolvedViolationIds.sort(), changedCounts };
 }
 
-async function applyPageState(page: playwright.Page, state: PageState, signal: AbortSignal | undefined, reload = false) {
+async function applyPageState(page: Page, state: PageState, signal: AbortSignal | undefined, reload = false) {
   signal?.throwIfAborted();
   if (state.viewport)
     await page.setViewportSize(state.viewport);
@@ -257,7 +257,7 @@ async function scanVariants(
 
 function renderMatrixTable(variantResults: VariantResult[], includeIncomplete: boolean, reportPath: string): string {
   const baselineMissedFrames = !!variantResults[0]?.unscannedFrames.length;
-  const unscanned = variantResults.flatMap(r => r.unscannedFrames.length ? [`${r.name}: ${r.unscannedFrames.join(', ')}`] : []);
+  const unscanned = variantResults.flatMap(result => result.unscannedFrames.length ? [`${result.name}: ${result.unscannedFrames.join(', ')}`] : []);
   return [
     ...unscannedFrameLines(unscanned, {
       unit: 'variant(s)',
@@ -265,15 +265,15 @@ function renderMatrixTable(variantResults: VariantResult[], includeIncomplete: b
     }),
     'Variant | Violations | Nodes | Incomplete | Top new vs baseline | Rules with changed target paths',
     '--- | --- | --- | --- | --- | ---',
-    ...variantResults.map(r => {
+    ...variantResults.map(result => {
       const reasons = [
-        ...(r.url !== variantResults[0].url ? ['page URL differs from baseline'] : []),
-        ...(r.unscannedFrames.length || baselineMissedFrames ? ['coverage differs'] : []),
-        ...(r.comparisonIncompleteRuleIds.length ? [`incomplete checks: ${r.comparisonIncompleteRuleIds.join(', ')}`] : []),
+        ...(result.url !== variantResults[0].url ? ['page URL differs from baseline'] : []),
+        ...(result.unscannedFrames.length || baselineMissedFrames ? ['coverage differs'] : []),
+        ...(result.comparisonIncompleteRuleIds.length ? [`incomplete checks: ${result.comparisonIncompleteRuleIds.join(', ')}`] : []),
       ];
-      const topNew = r.diffFromBaseline ? r.diffFromBaseline.newViolationIds.slice(0, 5).join(', ') || '-' : `n/a (${reasons.join('; ')})`;
-      const changedTargets = r.targetChangesFromBaseline ? Object.keys(r.targetChangesFromBaseline).length : 'n/a';
-      return `${r.name} | ${r.summary.totalRules} | ${r.summary.totalNodes} | ${includeIncomplete ? String(r.incomplete.length) : '-'} | ${topNew} | ${changedTargets}`;
+      const topNew = result.diffFromBaseline ? result.diffFromBaseline.newViolationIds.slice(0, 5).join(', ') || '-' : `n/a (${reasons.join('; ')})`;
+      const changedTargets = result.targetChangesFromBaseline ? Object.keys(result.targetChangesFromBaseline).length : 'n/a';
+      return `${result.name} | ${result.summary.totalRules} | ${result.summary.totalNodes} | ${includeIncomplete ? String(result.incomplete.length) : '-'} | ${topNew} | ${changedTargets}`;
     }),
     '',
     `JSON report: ${reportPath}`,
@@ -303,10 +303,10 @@ const scanPageMatrix = defineTabTool({
     let variantResults: VariantResult[];
     try {
       const original = await dialog.guard(capturePageState(tab.page), 'capture');
-      if (!original.viewport && variants.some(v => v.viewport))
+      if (!original.viewport && variants.some(variant => variant.viewport))
         throw new Error('Viewport variants require a configured viewport (for example --viewport-size=1280,720). Native viewport sizing cannot be restored; use variants without viewport changes on this tab.');
       signal?.throwIfAborted();
-      variantResults = await scanVariants({ tab, variants, original, params, response, dialog, signal, canceled: claim.canceled }, r => { restored = r; });
+      variantResults = await scanVariants({ tab, variants, original, params, response, dialog, signal, canceled: claim.canceled }, restorePromise => { restored = restorePromise; });
     } finally {
       dialog.dispose();
       context.holdExclusiveUntil('scan_page_matrix', restored);
@@ -326,7 +326,7 @@ const scanPageMatrix = defineTabTool({
         options: { ...axeReportOptions(params), waitAfterApplyMs: params.waitAfterApplyMs, reloadBetweenVariants: params.reloadBetweenVariants },
         generatedAt: new Date().toISOString(),
       },
-      variants: variantResults.map(({ url, ...r }) => ({ ...r, differentPageUrl: url === baseline.url ? null : url })),
+      variants: variantResults.map(({ url, ...rest }) => ({ ...rest, differentPageUrl: url === baseline.url ? null : url })),
     };
     response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
@@ -342,18 +342,18 @@ const scanPageMatrix = defineTabTool({
       report: reportResource,
       page: { url: report.metadata.url },
       baselineVariant: report.metadata.baselineVariant,
-      variants: report.variants.map(r => ({
-        name: r.name,
-        differentPageUrl: r.differentPageUrl,
-        totalViolations: r.summary.totalRules,
-        totalNodes: r.summary.totalNodes,
-        totalIncomplete: params.includeIncomplete ? r.incomplete.length : null,
-        unscannedFrames: r.unscannedFrames,
-        comparisonIncompleteRuleIds: r.comparisonIncompleteRuleIds,
-        newViolationIds: r.diffFromBaseline?.newViolationIds ?? null,
-        resolvedViolationIds: r.diffFromBaseline?.resolvedViolationIds ?? null,
-        changedRuleIds: r.diffFromBaseline ? Object.keys(r.diffFromBaseline.changedCounts) : null,
-        changedTargetRuleIds: r.targetChangesFromBaseline ? Object.keys(r.targetChangesFromBaseline).sort() : null,
+      variants: report.variants.map(variant => ({
+        name: variant.name,
+        differentPageUrl: variant.differentPageUrl,
+        totalViolations: variant.summary.totalRules,
+        totalNodes: variant.summary.totalNodes,
+        totalIncomplete: params.includeIncomplete ? variant.incomplete.length : null,
+        unscannedFrames: variant.unscannedFrames,
+        comparisonIncompleteRuleIds: variant.comparisonIncompleteRuleIds,
+        newViolationIds: variant.diffFromBaseline?.newViolationIds ?? null,
+        resolvedViolationIds: variant.diffFromBaseline?.resolvedViolationIds ?? null,
+        changedRuleIds: variant.diffFromBaseline ? Object.keys(variant.diffFromBaseline.changedCounts) : null,
+        changedTargetRuleIds: variant.targetChangesFromBaseline ? Object.keys(variant.targetChangesFromBaseline).sort() : null,
         reportUri: reportResource.uri,
       })),
     });

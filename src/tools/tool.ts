@@ -15,7 +15,7 @@
  */
 
 import { z } from 'zod';
-import type * as playwright from 'playwright-core';
+import type { Locator } from 'playwright-core';
 import type { Context } from '../browser/context.js';
 import type { ToolCapability } from '../../config.js';
 import type { ModalState, Tab } from '../browser/tab.js';
@@ -72,7 +72,7 @@ export function defineTabTool<Input extends ToolInputSchema, Name extends string
   });
 }
 
-export async function generateLocator(locator: playwright.Locator): Promise<string> {
+export async function generateLocator(locator: Locator): Promise<string> {
   try {
     return (await locator.normalize()).toString();
   } catch {
@@ -81,7 +81,7 @@ export async function generateLocator(locator: playwright.Locator): Promise<stri
   }
 }
 
-export async function resolveLocator(tab: Tab, target: { element: string; ref: string }): Promise<{ locator: playwright.Locator; code: string }> {
+export async function resolveLocator(tab: Tab, target: { element: string; ref: string }): Promise<{ locator: Locator; code: string }> {
   const locator = await tab.refLocator(target);
   return { locator, code: `page.${await generateLocator(locator)}` };
 }

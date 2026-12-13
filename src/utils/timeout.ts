@@ -14,22 +14,31 @@
  * limitations under the License.
  */
 
-async function raceTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout: (resolve: (value: T) => void, reject: (error: Error) => void) => void): Promise<T> {
+async function raceTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout: (resolve: (value: T) => void, reject: (error: Error) => void) => void, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const timer = setTimeout(() => onTimeout(resolve, reject), timeoutMs);
   timer.unref?.();
+  const onAbort = signal ? () => reject(signal.reason) : undefined;
+  if (signal && onAbort) {
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted)
+      onAbort();
+  }
   try {
     return await Promise.race([work, promise]);
   } finally {
     clearTimeout(timer);
+    if (signal && onAbort)
+      signal.removeEventListener('abort', onAbort);
   }
 }
 
 export const settleWithin = (work: Promise<unknown>, timeoutMs: number): Promise<void> =>
   raceTimeout(work.then(() => {}, () => {}), timeoutMs, resolve => resolve());
 
-export const rejectAfterTimeout = <T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> =>
-  raceTimeout(work, timeoutMs, (_resolve, reject) => reject(new Error(message)));
+export const rejectAfterTimeout = <T>(work: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> =>
+  raceTimeout(work, timeoutMs, (_resolve, reject) => reject(new Error(message)), signal);
 
 export async function rejectOnAbort<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();

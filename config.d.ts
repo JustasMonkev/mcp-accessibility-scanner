@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type * as playwright from 'playwright-core';
+import type { BrowserContextOptions, LaunchOptions } from 'playwright-core';
 
 export type ToolCapability =
   | 'core'
@@ -92,14 +92,14 @@ export type Config = {
      *
      * This is useful for settings options like `channel`, `headless`, `executablePath`, etc.
      */
-    launchOptions?: playwright.LaunchOptions;
+    launchOptions?: LaunchOptions;
 
     /**
      * Context options for the browser context.
      *
      * This is useful for settings options like `viewport`.
      */
-    contextOptions?: playwright.BrowserContextOptions;
+    contextOptions?: BrowserContextOptions;
 
     /**
      * Chrome DevTools Protocol endpoint to connect to an existing browser instance in case of Chromium family browsers.

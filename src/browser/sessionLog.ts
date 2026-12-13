@@ -33,9 +33,9 @@ export interface IFileStorage {
 }
 
 const nodeFileStorage: IFileStorage = {
-  readFile: p => fs.promises.readFile(p, 'utf-8'),
-  writeFile: (p, c) => fs.promises.writeFile(p, c),
-  appendFile: (p, c) => fs.promises.appendFile(p, c),
+  readFile: filePath => fs.promises.readFile(filePath, 'utf-8'),
+  writeFile: (filePath, content) => fs.promises.writeFile(filePath, content),
+  appendFile: (filePath, content) => fs.promises.appendFile(filePath, content),
 };
 
 type LoggedToolCall = {

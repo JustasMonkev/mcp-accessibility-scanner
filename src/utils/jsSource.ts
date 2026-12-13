@@ -85,16 +85,16 @@ function startsRegex(source: string, offset: number): boolean {
 function endOfRegex(source: string, start: number): number {
   let inClass = false;
   for (let i = start + 1; i < source.length; i++) {
-    const c = source[i];
-    if (c === '\\')
+    const char = source[i];
+    if (char === '\\')
       i++;
-    else if (c === '\n')
+    else if (char === '\n')
       return -1;
     else if (inClass)
-      inClass = c !== ']';
-    else if (c === '[')
+      inClass = char !== ']';
+    else if (char === '[')
       inClass = true;
-    else if (c === '/')
+    else if (char === '/')
       return i;
   }
   return -1;

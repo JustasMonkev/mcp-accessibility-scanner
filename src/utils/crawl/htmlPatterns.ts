@@ -2,7 +2,7 @@ const maxTokens = 48;
 const distanceRatio = 0.3;
 const tokenPattern = /<\/?[a-z][\w:-]*|"[^"]*"|'[^']*'|[^\s"'<>/=]+/gi;
 const tagNamePattern = /^\s*<([a-z][^\s/>]*)/i;
-const attrPattern = /[\s/]*(?:(>)|([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]*)))?)/gy;
+const attrPattern = /[\s/]*(?:(>)|([^\s/>][^\s/>=]*)(?:\s*=\s*(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$)|([^\s>]*)))?)/gy;
 
 /** @public */
 export function htmlTokens(html: string): string[] {

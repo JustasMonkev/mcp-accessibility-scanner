@@ -59,8 +59,8 @@ export const axeReportOptions = ({ violationsTag, includeIncomplete, includeSele
   maxNodesPerViolation,
 });
 
-export const axeScanOptions = (p: ScanParams): AxeScanOptions =>
-  ({ tags: p.violationsTag, rules: p.withRules, disableRules: p.disableRules, include: p.includeSelectors, exclude: p.excludeSelectors });
+export const axeScanOptions = (params: ScanParams): AxeScanOptions =>
+  ({ tags: params.violationsTag, rules: params.withRules, disableRules: params.disableRules, include: params.includeSelectors, exclude: params.excludeSelectors });
 
 let knownRuleIds: Set<string> | undefined;
 
@@ -87,8 +87,8 @@ export function assertRuleOptionsValid(options: Pick<AxeScanOptions, 'rules' | '
 async function assertScopeSelectorsResolve(page: Page, include: readonly string[], exclude: readonly string[]) {
   if (!include.length && !exclude.length)
     return;
-  const counts = await page.evaluate(list => list.map(s => {
-    try { return document.querySelectorAll(s).length; } catch { return -1; }
+  const counts = await page.evaluate(list => list.map(selector => {
+    try { return document.querySelectorAll(selector).length; } catch { return -1; }
   }), [...include, ...exclude]);
   for (const [label, list, offset] of [['includeSelectors', include, 0], ['excludeSelectors', exclude, include.length]] as const) {
     const invalid = list.filter((_, i) => counts[offset + i] === -1);
@@ -180,31 +180,31 @@ function inspectFrameScope(frameElement: Element, scope: { include: string[]; ex
     }
   }
   const isVisibleOnTop = (root: Document | ShadowRoot, modal: Element) => {
-    const s = getComputedStyle(modal);
-    const r = modal.getBoundingClientRect();
+    const style = getComputedStyle(modal);
+    const rect = modal.getBoundingClientRect();
     const visible = modal.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true })
-      ?? (s.display !== 'none' && !['hidden', 'collapse'].includes(s.visibility) && s.opacity !== '0');
-    return visible && r.width > 0 && r.height > 0 && root.elementsFromPoint(r.left + 1, r.top + 1).includes(modal);
+      ?? (style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility) && style.opacity !== '0');
+    return visible && rect.width > 0 && rect.height > 0 && root.elementsFromPoint(rect.left + 1, rect.top + 1).includes(modal);
   };
   const hidesItsSubtree = (el: Element): boolean => {
-    const s = getComputedStyle(el);
+    const style = getComputedStyle(el);
     const parent = el.assignedSlot?.parentElement ?? el.parentElement;
     let collapsedByDetails = false;
     if (parent?.localName === 'details' && !parent.hasAttribute('open')) {
-      const children = [...parent.children].flatMap(c => {
-        if (c.localName !== 'slot')
-          return [c];
-        const assigned = (c as HTMLSlotElement).assignedElements({ flatten: true });
-        return assigned.length ? assigned : [...c.children];
+      const children = [...parent.children].flatMap(child => {
+        if (child.localName !== 'slot')
+          return [child];
+        const assigned = (child as HTMLSlotElement).assignedElements({ flatten: true });
+        return assigned.length ? assigned : [...child.children];
       });
-      collapsedByDetails = !(el.localName === 'summary' && children.find(c => c.localName === 'summary') === el);
+      collapsedByDetails = !(el.localName === 'summary' && children.find(child => child.localName === 'summary') === el);
     }
-    return el.getAttribute('aria-hidden') === 'true' || s.display === 'none' || el.hasAttribute('inert')
-      || collapsedByDetails || (el !== frameElement && s.getPropertyValue('content-visibility') === 'hidden');
+    return el.getAttribute('aria-hidden') === 'true' || style.display === 'none' || el.hasAttribute('inert')
+      || collapsedByDetails || (el !== frameElement && style.getPropertyValue('content-visibility') === 'hidden');
   };
   const matchesSelector = (selector: string) => ancestors.some(el => el.matches(selector));
-  const openModals = roots.flatMap(root => [...root.querySelectorAll('dialog:modal')].filter(m => isVisibleOnTop(root, m)));
-  const blockedByModal = openModals.length > 0 && !openModals.some(m => ancestors.includes(m));
+  const openModals = roots.flatMap(root => [...root.querySelectorAll('dialog:modal')].filter(modal => isVisibleOnTop(root, modal)));
+  const blockedByModal = openModals.length > 0 && !openModals.some(modal => ancestors.includes(modal));
   const vis = getComputedStyle(frameElement).visibility;
   return {
     included: scope.include.some(matchesSelector),
@@ -241,7 +241,7 @@ async function isFrameInScope(frame: Frame, mainFrame: Frame, include: readonly 
   return includeMatched;
 }
 
-const sameSequence = <T>(left: readonly T[], right: readonly T[]) => left.length === right.length && left.every((v, i) => v === right[i]);
+const sameSequence = <T>(left: readonly T[], right: readonly T[]) => left.length === right.length && left.every((value, i) => value === right[i]);
 
 async function hasReachableAxe(frame: Frame, token: string): Promise<boolean> {
   if (!await hasAxe(frame, token))
@@ -267,7 +267,7 @@ async function injectAxeIntoFrames(page: Page, include: readonly string[], exclu
   }
   const token = `${axe.version}:${axeReadyNonce}:${++axeReadySequence}`;
   const mainFrame = page.mainFrame();
-  const childFrames = () => page.frames().filter(f => f !== mainFrame);
+  const childFrames = () => page.frames().filter(frame => frame !== mainFrame);
   await installAxe(mainFrame, token);
   await withConcurrency(childFrames(), frame => withFrameTimeout(installAxe(frame, token), undefined));
 
@@ -363,11 +363,11 @@ function dedupeAxeNodes(nodes: AxeNode[]): AxeNode[] {
 /** @public */
 export function trimAxeResults(violations: AxeViolation[], options: { maxNodesPerViolation: number; dedupe?: boolean }): AxeViolation[] {
   const shouldDedupe = options.dedupe ?? true;
-  return violations.map(v => ({ ...v, nodes: (shouldDedupe ? dedupeAxeNodes(v.nodes) : v.nodes).slice(0, options.maxNodesPerViolation) }));
+  return violations.map(violation => ({ ...violation, nodes: (shouldDedupe ? dedupeAxeNodes(violation.nodes) : violation.nodes).slice(0, options.maxNodesPerViolation) }));
 }
 
 export function prepareAxeResults(violations: AxeViolation[], maxNodesPerViolation: number) {
-  const deduped = violations.map(v => ({ ...v, nodes: dedupeAxeNodes(v.nodes) }));
+  const deduped = violations.map(violation => ({ ...violation, nodes: dedupeAxeNodes(violation.nodes) }));
   return { deduped, trimmed: trimAxeResults(deduped, { maxNodesPerViolation, dedupe: false }) };
 }
 

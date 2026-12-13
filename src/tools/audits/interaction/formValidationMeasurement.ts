@@ -154,12 +154,15 @@ export async function readFeedback(
     result.push(point);
   }
   if (stage === 'baseline' && result.some(point => !point.present))
-    await bounded(() => page.locator('[role], [aria-live]').evaluateAll((elements, r) => r.rememberCandidates(elements), reader));
+    await bounded(() => page.locator('[role], [aria-live]').evaluateAll((elements, feedbackReader) => feedbackReader.rememberCandidates(elements), reader));
   return result;
 }
 
 export async function readFields(page: Page, scenario: { fields: { selector: string }[]; submitSelector: string }, feedback: FeedbackEvidence[], guard: ScenarioGuard) {
-  const errorSelectors = feedback.flatMap(p => p.kind === 'error' && p.textPresent ? [p.selector] : []);
+  const selectorsWithText = new Set(feedback.values().filter(point => point.textPresent).map(point => point.selector));
+  const errorSelectors = feedback.values()
+      .filter(point => point.kind === 'error' && selectorsWithText.has(point.selector))
+      .map(point => point.selector).toArray();
   const handles: (ElementHandle<Element> | null)[] = [];
   try {
     for (const selector of [scenario.submitSelector, ...errorSelectors])

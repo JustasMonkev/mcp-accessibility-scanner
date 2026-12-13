@@ -62,6 +62,7 @@ describe('semanticSignature', () => {
     ['unquoted values', '<input class=x type=checkbox>', '["input","checkbox",""]'],
     ['spaces around =', '<input type = "radio" >', '["input","radio",""]'],
     ['a value-less attribute before type', '<input disabled type="checkbox">', '["input","checkbox",""]'],
+    ['an attribute name starting with =', '<input =x="" type="checkbox">', '["input","checkbox",""]'],
     ['duplicate attributes, where the first wins', '<input type="radio" type="text">', '["input","radio",""]'],
     ['an empty input type', '<input type="">', '["input","text",""]'],
     ['attributes of descendants', '<label class="x"><input type="checkbox"></label>', '["label","",""]'],

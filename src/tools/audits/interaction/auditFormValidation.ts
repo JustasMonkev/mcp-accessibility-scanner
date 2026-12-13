@@ -64,11 +64,11 @@ async function verifyFieldValue(target: ElementHandle<Element>, expected: string
 }
 
 async function validateScenario(page: Page, params: z.output<typeof inputSchema>, bounded: Bounded) {
-  const selectors = [params.submitSelector, ...[...params.fields, ...params.expectedFeedback].map(t => t.selector)];
+  const selectors = [params.submitSelector, ...[...params.fields, ...params.expectedFeedback].map(target => target.selector)];
   await bounded(() => page.evaluate(list => {
     const fragment = document.createDocumentFragment();
-    for (const s of list)
-      fragment.querySelector(s);
+    for (const cssSelector of list)
+      fragment.querySelector(cssSelector);
   }, selectors));
   for (const field of params.fields) {
     const problem = await bounded(() => page.locator(`css=${field.selector}`).evaluateAll((elements, multiline) => {
@@ -95,7 +95,7 @@ const announcesChanges = (live: string | null) => live === 'polite' || live === 
 
 function findSemanticGaps(fields: FieldEvidence[], feedback: FeedbackEvidence[]) {
   const findings: { check: string; selector: string; evidence: string }[] = [];
-  const focusedSummary = feedback.some(p => p.kind === 'error' && p.exposed && p.textPresent && p.focused);
+  const focusedSummary = feedback.some(point => point.kind === 'error' && point.exposed && point.textPresent && point.focused);
   for (const field of fields) {
     const hasErrorRoute = field.associatedErrors.length > 0 || focusedSummary;
     if (!field.invalid && !hasErrorRoute)
@@ -103,7 +103,7 @@ function findSemanticGaps(fields: FieldEvidence[], feedback: FeedbackEvidence[])
     if (!field.nativeValidationPossible && !hasErrorRoute)
       findings.push({ check: 'error-not-associated', selector: field.selector, evidence: 'No association to a caller-designated error, focused error summary, or possible browser-managed native validation route.' });
   }
-  const nativeOnly = fields.every(f => f.nativeValidationPossible);
+  const nativeOnly = fields.every(field => field.nativeValidationPossible);
   for (const point of feedback) {
     if (point.kind === 'error' && nativeOnly)
       continue;
@@ -164,7 +164,7 @@ const auditFormValidation = defineTabTool({
       try {
         feedbackReader = await bounded(() => createFeedbackReader(page));
         baseline = await readFeedback(page, params.expectedFeedback, bounded, feedbackReader, 'baseline');
-        if (baseline.some(p => p.textTruncated))
+        if (baseline.some(point => point.textTruncated))
           incomplete.push('feedback-text-truncated');
         for (const field of params.fields) {
           const target = await uniqueElement(page, field.selector, guard);
@@ -191,7 +191,7 @@ const auditFormValidation = defineTabTool({
       await delay(observationMs, undefined, { signal: guard.signal });
       const reader = feedbackReader;
       const current = await measure('feedback.read', () => readFeedback(page, params.expectedFeedback, bounded, reader, 'current'), true);
-      if (current.some(p => p.textTruncated) && !incomplete.includes('feedback-text-truncated'))
+      if (current.some(point => point.textTruncated) && !incomplete.includes('feedback-text-truncated'))
         incomplete.push('feedback-text-truncated');
       feedback = current.map(({ text, ...point }, index) => ({
         ...params.expectedFeedback[index],

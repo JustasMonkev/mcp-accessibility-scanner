@@ -29,7 +29,7 @@ import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
 import type { AxeViolation } from '../audits/axe.js';
 import type { Response } from '../../response.js';
 import type { Tab } from '../../browser/tab.js';
-import type * as playwright from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 
 const maxAnnotatedElements = 50;
 const findContextLines = 3;
@@ -98,7 +98,7 @@ async function annotateAndScreenshot(tab: Tab, violations: AxeViolation[], respo
   ];
 }
 
-async function drawAnnotations(page: playwright.Page, layerId: string, marks: AnnotationMark[]): Promise<number> {
+async function drawAnnotations(page: Page, layerId: string, marks: AnnotationMark[]): Promise<number> {
   return await page.evaluate(({ marks, layerId }) => {
     const probeSizePx = 100;
     const markerColor = '#e11d48';
@@ -215,7 +215,7 @@ async function writeFindResult(context: Tab['context'], filename: string | undef
   response.addResult(`Saved find results as ${response.formatFilePath(file)}`);
 }
 
-async function runLocatorAction(tab: Tab, target: { element: string; ref: string }, response: Response, formatCall: (code: string) => string, action: (locator: playwright.Locator) => Promise<unknown>) {
+async function runLocatorAction(tab: Tab, target: { element: string; ref: string }, response: Response, formatCall: (code: string) => string, action: (locator: Locator) => Promise<unknown>) {
   response.setIncludeSnapshot();
   const { locator, code } = await resolveLocator(tab, target);
   response.addCode(`await ${formatCall(code)};`);

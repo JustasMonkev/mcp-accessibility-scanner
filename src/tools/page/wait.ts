@@ -49,7 +49,7 @@ export default [
           `page.getByText(${JSON.stringify(text)}).first().waitFor({ state: '${state}'${timeout ? `, timeout: ${timeout}` : ''}${sig ? `, signal: ${sig}` : ''} })`;
         response.addCode(conditions.length === 1
           ? `await ${waitFor(conditions[0])};`
-          : ['{', '  const abortController = new AbortController();', '  await Promise.race([', ...conditions.map(c => `    ${waitFor(c, 'abortController.signal')},`), '  ]).finally(() => abortController.abort());', '}'].join('\n'));
+          : ['{', '  const abortController = new AbortController();', '  await Promise.race([', ...conditions.map(condition => `    ${waitFor(condition, 'abortController.signal')},`), '  ]).finally(() => abortController.abort());', '}'].join('\n'));
         const cancelLosers = new AbortController();
         const waitSignal = signal ? AbortSignal.any([signal, cancelLosers.signal]) : cancelLosers.signal;
         const waits = conditions.map(async ({ text, state }) => {

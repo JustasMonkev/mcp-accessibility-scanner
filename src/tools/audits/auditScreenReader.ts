@@ -85,9 +85,9 @@ function describe(node: ScreenReaderNode): string {
 
 function formsOneBand(rects: Rect[], axis: 'x' | 'y'): boolean {
   const spans = rects
-      .map(r => axis === 'x' ? { start: r.x, size: r.width, end: r.x + r.width } : { start: r.y, size: r.height, end: r.y + r.height })
+      .map(rect => axis === 'x' ? { start: rect.x, size: rect.width, end: rect.x + rect.width } : { start: rect.y, size: rect.height, end: rect.y + rect.height })
       .sort((a, b) => a.start - b.start || a.size - b.size);
-  const unique = spans.filter((s, i) => !i || s.start !== spans[i - 1].start || s.size !== spans[i - 1].size);
+  const unique = spans.filter((span, i) => !i || span.start !== spans[i - 1].start || span.size !== spans[i - 1].size);
   const parent = unique.map((_, i) => i);
   const root = (i: number): number => {
     while (parent[i] !== i)
@@ -119,8 +119,8 @@ function isLayoutRelevant(node: ScreenReaderNode): node is ScreenReaderNode & { 
 
 function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void, pushInconclusive: (el: InconclusiveName) => void) {
   const hasNamedControlAncestor = (index: number) => {
-    for (let p = nodes[index].parent; p !== null; p = nodes[p].parent) {
-      if (nodes[p].name?.trim() && labelInNameRoles.has(nodes[p].role))
+    for (let parentIndex = nodes[index].parent; parentIndex !== null; parentIndex = nodes[parentIndex].parent) {
+      if (nodes[parentIndex].name?.trim() && labelInNameRoles.has(nodes[parentIndex].role))
         return true;
     }
     return false;
@@ -168,13 +168,13 @@ function checkAccessibleNames(nodes: ScreenReaderNode[], push: (finding: ScreenR
 }
 
 function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
-  const groups = Map.groupBy(nodes.values().filter(n => n.ref && !n.ariaHidden && labelInNameRoles.has(n.role)), n => {
-    const normalized = normalizeText(n.name);
-    return normalized ? `${n.parent ?? -1}|${n.role}|${normalized}` : undefined;
+  const groups = Map.groupBy(nodes.values().filter(node => node.ref && !node.ariaHidden && labelInNameRoles.has(node.role)), node => {
+    const normalized = normalizeText(node.name);
+    return normalized ? `${node.parent ?? -1}|${node.role}|${normalized}` : undefined;
   });
   groups.delete(undefined);
   for (const group of groups.values()) {
-    const targets = new Set(group.map(n => n.href));
+    const targets = new Set(group.map(node => node.href));
     if (group.length < 2 || targets.has(null) || targets.size < 2)
       continue;
     push({
@@ -191,23 +191,23 @@ function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenRe
 }
 
 function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
-  for (const [parentIndex, siblings] of Map.groupBy(nodes.filter(isLayoutRelevant), n => n.parent ?? null)) {
+  for (const [parentIndex, siblings] of Map.groupBy(nodes.filter(isLayoutRelevant), node => node.parent ?? null)) {
     if (parentIndex === null || siblings.length < 2)
       continue;
-    const rects = siblings.map(n => n.rect);
+    const rects = siblings.map(node => node.rect);
     const singleRow = formsOneBand(rects, 'y');
     if (singleRow === formsOneBand(rects, 'x'))
       continue;
     const parent = nodes[parentIndex];
     const rtl = (parent?.rect && parent.tagName !== 'iframe' ? parent.direction : siblings[0].direction) === 'rtl';
     let isInverted: (a: Rect, b: Rect) => boolean = (a, b) => a.x >= b.x + b.width - 1;
-    let sortKey: (r: Rect) => number = r => r.x;
+    let sortKey: (rect: Rect) => number = rect => rect.x;
     if (!singleRow) {
       isInverted = (a, b) => a.y >= b.y + b.height - 1;
-      sortKey = r => r.y;
+      sortKey = rect => rect.y;
     } else if (rtl) {
       isInverted = (a, b) => a.x + a.width <= b.x + 1;
-      sortKey = r => -(r.x + r.width);
+      sortKey = rect => -(rect.x + rect.width);
     }
 
     let furthest = rects[0];
@@ -240,7 +240,7 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
 
 /** @public */
 export function analyzeScreenReader(rawNodes: ScreenReaderNode[], options: ScreenReaderAuditOptions) {
-  const hidden = rawNodes.map(n => n.ariaHidden);
+  const hidden = rawNodes.map(node => node.ariaHidden);
   const nodes = rawNodes.map((node, index) => {
     if (node.parent !== null && hidden[node.parent])
       hidden[index] = true;
@@ -268,7 +268,7 @@ export function analyzeScreenReader(rawNodes: ScreenReaderNode[], options: Scree
   }
   if (options.checkReadingOrder)
     checkReadingOrder(nodes, push);
-  const truncatedChecks = (Object.keys(countByCheck) as ScreenReaderCheck[]).filter(c => countByCheck[c] > options.maxFindingsPerCheck);
+  const truncatedChecks = (Object.keys(countByCheck) as ScreenReaderCheck[]).filter(check => countByCheck[check] > options.maxFindingsPerCheck);
   return { findings, countByCheck, truncatedChecks, inconclusiveNames };
 }
 
@@ -358,14 +358,14 @@ const auditScreenReader = defineTabTool({
       emptyLine = '- No accessibility-tree elements were analyzed; nothing was evaluated.';
 
     const inc = result.inconclusiveNames;
-    const findingLines = result.findings.map(f => `- [${f.check}] WCAG ${f.wcag} — ${f.problem}\n  Fix: ${f.fix}${f.ref ? `\n  Ref: ${f.ref}` : ''}`);
+    const findingLines = result.findings.map(finding => `- [${finding.check}] WCAG ${finding.wcag} — ${finding.problem}\n  Fix: ${finding.fix}${finding.ref ? `\n  Ref: ${finding.ref}` : ''}`);
     const markdown = [
       `Elements analyzed: ${analyzedElements}${suffix}`,
       ...(unresolvedElements > 0 ? [`WARNING: ${unresolvedElements} of these went stale before measurement (the page re-rendered mid-audit, or their frame stopped answering) and were not evaluated; findings may be incomplete. Re-run once the page is stable.`] : []),
       ...(unmeasuredNames > 0 ? [`WARNING: accessible names could not be measured for ${unmeasuredNames} of these (axe-core could not be installed or run in their frame); name findings there rely on the snapshot alone.`] : []),
       ...(inc.count > 0 ? [
         `Missing name inconclusive (no snapshot name, accessible name not measured; not counted as missing-accessible-name): ${inc.count}${inc.count > inc.elements.length ? ` (showing ${inc.elements.length})` : ''}`,
-        ...inc.elements.map(e => `- ${e.role} ${e.selector ?? ''} Ref: ${e.ref}`.replace(/\s+/g, ' ')),
+        ...inc.elements.map(element => `- ${element.role} ${element.selector ?? ''} Ref: ${element.ref}`.replace(/\s+/g, ' ')),
       ] : []),
       ...renderCheckSummaryTable(totalFindings, result.countByCheck, result.truncatedChecks, params.maxFindingsPerCheck),
       '',

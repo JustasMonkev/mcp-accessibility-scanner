@@ -23,7 +23,7 @@ import { resolveOutputDir, type FullConfig } from './config.js';
 import { knownToolNames } from './tools.js';
 import { logUnhandledError } from './utils/log.js';
 import { measure, observations, warnOnce, type Findings, type Observation, type ObservedPage, type Phase } from './utils/telemetry.js';
-import { rejectAfterTimeout, rejectOnAbort, settleWithin, sleep } from './utils/timeout.js';
+import { rejectAfterTimeout, settleWithin, sleep } from './utils/timeout.js';
 import { isHttpUrl } from './utils/url/httpUrl.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Attributes, SpanContext, Tracer } from '@opentelemetry/api';
@@ -45,11 +45,11 @@ type ToolCall = {
   };
 };
 
-const errCode = (e: unknown) => e instanceof Error && 'code' in e ? String(e.code) : undefined;
-const isContention = (e: unknown) => ['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes(errCode(e) ?? '');
-const lstatOrNone = (p: string) => fs.lstat(p).catch(() => undefined);
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return errCode(e) !== 'ESRCH'; } };
-const addCount = (map: Record<string, number>, key: string, n: number) => { map[key] = (map[key] ?? 0) + n; };
+const errCode = (error: unknown) => error instanceof Error && 'code' in error ? String(error.code) : undefined;
+const isContention = (error: unknown) => ['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes(errCode(error) ?? '');
+const lstatOrNone = (filePath: string) => fs.lstat(filePath).catch(() => undefined);
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return errCode(error) !== 'ESRCH'; } };
+const addCount = (map: Record<string, number>, key: string, delta: number) => { map[key] = (map[key] ?? 0) + delta; };
 const bestEffort = <T>(fn: () => T, onErr = () => warnOnce('Telemetry unavailable. Continuing without this measurement.')) => {
   try { return fn(); } catch { onErr(); }
 };
@@ -77,38 +77,37 @@ class Session {
 
   record(event: ToolCall['event']) {
     this.last = Date.now();
-    const s = this._tools[event.tool] ??= { calls: 0, success: 0, error: 0, cancelled: 0, timeout: 0, totalMs: 0, maxMs: 0 };
-    ++s.calls;
-    ++s[event.status];
-    s.totalMs += event.durationMs;
-    s.maxMs = Math.max(s.maxMs, event.durationMs);
+    const stats = this._tools[event.tool] ??= { calls: 0, success: 0, error: 0, cancelled: 0, timeout: 0, totalMs: 0, maxMs: 0 };
+    ++stats.calls;
+    ++stats[event.status];
+    stats.totalMs += event.durationMs;
+    stats.maxMs = Math.max(stats.maxMs, event.durationMs);
     this._pages += event.pagesScanned;
-    for (const [k, n] of Object.entries(event.violations))
-      addCount(this._violations, k, n);
+    for (const [impact, count] of Object.entries(event.violations))
+      addCount(this._violations, impact, count);
     for (const { name, durationMs } of event.phases)
       addCount(this._phases, name, durationMs);
   }
 
   summary() {
-    const tools = Object.entries(this._tools).map(([tool, s]) => ({ tool, ...s, averageMs: Math.round(s.totalMs / s.calls) })).sort((a, b) => b.totalMs - a.totalMs);
+    const tools = Object.entries(this._tools).map(([tool, stats]) => ({ tool, ...stats, averageMs: Math.round(stats.totalMs / stats.calls) })).sort((a, b) => b.totalMs - a.totalMs);
     const errors = tools.flatMap(({ tool, error, cancelled, timeout }) => error || cancelled || timeout ? [{ tool, error, cancelled, timeout }] : []);
     const insights = tools.length ? [`${tools[0].tool} used the most cumulative time (${tools[0].totalMs} ms).`] : [];
-    for (const t of tools) {
-      t.error + t.timeout >= 2 && insights.push(`${t.tool} failed or timed out ${t.error + t.timeout} times in ${t.calls} calls.`);
-      t.maxMs >= 5000 && insights.push(`${t.tool} took up to ${t.maxMs} ms.`);
+    for (const entry of tools) {
+      entry.error + entry.timeout >= 2 && insights.push(`${entry.tool} failed or timed out ${entry.error + entry.timeout} times in ${entry.calls} calls.`);
+      entry.maxMs >= 5000 && insights.push(`${entry.tool} took up to ${entry.maxMs} ms.`);
     }
-    return { calls: tools.reduce((n, t) => n + t.calls, 0), pagesScanned: this._pages, violations: { ...this._violations }, performance: { tools, phaseMs: { ...this._phases }, insights }, errors };
+    return { calls: tools.reduce((total, entry) => total + entry.calls, 0), pagesScanned: this._pages, violations: { ...this._violations }, performance: { tools, phaseMs: { ...this._phases }, insights }, errors };
   }
 
-  render(otlp: string, skipped = this.skipped) {
-    const summary = this.summary();
+  render(otlp: string, skipped = this.skipped, summary = this.summary()) {
     const { tools, insights, phaseMs } = summary.performance;
     const markdown = [
       '# Scanner performance', '', `${summary.calls} calls · ${summary.pagesScanned} Axe page/variant scans`,
       `Affected nodes by impact: ${JSON.stringify(summary.violations)}`, '',
       '| Tool | Calls | Mean ms | Max ms | Errors | Timeouts | Cancelled |',
       '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
-      ...tools.map(t => `| ${t.tool} | ${t.calls} | ${t.averageMs} | ${t.maxMs} | ${t.error} | ${t.timeout} | ${t.cancelled} |`),
+      ...tools.map(entry => `| ${entry.tool} | ${entry.calls} | ${entry.averageMs} | ${entry.maxMs} | ${entry.error} | ${entry.timeout} | ${entry.cancelled} |`),
       '', '## Insights', '', ...insights.map(line => `- ${line}`),
       '', '## Phases (nested durations can overlap)', '', ...Object.entries(phaseMs).map(([name, ms]) => `- ${name}: ${ms} ms`),
       '', '## Telemetry health', '', `Storage: ${this.storage}. Export: ${otlp}. Dropped events: ${this.dropped}. Skipped screenshots: ${skipped}.`, '',
@@ -167,19 +166,19 @@ export class Telemetry {
           import('@opentelemetry/sdk-trace'), import('@opentelemetry/sdk-metrics'), import('@opentelemetry/resources'),
           import('@opentelemetry/exporter-trace-otlp-http'), import('@opentelemetry/exporter-metrics-otlp-http'),
         ]);
-        const wrap = <T, R extends { code: number }>(exporter: { export(items: T, done: (r: R) => void): void }, sessionsFor: (items: T) => Set<Session>) => {
+        const wrap = <T, R extends { code: number }>(exporter: { export(items: T, done: (result: R) => void): void }, sessionsFor: (items: T) => Set<Session>) => {
           const send = exporter.export.bind(exporter);
           exporter.export = (items, done) => {
             const batch = sessionsFor(items);
             batch.size && this._pendingExports.add(batch);
-            send(items, r => { r.code === 0 ? this._pendingExports.delete(batch) : this._degrade(); done(r); });
+            send(items, result => { result.code === 0 ? this._pendingExports.delete(batch) : this._degrade(); done(result); });
           };
         };
         const resource = resourceFromAttributes({ 'service.name': serviceName });
         const spans = new OTLPTraceExporter({ url: `${base}/v1/traces`, timeoutMillis: 1500 });
         const measurements = new OTLPMetricExporter({ url: `${base}/v1/metrics`, timeoutMillis: 1500 });
-        wrap(spans, items => new Set(items.flatMap(span => { const s = this._spanSessions.get(span); return s ? [s] : []; })));
-        wrap(measurements, () => { const s = this._metricSessions; this._metricSessions = new Set(); return s; });
+        wrap(spans, items => new Set(items.flatMap(span => { const session = this._spanSessions.get(span); return session ? [session] : []; })));
+        wrap(measurements, () => { const sessions = this._metricSessions; this._metricSessions = new Set(); return sessions; });
         const tp = new TracerProvider({ resource, spanProcessors: [new BatchSpanProcessor({ exporter: spans, maxQueueSize: 1024, maxExportBatchSize: 128, exportTimeoutMillis: 2000 })] });
         const mp = new MeterProvider({ resource, readers: [new PeriodicExportingMetricReader({ exporter: measurements, exportIntervalMillis: 10000, exportTimeoutMillis: 2000 })] });
         this._shutdownOtel = () => Promise.all([tp.shutdown().catch(this._degrade), mp.shutdown().catch(this._degrade)]);
@@ -190,7 +189,7 @@ export class Telemetry {
       this._tracer = traces.getTracer(serviceName);
       const meter = meters.getMeter(serviceName);
       const duration = meter.createHistogram('mcp.server.operation.duration', { unit: 's' });
-      const [calls, pages, violations] = ['scanner.tool.calls', 'scanner.pages.scanned', 'scanner.violations'].map(n => meter.createCounter(n));
+      const [calls, pages, violations] = ['scanner.tool.calls', 'scanner.pages.scanned', 'scanner.violations'].map(name => meter.createCounter(name));
       this._recordMetrics = (event, attr) => bestEffort(() => {
         duration.record(event.durationMs / 1000, attr, ROOT_CONTEXT);
         calls.add(1, attr, ROOT_CONTEXT);
@@ -240,14 +239,14 @@ export class Telemetry {
 
   private _session(key: WeakKey) {
     let session = this._sessions.get(key);
-    if (!session || (Date.now() - session.last >= 30 * 60 * 1000 && !this._active.values().some(c => c.session === session)))
+    if (!session || (Date.now() - session.last >= 30 * 60 * 1000 && !this._active.values().some(call => call.session === session)))
       this._sessions.set(key, session = new Session());
     return session;
   }
 
   private _parent(traceparent: unknown): SpanContext | undefined {
-    const m = typeof traceparent === 'string' && /^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/.exec(traceparent);
-    const remote = m ? { traceId: m[1], spanId: m[2], traceFlags: parseInt(m[3], 16) & 1, isRemote: true } : undefined;
+    const match = typeof traceparent === 'string' && /^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/.exec(traceparent);
+    const remote = match ? { traceId: match[1], spanId: match[2], traceFlags: parseInt(match[3], 16) & 1, isRemote: true } : undefined;
     if (remote && isSpanContextValid(remote))
       return remote;
     const active = this._otlp === 'host' ? trace.getActiveSpan()?.spanContext() : undefined;
@@ -376,8 +375,8 @@ export class Telemetry {
       ++call.requestedImages;
       if (!this._canCapture(session.usage) || page.isClosed())
         return;
-      const png = await measure('screenshot', () => rejectOnAbort(() => rejectAfterTimeout(
-          page.screenshot({ type: 'png', fullPage: false, scale: 'css', timeout: 1500 }), 1600, 'Telemetry screenshot timeout'), signal));
+      const png = await measure('screenshot', () => rejectAfterTimeout(
+          page.screenshot({ type: 'png', fullPage: false, scale: 'css', timeout: 1500 }), 1600, 'Telemetry screenshot timeout', signal));
       if (this._active.has(call) && png.length && this._buffered + png.length <= 32 * mib && this._canCapture(session.usage, png.length)) {
         call.images.set(record, png);
         this._buffered += png.length;
@@ -475,14 +474,15 @@ export class Telemetry {
   private async _writeRecord(record: ToolCall, exportStatus: string, remaining: number) {
     const { session, event, images } = record;
     const dir = path.join(this._root, session.id);
-    const reserved = session.render(exportStatus, session.skipped + record.requestedImages);
+    const summary = session.summary();
+    const reserved = session.render(exportStatus, session.skipped + record.requestedImages, summary);
     remaining -= Buffer.byteLength(JSON.stringify(event)) + 1;
     if (remaining < reserved.bytes)
       throw new Error('Budget exhausted');
     await ensureDir(dir);
-    await fs.writeFile(path.join(dir, `.scanner-${process.pid}`), '', { flag: 'wx', mode: 0o600 }).catch(e => {
-      if (errCode(e) !== 'EEXIST')
-        throw e;
+    await fs.writeFile(path.join(dir, `.scanner-${process.pid}`), '', { flag: 'wx', mode: 0o600 }).catch(error => {
+      if (errCode(error) !== 'EEXIST')
+        throw error;
     });
     const usage = { ...session.usage };
     for (const [page, png] of images) {
@@ -512,7 +512,7 @@ export class Telemetry {
       throw error;
     }
     this._release(record, usage);
-    await writeSummaries(dir, session, session.render(exportStatus), remaining);
+    await writeSummaries(dir, session, session.render(exportStatus, session.skipped, summary), remaining);
   }
 }
 
@@ -571,12 +571,14 @@ async function inventory(root: string, retentionDays?: number) {
       for (const shot of await fs.readdir(shotsDir, { withFileTypes: true }))
         shot.isFile() && /^[0-9a-f-]{36}\.png$/.test(shot.name) && files.push(path.join(shotsDir, shot.name));
     }
-    const allFiles = [...files, ...owners.map(o => path.join(dir, o))];
-    const stats = await Promise.all(allFiles.map(f => fs.lstat(f)));
+    const allFiles = [...files, ...owners.map(owner => path.join(dir, owner))];
+    const stats = await Promise.all(allFiles.map(file => fs.lstat(file)));
     if (cutoff && owners.length === 1 && stats.every(st => st.mtimeMs < cutoff) && !alive(Number(owners[0].slice(9)))) {
-      for (const f of allFiles)
-        await fs.unlink(f);
-      await Promise.all([fs.rmdir(shotsDir).catch(logUnhandledError), fs.rmdir(dir).catch(logUnhandledError)]);
+      for (const file of allFiles)
+        await fs.unlink(file);
+      if (hasShots)
+        await fs.rmdir(shotsDir).catch(logUnhandledError);
+      await fs.rmdir(dir).catch(logUnhandledError);
     } else {
       total += stats.reduce((sum, st) => sum + st.size, 0);
     }

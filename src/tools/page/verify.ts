@@ -76,7 +76,7 @@ export default [
         }
         itemTexts.push(await itemLocator.textContent() ?? '');
       }
-      response.addCode(`await expect(page.locator('body')).toMatchAriaSnapshot(\`\n- list:\n${itemTexts.map(t => `  - listitem: ${JSON.stringify(t)}`).join('\n')}\n\`);`);
+      response.addCode(`await expect(page.locator('body')).toMatchAriaSnapshot(\`\n- list:\n${itemTexts.map(text => `  - listitem: ${JSON.stringify(text)}`).join('\n')}\n\`);`);
       response.addResult('Done');
     },
   }),

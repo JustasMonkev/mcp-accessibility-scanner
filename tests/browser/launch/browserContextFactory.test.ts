@@ -60,6 +60,7 @@ vi.mock('playwright-core/lib/coreBundle', async () => {
 });
 
 import * as playwright from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright-core';
 import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory } from '../../../src/browser/browserContextFactory.js';
 import { ExtensionContextFactory } from '../../../src/extension/extensionContextFactory.js';
 import { VSCodeBrowserContextFactory } from '../../../src/vscode/browserContextFactory.js';
@@ -142,7 +143,7 @@ function createMockChildProcess() {
 const makeFactory = async (browser: Record<string, any> = {}) => contextFactory(await resolveConfig({ browser }));
 
 describe('browserContextFactory', () => {
-  async function attachFactory(browser: playwright.Browser, options: { isolated?: boolean; contextOptions?: playwright.BrowserContextOptions } = {}) {
+  async function attachFactory(browser: Browser, options: { isolated?: boolean; contextOptions?: BrowserContextOptions } = {}) {
     connectOverCDP.mockResolvedValue(browser);
     return makeFactory({ cdpEndpoint: 'http://127.0.0.1:9222', ...options });
   }
@@ -635,7 +636,7 @@ describe('browserContextFactory', () => {
 
   function trackProfileLaunches() {
     const stableDir = path.join(temporaryProfiles(), stableProfileName());
-    const launchedDirs = new Map<playwright.BrowserContext, string>();
+    const launchedDirs = new Map<BrowserContext, string>();
     vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(async (dir: string) => {
       const browserContext = createMockBrowserContext();
       launchedDirs.set(browserContext, dir);

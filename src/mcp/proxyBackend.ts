@@ -37,9 +37,9 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
     super();
     this._contextSwitchTool = {
       name: 'browser_connect',
-      description: ['Connect to a browser using one of the available methods:', ...this._mcpProviders.map(f => `- "${f.name}": ${f.description}`)].join('\n'),
+      description: ['Connect to a browser using one of the available methods:', ...this._mcpProviders.map(provider => `- "${provider.name}": ${provider.description}`)].join('\n'),
       inputSchema: z.toJSONSchema(z.object({
-        name: z.enum(this._mcpProviders.map(f => f.name) as [string, ...string[]]).default(this._mcpProviders[0].name).describe('The method to use to connect to the browser'),
+        name: z.enum(this._mcpProviders.map(provider => provider.name) as [string, ...string[]]).default(this._mcpProviders[0].name).describe('The method to use to connect to the browser'),
       })) as Tool['inputSchema'],
       annotations: { title: 'Connect to a browser context', readOnlyHint: true, openWorldHint: false },
     };
@@ -82,14 +82,14 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
 
   private async _callContextSwitchTool(params: CallToolRequest['params']['arguments']): Promise<CallToolResult> {
     try {
-      const factory = this._mcpProviders.find(p => p.name === params?.name);
+      const factory = this._mcpProviders.find(provider => provider.name === params?.name);
       if (!factory)
         throw new Error('Unknown connection method: ' + params?.name);
       factory.validate?.();
       if (this._sharedSelection) {
         const { slot, providers } = this._sharedSelection;
         await this._queueSharedSwitch(async () => {
-          const provider = providers.find(p => p.name === factory.name);
+          const provider = providers.find(candidate => candidate.name === factory.name);
           if (!provider)
             throw new Error('Unknown connection method: ' + factory.name);
           const toDefault = provider === providers[0];

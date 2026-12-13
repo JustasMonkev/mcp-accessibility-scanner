@@ -74,12 +74,12 @@ function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
   const metadataStart = start + (isEncodedPrefix ? 7 : 5);
   dataUrlDelimiterPattern.lastIndex = metadataStart;
   let delimiter: { start: number; end: number } | undefined;
-  for (let m = dataUrlDelimiterPattern.exec(text); m; m = dataUrlDelimiterPattern.exec(text)) {
-    if (m[0] === ',' || m[0].length === 3) {
-      delimiter = { start: m.index, end: m.index + m[0].length };
+  for (let match = dataUrlDelimiterPattern.exec(text); match; match = dataUrlDelimiterPattern.exec(text)) {
+    if (match[0] === ',' || match[0].length === 3) {
+      delimiter = { start: match.index, end: match.index + match[0].length };
       break;
     }
-    if (m[0] !== '&' || testSticky(queryParamName, text, m.index + 1))
+    if (match[0] !== '&' || testSticky(queryParamName, text, match.index + 1))
       return;
   }
   if (!delimiter)

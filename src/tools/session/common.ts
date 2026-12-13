@@ -18,9 +18,9 @@ import { z } from 'zod';
 import { measure } from '../../utils/telemetry.js';
 import { defineTabTool, defineTool, emptySchema } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
-import type * as playwright from 'playwright-core';
+import type { Page } from 'playwright-core';
 
-type EmulateMediaOptions = NonNullable<Parameters<playwright.Page['emulateMedia']>[0]>;
+type EmulateMediaOptions = NonNullable<Parameters<Page['emulateMedia']>[0]>;
 
 export default [
   defineTool({

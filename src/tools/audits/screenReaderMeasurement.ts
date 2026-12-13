@@ -6,7 +6,7 @@
 import { frameConcurrency, frameReadTimeoutMs, injectAxeForNames, withFrameTimeout } from './axe.js';
 import { withConcurrency } from '../../utils/timeout.js';
 
-import type * as playwright from 'playwright-core';
+import type { ElementHandle, Frame, Page } from 'playwright-core';
 
 /** @public */
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -60,69 +60,69 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
     const root = el.getRootNode();
     return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
   };
-  const referenceBoxSize = (el: Element, s: CSSStyleDeclaration, box: string): { width: number; height: number } => {
+  const referenceBoxSize = (el: Element, style: CSSStyleDeclaration, box: string): { width: number; height: number } => {
     if (!(el instanceof HTMLElement))
       return getRect(el);
-    const px = (v: string) => parseFloat(v) || 0;
+    const px = (value: string) => parseFloat(value) || 0;
     if (box === 'border-box')
       return { width: el.offsetWidth, height: el.offsetHeight };
     if (box === 'margin-box')
-      return { width: el.offsetWidth + px(s.marginLeft) + px(s.marginRight), height: el.offsetHeight + px(s.marginTop) + px(s.marginBottom) };
+      return { width: el.offsetWidth + px(style.marginLeft) + px(style.marginRight), height: el.offsetHeight + px(style.marginTop) + px(style.marginBottom) };
     if (box === 'padding-box')
       return { width: el.clientWidth, height: el.clientHeight };
     if (box === 'content-box')
-      return { width: el.clientWidth - px(s.paddingLeft) - px(s.paddingRight), height: el.clientHeight - px(s.paddingTop) - px(s.paddingBottom) };
+      return { width: el.clientWidth - px(style.paddingLeft) - px(style.paddingRight), height: el.clientHeight - px(style.paddingTop) - px(style.paddingBottom) };
     return getRect(el);
   };
-  const insetClipsEverything = (clipPath: string, el: Element, s: CSSStyleDeclaration): boolean => {
+  const insetClipsEverything = (clipPath: string, el: Element, style: CSSStyleDeclaration): boolean => {
     const match = /^inset\(([^)]*)\)(?:\s+([a-z-]+))?/.exec(clipPath);
     if (!match)
       return false;
     const args = match[1].split(' round ')[0].trim().split(/\s+/);
-    const { width, height } = referenceBoxSize(el, s, match[2] ?? 'border-box');
-    const toPx = (v: string, size: number) => v.endsWith('%') ? (parseFloat(v) / 100) * size : parseFloat(v);
+    const { width, height } = referenceBoxSize(el, style, match[2] ?? 'border-box');
+    const toPx = (value: string, size: number) => value.endsWith('%') ? (parseFloat(value) / 100) * size : parseFloat(value);
     return height - toPx(args[0], height) - toPx(args[2] ?? args[0], height) <= 0
       || width - toPx(args[3] ?? args[1] ?? args[0], width) - toPx(args[1] ?? args[0], width) <= 0;
   };
   const transformCollapses = (el: Element, transform: string): boolean => {
     if (transform === 'none')
       return false;
-    const singular = (a: number, b: number, c: number, d: number) => {
-      const m = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
-      return Math.abs(a * d - b * c) <= 1e-12 * m * m;
+    const singular = (m00: number, m01: number, m10: number, m11: number) => {
+      const maxAbs = Math.max(Math.abs(m00), Math.abs(m01), Math.abs(m10), Math.abs(m11));
+      return Math.abs(m00 * m11 - m01 * m10) <= 1e-12 * maxAbs * maxAbs;
     };
     const m2 = /^matrix\(([^)]*)\)/.exec(transform);
     if (m2) {
-      const v = m2[1].split(',').map(parseFloat);
-      return singular(v[0], v[1], v[2], v[3]);
+      const values = m2[1].split(',').map(parseFloat);
+      return singular(values[0], values[1], values[2], values[3]);
     }
     const m3 = /^matrix3d\(([^)]*)\)/.exec(transform);
     if (!m3)
       return false;
-    const v = m3[1].split(',').map(parseFloat);
-    if (v[3] !== 0 || v[7] !== 0 || v[11] !== 0 || v[15] !== 1 || !singular(v[0], v[1], v[4], v[5]))
+    const values = m3[1].split(',').map(parseFloat);
+    if (values[3] !== 0 || values[7] !== 0 || values[11] !== 0 || values[15] !== 1 || !singular(values[0], values[1], values[4], values[5]))
       return false;
     for (let node = parentInComposedTree(el); node; node = parentInComposedTree(node)) {
-      const s = getStyle(node);
-      if (s.perspective !== 'none' || s.transformStyle === 'preserve-3d')
+      const style = getStyle(node);
+      if (style.perspective !== 'none' || style.transformStyle === 'preserve-3d')
         return false;
     }
     return true;
   };
-  const nonGeometricHidden = (el: Element, s: CSSStyleDeclaration): boolean | null => {
-    if (s.display === 'none' || s.opacity === '0')
+  const nonGeometricHidden = (el: Element, style: CSSStyleDeclaration): boolean | null => {
+    if (style.display === 'none' || style.opacity === '0')
       return true;
-    if (s.display === 'contents')
+    if (style.display === 'contents')
       return false;
-    return (s.transformStyle !== 'preserve-3d' && transformCollapses(el, s.transform))
-      || ((s.position === 'absolute' || s.position === 'fixed') && s.clip === 'rect(0px, 0px, 0px, 0px)')
-      || insetClipsEverything(s.clipPath, el, s) ? true : null;
+    return (style.transformStyle !== 'preserve-3d' && transformCollapses(el, style.transform))
+      || ((style.position === 'absolute' || style.position === 'fixed') && style.clip === 'rect(0px, 0px, 0px, 0px)')
+      || insetClipsEverything(style.clipPath, el, style) ? true : null;
   };
-  const outOfFlow = (s: CSSStyleDeclaration): 'absolute' | 'fixed' | null =>
-    s.position === 'absolute' || s.position === 'fixed' ? s.position : null;
-  const isContainingBlock = (s: CSSStyleDeclaration) => s.position !== 'static' || s.transform !== 'none';
-  const collapsedClippingBox = (s: CSSStyleDeclaration, el: Element) => s.overflow !== 'visible' && (getRect(el).width <= 1 || getRect(el).height <= 1);
-  const visibilityHidden = (el: Element) => { const v = getStyle(el).visibility; return v === 'hidden' || v === 'collapse'; };
+  const outOfFlow = (style: CSSStyleDeclaration): 'absolute' | 'fixed' | null =>
+    style.position === 'absolute' || style.position === 'fixed' ? style.position : null;
+  const isContainingBlock = (style: CSSStyleDeclaration) => style.position !== 'static' || style.transform !== 'none';
+  const collapsedClippingBox = (style: CSSStyleDeclaration, el: Element) => style.overflow !== 'visible' && (getRect(el).width <= 1 || getRect(el).height <= 1);
+  const visibilityHidden = (el: Element) => { const visibility = getStyle(el).visibility; return visibility === 'hidden' || visibility === 'collapse'; };
 
   const ancestorSubtreeHidden = (el: Element): boolean => {
     let escaping = outOfFlow(getStyle(el));
@@ -136,19 +136,19 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
         break;
       }
       trail.push([stateMap, node]);
-      const s = getStyle(node);
-      const decided = nonGeometricHidden(node, s);
+      const style = getStyle(node);
+      const decided = nonGeometricHidden(node, style);
       if (decided) {
         hidden = true;
         break;
       }
       if (decided === null) {
-        const binds = escaping === 'fixed' ? (s.transform !== 'none' || s.perspective !== 'none' || s.filter !== 'none') : isContainingBlock(s);
-        if (collapsedClippingBox(s, node) && (!escaping || binds)) {
+        const binds = escaping === 'fixed' ? (style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none') : isContainingBlock(style);
+        if (collapsedClippingBox(style, node) && (!escaping || binds)) {
           hidden = true;
           break;
         }
-        const nodeOOF = outOfFlow(s);
+        const nodeOOF = outOfFlow(style);
         if (nodeOOF)
           escaping = nodeOOF;
         else if (binds)
@@ -180,20 +180,20 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
       if (child.nodeType !== Node.ELEMENT_NODE)
         continue;
       const childEl = child as Element;
-      const s = getStyle(childEl);
-      const decided = nonGeometricHidden(childEl, s);
+      const style = getStyle(childEl);
+      const decided = nonGeometricHidden(childEl, style);
       if (decided)
         continue;
       let childState = clipState;
       if (decided === null) {
-        const containingBlock = isContainingBlock(s);
+        const containingBlock = isContainingBlock(style);
         if (clipState === 'escapable') {
-          if (outOfFlow(s))
+          if (outOfFlow(style))
             childState = 'none';
           else if (containingBlock)
             continue;
         }
-        if (childState === 'none' && collapsedClippingBox(s, childEl)) {
+        if (childState === 'none' && collapsedClippingBox(style, childEl)) {
           if (containingBlock)
             continue;
           childState = 'escapable';
@@ -230,8 +230,8 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
   };
 
   const visibleTextOf = (el: SVGElement | HTMLElement): string => {
-    const s = getStyle(el);
-    if ((nonGeometricHidden(el, s) ?? collapsedClippingBox(s, el)) || ancestorSubtreeHidden(el))
+    const style = getStyle(el);
+    if ((nonGeometricHidden(el, style) ?? collapsedClippingBox(style, el)) || ancestorSubtreeHidden(el))
       return '';
     if (el instanceof HTMLInputElement && ['submit', 'button', 'reset'].includes(el.type))
       return visibilityHidden(el) ? '' : el.value.trim();
@@ -278,8 +278,8 @@ function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>)
 
 /** @public */
 export async function readElementFacts(
-  target: Pick<playwright.Frame, 'evaluate'>,
-  input: ElementFactsInput<playwright.ElementHandle<SVGElement | HTMLElement>>,
+  target: Pick<Frame, 'evaluate'>,
+  input: ElementFactsInput<ElementHandle<SVGElement | HTMLElement>>,
 ): Promise<ElementFacts[]> {
   return target.evaluate(collectElementFacts, input);
 }
@@ -287,7 +287,7 @@ export async function readElementFacts(
 type WorkPool = { limit: number; inFlight: number; timedOut: number; waiters: Set<() => void> };
 type WorkResult<T> = { state: 'complete'; value: T } | { state: 'timedOut'; pending: Promise<T> } | { state: 'saturated' };
 
-const workPoolsByPage = new WeakMap<playwright.Page, { frames: WorkPool; refs: WorkPool }>();
+const workPoolsByPage = new WeakMap<Page, { frames: WorkPool; refs: WorkPool }>();
 const workDeadline = Symbol('screen-reader work deadline');
 const createWorkPool = (limit: number): WorkPool => ({ limit, inFlight: 0, timedOut: 0, waiters: new Set() });
 
@@ -325,15 +325,15 @@ async function runBoundedWork<T>(pool: WorkPool, start: () => Promise<T>, fallba
 }
 
 export async function measureScreenReaderElements(
-  page: playwright.Page,
+  page: Page,
   ariaNodes: readonly { ref: string | null }[],
   options: ScreenReaderMeasurementOptions,
 ) {
   const refIndexes = ariaNodes.flatMap((node, index) => node.ref ? [index] : []);
-  type Measured = { index: number; handle: playwright.ElementHandle<SVGElement | HTMLElement>; frame?: playwright.Frame; pendingCheck?: Promise<unknown> };
+  type Measured = { index: number; handle: ElementHandle<SVGElement | HTMLElement>; frame?: Frame; pendingCheck?: Promise<unknown> };
   const factsByIndex = new Map<number, ElementFacts>();
-  const axeByFrame = new Map<playwright.Frame, boolean>();
-  const unavailableFrames = new Set<playwright.Frame>();
+  const axeByFrame = new Map<Frame, boolean>();
+  const unavailableFrames = new Set<Frame>();
   let unmeasuredNames = 0;
   let analyzedElements = 0;
   let reachable = 0;
@@ -342,16 +342,16 @@ export async function measureScreenReaderElements(
   const pools = workPoolsByPage.get(page) ?? { frames: createWorkPool(frameConcurrency), refs: createWorkPool(measureChunkSize) };
   workPoolsByPage.set(page, pools);
 
-  const runFrameWork = async <T>(start: () => Promise<T>, fallback: T, frame: playwright.Frame) => {
+  const runFrameWork = async <T>(start: () => Promise<T>, fallback: T, frame: Frame) => {
     const result = await runBoundedWork(pools.frames, start, fallback, frameReadTimeoutMs(frame));
     frameWorkSaturated ||= result.state === 'saturated';
     return result;
   };
-  const holdUnavailable = <T>(frame: playwright.Frame, pending: Promise<T>, onSettle?: (v: T) => void) => {
+  const holdUnavailable = <T>(frame: Frame, pending: Promise<T>, onSettle?: (value: T) => void) => {
     unavailableFrames.add(frame);
-    void pending.then(v => {
+    void pending.then(value => {
       if (onSettle)
-        onSettle(v);
+        onSettle(value);
       else
         unavailableFrames.delete(frame);
     });
@@ -372,7 +372,7 @@ export async function measureScreenReaderElements(
   };
 
   const groupByFrame = async (chunk: number[]) => {
-    const entries = (await Promise.all(chunk.map(resolveRefHandle))).filter(e => e !== null);
+    const entries = (await Promise.all(chunk.map(resolveRefHandle))).filter(entry => entry !== null);
     const mainFrame = page.mainFrame();
     if (page.frames().length === 1)
       return Map.groupBy(entries, () => mainFrame);
@@ -388,12 +388,12 @@ export async function measureScreenReaderElements(
       return null;
     };
 
-    const groups = Map.groupBy(entries, e => ariaNodes[e.index].ref?.replace(/e\d+$/, ''));
+    const groups = Map.groupBy(entries, entry => ariaNodes[entry.index].ref?.replace(/e\d+$/, ''));
     const remaining = await withConcurrency([...groups.values()], async ([first, ...rest]) => {
       const frame = await resolveOwner(first);
       if (!frame || !rest.length || unavailableFrames.has(frame))
         return rest;
-      const check = await runFrameWork(() => frame.evaluate(els => els.map(el => el.ownerDocument === document), rest.map(e => e.handle)), null, frame);
+      const check = await runFrameWork(() => frame.evaluate(els => els.map(el => el.ownerDocument === document), rest.map(entry => entry.handle)), null, frame);
       if (check.state === 'timedOut') {
         holdUnavailable(frame, check.pending);
         for (const entry of rest)
@@ -406,13 +406,13 @@ export async function measureScreenReaderElements(
             rest[pos].frame = frame;
         });
       }
-      return rest.filter(e => !e.frame);
+      return rest.filter(entry => !entry.frame);
     });
     await withConcurrency(remaining.flat(), resolveOwner);
-    return Map.groupBy(entries.filter((e): e is Measured & { frame: playwright.Frame } => !!e.frame), e => e.frame);
+    return Map.groupBy(entries.filter((entry): entry is Measured & { frame: Frame } => !!entry.frame), entry => entry.frame);
   };
 
-  const ensureAxeForNames = async (frame: playwright.Frame): Promise<boolean | undefined> => {
+  const ensureAxeForNames = async (frame: Frame): Promise<boolean | undefined> => {
     const known = axeByFrame.get(frame);
     if (known !== undefined)
       return known;
@@ -429,19 +429,19 @@ export async function measureScreenReaderElements(
     return installation.value;
   };
 
-  const measureFrameBatch = async ([frame, batch]: [playwright.Frame, Measured[]]) => {
+  const measureFrameBatch = async ([frame, batch]: [Frame, Measured[]]) => {
     if (frameWorkSaturated || unavailableFrames.has(frame)) {
       batch.forEach(dispose);
       return;
     }
-    const nameMask = options.checkNames ? batch.map(e => options.needsName ? options.needsName(e.index) : true) : undefined;
+    const nameMask = options.checkNames ? batch.map(entry => options.needsName ? options.needsName(entry.index) : true) : undefined;
     const batchNeedsNames = !!nameMask?.some(Boolean);
     const measureNames = batchNeedsNames ? await ensureAxeForNames(frame) : false;
     if (measureNames === undefined) {
       batch.forEach(dispose);
       return;
     }
-    const elements = batch.map(e => e.handle);
+    const elements = batch.map(entry => entry.handle);
     const input = measureNames && nameMask ? { elements, measureNames, measureNameMask: nameMask } : { elements, measureNames };
     const collected = await runFrameWork(() => readElementFacts(frame, input), null, frame);
     if (collected.state === 'timedOut') {

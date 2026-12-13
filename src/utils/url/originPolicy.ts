@@ -42,7 +42,7 @@ function matches(url: string, parsed: URL | null, origins: readonly string[], si
     if (host.replace(/\[[^\]]*\]/g, '').includes(':'))
       return matchesUrlGlob(url, origin);
     const portMatches = portMatch ? String(Number(portMatch[1])) === effectivePort : side === 'block' || !parsed.port;
-    return portMatches && hostVariants(host, side, true).some(pattern => hosts.some(h => matchesUrlGlob(`http://${h}/`, pattern)));
+    return portMatches && hostVariants(host, side, true).some(pattern => hosts.some(candidateHost => matchesUrlGlob(`http://${candidateHost}/`, pattern)));
   });
 }
 

@@ -133,10 +133,10 @@ export function createServer(name: string, version: string, backend: ServerBacke
     }
     const requestContext: CallToolRequestContext = {
       signal: ctx.mcpReq.signal, requestId: ctx.mcpReq.id, _meta: ctx.mcpReq._meta,
-      sendNotification: n => ctx.mcpReq.notify(
-          redactSecrets && n.method === 'notifications/progress' && typeof n.params?.message === 'string'
-            ? { ...n, params: { ...n.params, message: redactSecrets(n.params.message) } }
-            : n
+      sendNotification: notification => ctx.mcpReq.notify(
+          redactSecrets && notification.method === 'notifications/progress' && typeof notification.params?.message === 'string'
+            ? { ...notification, params: { ...notification.params, message: redactSecrets(notification.params.message) } }
+            : notification
       ),
     };
     try {

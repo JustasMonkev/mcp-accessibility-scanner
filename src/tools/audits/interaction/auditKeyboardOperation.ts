@@ -82,7 +82,7 @@ function measureStep({ groups, expectations }: { groups: Element[][]; expectatio
       return { checks: [], error: 'A selected element detached before measurement.' };
     const readNative = new Map<string, () => string | boolean | null | undefined>([
       ['focused', () => focused === el],
-      ['visible', () => el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }) && [...el.getClientRects()].some(r => r.width > 0 && r.height > 0)],
+      ['visible', () => el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true }) && [...el.getClientRects()].some(rect => rect.width > 0 && rect.height > 0)],
       ['text', () => el.textContent?.trim() ?? ''],
       ['value', () => el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement ? el.value : el.getAttribute('aria-valuenow')],
       ['checked', () => {
@@ -156,7 +156,7 @@ const auditKeyboardOperation = defineTabTool({
     let reason: string | null = null;
     let phase = 'Selector validation';
     try {
-      for (const selector of new Set(params.steps.flatMap(step => step.expect.map(e => e.selector))))
+      for (const selector of new Set(params.steps.flatMap(step => step.expect.map(expectation => expectation.selector))))
         await bounded(() => page.locator(`css=${selector}`).count());
       for (const [index, step] of params.steps.entries()) {
         const current = steps[index];
@@ -221,7 +221,7 @@ const auditKeyboardOperation = defineTabTool({
       title: 'Keyboard operation scenario report',
       description: 'Expected-outcome checks for a caller-supplied keyboard scenario.',
     });
-    const passedSteps = steps.filter(s => s.status === 'passed').length;
+    const passedSteps = steps.filter(step => step.status === 'passed').length;
     const summary = [
       `Keyboard scenario: ${status}. ${passedSteps}/${steps.length} steps passed; ${findings.length} finding(s).`,
       'Later steps are not run after a failed or incomplete step.',

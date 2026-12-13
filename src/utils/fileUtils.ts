@@ -16,11 +16,11 @@
 
 import { createShortGuid } from './guid.js';
 
-const sanitize = (s: string) => s.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
+const sanitize = (value: string) => value.replace(/[\x00-\x2C\x2E-\x2F\x3A-\x40\x5B-\x60\x7B-\x7F]+/g, '-');
 
-export function sanitizeForFilePath(s: string) {
-  const separator = s.lastIndexOf('.');
-  return separator === -1 ? sanitize(s) : `${sanitize(s.substring(0, separator))}.${sanitize(s.substring(separator + 1))}`;
+export function sanitizeForFilePath(value: string) {
+  const separator = value.lastIndexOf('.');
+  return separator === -1 ? sanitize(value) : `${sanitize(value.substring(0, separator))}.${sanitize(value.substring(separator + 1))}`;
 }
 
 export function safeIsoTimestampForFileName(): string {

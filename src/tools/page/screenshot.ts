@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { defineTabTool, resolveLocator, withElementRefPair } from '../tool.js';
 import * as javascript from '../../utils/codegen.js';
 import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
-import type * as playwright from 'playwright-core';
+import type { PageScreenshotOptions } from 'playwright-core';
 import type { Tab } from '../../browser/tab.js';
 import type { Response } from '../../response.js';
 
@@ -47,7 +47,7 @@ export default [
     handle: async (tab, params, response) => {
       const fileType = params.type;
       const { fileName, displayPath } = await prepareCaptureFile(tab, response, params.filename, fileType, true);
-      const options: playwright.PageScreenshotOptions = { type: fileType, quality: fileType === 'png' ? undefined : 90, scale: params.scale, path: fileName };
+      const options: PageScreenshotOptions = { type: fileType, quality: fileType === 'png' ? undefined : 90, scale: params.scale, path: fileName };
       if (params.fullPage !== undefined)
         options.fullPage = params.fullPage;
       const defaultTarget = params.fullPage ? 'full page' : 'viewport';

@@ -5,6 +5,7 @@ import { noReduceAccumulatorCopyRule } from "./rules/no-reduce-accumulator-copy.
 import { noChainedTypeAssertionsRule } from "./rules/no-chained-type-assertions.ts";
 import { noConditionalEmptyObjectSpreadRule } from "./rules/no-conditional-empty-object-spread.ts";
 import { noModuleMockingRule } from "./rules/no-module-mocking.ts";
+import { noPlaywrightNamespaceTypesRule } from "./rules/no-playwright-namespace-types.ts";
 import { noReflectApplyRule } from "./rules/no-reflect-apply.ts";
 import { noReflectGetRule } from "./rules/no-reflect-get.ts";
 import { noUnknownTypeAliasesRule } from "./rules/no-unknown-type-aliases.ts";
@@ -19,6 +20,7 @@ const antiSlopPlugin = eslintCompatPlugin({
 		"no-chained-type-assertions": noChainedTypeAssertionsRule,
 		"no-conditional-empty-object-spread": noConditionalEmptyObjectSpreadRule,
 		"no-module-mocking": noModuleMockingRule,
+		"no-playwright-namespace-types": noPlaywrightNamespaceTypesRule,
 		"no-reflect-apply": noReflectApplyRule,
 		"no-reflect-get": noReflectGetRule,
 		"no-unknown-type-aliases": noUnknownTypeAliasesRule,

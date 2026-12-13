@@ -108,7 +108,7 @@ function resolveStartUrl(params: AuditSiteParams, activeTabUrl: string): URL {
 }
 
 function createCrawlScope(startUrl: URL, params: AuditSiteParams) {
-  const ignoredParams = new Set(params.ignoreQueryParams.map(p => p.toLowerCase()));
+  const ignoredParams = new Set(params.ignoreQueryParams.map(param => param.toLowerCase()));
   const excludePatterns = params.excludePathPatterns.map((pattern, index) => {
     if (pattern.length > 200)
       throw new Error(`excludePathPatterns[${index}] is too long (${pattern.length}). Maximum supported length is 200.`);
@@ -234,13 +234,13 @@ function aggregateIntoSummary(summaryByRuleId: Map<string, ViolationAggregate>, 
 }
 
 function toSortedSummaryViolations(summaryByRuleId: Map<string, ViolationAggregate>): SummaryViolation[] {
-  return [...summaryByRuleId.values()].map(s => {
-    const patterns = s.patterns.summarize(3);
+  return [...summaryByRuleId.values()].map(summary => {
+    const patterns = summary.patterns.summarize(3);
     return {
-      ...s.rule,
-      pagesAffected: [...s.pagesAffected],
-      totalOccurrences: s.totalOccurrences,
-      uniqueOccurrences: s.fingerprints.size,
+      ...summary.rule,
+      pagesAffected: [...summary.pagesAffected],
+      totalOccurrences: summary.totalOccurrences,
+      uniqueOccurrences: summary.fingerprints.size,
       similarPatterns: patterns.count,
       similarPatternsCapped: patterns.capped,
       sampleNodes: patterns.samples,
@@ -251,7 +251,7 @@ function toSortedSummaryViolations(summaryByRuleId: Map<string, ViolationAggrega
 }
 
 function selectViolationWitnesses(pages: PageReport[]) {
-  const candidates = pages.flatMap(p => p.status === 'scanned' ? [{ url: p.url, remaining: new Set(p.violations.map(v => v.id)) }] : []);
+  const candidates = pages.flatMap(page => page.status === 'scanned' ? [{ url: page.url, remaining: new Set(page.violations.map(violation => violation.id)) }] : []);
   const witnesses: { url: string; newRuleIds: string[] }[] = [];
   while (candidates.length) {
     const best = candidates.reduce((a, b) => b.remaining.size > a.remaining.size ? b : a);
@@ -259,9 +259,9 @@ function selectViolationWitnesses(pages: PageReport[]) {
       break;
     const newRuleIds = [...best.remaining].sort();
     witnesses.push({ url: best.url, newRuleIds });
-    for (const c of candidates) {
+    for (const candidate of candidates) {
       for (const id of newRuleIds)
-        c.remaining.delete(id);
+        candidate.remaining.delete(id);
     }
   }
   return witnesses;
@@ -336,9 +336,9 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   };
 }
 
-const cookieIdentity = (c: { name: string; domain: string; path: string }) => `${c.name}\n${c.domain}\n${c.path}`;
+const cookieIdentity = (cookie: { name: string; domain: string; path: string }) => `${cookie.name}\n${cookie.domain}\n${cookie.path}`;
 const readCrawlCookies = async (page: Page, urls: string[]) =>
-  new Map((await page.context().cookies(urls)).map(c => [cookieIdentity(c), { name: c.name, expires: c.expires }]));
+  new Map((await page.context().cookies(urls)).map(cookie => [cookieIdentity(cookie), { name: cookie.name, expires: cookie.expires }]));
 
 async function createSessionLossDetector(page: Page, scopeUrls: string[], signal?: AbortSignal) {
   const initialIdentities = new Set((await rejectOnAbort(() => page.context().cookies().catch(() => []), signal)).map(cookieIdentity));
@@ -352,31 +352,31 @@ async function createSessionLossDetector(page: Page, scopeUrls: string[], signal
 
   return {
     losses,
-    widenScope: async (p: Page, cookieUrl: string) => {
+    widenScope: async (targetPage: Page, cookieUrl: string) => {
       if (scope.has(cookieUrl))
         return;
       scope.add(cookieUrl);
       if (!untracked.size)
         return;
-      for (const [id, cookie] of await rejectOnAbort(() => readCrawlCookies(p, [cookieUrl]).catch(() => null), signal) ?? []) {
+      for (const [id, cookie] of await rejectOnAbort(() => readCrawlCookies(targetPage, [cookieUrl]).catch(() => null), signal) ?? []) {
         if (untracked.delete(id))
           baseline.set(id, cookie);
       }
     },
     pageStarted: (seq: number, url: string) => { inFlight.add(seq); activeSinceCheck.set(seq, url); },
     pageFinished: (seq: number) => { inFlight.delete(seq); },
-    check: (p: Page, seq: number, url: string, finished: boolean) => {
+    check: (targetPage: Page, seq: number, url: string, finished: boolean) => {
       const next = checks.then(async () => {
         const activeDuringWindow = [...activeSinceCheck];
         if (baseline.size) {
           const snapshot = new Map(baseline);
-          const current = await rejectOnAbort(() => readCrawlCookies(p, [...scope]).catch(() => null), signal);
+          const current = await rejectOnAbort(() => readCrawlCookies(targetPage, [...scope]).catch(() => null), signal);
           if (current) {
             const now = Date.now();
-            const missing = [...snapshot].filter(([id, c]) => !current.has(id) && !(c.expires > 0 && c.expires * 1000 <= now));
+            const missing = [...snapshot].filter(([id, cookie]) => !current.has(id) && !(cookie.expires > 0 && cookie.expires * 1000 <= now));
             if (missing.length) {
-              const concurrentUrls = activeSinceCheck.entries().filter(([other]) => other !== seq).map(([, u]) => u).toArray();
-              const cookies = [...new Set(missing.map(([, c]) => c.name))];
+              const concurrentUrls = activeSinceCheck.entries().filter(([other]) => other !== seq).map(([, activeUrl]) => activeUrl).toArray();
+              const cookies = [...new Set(missing.map(([, cookie]) => cookie.name))];
               losses.push(concurrentUrls.length ? { url, cookies, concurrentUrls } : { url, cookies });
               for (const [id] of missing) {
                 baseline.delete(id);
@@ -587,7 +587,7 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
     if (failures.length)
       throw failures[0];
   } finally {
-    for (const tab of [...workers.map(w => w.tab), ...retiredTabs]) {
+    for (const tab of [...workers.map(worker => worker.tab), ...retiredTabs]) {
       if (tab)
         await context.closeTabIfOpen(tab).catch(logUnhandledError);
     }
@@ -606,13 +606,13 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
   return { pages, crawlTabRestarts, sessionLosses: session.losses, violations: toSortedSummaryViolations(violations), incomplete: toSortedSummaryViolations(incomplete) };
 }
 
-const topSummaryEntries = (violations: SummaryViolation[]) => violations.slice(0, 5).map(v => ({
-  id: v.id, impact: v.impact ?? null, pagesAffected: v.pagesAffected.length, totalOccurrences: v.totalOccurrences,
-  similarPatterns: v.similarPatterns, similarPatternsCapped: v.similarPatternsCapped, helpUrl: v.helpUrl,
+const topSummaryEntries = (violations: SummaryViolation[]) => violations.slice(0, 5).map(violation => ({
+  id: violation.id, impact: violation.impact ?? null, pagesAffected: violation.pagesAffected.length, totalOccurrences: violation.totalOccurrences,
+  similarPatterns: violation.similarPatterns, similarPatternsCapped: violation.similarPatternsCapped, helpUrl: violation.helpUrl,
 }));
 
-const summarizeTopViolations = (violations: SummaryViolation[], count: number) => violations.slice(0, count).map(v =>
-  `- ${v.id} (${v.impact ?? 'unknown'}): ${v.pagesAffected.length} pages, ${v.totalOccurrences} nodes, ${v.similarPatterns} ${v.similarPatterns === 1 ? 'pattern' : 'patterns'}${v.similarPatternsCapped ? ' (partial)' : ''}`);
+const summarizeTopViolations = (violations: SummaryViolation[], count: number) => violations.slice(0, count).map(violation =>
+  `- ${violation.id} (${violation.impact ?? 'unknown'}): ${violation.pagesAffected.length} pages, ${violation.totalOccurrences} nodes, ${violation.similarPatterns} ${violation.similarPatterns === 1 ? 'pattern' : 'patterns'}${violation.similarPatternsCapped ? ' (partial)' : ''}`);
 
 const auditSite = defineTabTool({
   capability: 'core',
@@ -647,13 +647,13 @@ const auditSite = defineTabTool({
 
     signal?.throwIfAborted();
     const { pages, sessionLosses, crawlTabRestarts } = crawl;
-    const pagesWithUnscannedFrames = pages.filter(p => p.unscannedFrames.length);
-    const scannedPagesByViolations = pages.filter(p => p.status === 'scanned').sort((a, b) => (b.summary?.totalRules ?? 0) - (a.summary?.totalRules ?? 0));
+    const pagesWithUnscannedFrames = pages.filter(page => page.unscannedFrames.length);
+    const scannedPagesByViolations = pages.filter(page => page.status === 'scanned').sort((a, b) => (b.summary?.totalRules ?? 0) - (a.summary?.totalRules ?? 0));
     const summary = {
       violationWitnessPages: selectViolationWitnesses(pages),
       totals: {
         scannedPages: scannedPagesByViolations.length,
-        erroredPages: pages.filter(p => p.status === 'error').length,
+        erroredPages: pages.filter(page => page.status === 'error').length,
         skippedUrls: frontier.state.skippedUrls,
         queuedUrls: pages.length,
       },
@@ -699,14 +699,14 @@ const auditSite = defineTabTool({
 
     const sel = frontier.state.representativeSelection;
     const markdown = [
-      ...unscannedFrameLines(pagesWithUnscannedFrames.map(p => `${p.url}: ${p.unscannedFrames.join(', ')}`), { unit: 'page(s)', maxEntries: 10, trailingLines: [''] }),
+      ...unscannedFrameLines(pagesWithUnscannedFrames.map(page => `${page.url}: ${page.unscannedFrames.join(', ')}`), { unit: 'page(s)', maxEntries: 10, trailingLines: [''] }),
       ...(sessionLosses.length ? [
-        ...sessionLosses.map(l => `WARNING: cookie(s) ${l.cookies.join(', ')} present when the crawl started disappeared while loading ${l.url}${l.concurrentUrls ? `, or one of the pages loading at the same time: ${l.concurrentUrls.join(', ')}` : ''}.`),
+        ...sessionLosses.map(loss => `WARNING: cookie(s) ${loss.cookies.join(', ')} present when the crawl started disappeared while loading ${loss.url}${loss.concurrentUrls ? `, or one of the pages loading at the same time: ${loss.concurrentUrls.join(', ')}` : ''}.`),
         'If one of these was a session cookie, pages scanned after the URL that dropped it were audited as a signed-out user. Add that URL to excludePathPatterns, sign in again, and re-run.',
         '',
       ] : []),
       ...(crawlTabRestarts.length ? [
-        ...crawlTabRestarts.map(r => `WARNING: a dialog froze the crawl tab, so the crawl continued in a fresh tab from ${r.url}.`),
+        ...crawlTabRestarts.map(restart => `WARNING: a dialog froze the crawl tab, so the crawl continued in a fresh tab from ${restart.url}.`),
         'Per-tab state such as sessionStorage from earlier pages was not carried over; if the site keeps its session there, pages from that URL on may have been audited in a different session.',
         '',
       ] : []),
@@ -722,7 +722,7 @@ const auditSite = defineTabTool({
       ...(params.includeIncomplete ? ['', 'Top incomplete (needs review — verify these on the page):', ...orNone(summarizeTopViolations(summary.incomplete, 10))] : []),
       '',
       'Per-page summary (top 20 by violation count):',
-      ...orNone(scannedPagesByViolations.slice(0, 20).map(p => `- ${p.url}: ${p.summary?.totalRules ?? 0} violations, ${p.summary?.totalNodes ?? 0} nodes`)),
+      ...orNone(scannedPagesByViolations.slice(0, 20).map(page => `- ${page.url}: ${page.summary?.totalRules ?? 0} violations, ${page.summary?.totalNodes ?? 0} nodes`)),
       '',
       `JSON report: ${reportResource.path}`,
     ].join('\n');
@@ -737,12 +737,12 @@ const auditSite = defineTabTool({
       representativeSelection: report.representativeSelection,
       sessionLosses,
       crawlTabRestarts,
-      pagesWithUnscannedFrames: pagesWithUnscannedFrames.map(p => ({ url: p.url, unscannedFrames: p.unscannedFrames })),
+      pagesWithUnscannedFrames: pagesWithUnscannedFrames.map(page => ({ url: page.url, unscannedFrames: page.unscannedFrames })),
       violationWitnessPages: summary.violationWitnessPages,
       topViolations: topSummaryEntries(summary.violations),
       topIncomplete: topSummaryEntries(summary.incomplete),
-      topPages: scannedPagesByViolations.slice(0, 5).map(p => ({
-        url: p.url, auditedUrl: p.auditedUrl, title: p.title, totalViolations: p.summary?.totalRules ?? 0, totalNodes: p.summary?.totalNodes ?? 0,
+      topPages: scannedPagesByViolations.slice(0, 5).map(page => ({
+        url: page.url, auditedUrl: page.auditedUrl, title: page.title, totalViolations: page.summary?.totalRules ?? 0, totalNodes: page.summary?.totalNodes ?? 0,
       })),
     });
   },

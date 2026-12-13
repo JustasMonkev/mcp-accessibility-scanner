@@ -15,7 +15,7 @@
  */
 
 const splitList = (separator: string) => (value: string | undefined): string[] | undefined =>
-  value ? value.split(separator).map(v => v.trim()) : undefined;
+  value ? value.split(separator).map(item => item.trim()) : undefined;
 
 export const semicolonSeparatedList = splitList(';');
 export const commaSeparatedList = splitList(',');

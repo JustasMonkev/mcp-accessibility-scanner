@@ -92,14 +92,14 @@ export class ExtensionProtocolV2 extends ExtensionProtocolBase {
     if (method === 'Target.createTarget')
       return { result: await this._createTarget(params?.url) };
     if (method === 'Target.closeTarget') {
-      const tabSession = params?.targetId ? this._tabSessions.values().find(s => s.targetInfo?.targetId === params.targetId) : undefined;
+      const tabSession = params?.targetId ? this._tabSessions.values().find(session => session.targetInfo?.targetId === params.targetId) : undefined;
       if (!tabSession)
         return { result: { success: false } };
       await this._sendToExtension('chrome.tabs.remove', [tabSession.tabId]);
       return { result: { success: true } };
     }
     if (method === 'Target.getTargetInfo')
-      return { result: sessionId ? this._tabSessions.values().find(s => s.sessionId === sessionId)?.targetInfo : undefined };
+      return { result: sessionId ? this._tabSessions.values().find(session => session.sessionId === sessionId)?.targetInfo : undefined };
     return undefined;
   }
 
@@ -110,8 +110,8 @@ export class ExtensionProtocolV2 extends ExtensionProtocolBase {
         throw new Error(`No attached tab to forward browser-level command: ${method}`);
       return await this._sendDebuggerCommand({ tabId: tabSession.tabId }, method, params);
     }
-    const direct = this._tabSessions.values().find(s => s.sessionId === sessionId);
-    const tabSession = direct ?? this._tabSessions.values().find(s => s.childSessions.has(sessionId));
+    const direct = this._tabSessions.values().find(session => session.sessionId === sessionId);
+    const tabSession = direct ?? this._tabSessions.values().find(session => session.childSessions.has(sessionId));
     if (!tabSession)
       throw new Error(`No tab found for sessionId: ${sessionId}`);
     return await this._sendDebuggerCommand({ tabId: tabSession.tabId, sessionId: direct ? undefined : sessionId }, method, params);
