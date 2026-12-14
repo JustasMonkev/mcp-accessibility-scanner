@@ -20,6 +20,8 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '../../src/index.js';
+import { BrowserServerBackend } from '../../src/browserServerBackend.js';
+import { Context } from '../../src/browser/context.js';
 import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
 import { makeTempDir, textOf, useChromiumBrowser } from '../helpers/fixtures.js';
 
@@ -103,7 +105,7 @@ it.each([false, true])('renders URL parameters through real MCP without changing
 });
 
 
-it('reports an externally closed current tab once through the URL redaction boundary', async () => {
+it.each([false, true])('reports an externally closed current tab once even after cancellation (cancelled: %s)', async cancelled => {
   const browserContext = await browser.get().newContext();
   onTestFinished(() => browserContext.close().catch(() => {}));
   await browserContext.route('http://redaction.test/**', async route => {
@@ -125,10 +127,28 @@ it('reports an externally closed current tab once through the URL redaction boun
   const selected = await client.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: browserContext.pages().indexOf(popup) } });
   expect(selected.isError).not.toBe(true);
   expect(textOf(selected)).toContain('Page URL: http://redaction.test/closed?code=REDACTED&keep=visible');
+  const controller = new AbortController();
+  const calls = vi.spyOn(BrowserServerBackend.prototype, 'callTool');
+  const started = vi.spyOn(Context.prototype, 'beginToolCall');
+  const pending = cancelled
+    ? client.callTool({ name: 'browser_wait_for', arguments: { time: 10 } }, { signal: controller.signal })
+        .then(() => undefined, error => error)
+    : undefined;
+  if (pending)
+    await vi.waitFor(() => expect(started.mock.calls.some(([name]) => name === 'browser_wait_for')).toBe(true));
+
   await Promise.all([
     popup.waitForEvent('close'),
     popup.evaluate(() => { setTimeout(() => window.close(), 0); }),
   ]);
+  if (pending) {
+    controller.abort(new Error('Cancelled by caller'));
+    expect(await pending).toBeInstanceOf(Error);
+    const waitCall = calls.mock.calls.findIndex(([name]) => name === 'browser_wait_for');
+    expect(waitCall).toBeGreaterThanOrEqual(0);
+    await calls.mock.results[waitCall].value;
+  }
+
   const next = await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
   expect(textOf(next)).toContain('- Current tab was closed: http://redaction.test/closed?code=REDACTED&keep=visible');
   expect(JSON.stringify(next)).not.toContain('synthetic-closed-tab-secret');
@@ -139,4 +159,28 @@ it('reports an externally closed current tab once through the URL redaction boun
   const closedByClient = await client.callTool({ name: 'browser_tabs', arguments: { action: 'close' } });
   expect(closedByClient.isError).not.toBe(true);
   expect(textOf(closedByClient)).not.toContain('Current tab was closed:');
+});
+
+it('bounds queued current-tab closure notices and reports the omitted count once', async () => {
+  const browserContext = await browser.get().newContext();
+  onTestFinished(() => browserContext.close().catch(() => {}));
+  let active = await browserContext.newPage();
+  const server = await createConnection({ timeouts: { settle: 0 } }, async () => browserContext);
+  const client = new Client({ name: 'bounded-tab-closures-fixture', version: '1' });
+  onTestFinished(() => client.close().catch(() => {}));
+  await client.connect(new InProcessTransport(server));
+
+  const list = () => client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
+  expect(textOf(await list())).toContain('(current)');
+  for (let index = 0; index < 22; ++index) {
+    const replacement = await browserContext.newPage();
+    await active.close();
+    active = replacement;
+  }
+
+  const notices = textOf(await list());
+  expect(notices.match(/Current tab was closed:/g)).toHaveLength(20);
+  expect(notices).toContain('Omitted 2 additional current tab closure(s).');
+  expect(notices).toContain('(current)');
+  expect(textOf(await list())).not.toMatch(/Current tab was closed:|additional current tab closure/);
 });

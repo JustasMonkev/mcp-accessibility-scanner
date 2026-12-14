@@ -262,12 +262,15 @@ export class BrowserServerBackend implements ServerBackend {
       options.sessionId !== undefined && this._sessionRegistry?.touch(options.sessionId);
       options.refreshObserver && void this._webmcpObserver?.refresh();
     }
-    const closedTabUrls = options.context.closedCurrentTabUrls();
-    for (const url of closedTabUrls)
-      options.response.addNotice(`- Current tab was closed: ${truncateDataUrls(url)}`);
+    if (signal.aborted)
+      return options.response.serialize(beforePublish);
+    const closedTabs = options.context.closedCurrentTabs();
+    for (const url of closedTabs.urls)
+      options.response.addNotice(`- Current tab was closed: ${url}`);
+    if (closedTabs.omitted)
+      options.response.addNotice(`- Omitted ${closedTabs.omitted} additional current tab closure(s).`);
     const result = options.response.serialize(beforePublish);
-    if (closedTabUrls.length)
-      options.context.consumeClosedCurrentTabUrls(closedTabUrls.length);
+    options.context.consumeClosedCurrentTabs(closedTabs.urls.length, closedTabs.omitted);
     return result;
   }
 

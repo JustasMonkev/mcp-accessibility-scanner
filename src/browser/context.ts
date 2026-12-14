@@ -18,6 +18,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { measure } from '../utils/telemetry.js';
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createShortGuid } from '../utils/guid.js';
+import { truncateDataUrls } from '../utils/dataUrl.js';
 import { formatDownloadError, Tab, type ToolInfo } from './tab.js';
 import { outputFile } from '../config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
@@ -35,6 +36,7 @@ const contextClosedWhileOpeningTabMessage = 'The browser context closed while a 
 const pageCloseTimeoutMs = 5_000;
 const pendingDownloadDrainTimeoutMs = 30_000;
 const maxRetainedDownloadErrors = 20;
+const maxRetainedClosedCurrentTabs = 20;
 
 const pendingPageCloses = new WeakMap<Page, Promise<void>>();
 const liveContexts = new Set<Context>();
@@ -159,6 +161,7 @@ export class Context {
   private _currentTab: Tab | undefined;
   private _clientClosingPages = new WeakSet<Page>();
   private _closedCurrentTabUrls: string[] = [];
+  private _omittedClosedCurrentTabs = 0;
   private _clientInfo: ClientInfo;
   private _closeBrowserContextPromise: Promise<void> | undefined;
   private _runningTools: RunningTool[] = [];
@@ -198,8 +201,14 @@ export class Context {
   get sessionLog(): SessionLog | undefined { return this._sessionLog; }
   tabs(): Tab[] { return this._tabs; }
   tabListing() { return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() })); }
-  closedCurrentTabUrls(): string[] { return this._closedCurrentTabUrls.slice(); }
-  consumeClosedCurrentTabUrls(count: number): void { this._closedCurrentTabUrls.splice(0, count); }
+  closedCurrentTabs() {
+    return { urls: this._closedCurrentTabUrls.slice(), omitted: this._omittedClosedCurrentTabs };
+  }
+
+  consumeClosedCurrentTabs(retainedCount: number, omittedCount: number): void {
+    this._closedCurrentTabUrls.splice(0, retainedCount);
+    this._omittedClosedCurrentTabs -= omittedCount;
+  }
   useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
   tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
   toolSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal; }
@@ -457,8 +466,12 @@ export class Context {
         return;
       this._tabs.splice(index, 1);
       if (this._currentTab === closedTab) {
-        if (this._browserContextPromise && !this._clientClosingPages.has(page))
-          this._closedCurrentTabUrls.push(page.url());
+        if (this._browserContextPromise && !this._clientClosingPages.has(page)) {
+          if (this._closedCurrentTabUrls.length < maxRetainedClosedCurrentTabs)
+            this._closedCurrentTabUrls.push(truncateDataUrls(page.url()));
+          else
+            ++this._omittedClosedCurrentTabs;
+        }
         this._currentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
       }
       if (!this._tabs.length) {
