@@ -21,7 +21,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '../../src/index.js';
 import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
-import { makeTempDir, useChromiumBrowser } from '../helpers/fixtures.js';
+import { makeTempDir, textOf, useChromiumBrowser } from '../helpers/fixtures.js';
 
 const browser = useChromiumBrowser({ headless: true });
 afterEach(() => vi.restoreAllMocks());
@@ -100,4 +100,43 @@ it.each([false, true])('renders URL parameters through real MCP without changing
         expect(text).not.toContain(secret);
     }, { timeout: 5000 });
   }
+});
+
+
+it('reports an externally closed current tab once through the URL redaction boundary', async () => {
+  const browserContext = await browser.get().newContext();
+  onTestFinished(() => browserContext.close().catch(() => {}));
+  await browserContext.route('http://redaction.test/**', async route => {
+    await route.fulfill({ contentType: 'text/html', body: '<title>Fixture</title><main>Tab contents</main>' });
+  });
+  const survivor = await browserContext.newPage();
+  await survivor.goto('http://redaction.test/stays-open');
+  const closedUrl = 'http://redaction.test/closed?code=synthetic-closed-tab-secret&keep=visible';
+  const [popup] = await Promise.all([
+    survivor.waitForEvent('popup'),
+    survivor.evaluate(url => { window.open(url); }, closedUrl),
+  ]);
+  await popup.waitForURL(closedUrl);
+  const server = await createConnection({ redactUrlParams: ['code'], timeouts: { settle: 0 } }, async () => browserContext);
+  const client = new Client({ name: 'closed-tab-redaction-fixture', version: '1' });
+  onTestFinished(() => client.close().catch(() => {}));
+  await client.connect(new InProcessTransport(server));
+
+  const selected = await client.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: browserContext.pages().indexOf(popup) } });
+  expect(selected.isError).not.toBe(true);
+  expect(textOf(selected)).toContain('Page URL: http://redaction.test/closed?code=REDACTED&keep=visible');
+  await Promise.all([
+    popup.waitForEvent('close'),
+    popup.evaluate(() => { setTimeout(() => window.close(), 0); }),
+  ]);
+  const next = await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
+  expect(textOf(next)).toContain('- Current tab was closed: http://redaction.test/closed?code=REDACTED&keep=visible');
+  expect(JSON.stringify(next)).not.toContain('synthetic-closed-tab-secret');
+  expect(textOf(next)).toMatch(/\(current\).*stays-open/);
+
+  const after = await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
+  expect(textOf(after)).not.toContain('Current tab was closed:');
+  const closedByClient = await client.callTool({ name: 'browser_tabs', arguments: { action: 'close' } });
+  expect(closedByClient.isError).not.toBe(true);
+  expect(textOf(closedByClient)).not.toContain('Current tab was closed:');
 });

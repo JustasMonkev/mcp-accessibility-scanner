@@ -1112,6 +1112,9 @@ Manage browser tabs in one tool.
 - Indexed `select` and `close` can attach to existing tabs without opening a new one. On a fresh stateless connection without a persistent browser session, pass the index explicitly: a previous request’s selection is not carried over.
 - Only `"default"` (or omitting `isolatedContext`) is accepted; other names are rejected rather than ignored. For a separate browser context, use [Browser Session Tools](#browser-session-tools): call `browser_session_open` and pass the returned `browserSessionId`.
 - If the browser context closes during tab creation, the request fails. Late-created pages receive bounded close attempts that verify whether the target closed; an unresponsive target cannot hold shutdown indefinitely.
+- When the active tab closes outside this MCP session, the next tool response includes `- Current tab was closed: <url>` once for that tab. The remaining tab list identifies the replacement when one is available. Explicit closes from this session and cleanup of its own audit tabs skip the notice. The line uses the configured [URL redaction](#url-redaction-coverage).
+
+You can check this behavior with a disposable browser and a separate controller. For a hosted test, attach with the complete browser-level WSS URL from a [Cloudbrowser virtual browser](https://cloudbrowser.tv/virtual-browser#virtual-browser-automation). Select one of two tabs, close it from the browser desktop, and then call `browser_tabs` to see the closure and replacement.
 
 ### Browser Session Tools
 

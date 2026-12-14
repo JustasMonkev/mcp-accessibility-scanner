@@ -24,6 +24,7 @@ import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
 import { resolveCLIConfig } from '../../../../src/config.js';
 import { wrapInProcess } from '../../../../src/mcp/server.js';
+import { textOf } from '../../../helpers/fixtures.js';
 
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
@@ -74,6 +75,7 @@ async function auditProvided(urls: string[], reportFile: string) {
     strategy: 'provided', urls, concurrency: 1, waitAfterNavigationMs: 0, reportFile,
   } });
   expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  expect(textOf(result)).not.toContain('Current tab was closed:');
   return JSON.parse(await fs.readFile(path.join(directory, reportFile), 'utf8'));
 }
 

@@ -262,7 +262,13 @@ export class BrowserServerBackend implements ServerBackend {
       options.sessionId !== undefined && this._sessionRegistry?.touch(options.sessionId);
       options.refreshObserver && void this._webmcpObserver?.refresh();
     }
-    return options.response.serialize(beforePublish);
+    const closedTabUrls = options.context.closedCurrentTabUrls();
+    for (const url of closedTabUrls)
+      options.response.addNotice(`- Current tab was closed: ${truncateDataUrls(url)}`);
+    const result = options.response.serialize(beforePublish);
+    if (closedTabUrls.length)
+      options.context.consumeClosedCurrentTabUrls(closedTabUrls.length);
+    return result;
   }
 
   private _sessionLogFor(context: Context, browserSessionId: string | undefined): Promise<SessionLog | undefined> {

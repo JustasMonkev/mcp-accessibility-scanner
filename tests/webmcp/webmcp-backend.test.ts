@@ -89,6 +89,7 @@ function contextHarness(label: string) {
     isRunningTool: () => busy > 0,
     recordingActivityAt: () => undefined, hasPendingDownloads: () => false,
     takeDownloadErrors: () => [],
+    closedCurrentTabUrls: () => [],
     resumeAfterIdle: async () => undefined, resolveSessionLog: async () => undefined,
     dispose: async () => { disposed = true; },
   };

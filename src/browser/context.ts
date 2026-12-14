@@ -157,6 +157,8 @@ export class Context {
   private _browserContextFactory: BrowserContextFactory;
   private _tabs: Tab[] = [];
   private _currentTab: Tab | undefined;
+  private _clientClosingPages = new WeakSet<Page>();
+  private _closedCurrentTabUrls: string[] = [];
   private _clientInfo: ClientInfo;
   private _closeBrowserContextPromise: Promise<void> | undefined;
   private _runningTools: RunningTool[] = [];
@@ -196,6 +198,8 @@ export class Context {
   get sessionLog(): SessionLog | undefined { return this._sessionLog; }
   tabs(): Tab[] { return this._tabs; }
   tabListing() { return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() })); }
+  closedCurrentTabUrls(): string[] { return this._closedCurrentTabUrls.slice(); }
+  consumeClosedCurrentTabUrls(count: number): void { this._closedCurrentTabUrls.splice(0, count); }
   useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
   tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
   toolSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal; }
@@ -250,7 +254,7 @@ export class Context {
       throw new Error(contextClosedWhileOpeningTabMessage);
     const opening = browserContext.newPage().then(async page => {
       if (this._browserContextPromise !== attaching) {
-        await closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
+        await this._closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
         throw new Error(contextClosedWhileOpeningTabMessage);
       }
       const tab = this.tabForPage(page);
@@ -313,7 +317,7 @@ export class Context {
             this._openingTab = undefined;
           if (this._browserContextPromise === attaching && waiting.some(waiter => !waiter?.aborted))
             return;
-          await closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
+          await this._closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
           throw new Error(this._browserContextPromise !== attaching ? contextClosedWhileOpeningTabMessage : 'The tab request was cancelled.');
         });
         opening = this._openingTab = { attaching, request, waiting };
@@ -417,8 +421,26 @@ export class Context {
       throw new Error(`Tab ${index} not found`);
     this._useTab(tab);
     const url = tab.page.url();
-    await closePage(tab.page, tab.operationTimeout());
+    await this._closePage(tab.page, tab.operationTimeout());
     return url;
+  }
+
+  private async _closePage(page: Page, timeoutMs: number): Promise<void> {
+    this._clientClosingPages.add(page);
+    try {
+      await closePage(page, timeoutMs);
+    } finally {
+      const unmarkIfOpen = () => {
+        if (!page.isClosed())
+          this._clientClosingPages.delete(page);
+      };
+      const pending = pendingPageCloses.get(page);
+      // A timed-out request can still close the page after the tool returns.
+      if (pending)
+        void pending.then(unmarkIfOpen, unmarkIfOpen);
+      else
+        unmarkIfOpen();
+    }
   }
 
   browserSessions(): BrowserSessionBroker {
@@ -434,8 +456,11 @@ export class Context {
       if (index === -1)
         return;
       this._tabs.splice(index, 1);
-      if (this._currentTab === closedTab)
+      if (this._currentTab === closedTab) {
+        if (this._browserContextPromise && !this._clientClosingPages.has(page))
+          this._closedCurrentTabUrls.push(page.url());
         this._currentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
+      }
       if (!this._tabs.length) {
         if (this._recording || this._recordingStops.size)
           this._closeAfterRecording = true;
