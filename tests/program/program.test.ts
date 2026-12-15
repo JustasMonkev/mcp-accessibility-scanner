@@ -449,6 +449,19 @@ describe('interactive session recording', () => {
     expect(repl.child.exitCode).toBe(0);
   }, 40_000);
 
+  it('strips page-controlled terminal escape sequences from printed results and errors', async () => {
+    const repl = await startNavigatedRepl(makeTempDirSync('mcp-interactive-escapes-'));
+    const page = '<script>document.title = "ti\\u009b1Atle"; console.log("safe\\u001b]52;c;cHduZWQ=\\u0007\\u001b[2Jentry")</script>';
+    repl.child.stdin.write(`browser_navigate ${JSON.stringify({ url: `data:text/html,${page}` })}\n`);
+    await vi.waitFor(() => expect(repl.stdout()).toMatch(/\[LOG\] safe.*entry/), { timeout: 20_000, interval: 50 });
+    repl.child.stdin.end('missing\x1b[2J\x1b]0;pwned\x1b\\tool {}\n');
+    await repl.exited;
+    expect(repl.stdout()).toContain('[LOG] safeentry');
+    expect(repl.stdout()).toContain('Page Title: ti1Atle');
+    expect(repl.stderr()).toContain('Tool "missingtool" not found');
+    expect(repl.stdout() + repl.stderr()).not.toMatch(/[\x1b\x07\x9b]/);
+  }, 40_000);
+
   it('records an interrupted call on SIGTERM without waiting for its tool timeout', async () => {
     const outputDir = makeTempDirSync('mcp-interactive-sigterm-');
     const repl = await startNavigatedRepl(outputDir, { PLAYWRIGHT_MCP_OTEL: '1', OTEL_SDK_DISABLED: 'true' });
