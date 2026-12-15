@@ -184,3 +184,87 @@ it('bounds queued current-tab closure notices and reports the omitted count once
   expect(notices).toContain('(current)');
   expect(textOf(await list())).not.toMatch(/Current tab was closed:|additional current tab closure/);
 });
+
+it.each([0, 1, 2])('reports only the selected tab when the whole browser context closes outside the session (selected: %i)', async selected => {
+  const browserContext = await browser.get().newContext();
+  onTestFinished(() => browserContext.close().catch(() => {}));
+  const names = ['first', 'second', 'third'];
+  for (const name of names)
+    await (await browserContext.newPage()).goto(`about:blank?tab=${name}`);
+  const server = await createConnection({ timeouts: { settle: 0 } }, async () => browserContext);
+  const client = new Client({ name: 'context-close-fixture', version: '1' });
+  onTestFinished(() => client.close().catch(() => {}));
+  await client.connect(new InProcessTransport(server));
+
+  const selection = await client.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: selected } });
+  expect(textOf(selection)).toContain(`(current) [] (about:blank?tab=${names[selected]})`);
+  await browserContext.close();
+
+  const notices = textOf(await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } }));
+  expect(notices.match(/Current tab was closed: .*/g)).toEqual([`Current tab was closed: about:blank?tab=${names[selected]}`]);
+});
+
+async function closureFixture(tabCount: number) {
+  const browserContext = await browser.get().newContext();
+  onTestFinished(() => browserContext.close().catch(() => {}));
+  const pages = [];
+  for (let index = 0; index < tabCount; ++index) {
+    const page = await browserContext.newPage();
+    await page.goto(`about:blank?tab=${index}`);
+    pages.push(page);
+  }
+  const server = await createConnection({ timeouts: { settle: 0 } }, async () => browserContext);
+  const client = new Client({ name: 'closure-fixture', version: '1' });
+  onTestFinished(() => client.close().catch(() => {}));
+  await client.connect(new InProcessTransport(server));
+  const tabs = async (action: string, index?: number) => textOf(await client.callTool({ name: 'browser_tabs', arguments: { action, index } }));
+  const closures = (text: string) => text.match(/Current tab was closed: .*|Omitted .*/g);
+  return { browserContext, pages, tabs, closures };
+}
+
+it('keeps earlier closure notices when the session itself closes the last tab', async () => {
+  const { pages, tabs, closures } = await closureFixture(3);
+  await tabs('select', 0);
+  await pages[0].close();
+  await pages[1].close();
+  expect(closures(await tabs('close'))).toEqual(['Current tab was closed: about:blank?tab=0', 'Current tab was closed: about:blank?tab=1']);
+});
+
+it('drops retained and omitted promoted closures when the last of more tabs than the cap closes', async () => {
+  const { pages, tabs, closures } = await closureFixture(26);
+  await tabs('select', 0);
+  for (const page of pages)
+    await page.close();
+  expect(closures(await tabs('list'))).toEqual(['Current tab was closed: about:blank?tab=0']);
+});
+
+it('reports a promoted tab once a response has shown it as current', async () => {
+  const { browserContext, pages, tabs, closures } = await closureFixture(3);
+  await tabs('select', 0);
+  await pages[0].close();
+  const shown = await tabs('list');
+  expect(closures(shown)).toEqual(['Current tab was closed: about:blank?tab=0']);
+  expect(shown).toContain('(current) [] (about:blank?tab=1)');
+  await browserContext.close();
+  expect(closures(await tabs('list'))).toEqual(['Current tab was closed: about:blank?tab=1']);
+});
+
+it('bounds each queued closure URL before redaction without exposing a cut secret', async () => {
+  const browserContext = await browser.get().newContext();
+  onTestFinished(() => browserContext.close().catch(() => {}));
+  const survivor = await browserContext.newPage();
+  const closing = await browserContext.newPage();
+  await closing.goto(`about:blank?pad=${'p'.repeat(1970)}&code=synthetic-cut-secret-${'s'.repeat(5000)}`);
+  const server = await createConnection({ redactUrlParams: ['code'], timeouts: { settle: 0 } }, async () => browserContext);
+  const client = new Client({ name: 'long-closure-url-fixture', version: '1' });
+  onTestFinished(() => client.close().catch(() => {}));
+  await client.connect(new InProcessTransport(server));
+
+  await client.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: browserContext.pages().indexOf(closing) } });
+  await closing.close();
+  const [notice] = textOf(await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } })).match(/Current tab was closed: .*/g)!;
+  expect(notice).toContain('[truncated]');
+  expect(notice.length).toBeLessThan(2100);
+  expect(notice).not.toContain('synthetic-cut-secret');
+  expect(survivor.isClosed()).toBe(false);
+});

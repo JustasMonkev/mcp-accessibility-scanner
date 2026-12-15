@@ -332,8 +332,12 @@ describe('browser sessions', () => {
             const router = await client();
             try {
               const nextEntry = logResponse.mock.calls.length;
+              let logged = '';
+              logResponse.mockImplementationOnce(response => { logged = response.result(); });
+              vi.spyOn(Context.prototype, 'closedCurrentTabs').mockReturnValueOnce({ urls: ['https://closed.example/'], omitted: 0 });
               const result = await router.callTool('browser_session_close', { browserSessionId });
               expect(result.isError).not.toBe(true);
+              expect(logged).toContain('- Current tab was closed: https://closed.example/');
               expect(logResponse).toHaveBeenCalledTimes(nextEntry + 1);
               expect(logResponse.mock.calls[nextEntry][0]).toMatchObject({ toolName: 'browser_session_close', toolArgs: { browserSessionId } });
               expect(logResponse.mock.contexts[nextEntry]).toBe(ownerLog);

@@ -19,6 +19,7 @@ import { measure } from '../utils/telemetry.js';
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createShortGuid } from '../utils/guid.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
+import { truncateWithMarker } from '../utils/fileUtils.js';
 import { formatDownloadError, Tab, type ToolInfo } from './tab.js';
 import { outputFile } from '../config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
@@ -37,6 +38,7 @@ const pageCloseTimeoutMs = 5_000;
 const pendingDownloadDrainTimeoutMs = 30_000;
 const maxRetainedDownloadErrors = 20;
 const maxRetainedClosedCurrentTabs = 20;
+const maxClosedCurrentTabUrlBytes = 2000;
 
 const pendingPageCloses = new WeakMap<Page, Promise<void>>();
 const liveContexts = new Set<Context>();
@@ -160,6 +162,8 @@ export class Context {
   private _tabs: Tab[] = [];
   private _currentTab: Tab | undefined;
   private _clientClosingPages = new WeakSet<Page>();
+  private _promotedCurrentTab: Tab | undefined;
+  private _trailingPromotedClosures = 0;
   private _closedCurrentTabUrls: string[] = [];
   private _omittedClosedCurrentTabs = 0;
   private _clientInfo: ClientInfo;
@@ -208,6 +212,8 @@ export class Context {
   consumeClosedCurrentTabs(retainedCount: number, omittedCount: number): void {
     this._closedCurrentTabUrls.splice(0, retainedCount);
     this._omittedClosedCurrentTabs -= omittedCount;
+    this._promotedCurrentTab = undefined;
+    this._trailingPromotedClosures = 0;
   }
   useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
   tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
@@ -467,12 +473,20 @@ export class Context {
       this._tabs.splice(index, 1);
       if (this._currentTab === closedTab) {
         if (this._browserContextPromise && !this._clientClosingPages.has(page)) {
+          this._trailingPromotedClosures = closedTab === this._promotedCurrentTab ? this._trailingPromotedClosures + 1 : 0;
           if (this._closedCurrentTabUrls.length < maxRetainedClosedCurrentTabs)
-            this._closedCurrentTabUrls.push(truncateDataUrls(page.url()));
+            this._closedCurrentTabUrls.push(truncateWithMarker(truncateDataUrls(page.url()), maxClosedCurrentTabUrlBytes));
           else
             ++this._omittedClosedCurrentTabs;
+          if (!this._tabs.length) {
+            const omitted = Math.min(this._trailingPromotedClosures, this._omittedClosedCurrentTabs);
+            this._omittedClosedCurrentTabs -= omitted;
+            this._closedCurrentTabUrls.splice(this._closedCurrentTabUrls.length - (this._trailingPromotedClosures - omitted));
+          }
+        } else {
+          this._trailingPromotedClosures = 0;
         }
-        this._currentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
+        this._currentTab = this._promotedCurrentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
       }
       if (!this._tabs.length) {
         if (this._recording || this._recordingStops.size)

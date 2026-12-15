@@ -179,8 +179,8 @@ export class BrowserServerBackend implements ServerBackend {
           await measure('response.finish', () => response.finish(), true);
       },
       afterRun: async () => {
-        (await this._sessionLogFor(context, id))?.logResponse(response, id === undefined ? undefined : { browserSessionId: id });
-        return undefined;
+        const sessionLog = await this._sessionLogFor(context, id);
+        return () => sessionLog?.logResponse(response, id === undefined ? undefined : { browserSessionId: id });
       },
     });
   }
@@ -221,8 +221,8 @@ export class BrowserServerBackend implements ServerBackend {
         if (name === 'browser_session_close') {
           for (const error of closingSessionContext?.takeDownloadErrors() ?? [])
             response.addError(truncateDataUrls(error));
-          await closingSessionContext?.resolveSessionLog().then(log => log?.logResponse(response)).catch(logUnhandledError);
-          return undefined;
+          const closingSessionLog = await closingSessionContext?.resolveSessionLog().catch(logUnhandledError);
+          return () => closingSessionLog?.logResponse(response);
         }
         const sessionLog = await this._sessionLogFor(context, routedSessionId);
         return () => sessionLog?.logResponse(response);
