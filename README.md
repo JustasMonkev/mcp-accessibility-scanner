@@ -190,7 +190,7 @@ Interactive mode. Type "<tool-name> <json>" to call a tool. Ctrl+D to exit.
 ```
 
 Each line is `<tool-name> <json-arguments>`. Omit the JSON to pass `{}`.
-Tool results and errors are printed with terminal escape sequences (CSI and OSC) and other control characters removed, so page content such as a console message cannot set the terminal title, write the clipboard or rewrite earlier output. Tab, line feed and carriage return are kept. This applies only to the REPL's terminal output: MCP responses and saved session files are unchanged.
+Tool results, errors and the `Invalid JSON` echo of a rejected line are printed with terminal escape sequences (CSI and OSC) and other control characters removed, so page content such as a console message cannot set the terminal title, write the clipboard, move the cursor or clear the screen. Tab, line feed and carriage return are kept, so a page can still overwrite the start of its own line or print lines that look like a prompt or a result heading. This applies only to the REPL's terminal output: MCP responses and saved session files are unchanged.
 When input ends (Ctrl+D or the end of piped input), calls still running finish and are printed and saved before shutdown begins. Ctrl+C, SIGINT, SIGTERM and SIGHUP start shutdown right away without waiting for running calls. Either way, closing the browser and saving the session are bounded by a 15-second shutdown limit that starts only when shutdown begins.
 Global browser connection flags still apply here, for example `npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive`.
 Use `--mobile` or `PLAYWRIGHT_MCP_MOBILE=1` to emulate a generic mobile device (`Pixel 10` for Chromium, `iPhone 17` for WebKit). It cannot be combined with `--device`, CDP attach/launch modes, remote browser endpoints, or `--extension`.
@@ -980,7 +980,7 @@ Set default operation timeout for existing tabs. Timeouts apply to the underlyin
 
 #### `browser_snapshot`
 Capture accessibility snapshot of the current page (better than screenshot for analysis).
-Since Playwright 1.66.0, snapshot link targets are shortened relative to their document (`/url: /next` for a same-origin link, not an absolute URL), each iframe node carries a `/baseURI` line to resolve them against, and required form controls are marked `[required]`. Search `browser_find` for the path, not a full same-origin URL.
+Since Playwright 1.66.0, snapshot link targets are shortened relative to their document's URL, not printed as absolute URLs: a same-origin link to `/next` reads `/url: /next` on a page at `/docs/page` but `/url: next` on a page at the site root, where a link to the root itself reads `/url: ""`. Each iframe node carries a `/baseURI` line to resolve them against, and required form controls are marked `[required]`. Search `browser_find` for the link name or the path without its leading slash, not a full same-origin URL.
 
 Large `data:` URL payloads in snapshot output are truncated to their media type prefix, including literal SVG with whitespace between elements. Surrounding text, element references and JSON fields are preserved even when a quoted SVG is unfinished.
 AI snapshots mark a visually present subtree excluded from accessibility queries with `[aria-hidden]` on its boundary element. Descendants are not marked again.

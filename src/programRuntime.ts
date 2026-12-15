@@ -160,7 +160,7 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
       const toolName = spaceIndex === -1 ? trimmed : trimmed.slice(0, spaceIndex);
       const jsonStr = spaceIndex === -1 ? '{}' : trimmed.slice(spaceIndex + 1).trim();
       let args: Record<string, unknown>;
-      try { args = JSON.parse(jsonStr) as Record<string, unknown>; } catch { return printToStderr(`Invalid JSON: ${jsonStr}`); }
+      try { args = JSON.parse(jsonStr) as Record<string, unknown>; } catch { return printToStderr(terminalSafeText(`Invalid JSON: ${jsonStr}`)); }
       try {
         const call = () => backend.callTool(toolName, args);
         const session = telemetry && !toolName.startsWith('webmcp_') && typeof args?.browserSessionId === 'string' ? backend.peekSession(args.browserSessionId) ?? {} : backend;
