@@ -26,14 +26,14 @@ it.each([
   { isolated: true, screen: { width: 394, height: 659 } },
 ])('rejects differing local Firefox mobile screen dimensions before launch (%j)', async ({ isolated, screen }) => {
   const config = await resolveConfig({ browser: { browserName: 'firefox', isolated, contextOptions: { ...mobileOptions, screen } } });
-  expect(() => contextFactory(config)).toThrow(/Firefox 159.*mobile.*screen.*viewport.*Chromium.*WebKit.*No browser was started/);
+  expect(() => contextFactory(config)).toThrow(/Firefox 162.*mobile.*screen.*viewport.*Chromium.*WebKit.*No browser was started/);
   expect(config.browser.contextOptions).toMatchObject({ ...mobileOptions, screen });
 });
 
 it('rejects the effective iPhone descriptor selected through CLI configuration', async () => {
   const config = await resolveCLIConfig({ browser: 'firefox', device: 'iPhone 15', isolated: true });
   expect(config.browser.contextOptions).toMatchObject(mobileOptions);
-  expect(() => contextFactory(config)).toThrow(/Firefox 159.*mobile.*screen/);
+  expect(() => contextFactory(config)).toThrow(/Firefox 162.*mobile.*screen/);
 });
 
 it.each([

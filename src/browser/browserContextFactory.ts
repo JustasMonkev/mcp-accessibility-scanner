@@ -76,7 +76,7 @@ function resolveContextFactory(config: FullConfig): BrowserContextFactory {
     return new CdpContextFactory(config);
   const { isMobile, screen, viewport, clientCertificates, proxy } = contextOptions;
   if (browserName === 'firefox' && isMobile && screen && viewport && (screen.width !== viewport.width || screen.height !== viewport.height))
-    throw new Error('Firefox 159 mobile emulation cannot honor screen dimensions that differ from the viewport (Playwright 1.65.0). Choose Chromium or WebKit, or explicitly configure equal screen and viewport dimensions. No browser was started.');
+    throw new Error('Firefox 162 mobile emulation cannot honor screen dimensions that differ from the viewport (Playwright 1.66.0). Choose Chromium or WebKit, or explicitly configure equal screen and viewport dimensions. No browser was started.');
   if (isolated)
     return new IsolatedContextFactory(config);
   if (browserName === 'firefox' && clientCertificates?.length && (proxy ?? launchOptions.proxy))
