@@ -91,6 +91,7 @@ function contextHarness(label: string) {
     takeDownloadErrors: () => [],
     closedCurrentTabs: () => ({ urls: [], omitted: 0 }),
     consumeClosedCurrentTabs: () => undefined,
+    acknowledgeCurrentTab: () => undefined,
     resumeAfterIdle: async () => undefined, resolveSessionLog: async () => undefined,
     dispose: async () => { disposed = true; },
   };

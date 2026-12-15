@@ -334,10 +334,19 @@ describe('browser sessions', () => {
               const nextEntry = logResponse.mock.calls.length;
               let logged = '';
               logResponse.mockImplementationOnce(response => { logged = response.result(); });
-              vi.spyOn(Context.prototype, 'closedCurrentTabs').mockReturnValueOnce({ urls: ['https://closed.example/'], omitted: 0 });
+              const closingContext = router.peekSession(browserSessionId);
+              const queues = vi.spyOn(Context.prototype, 'closedCurrentTabs').mockImplementation(function(this: Context) {
+                return { urls: [this === closingContext ? 'https://closed.example/' : 'https://default.example/'], omitted: 0 };
+              });
+              const consumed = vi.spyOn(Context.prototype, 'consumeClosedCurrentTabs');
               const result = await router.callTool('browser_session_close', { browserSessionId });
+              expect(consumed.mock.contexts).toEqual([closingContext]);
+              consumed.mockRestore();
+              queues.mockRestore();
               expect(result.isError).not.toBe(true);
-              expect(logged).toContain('- Current tab was closed: https://closed.example/');
+              expect(textOf(result)).toContain('- Current tab was closed: https://closed.example/');
+              expect(textOf(result)).not.toContain('https://default.example/');
+              expect(logged).toBe(`Closed browser session "${browserSessionId}".\n- Current tab was closed: https://closed.example/`);
               expect(logResponse).toHaveBeenCalledTimes(nextEntry + 1);
               expect(logResponse.mock.calls[nextEntry][0]).toMatchObject({ toolName: 'browser_session_close', toolArgs: { browserSessionId } });
               expect(logResponse.mock.contexts[nextEntry]).toBe(ownerLog);

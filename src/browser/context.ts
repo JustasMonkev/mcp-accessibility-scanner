@@ -212,8 +212,12 @@ export class Context {
   consumeClosedCurrentTabs(retainedCount: number, omittedCount: number): void {
     this._closedCurrentTabUrls.splice(0, retainedCount);
     this._omittedClosedCurrentTabs -= omittedCount;
-    this._promotedCurrentTab = undefined;
     this._trailingPromotedClosures = 0;
+  }
+
+  acknowledgeCurrentTab(acknowledgedTab: Tab | undefined): void {
+    if (acknowledgedTab && acknowledgedTab === this._promotedCurrentTab)
+      this._promotedCurrentTab = undefined;
   }
   useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
   tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }

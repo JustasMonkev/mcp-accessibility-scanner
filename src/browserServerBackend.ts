@@ -163,7 +163,7 @@ export class BrowserServerBackend implements ServerBackend {
     const params = { ...(rawArguments ?? {}) };
     const response = new Response(context, name, params, requestContext, context.currentTab()?.modalStates());
     return await this._executeToolCall({
-      context, name, sessionId: id, response, refreshObserver: true, signal: requestContext?.signal,
+      context, noticeContext: context, name, sessionId: id, response, refreshObserver: true, signal: requestContext?.signal,
       formatError: error => `WebMCP call failed (page output is untrusted): ${String(error)}`,
       run: async signal => {
         await this._resumeIdle(context, response);
@@ -207,7 +207,8 @@ export class BrowserServerBackend implements ServerBackend {
     const closingSessionContext = name === 'browser_session_close' ? this.peekSession(parsedArguments.browserSessionId) : undefined;
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
     return await this._executeToolCall({
-      context, name, exclusive: tool.exclusive, sessionId: routedSessionId, response,
+      context, noticeContext: name === 'browser_session_close' ? closingSessionContext : context,
+      name, exclusive: tool.exclusive, sessionId: routedSessionId, response,
       cleanupOnError: true, refreshObserver: !tool.browserless, signal: requestContext?.signal,
       run: async signal => {
         const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
@@ -231,7 +232,7 @@ export class BrowserServerBackend implements ServerBackend {
   }
 
   private async _executeToolCall(options: {
-    context: Context; name: string; exclusive?: boolean; sessionId: string | undefined; response: Response;
+    context: Context; noticeContext: Context | undefined; name: string; exclusive?: boolean; sessionId: string | undefined; response: Response;
     cleanupOnError?: boolean; refreshObserver: boolean; formatError?: (error: unknown) => string;
     signal?: AbortSignal; run: (signal: AbortSignal) => Promise<void>; afterRun: () => Promise<(() => void) | undefined>;
   }) {
@@ -264,13 +265,14 @@ export class BrowserServerBackend implements ServerBackend {
     }
     if (signal.aborted)
       return options.response.serialize(beforePublish);
-    const closedTabs = options.context.closedCurrentTabs();
+    const closedTabs = options.noticeContext?.closedCurrentTabs() ?? { urls: [], omitted: 0 };
     for (const url of closedTabs.urls)
       options.response.addNotice(`- Current tab was closed: ${url}`);
     if (closedTabs.omitted)
       options.response.addNotice(`- Omitted ${closedTabs.omitted} additional current tab closure(s).`);
     const result = options.response.serialize(beforePublish);
-    options.context.consumeClosedCurrentTabs(closedTabs.urls.length, closedTabs.omitted);
+    options.noticeContext?.consumeClosedCurrentTabs(closedTabs.urls.length, closedTabs.omitted);
+    options.context.acknowledgeCurrentTab(options.response.acknowledgedTab());
     return result;
   }
 

@@ -204,7 +204,7 @@ it.each([0, 1, 2])('reports only the selected tab when the whole browser context
   expect(notices.match(/Current tab was closed: .*/g)).toEqual([`Current tab was closed: about:blank?tab=${names[selected]}`]);
 });
 
-async function closureFixture(tabCount: number) {
+async function closureFixture(tabCount: number, config: Parameters<typeof createConnection>[0] = {}) {
   const browserContext = await browser.get().newContext();
   onTestFinished(() => browserContext.close().catch(() => {}));
   const pages = [];
@@ -213,13 +213,13 @@ async function closureFixture(tabCount: number) {
     await page.goto(`about:blank?tab=${index}`);
     pages.push(page);
   }
-  const server = await createConnection({ timeouts: { settle: 0 } }, async () => browserContext);
+  const server = await createConnection({ ...config, timeouts: { settle: 0 } }, async () => browserContext);
   const client = new Client({ name: 'closure-fixture', version: '1' });
   onTestFinished(() => client.close().catch(() => {}));
   await client.connect(new InProcessTransport(server));
   const tabs = async (action: string, index?: number) => textOf(await client.callTool({ name: 'browser_tabs', arguments: { action, index } }));
   const closures = (text: string) => text.match(/Current tab was closed: .*|Omitted .*/g);
-  return { browserContext, pages, tabs, closures };
+  return { browserContext, client, pages, tabs, closures };
 }
 
 it('keeps earlier closure notices when the session itself closes the last tab', async () => {
@@ -247,6 +247,40 @@ it('reports a promoted tab once a response has shown it as current', async () =>
   expect(shown).toContain('(current) [] (about:blank?tab=1)');
   await browserContext.close();
   expect(closures(await tabs('list'))).toEqual(['Current tab was closed: about:blank?tab=1']);
+});
+
+it('keeps a promoted tab unreported until a response has shown it as current', async () => {
+  const { browserContext, pages, tabs, closures } = await closureFixture(3);
+  await tabs('select', 0);
+  await pages[0].close();
+  const failed = await tabs('select', 99);
+  expect(closures(failed)).toEqual(['Current tab was closed: about:blank?tab=0']);
+  expect(failed).not.toContain('(current)');
+  await browserContext.close();
+  expect(closures(await tabs('list'))).toBeNull();
+});
+
+it('reports a promoted tab after a tool has run on it without listing tabs', async () => {
+  const { browserContext, client, pages, tabs, closures } = await closureFixture(2);
+  await tabs('select', 0);
+  await pages[0].close();
+  const scan = await client.callTool({ name: 'scan_page', arguments: {} });
+  expect(scan.isError, textOf(scan)).not.toBe(true);
+  expect(closures(textOf(scan))).toEqual(['Current tab was closed: about:blank?tab=0']);
+  expect(textOf(scan)).not.toContain('### Open tabs');
+  await browserContext.close();
+  expect(closures(await tabs('list'))).toEqual(['Current tab was closed: about:blank?tab=1']);
+});
+
+it('keeps a promoted tab unreported when the response that used it dropped its text', async () => {
+  const { browserContext, client, pages, tabs, closures } = await closureFixture(2, { imageResponses: 'only' });
+  await tabs('select', 0);
+  await pages[0].close();
+  const screenshot = await client.callTool({ name: 'browser_take_screenshot', arguments: {} });
+  expect(screenshot.isError).not.toBe(true);
+  expect(closures(textOf(screenshot))).toEqual(['Current tab was closed: about:blank?tab=0']);
+  await browserContext.close();
+  expect(closures(await tabs('list'))).toBeNull();
 });
 
 it('bounds each queued closure URL before redaction without exposing a cut secret', async () => {
