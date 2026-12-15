@@ -23,7 +23,7 @@ import { renderModalStates } from './browser/tab.js';
 import { compressAriaSnapshot } from './utils/ariaCompression.js';
 import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
 
-import type { TabSnapshot } from './browser/tab.js';
+import type { Tab, TabSnapshot } from './browser/tab.js';
 import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server';
 import type { Context } from './browser/context.js';
 import type { CallToolRequestContext } from './mcp/server.js';
@@ -41,6 +41,8 @@ export class Response {
   private _includeSnapshotBoxes: boolean | undefined;
   private _includeTabs = false;
   private _tabSnapshot: TabSnapshot | undefined;
+  private _finishedOnTab: Tab | undefined;
+  private _acknowledgedTab: Tab | undefined;
   private _initialModalStates: Set<TabSnapshot['modalStates'][number]>;
   private _opensFileChooser = false;
   private _structuredContent: Record<string, unknown> | undefined;
@@ -70,6 +72,7 @@ export class Response {
   structuredContent() { return this._structuredContent; }
   setIncludeTabs() { this._includeTabs = true; }
   tabSnapshot(): TabSnapshot | undefined { return this._tabSnapshot; }
+  acknowledgedTab(): Tab | undefined { return this._acknowledgedTab; }
 
   addResult(result: string, structuredContent?: Record<string, unknown>) {
     this._result.push(result);
@@ -155,6 +158,7 @@ export class Response {
       refreshTitles,
     ]);
     this._tabSnapshot = snapshot;
+    this._finishedOnTab = currentTab;
     this._opensFileChooser = !!this._code.length && !!currentTab?.modalStates().some(state => state.type === 'fileChooser' && !this._initialModalStates.has(state));
     this._addDownloadErrors();
   }
@@ -183,6 +187,8 @@ export class Response {
         response.push('### Open tabs', 'No open tabs. Use the "browser_navigate" tool to navigate to a page first.', '');
       else if (tabs.length > 1 || this._includeTabs)
         response.push('### Open tabs', ...tabs.map((tab, i) => `- ${i}:${tab.current ? ' (current)' : ''} [${truncateDataUrls(tab.title)}] (${truncateDataUrls(tab.url)})`), '');
+      if (tabs.length > 1 || this._includeTabs)
+        this._acknowledgedTab = this._context.currentTab();
     }
     if (this._tabSnapshot?.modalStates.length) {
       response.push(...renderModalStates(this._context, this._tabSnapshot.modalStates), '');
@@ -191,6 +197,7 @@ export class Response {
       response.push('');
     }
     const imagesOnly = this._context.config.imageResponses === 'only' && this._images.length > 0 && !this._isError;
+    this._acknowledgedTab = imagesOnly ? undefined : this._acknowledgedTab ?? this._finishedOnTab;
     const text = imagesOnly ? this._notices.join('\n') : response.join('\n');
     const content: CallToolResult['content'] = !imagesOnly || text ? [{ type: 'text', text }] : [];
     content.push(...this._resourceLinks);

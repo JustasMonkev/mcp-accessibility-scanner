@@ -42,6 +42,7 @@ describe('Tabs Tools', () => {
     mockTab1 = makeTab('https://example.com', 'Example Page', true);
     mockTab2 = makeTab('https://other.com', 'Other Page', false);
     mockContext = {
+      currentTab: () => mockTab1,
       currentTabOrDie: () => mockTab1,
       _tabs: [mockTab1, mockTab2],
       tabListing: Context.prototype.tabListing,

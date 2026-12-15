@@ -18,6 +18,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { measure } from '../utils/telemetry.js';
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createShortGuid } from '../utils/guid.js';
+import { truncateDataUrls } from '../utils/dataUrl.js';
+import { truncateWithMarker } from '../utils/fileUtils.js';
 import { formatDownloadError, Tab, type ToolInfo } from './tab.js';
 import { outputFile } from '../config.js';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
@@ -35,6 +37,8 @@ const contextClosedWhileOpeningTabMessage = 'The browser context closed while a 
 const pageCloseTimeoutMs = 5_000;
 const pendingDownloadDrainTimeoutMs = 30_000;
 const maxRetainedDownloadErrors = 20;
+const maxRetainedClosedCurrentTabs = 20;
+const maxClosedCurrentTabUrlBytes = 2000;
 
 const pendingPageCloses = new WeakMap<Page, Promise<void>>();
 const liveContexts = new Set<Context>();
@@ -157,6 +161,11 @@ export class Context {
   private _browserContextFactory: BrowserContextFactory;
   private _tabs: Tab[] = [];
   private _currentTab: Tab | undefined;
+  private _clientClosingPages = new WeakSet<Page>();
+  private _promotedCurrentTab: Tab | undefined;
+  private _trailingPromotedClosures = 0;
+  private _closedCurrentTabUrls: string[] = [];
+  private _omittedClosedCurrentTabs = 0;
   private _clientInfo: ClientInfo;
   private _closeBrowserContextPromise: Promise<void> | undefined;
   private _runningTools: RunningTool[] = [];
@@ -196,6 +205,20 @@ export class Context {
   get sessionLog(): SessionLog | undefined { return this._sessionLog; }
   tabs(): Tab[] { return this._tabs; }
   tabListing() { return this._tabs.map(tab => ({ title: tab.lastTitle(), url: tab.page.url(), current: tab.isCurrentTab() })); }
+  closedCurrentTabs() {
+    return { urls: this._closedCurrentTabUrls.slice(), omitted: this._omittedClosedCurrentTabs };
+  }
+
+  consumeClosedCurrentTabs(retainedCount: number, omittedCount: number): void {
+    this._closedCurrentTabUrls.splice(0, retainedCount);
+    this._omittedClosedCurrentTabs -= omittedCount;
+    this._trailingPromotedClosures = 0;
+  }
+
+  acknowledgeCurrentTab(acknowledgedTab: Tab | undefined): void {
+    if (acknowledgedTab && acknowledgedTab === this._promotedCurrentTab)
+      this._promotedCurrentTab = undefined;
+  }
   useTabs(): Tab[] { return this._tabs.map(tab => this._useTab(tab)); }
   tabForPage(page: Page): Tab | undefined { return this._tabs.find(tab => tab.page === page); }
   toolSignal(signal?: AbortSignal) { return signal ? AbortSignal.any([signal, this._abortController.signal]) : this._abortController.signal; }
@@ -250,7 +273,7 @@ export class Context {
       throw new Error(contextClosedWhileOpeningTabMessage);
     const opening = browserContext.newPage().then(async page => {
       if (this._browserContextPromise !== attaching) {
-        await closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
+        await this._closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
         throw new Error(contextClosedWhileOpeningTabMessage);
       }
       const tab = this.tabForPage(page);
@@ -313,7 +336,7 @@ export class Context {
             this._openingTab = undefined;
           if (this._browserContextPromise === attaching && waiting.some(waiter => !waiter?.aborted))
             return;
-          await closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
+          await this._closePage(page, pageCloseTimeoutMs).catch(logUnhandledError);
           throw new Error(this._browserContextPromise !== attaching ? contextClosedWhileOpeningTabMessage : 'The tab request was cancelled.');
         });
         opening = this._openingTab = { attaching, request, waiting };
@@ -417,8 +440,26 @@ export class Context {
       throw new Error(`Tab ${index} not found`);
     this._useTab(tab);
     const url = tab.page.url();
-    await closePage(tab.page, tab.operationTimeout());
+    await this._closePage(tab.page, tab.operationTimeout());
     return url;
+  }
+
+  private async _closePage(page: Page, timeoutMs: number): Promise<void> {
+    this._clientClosingPages.add(page);
+    try {
+      await closePage(page, timeoutMs);
+    } finally {
+      const unmarkIfOpen = () => {
+        if (!page.isClosed())
+          this._clientClosingPages.delete(page);
+      };
+      const pending = pendingPageCloses.get(page);
+      // A timed-out request can still close the page after the tool returns.
+      if (pending)
+        void pending.then(unmarkIfOpen, unmarkIfOpen);
+      else
+        unmarkIfOpen();
+    }
   }
 
   browserSessions(): BrowserSessionBroker {
@@ -434,8 +475,23 @@ export class Context {
       if (index === -1)
         return;
       this._tabs.splice(index, 1);
-      if (this._currentTab === closedTab)
-        this._currentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
+      if (this._currentTab === closedTab) {
+        if (this._browserContextPromise && !this._clientClosingPages.has(page)) {
+          this._trailingPromotedClosures = closedTab === this._promotedCurrentTab ? this._trailingPromotedClosures + 1 : 0;
+          if (this._closedCurrentTabUrls.length < maxRetainedClosedCurrentTabs)
+            this._closedCurrentTabUrls.push(truncateWithMarker(truncateDataUrls(page.url()), maxClosedCurrentTabUrlBytes));
+          else
+            ++this._omittedClosedCurrentTabs;
+          if (!this._tabs.length) {
+            const omitted = Math.min(this._trailingPromotedClosures, this._omittedClosedCurrentTabs);
+            this._omittedClosedCurrentTabs -= omitted;
+            this._closedCurrentTabUrls.splice(this._closedCurrentTabUrls.length - (this._trailingPromotedClosures - omitted));
+          }
+        } else {
+          this._trailingPromotedClosures = 0;
+        }
+        this._currentTab = this._promotedCurrentTab = this._tabs[Math.min(index, this._tabs.length - 1)];
+      }
       if (!this._tabs.length) {
         if (this._recording || this._recordingStops.size)
           this._closeAfterRecording = true;

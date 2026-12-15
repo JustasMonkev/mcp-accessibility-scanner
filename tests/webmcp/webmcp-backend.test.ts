@@ -89,6 +89,9 @@ function contextHarness(label: string) {
     isRunningTool: () => busy > 0,
     recordingActivityAt: () => undefined, hasPendingDownloads: () => false,
     takeDownloadErrors: () => [],
+    closedCurrentTabs: () => ({ urls: [], omitted: 0 }),
+    consumeClosedCurrentTabs: () => undefined,
+    acknowledgeCurrentTab: () => undefined,
     resumeAfterIdle: async () => undefined, resolveSessionLog: async () => undefined,
     dispose: async () => { disposed = true; },
   };
@@ -210,6 +213,18 @@ describe('WebMCP backend scope and argument contracts', () => {
     const [unrouted] = await h.backend.listTools();
     await h.backend.callTool(unrouted.name, input, request());
     assert.deepEqual(logged, [{ args: input, meta: { browserSessionId: 'bs_a' } }, { args: input, meta: undefined }]);
+  });
+
+  it('logs a page tool call with the closure notice its response carries', async () => {
+    const h = backendHarness();
+    const logged: string[] = [];
+    Object.assign(h.backend, { _sessionLog: Promise.resolve({ logResponse: (response: Response) => logged.push(response.result()) }) });
+    Object.assign(h.defaultContext.context, { closedCurrentTabs: () => ({ urls: ['https://closed.example/'], omitted: 0 }) });
+    const [tool] = await h.backend.listTools();
+    const result = await h.backend.callTool(tool.name, input, request());
+    assert.match(JSON.stringify(result.content), /Current tab was closed: https:\/\/closed\.example\//);
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /Current tab was closed: https:\/\/closed\.example\//);
   });
 
   it('releases the session busy marker on timeout and keeps suppression stable across descriptor changes', async () => {
