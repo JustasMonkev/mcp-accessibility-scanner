@@ -190,6 +190,7 @@ Interactive mode. Type "<tool-name> <json>" to call a tool. Ctrl+D to exit.
 ```
 
 Each line is `<tool-name> <json-arguments>`. Omit the JSON to pass `{}`.
+Tool results and errors are printed with terminal escape sequences (CSI and OSC) and other control characters removed, so page content such as a console message cannot set the terminal title, write the clipboard or rewrite earlier output. Tab, line feed and carriage return are kept. This applies only to the REPL's terminal output: MCP responses and saved session files are unchanged.
 When input ends (Ctrl+D or the end of piped input), calls still running finish and are printed and saved before shutdown begins. Ctrl+C, SIGINT, SIGTERM and SIGHUP start shutdown right away without waiting for running calls. Either way, closing the browser and saving the session are bounded by a 15-second shutdown limit that starts only when shutdown begins.
 Global browser connection flags still apply here, for example `npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive`.
 Use `--mobile` or `PLAYWRIGHT_MCP_MOBILE=1` to emulate a generic mobile device (`Pixel 10` for Chromium, `iPhone 17` for WebKit). It cannot be combined with `--device`, CDP attach/launch modes, remote browser endpoints, or `--extension`.
@@ -369,7 +370,7 @@ Create a `config.json` file with the following options:
 
 - `browser.browserName`: Browser to use (`chromium`, `firefox`, `webkit`)
 
-  An open `<details>` nested inside a closed `<details>` stays hidden from `browser_snapshot`, `browser_find`, `browser_verify_element_visible` and `browser_verify_text_visible` until the outer `<details>` is opened, in Chromium, Firefox and WebKit on the pinned Playwright 1.65.0. With WebKit on Playwright 1.63.0 its contents counted as visible ([upstream fix](https://github.com/microsoft/playwright/pull/42951)); `tests/tools/page/details-visibility.integration.test.ts` checks each engine.
+  An open `<details>` nested inside a closed `<details>` stays hidden from `browser_snapshot`, `browser_find`, `browser_verify_element_visible` and `browser_verify_text_visible` until the outer `<details>` is opened, in Chromium, Firefox and WebKit on Playwright 1.65.0. With WebKit on Playwright 1.63.0 its contents counted as visible ([upstream fix](https://github.com/microsoft/playwright/pull/42951)); `tests/tools/page/details-visibility.integration.test.ts` checks each engine.
 - `browser.allowedUploadDirs`: Restrict files sent by `browser_file_upload` and `browser_drop` to regular files inside these directories, including resolved symlink targets. Restricted uploads and drops use a checked file handle and accept up to 50 MiB total per call. Unset allows any path; `[]` denies all file uploads and drops (text-only drops still work). Blank list entries are rejected. CLI: `--allowed-upload-dirs` (semicolon-separated; `""` denies all), env: `PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS` (empty string denies all).
 
   The list must be an array, not `null`. Roots must exist at startup: their canonical paths are resolved once and retained for the server's lifetime, so retargeting a configured symlink does not grant access to a new tree. Non-empty upload allowlists require macOS or Linux with `/proc/self/fd` available. macOS blocks ancestor symlinks during the file open; Linux checks the opened descriptor's path. Other platforms reject restricted file uploads and drops rather than rely on race-prone pathname checks. Unrestricted uploads, deny-all lists, and text-only drops keep working on all platforms.
@@ -431,11 +432,11 @@ CDP launch settings combine across layers as follows: the application (`command`
 
 CLI equivalents are also available: `--cdp-launch-command`, `--cdp-launch-args`, `--cdp-launch-cwd`, `--cdp-launch-port`, `--cdp-launch-startup-timeout`, `--cdp-endpoint`, `--cdp-header` (repeat for multiple headers, e.g. `--cdp-header "Authorization: Bearer <token>"`), and `--cdp-timeout`. The CDP headers and timeout can also be set via the `PLAYWRIGHT_MCP_CDP_HEADERS` (one `Name: Value` entry per line) and `PLAYWRIGHT_MCP_CDP_TIMEOUT` environment variables.
 
-If CDP attachment times out after the WebSocket connects, an existing tab may be blocking Playwright initialization ([upstream report](https://github.com/microsoft/playwright/issues/42730)). The pinned Playwright 1.65.0 fixes the crashed-renderer attach hang and omits crashed tabs, as `tests/browser/cdp/cdp-attach.integration.test.ts` verifies. A genuine native proactive-discarded tab is different: attachment completes and healthy tabs remain usable, but the discarded tab is still exposed. The strict headed gate in `tests/browser/cdp/cdp-discard.integration.test.ts` records that unresolved omission requirement without reloading the tab or changing its native discard state.
+If CDP attachment times out after the WebSocket connects, an existing tab may be blocking Playwright initialization ([upstream report](https://github.com/microsoft/playwright/issues/42730)). Playwright 1.65.0 fixes the crashed-renderer attach hang and omits crashed tabs, as `tests/browser/cdp/cdp-attach.integration.test.ts` verifies. A genuine native proactive-discarded tab is different: attachment completes and healthy tabs remain usable, but the discarded tab is still exposed. The strict headed gate in `tests/browser/cdp/cdp-discard.integration.test.ts` records that unresolved omission requirement without reloading the tab or changing its native discard state.
 
 For `--cdp-endpoint`, use an explicit positive `--cdp-timeout` to bound initialization; `0` disables it and attachment can wait forever. `--cdp-launch-startup-timeout` bounds the whole launched-application attempt, with each attachment also bounded by `--cdp-timeout`. Waiting for already-open tabs to finish initializing during CDP attach is capped at `10000` ms per connection (or `--cdp-timeout` when shorter): healthy tabs become usable immediately and any busy tab appears once its renderer unblocks. On failure, launch mode stops only its own application. `noDefaults` and `--isolated` do not skip initialization of existing tabs. If a tab still blocks attachment, reload or close it yourself, or attach to a separate disposable browser; the server does not close or reload browser-owned tabs to repair attachment.
 
-Playwright does not support back/forward-cache (BFCache) restoration: an attached browser with BFCache enabled can return unusable references and omit iframe contents after back navigation. This was reproduced with full Chromium, Chrome, and Edge on Playwright 1.63.0, and again with full Chromium 158 on the pinned Playwright 1.65.0 (`MCP_TEST_ENABLE_BFCACHE=1`). For a browser you launch yourself, include `--disable-back-forward-cache` before attaching, or use the server's normal browser launch mode, which retains Playwright's default flag. The server does not change an attached browser's flags or replace back navigation with a reload. See the [upstream maintainer's explanation](https://github.com/microsoft/playwright/issues/42777#issuecomment-5739095543) and [Playwright's BFCache limitation](https://playwright.dev/docs/navigations#backforward-cache-bfcache).
+Playwright does not support back/forward-cache (BFCache) restoration: an attached browser with BFCache enabled can return unusable references and omit iframe contents after back navigation. This was reproduced with full Chromium, Chrome, and Edge on Playwright 1.63.0, and again with full Chromium 158 on Playwright 1.65.0 (`MCP_TEST_ENABLE_BFCACHE=1`). For a browser you launch yourself, include `--disable-back-forward-cache` before attaching, or use the server's normal browser launch mode, which retains Playwright's default flag. The server does not change an attached browser's flags or replace back navigation with a reload. See the [upstream maintainer's explanation](https://github.com/microsoft/playwright/issues/42777#issuecomment-5739095543) and [Playwright's BFCache limitation](https://playwright.dev/docs/navigations#backforward-cache-bfcache).
 
 CDP attachment excludes unsupported `shared_worker` targets from Playwright's browser-level auto-attach. Chromium 158 can otherwise crash when another inspector retains a terminated shared worker. Application shared workers keep running; `tests/browser/cdp/cdp-worker.integration.test.ts` checks live-worker messages, healthy-tab state and follow-up browsing in both bundled headless shell and full Chromium. A nonce-protected loopback relay retains Playwright's standard URL-based remote file-upload behavior. Channel lookup, HTTP discovery and the upstream WebSocket transport reuse exported internals from the pinned Playwright version, so dependency updates must revalidate these contracts.
 
@@ -454,7 +455,7 @@ Unexpected HTTP request setup failures, including stateful initialization, retur
 
 Caller-supplied screenshot, PDF, find-result, scan-page-matrix, and audit report filenames use a no-clobber policy: an existing file causes the tool call to fail instead of being overwritten. Windows-reserved basenames and names ending in a dot or space are rejected on every platform so configured names behave consistently across hosts.
 
-Failed download saves are reported as tool errors in the current or next response, including after the tab closes; failed entries do not advertise a saved file or an ongoing download. The server retains up to 20 bounded error messages between responses and reports any omitted count. Full Chromium-family browsers on Playwright 1.63.0 had native crashes after persistent-profile relaunch. On the pinned Playwright 1.65.0, bundled Chromium 158 relaunched and saved downloads on Linux; Chrome for Testing 153.0.8010.12, a build already on that crash list, still crashed. Branded Chrome and Edge are checked by the Windows CI matrix. Error reporting does not fix a native crash. The explicit `--isolated` control passed, but does not preserve a profile between launches; use recorded storage state when needed for authentication. Existing profiles and browser defaults are preserved.
+Failed download saves are reported as tool errors in the current or next response, including after the tab closes; failed entries do not advertise a saved file or an ongoing download. The server retains up to 20 bounded error messages between responses and reports any omitted count. Full Chromium-family browsers on Playwright 1.63.0 had native crashes after persistent-profile relaunch. On Playwright 1.65.0, bundled Chromium 158 relaunched and saved downloads on Linux; Chrome for Testing 153.0.8010.12, a build already on that crash list, still crashed. Branded Chrome and Edge are checked by the Windows CI matrix. Error reporting does not fix a native crash. The explicit `--isolated` control passed, but does not preserve a profile between launches; use recorded storage state when needed for authentication. Existing profiles and browser defaults are preserved.
 
 Use `--timeout-settle` or `PLAYWRIGHT_MCP_TIMEOUT_SETTLE` to override the post-action settle delay. CLI values take precedence over environment and file configuration, including `0`. Empty or whitespace-only numeric timeout environment variables are ignored, preserving file configuration or defaults. The default remains `500` ms. Zero skips the settle delay and briefly allows pending browser events to arrive. The server still waits for observed requests and main-frame navigations, but can return before delayed page updates.
 
@@ -561,7 +562,7 @@ Direct DOM value assignments can bypass application event handlers, and syntheti
 Record a session once with Playwright's codegen, then hand the file to the server:
 
 ```bash
-npx playwright@1.65.1 codegen --save-storage=auth.json https://example.com/login
+npx playwright@1.66.0 codegen --save-storage=auth.json https://example.com/login
 ```
 
 Sign in in the opened browser, then close it — `auth.json` now holds the cookies and local storage.
@@ -589,9 +590,9 @@ PLAYWRIGHT_MCP_ISOLATED=true PLAYWRIGHT_MCP_STORAGE_STATE=./auth.json npx --allo
 
 > **Every supported mode handles the state — by applying it or refusing it.**
 >
-> **Existing-context safety restriction:** importing into an existing context is rejected before taking a rollback snapshot or resetting any storage. On Playwright 1.63.0, snapshot capture could execute service-worker-served scripts for a previously visited origin whose tab was no longer open ([upstream fix](https://github.com/microsoft/playwright/pull/42664)). The restriction is kept on the pinned Playwright 1.65.0 until that path is revalidated. Use a fresh context, or omit `--storage-state` and sign in interactively. Service workers are not disabled. Lifting it also requires passing the recorder/shared-client checks in [#218](https://github.com/JustasMonkev/mcp-accessibility-scanner/issues/218) and IndexedDB checks in [#224](https://github.com/JustasMonkev/mcp-accessibility-scanner/issues/224).
+> **Existing-context safety restriction:** importing into an existing context is rejected before taking a rollback snapshot or resetting any storage. On Playwright 1.63.0, snapshot capture could execute service-worker-served scripts for a previously visited origin whose tab was no longer open ([upstream fix](https://github.com/microsoft/playwright/pull/42664)). The restriction is kept on Playwright 1.65.0 until that path is revalidated. Use a fresh context, or omit `--storage-state` and sign in interactively. Service workers are not disabled. Lifting it also requires passing the recorder/shared-client checks in [#218](https://github.com/JustasMonkev/mcp-accessibility-scanner/issues/218) and IndexedDB checks in [#224](https://github.com/JustasMonkev/mcp-accessibility-scanner/issues/224).
 >
-> **IndexedDB `Map` and `Set` records:** Playwright 1.63.0 lost `Map` and `Set` contents in `storageState({ indexedDB: true })`, restoring them as empty plain objects ([upstream fix](https://github.com/microsoft/playwright/pull/42707)). On the pinned Playwright 1.65.0, both `newContext({ storageState })` and `setStorageState()` preserved `Map` and `Set` types and entries with Chromium 158.0.8127.18, Firefox 159.0 and WebKit 27.2 on Linux. The real-browser regression in `tests/browser/launch/browser-failures.integration.test.ts` checks that rejecting an import leaves the original Map/Set records intact and that isolated JSON IndexedDB imports still work.
+> **IndexedDB `Map` and `Set` records:** Playwright 1.63.0 lost `Map` and `Set` contents in `storageState({ indexedDB: true })`, restoring them as empty plain objects ([upstream fix](https://github.com/microsoft/playwright/pull/42707)). On Playwright 1.65.0, both `newContext({ storageState })` and `setStorageState()` preserved `Map` and `Set` types and entries with Chromium 158.0.8127.18, Firefox 159.0 and WebKit 27.2 on Linux. The real-browser regression in `tests/browser/launch/browser-failures.integration.test.ts` checks that rejecting an import leaves the original Map/Set records intact and that isolated JSON IndexedDB imports still work.
 >
 > - **Fresh-context modes** (`--isolated`, the remote-endpoint mode, or either CDP mode combined with `--isolated`): the context is created with the storage state directly.
 > - **Default persistent-profile mode with `--storage-state`**: the session runs in a fresh, disposable profile — unique to that session and removed when it closes — built from the state, so the recorded state is provably the only session data (without `--storage-state` the regular persistent profile is used and survives restarts, as before). Any page the launch opened (for example from a URL in `browser.launchOptions.args`) is parked on a blank replacement before the state lands, then the replacement is navigated to the same URL, so a still-running anonymous page cannot overwrite the recorded identity and a scan never reads its DOM. This also means `--storage-state` cannot be combined with `--user-data-dir` (a user-supplied profile carries its own session and will not be wiped; the server refuses the combination).
@@ -979,6 +980,8 @@ Set default operation timeout for existing tabs. Timeouts apply to the underlyin
 
 #### `browser_snapshot`
 Capture accessibility snapshot of the current page (better than screenshot for analysis).
+Since Playwright 1.66.0, snapshot link targets are shortened relative to their document (`/url: /next` for a same-origin link, not an absolute URL), each iframe node carries a `/baseURI` line to resolve them against, and required form controls are marked `[required]`. Search `browser_find` for the path, not a full same-origin URL.
+
 Large `data:` URL payloads in snapshot output are truncated to their media type prefix, including literal SVG with whitespace between elements. Surrounding text, element references and JSON fields are preserved even when a quoted SVG is unfinished.
 AI snapshots mark a visually present subtree excluded from accessibility queries with `[aria-hidden]` on its boundary element. Descendants are not marked again.
 - Parameters: `compress` (optional boolean, default false), `boxes` (optional boolean; overrides `snapshot.boxes` for this call)
@@ -1406,7 +1409,7 @@ respective host applications.
 ### Playwright upgrade gate
 
 The Linux `test` and `webkit-regressions` CI jobs use the official
-`mcr.microsoft.com/playwright:v1.65.1-noble` image with its preinstalled browsers
+`mcr.microsoft.com/playwright:v1.66.0-noble` image with its preinstalled browsers
 and system dependencies, rather than downloading browsers during each job.
 They run as `pwuser` so Firefox can use GitHub's user-owned home directory.
 Keep both image tags in `.github/workflows/ci.yml` aligned with the pinned
@@ -1415,18 +1418,21 @@ the package's Docker smoke test remain separate; branded Chrome and Edge are
 not included in the Playwright image. See the
 [Playwright Docker guidance](https://playwright.dev/docs/docker).
 
-The pinned package and CI images target **1.65.1**. The browser-specific
-measurements below were recorded with 1.65.0 and remain historical context.
+The pinned package and CI images target **1.66.0**. Browser-specific
+measurements in this README that name 1.65.0 or 1.65.1 were recorded with those
+versions and remain historical context. The 1.66.0 upgrade reran the full suite
+on macOS with bundled Chromium 160.0.8195.19, Firefox 162.0 and WebKit 27.2,
+with the same results as 1.65.1 on each engine.
 Keep the local `InputRecorder` hub and the existing factory reference
 counts: multiple MCP clients share one client-side browser context, while the hub
 multiplexes session logs and explicit recordings and excludes sibling tool actions.
 A dependency bump alone must not change that ownership model.
 
 Device emulation retains Playwright's device-descriptor `screen` dimensions as
-well as its viewport. Chromium 158 and WebKit 27.2 expose a 393×852
+well as its viewport. Chromium 160 and WebKit 27.2 expose a 393×852
 `window.screen` with device scale factor 3 for `--device "iPhone 15"`.
-Firefox 159's mobile mode instead reports the viewport as the screen, ignoring
-separate screen dimensions. Local Firefox launches therefore reject mobile
+Firefox 162's mobile mode (Playwright 1.66.0) still reports the viewport as the
+screen, 393×659, ignoring separate screen dimensions. Local Firefox launches therefore reject mobile
 configurations whose explicit screen differs from their viewport, including
 `--browser firefox --device "iPhone 15"`. Choose Chromium or WebKit for that
 descriptor, or explicitly configure matching screen and viewport dimensions.

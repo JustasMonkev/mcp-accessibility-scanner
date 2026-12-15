@@ -16,3 +16,8 @@
 
 export const printToStdout = (text: string): void => { console.log(text); };
 export const printToStderr = (text: string): void => { console.error(text); };
+
+export const terminalSafeText = (text: string): string => text
+    .replace(/\x1b\[[\x20-\x3f]*[\x40-\x7e]/g, '')
+    .replace(/\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
