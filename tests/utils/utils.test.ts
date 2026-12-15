@@ -21,6 +21,7 @@ import { createGuid, createHash, createShortGuid } from '../../src/utils/guid.js
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes } from '../../src/utils/fileUtils.js';
 import { compressAriaSnapshot } from '../../src/utils/ariaCompression.js';
 import { truncateDataUrls } from '../../src/utils/dataUrl.js';
+import { terminalSafeText } from '../../src/utils/terminal.js';
 
 const canRunAriaSnapshotIntegration = await canLaunchBundledChromium();
 const repeat = <T>(count: number, fn: (index: number) => T): T[] => Array.from({ length: count }, (_, i) => fn(i));
@@ -41,6 +42,17 @@ describe('Utils', () => {
     const large = '€'.repeat(30_000);
     expect(truncateToUtf8Bytes(large, 70_001)).toBe('€'.repeat(23_333));
     expect(truncateToUtf8Bytes(large, 90_000)).toBe(large);
+  });
+
+  it('removes terminal escape sequences and control characters but keeps tab, LF and CR', () => {
+    for (const [input, expected] of [
+      ['a\x1b[2Jb\x1b[31;1mc\x1b[?25ld', 'abcd'],
+      ['a\x1b]0;title\x07b\x1b]52;c;cHduZWQ=\x1b\\c', 'abc'],
+      ['a\x00\x07\x08\x0b\x0c\x1b\x7f\x80\x9b\x9db', 'ab'],
+      ['a\x1b]unterminated\nb', 'a]unterminated\nb'],
+      ['col\tumn\r\nline [ref=e1] é🚀', 'col\tumn\r\nline [ref=e1] é🚀'],
+    ])
+      expect(terminalSafeText(input)).toBe(expected);
   });
 
   it('generates unique well-formed GUIDs, hashes, and collision-resistant timestamps', () => {

@@ -185,7 +185,7 @@ it.skipIf(!canRun)(`explains inert click failure without firing the handler and 
 
 it.skipIf(!canRun)(`preserves or explicitly rejects the iPhone 15 screen descriptor through CLI configuration (${browser}, #325)`, async () => {
   if (browser === 'firefox') {
-    await expect(setup('iPhone 15')).rejects.toThrow(/Firefox 159.*mobile.*screen.*viewport.*No browser was started/);
+    await expect(setup('iPhone 15')).rejects.toThrow(/Firefox 162.*mobile.*screen.*viewport.*No browser was started/);
     return;
   }
   const config = await setup('iPhone 15');

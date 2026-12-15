@@ -33,7 +33,7 @@ import { parseExtensionProtocolVersion } from './extension/protocol.js';
 import { filteredTools, serverInstructions } from './tools.js';
 import { logUnhandledError } from './utils/log.js';
 import { createUrlRedactor, redactToolResult } from './utils/url/urlRedaction.js';
-import { printToStderr, printToStdout } from './utils/terminal.js';
+import { printToStderr, printToStdout, terminalSafeText } from './utils/terminal.js';
 import { runVSCodeTools } from './vscode/host.js';
 
 import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
@@ -167,10 +167,10 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
         const result = redactToolResult(await (telemetry ? telemetry.call(session, toolName, call) : call()), redactSecrets);
         for (const item of result.content ?? []) {
           if (item.type === 'text')
-            printToStdout(item.text);
+            printToStdout(terminalSafeText(item.text));
         }
       } catch (error) {
-        printToStderr(`Error: ${String(error)}`);
+        printToStderr(terminalSafeText(`Error: ${String(error)}`));
       }
     } finally {
       rl.prompt();
