@@ -31,7 +31,7 @@ import { printToStderr } from '../utils/terminal.js';
 import type { FullConfig } from '../config.js';
 
 const { registryDirectory } = coreBundle.registry;
-const { startTraceViewerServer } = coreBundle.server;
+const { startTraceViewerServer, traceViewerPath } = coreBundle.server;
 const defaultCdpTimeoutMs = 30_000;
 const pageReplacementTimeoutMs = 30_000;
 const cdpAttachTimeoutHint = 'The CDP WebSocket connected, but Playwright did not finish attaching before the timeout. An existing tab can block the attach: a sleeping or unresponsive tab can stall it, and on Playwright 1.63.0 so did a tab without a renderer (crashed, or discarded by Memory Saver). Reload or close that tab in the browser yourself, or attach to a separate browser, then retry; a longer --cdp-timeout helps only when the attach is merely slow.';
@@ -593,9 +593,10 @@ async function startTraceServer(config: FullConfig): Promise<string | undefined>
   let started = traceServers.get(config);
   if (!started) {
     started = (async () => {
-      const tracesDir = await outputFile(config, `traces-${Date.now()}-${createShortGuid()}`);
-      const server = await startTraceViewerServer();
-      printToStderr(`\nTrace viewer listening on ${server.urlPrefix('human-readable')}/trace/index.html?trace=${tracesDir}/trace.json`);
+      const configuredDir = config.browser.launchOptions?.tracesDir;
+      const tracesDir = configuredDir ? path.resolve(configuredDir) : await outputFile(config, `traces-${Date.now()}-${createShortGuid()}`);
+      const server = await startTraceViewerServer({ allowedFileRoots: () => [tracesDir] });
+      printToStderr(`\nTrace viewer listening on ${server.urlPrefix('human-readable')}${traceViewerPath(`file?path=${encodeURIComponent(path.join(tracesDir, 'trace.json'))}`, {})}`);
       return tracesDir;
     })();
     traceServers.set(config, started);
