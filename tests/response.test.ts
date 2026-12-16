@@ -340,6 +340,13 @@ describe('Response', () => {
     expect(withLogs).toContain('Test message');
     const { text: withOmitted } = await renderSnapshot({ ariaSnapshot: '', consoleMessages: [msg], omittedConsoleMessages: 5 });
     expect(withOmitted).toContain('### New console messages\n- 5 earlier console messages omitted\n- [LOG] Test message');
+
+    // Downloads omitted count.
+    const download = { download: { suggestedFilename: () => 'report.txt' } as Download, finished: true, outputFile: '/tmp/report.txt' };
+    const { text: oneOmittedDownload } = await renderSnapshot({ ariaSnapshot: '', downloads: [download], omittedDownloads: 1 });
+    expect(oneOmittedDownload).toContain('### Downloads\n- 1 earlier download omitted\n- Downloaded file report.txt');
+    const { text: noOmittedDownloads } = await renderSnapshot({ ariaSnapshot: '', downloads: [download], omittedDownloads: 0 });
+    expect(noOmittedDownloads).not.toContain('omitted');
   });
 
   it('truncates data URL payloads in tab titles, snapshots and modals', async () => {
