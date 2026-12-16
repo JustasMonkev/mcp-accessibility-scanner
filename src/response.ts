@@ -223,6 +223,8 @@ function appendTabSnapshot(lines: string[], tabSnapshot: TabSnapshot, formatFile
   }
   if (tabSnapshot.downloads.length) {
     lines.push('### Downloads');
+    if (tabSnapshot.omittedDownloads)
+      lines.push(`- ${tabSnapshot.omittedDownloads} earlier ${tabSnapshot.omittedDownloads === 1 ? 'download' : 'downloads'} omitted`);
     for (const entry of tabSnapshot.downloads) {
       const name = entry.download.suggestedFilename();
       if (entry.error !== undefined)

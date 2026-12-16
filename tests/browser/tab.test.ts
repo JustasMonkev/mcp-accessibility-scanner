@@ -429,6 +429,24 @@ describe('Tab', () => {
       });
     });
 
+    it('retains only the 200 most recent downloads and counts the omitted ones', async () => {
+      const tab = makeTab();
+      try {
+        for (const count of [200, 201, 203]) {
+          while (vi.mocked(mockContext.trackPendingDownload).mock.calls.length < count)
+            mockPage.emit('download', makeDownload(`file-${vi.mocked(mockContext.trackPendingDownload).mock.calls.length + 1}.txt`));
+          await Promise.all(vi.mocked(mockContext.trackPendingDownload).mock.calls.map(([promise]) => promise));
+          const snapshot = await tab.captureSnapshot();
+          expect(snapshot.downloads).toHaveLength(200);
+          expect(snapshot.omittedDownloads).toBe(count - 200);
+          expect(snapshot.downloads[0].download.suggestedFilename()).toBe(`file-${count - 199}.txt`);
+          expect(snapshot.downloads.at(-1)!.download.suggestedFilename()).toBe(`file-${count}.txt`);
+        }
+      } finally {
+        tab.dispose();
+      }
+    });
+
     it('falls back to a generic name and tracks in-flight saves with context until completion', async () => {
       makeTab();
       const unnamed = makeDownload('');

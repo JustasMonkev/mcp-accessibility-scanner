@@ -52,6 +52,7 @@ export type TabSnapshot = {
   consoleMessages: ConsoleMessage[];
   omittedConsoleMessages?: number;
   downloads: { download: Download; finished: boolean; outputFile: string; error?: string }[];
+  omittedDownloads?: number;
 };
 
 class StaleAriaSnapshotError extends Error {}
@@ -63,6 +64,7 @@ const pageDefaultTimeouts = new WeakMap<Page, number>();
 const maxRetainedRequests = 200;
 const maxCurrentPageRequests = 200;
 const maxRetainedConsoleMessages = 200;
+const maxRetainedDownloads = 200;
 const maxFileNameBytes = 255;
 
 export const formatDownloadError = (text: string): string => truncateWithMarker(truncateDataUrls(text), 2000);
@@ -112,6 +114,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _mainDocumentStatus: { status: number; statusText: string } | undefined;
   private _modalStates: ModalState[] = [];
   private _downloads: TabSnapshot['downloads'] = [];
+  private _omittedDownloads = 0;
   private _lastAriaSnapshot: string | undefined;
   private _ariaSnapshotGeneration = 0;
   private _pageGeneration = 0;
@@ -193,7 +196,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       finished: false,
       outputFile: await this.context.outputFile(uniqueDownloadFileName(download.suggestedFilename())),
     };
-    this._downloads.push(entry);
+    this._omittedDownloads += retainRecent(this._downloads, entry, maxRetainedDownloads);
     try {
       await download.saveAs(entry.outputFile);
       entry.finished = true;
@@ -394,7 +397,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this.withPageStateTimeout(this.page.title(), 'reading page title').catch(error => { logUnhandledError(error); return this._lastTitle; }),
       ]);
       this._lastTitle = title;
-      tabSnapshot = { url: this.page.url(), title, mainDocumentStatus: this._mainDocumentStatus, ariaSnapshot, modalStates: [], consoleMessages: [], downloads: this._downloads };
+      tabSnapshot = { url: this.page.url(), title, mainDocumentStatus: this._mainDocumentStatus, ariaSnapshot, modalStates: [], consoleMessages: [], downloads: this._downloads, omittedDownloads: this._omittedDownloads };
     });
     if (!tabSnapshot) {
       capture.valid = false;
