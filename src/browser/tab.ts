@@ -397,7 +397,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this.withPageStateTimeout(this.page.title(), 'reading page title').catch(error => { logUnhandledError(error); return this._lastTitle; }),
       ]);
       this._lastTitle = title;
-      tabSnapshot = { url: this.page.url(), title, mainDocumentStatus: this._mainDocumentStatus, ariaSnapshot, modalStates: [], consoleMessages: [], downloads: this._downloads, omittedDownloads: this._omittedDownloads };
+      tabSnapshot = { url: this.page.url(), title, mainDocumentStatus: this._mainDocumentStatus, ariaSnapshot, modalStates: [], consoleMessages: [], downloads: this._downloads.slice(), omittedDownloads: this._omittedDownloads };
     });
     if (!tabSnapshot) {
       capture.valid = false;

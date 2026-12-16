@@ -442,6 +442,13 @@ describe('Tab', () => {
           expect(snapshot.downloads[0].download.suggestedFilename()).toBe(`file-${count - 199}.txt`);
           expect(snapshot.downloads.at(-1)!.download.suggestedFilename()).toBe(`file-${count}.txt`);
         }
+        // A download after capture must not shift entries out of an already captured snapshot.
+        const captured = await tab.captureSnapshot();
+        mockPage.emit('download', makeDownload('file-204.txt'));
+        await Promise.all(vi.mocked(mockContext.trackPendingDownload).mock.calls.map(([promise]) => promise));
+        expect(captured.omittedDownloads).toBe(3);
+        expect(captured.downloads[0].download.suggestedFilename()).toBe('file-4.txt');
+        expect(captured.downloads.at(-1)!.download.suggestedFilename()).toBe('file-203.txt');
       } finally {
         tab.dispose();
       }
