@@ -53,9 +53,10 @@ declare module 'playwright-core/lib/coreBundle' {
       readonly WebSocketTransport: {
         connect(progress: CdpProgress, endpoint: string, options: { headers: Record<string, string>; followRedirects: boolean }): Promise<CdpTransport>;
       };
-      startTraceViewerServer(): Promise<{
+      startTraceViewerServer(options: { allowedFileRoots: () => string[] }): Promise<{
         urlPrefix(type: string): string;
       }>;
+      traceViewerPath(traceUrl: string, options: object): string;
     };
   }
   const coreBundle: CoreBundle;

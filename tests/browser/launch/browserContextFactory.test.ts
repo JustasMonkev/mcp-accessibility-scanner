@@ -54,7 +54,7 @@ vi.mock('playwright-core/lib/coreBundle', async () => {
   return {
     default: {
       registry: { registryDirectory: path.join(os.tmpdir(), 'mcp-a11y-test-registry'), registry: {} },
-      server: { startTraceViewerServer: startTraceViewerServerMock },
+      server: { startTraceViewerServer: startTraceViewerServerMock, traceViewerPath: () => '/trace/index.html' },
     },
   };
 });

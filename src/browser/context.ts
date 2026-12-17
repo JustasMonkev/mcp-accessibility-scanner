@@ -119,7 +119,8 @@ async function acquireTrace(browserContext: BrowserContext): Promise<void> {
   const hub = getOrCreate(traceHubs, browserContext, () => {
     const created: TraceHub = {
       users: 0,
-      ready: browserContext.tracing.start({ name: `trace-${createShortGuid()}`, screenshots: false, snapshots: true, sources: false }),
+      // Without `live`, stopping deletes the recorded files.
+      ready: browserContext.tracing.start({ name: `trace-${createShortGuid()}`, screenshots: false, snapshots: true, sources: false, live: true }),
     };
     created.ready.catch(() => {
       if (traceHubs.get(browserContext) === created)
