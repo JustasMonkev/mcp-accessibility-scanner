@@ -65,7 +65,7 @@ export default [
           if (!path.win32.isAbsolute(windowsRoot))
             throw new Error('Windows system directory must be absolute');
           const powershell = path.win32.join(windowsRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-          const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-Command', windowsArchitectureScript], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+          const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-Command', windowsArchitectureScript], { encoding: 'utf8', timeout: 120000, windowsHide: true });
           architecture = stdout.trim();
         } catch (error) {
           throw new Error(unverified, { cause: error });

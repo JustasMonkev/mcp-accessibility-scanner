@@ -150,7 +150,7 @@ describe('browser_install platform selection', () => {
     await expect(runInstall().promise).rejects.toThrow(/Windows ARM64/);
     expect(mocks.execFile).toHaveBeenCalledWith(expected, [
       '-NoProfile', '-NonInteractive', '-Command', expect.any(String),
-    ], { encoding: 'utf8', timeout: 30000, windowsHide: true }, expect.any(Function));
+    ], { encoding: 'utf8', timeout: 120000, windowsHide: true }, expect.any(Function));
     const script = mocks.execFile.mock.calls[0][1]?.[3];
     for (const snippet of ['Add-Type', 'IsWow64Process2(currentProcess.Handle, out processMachine, out nativeMachine)', 'switch (nativeMachine)', 'case 0xAA64: return "Arm64";', 'case 0x8664: return "X64";', 'case 0x014c: return "X86";'])
       expect(script).toContain(snippet);
