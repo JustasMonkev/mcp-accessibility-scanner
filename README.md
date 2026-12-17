@@ -18,6 +18,8 @@ Install the scanner:
 npm install -g mcp-accessibility-scanner
 ```
 
+Version 6.1.2 and earlier need an [extra flag on npm 12](#npm-12-and-version-612-or-earlier).
+
 Add this stdio server to your coding agent's MCP configuration, then restart or reconnect the client:
 
 ```json
@@ -92,6 +94,17 @@ npm install -g mcp-accessibility-scanner
 ```
 
 No dependency needs an install script, a native build toolchain or a platform-specific binary.
+
+#### npm 12 and version 6.1.2 or earlier
+
+These versions depend on the native module `re2`, whose install script npm 12 skips unless you allow it. The server then fails to start with `Cannot find module './build/Release/re2.node'`. Add `--allow-scripts=re2` to every `npm install -g` and `npx` command in this README:
+
+```bash
+npm install -g mcp-accessibility-scanner@6.1.2 --allow-scripts=re2
+npx --allow-scripts=re2 mcp-accessibility-scanner@6.1.2
+```
+
+In an MCP client configuration, put it before the package name: `"args": ["-y", "--allow-scripts=re2", "mcp-accessibility-scanner@6.1.2"]`.
 
 ### Installation with Docker
 

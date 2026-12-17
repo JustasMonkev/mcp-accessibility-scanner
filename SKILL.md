@@ -4,6 +4,8 @@ Use the local CLI when you want direct automation without attaching an MCP clien
 
 For AI agents using this skill: always launch the interactive REPL with `npx mcp-accessibility-scanner interactive` and send tool calls there. Do not use the default MCP server mode from this skill.
 
+Version 6.1.2 and earlier on npm 12: add `--allow-scripts=re2` to every `npx` command below, as in `npx --allow-scripts=re2 mcp-accessibility-scanner interactive`. Without it the CLI fails with `Cannot find module './build/Release/re2.node'`.
+
 For Electron apps, prefer launching them through this CLI with `--cdp-launch-command` instead of using a separate automation layer.
 
 ## CLI Modes
