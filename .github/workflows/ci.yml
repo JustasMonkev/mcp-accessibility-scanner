@@ -32,17 +32,29 @@ jobs:
           git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
           git checkout --detach "$CHECKOUT_SHA"
 
-      # The Playwright 1.66.0 image ships Node 26.15.0, before the JSON.parse fix.
-      - &install-playwright-node
-        name: Install patched Node.js in the Playwright container
+      - name: Select installed supported Node.js
+        shell: bash
         run: |
-          cd "$(mktemp -d)"
-          archive=node-v26.15.1-linux-x64.tar.gz
-          curl -fsSL --retry 3 "https://nodejs.org/dist/v26.15.1/$archive" -o "$archive"
-          echo "1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd  $archive" | sha256sum -c -
-          tar -xzf "$archive" --strip-components=1
-          ./bin/node --version
-          echo "$PWD/bin" >> "$GITHUB_PATH"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+          const supported = version => {
+            if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+            const [major, minor] = version.split('.').map(Number);
+            return (major === 24 && minor >= 15) || major >= 26;
+          };
+          const root = process.env.RUNNER_TOOL_CACHE && path.join(process.env.RUNNER_TOOL_CACHE, 'node');
+          const versions = root && fs.existsSync(root)
+            ? fs.readdirSync(root).filter(supported)
+              .sort((a, b) => b.localeCompare(a, undefined, { numeric: true })) : [];
+          const executable = versions.map(version => path.join(root, version, process.arch,
+            process.platform === 'win32' ? 'node.exe' : 'bin/node')).find(file => fs.existsSync(file)) || process.execPath;
+          const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
+          if (!supported(version.replace(/^v/, '')))
+            throw new Error(`Runner needs Node ^24.15.0 or >=26.0.0; found ${version}`);
+          fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
+          NODE
 
       - name: Install dependencies
         run: |
@@ -167,9 +179,8 @@ jobs:
           const { execFileSync } = require('node:child_process');
           const supported = version => {
             if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-            const [major, minor, patch] = version.split('.').map(Number);
-            return (major === 24 && minor >= 15) || major > 26 ||
-              (major === 26 && (minor > 15 || (minor === 15 && patch >= 1)));
+            const [major, minor] = version.split('.').map(Number);
+            return (major === 24 && minor >= 15) || major >= 26;
           };
           const root = process.env.RUNNER_TOOL_CACHE && path.join(process.env.RUNNER_TOOL_CACHE, 'node');
           const versions = root && fs.existsSync(root)
@@ -179,7 +190,7 @@ jobs:
             process.platform === 'win32' ? 'node.exe' : 'bin/node')).find(file => fs.existsSync(file)) || process.execPath;
           const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
           if (!supported(version.replace(/^v/, '')))
-            throw new Error(`Runner needs Node ^24.15.0 or >=26.15.1; found ${version}`);
+            throw new Error(`Runner needs Node ^24.15.0 or >=26.0.0; found ${version}`);
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
@@ -229,7 +240,29 @@ jobs:
           git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
           git checkout --detach "$CHECKOUT_SHA"
 
-      - *install-playwright-node
+      - name: Select installed supported Node.js
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+          const supported = version => {
+            if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
+            const [major, minor] = version.split('.').map(Number);
+            return (major === 24 && minor >= 15) || major >= 26;
+          };
+          const root = process.env.RUNNER_TOOL_CACHE && path.join(process.env.RUNNER_TOOL_CACHE, 'node');
+          const versions = root && fs.existsSync(root)
+            ? fs.readdirSync(root).filter(supported)
+              .sort((a, b) => b.localeCompare(a, undefined, { numeric: true })) : [];
+          const executable = versions.map(version => path.join(root, version, process.arch,
+            process.platform === 'win32' ? 'node.exe' : 'bin/node')).find(file => fs.existsSync(file)) || process.execPath;
+          const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
+          if (!supported(version.replace(/^v/, '')))
+            throw new Error(`Runner needs Node ^24.15.0 or >=26.0.0; found ${version}`);
+          fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
+          NODE
 
       - run: npm ci
       - run: node tests/browser/launch/webkit-network-probe.mjs
@@ -280,9 +313,8 @@ jobs:
           const { execFileSync } = require('node:child_process');
           const supported = version => {
             if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-            const [major, minor, patch] = version.split('.').map(Number);
-            return (major === 24 && minor >= 15) || major > 26 ||
-              (major === 26 && (minor > 15 || (minor === 15 && patch >= 1)));
+            const [major, minor] = version.split('.').map(Number);
+            return (major === 24 && minor >= 15) || major >= 26;
           };
           const root = process.env.RUNNER_TOOL_CACHE && path.join(process.env.RUNNER_TOOL_CACHE, 'node');
           const versions = root && fs.existsSync(root)
@@ -292,7 +324,7 @@ jobs:
             process.platform === 'win32' ? 'node.exe' : 'bin/node')).find(file => fs.existsSync(file)) || process.execPath;
           const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
           if (!supported(version.replace(/^v/, '')))
-            throw new Error(`Runner needs Node ^24.15.0 or >=26.15.1; found ${version}`);
+            throw new Error(`Runner needs Node ^24.15.0 or >=26.0.0; found ${version}`);
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 

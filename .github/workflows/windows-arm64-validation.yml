@@ -53,7 +53,7 @@ jobs:
           NODE_ARCHITECTURE: ${{ matrix.node-architecture }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $nodeVersion = '26.15.1'
+          $nodeVersion = '26.5.0'
           $archiveName = "node-v$nodeVersion-win-$env:NODE_ARCHITECTURE.zip"
           $downloadRoot = "https://nodejs.org/dist/v$nodeVersion"
           $archivePath = Join-Path $env:RUNNER_TEMP $archiveName

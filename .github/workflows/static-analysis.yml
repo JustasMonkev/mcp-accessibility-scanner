@@ -39,9 +39,8 @@ jobs:
           const { execFileSync } = require('node:child_process');
           const supported = version => {
             if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-            const [major, minor, patch] = version.split('.').map(Number);
-            return (major === 24 && minor >= 15) || major > 26 ||
-              (major === 26 && (minor > 15 || (minor === 15 && patch >= 1)));
+            const [major, minor] = version.split('.').map(Number);
+            return (major === 24 && minor >= 15) || major >= 26;
           };
           const root = process.env.RUNNER_TOOL_CACHE && path.join(process.env.RUNNER_TOOL_CACHE, 'node');
           const versions = root && fs.existsSync(root)
@@ -51,7 +50,7 @@ jobs:
             process.platform === 'win32' ? 'node.exe' : 'bin/node')).find(file => fs.existsSync(file)) || process.execPath;
           const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
           if (!supported(version.replace(/^v/, '')))
-            throw new Error(`Runner needs Node ^24.15.0 or >=26.15.1; found ${version}`);
+            throw new Error(`Runner needs Node ^24.15.0 or >=26.0.0; found ${version}`);
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
