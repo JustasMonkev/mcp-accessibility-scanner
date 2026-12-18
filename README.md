@@ -10,6 +10,8 @@ This MCP server lets your coding agent inspect a page, run axe checks, exercise 
 
 ## Quickstart: connect your coding agent
 
+Use Node.js `^24.15.0 || >=26.15.1`. If you run Node.js 26, [upgrade to 26.15.1 or later](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) and restart the scanner.
+
 Install [Google Chrome](https://www.google.com/chrome/) before the first audit. The configuration below uses system Chrome; installing the npm package does not install a browser. See [browser configuration](#configuration-options) for alternatives.
 
 Install the scanner:
