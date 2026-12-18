@@ -14,7 +14,21 @@
  * limitations under the License.
  */
 
-import debug from 'debug';
+import { format } from 'node:util';
+
+const patterns = (process.env.DEBUG?.match(/[^,\s]+/g) ?? []).map(token => ({
+  excluded: token.startsWith('-'),
+  pattern: new RegExp(`^${token.replace(/^-/, '').split(/\*+/).map(RegExp.escape).join('.*')}$`),
+}));
+
+export function debug(namespace: string): (...args: unknown[]) => void {
+  const hits = patterns.filter(entry => entry.pattern.test(namespace));
+  if (!hits.length || hits.some(entry => entry.excluded))
+    return () => {};
+  return (...args: unknown[]) => {
+    process.stderr.write(`${new Date().toISOString()} ${namespace} ${format(...args)}\n`);
+  };
+}
 
 const errorsDebug = debug('pw:mcp:errors');
 export const logUnhandledError = (error: unknown) => { errorsDebug(error); };

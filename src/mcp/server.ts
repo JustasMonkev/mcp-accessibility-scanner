@@ -15,13 +15,12 @@
  */
 
 import path from 'node:path';
-import debug from 'debug';
 
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import { InProcessTransport } from './inProcessTransport.js';
 import { createUrlRedactor, redactToolResult } from '../utils/url/urlRedaction.js';
-import { logUnhandledError } from '../utils/log.js';
+import { debug, logUnhandledError } from '../utils/log.js';
 import { observations } from '../utils/telemetry.js';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';

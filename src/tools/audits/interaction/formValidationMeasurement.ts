@@ -4,7 +4,7 @@
  */
 
 import type { ElementHandle, Page } from 'playwright-core';
-import axe from 'axe-core';
+import axe from 'axe-core/axe.min.js';
 import type { Bounded, ScenarioGuard } from './scenarioGuard.js';
 
 export type FieldEvidence = { selector: string; ariaInvalid: string | null; nativeInvalid: boolean; invalid: boolean; focused: boolean; nativeValidationPossible: boolean; associatedErrors: string[] };

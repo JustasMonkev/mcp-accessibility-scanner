@@ -17,11 +17,11 @@
 import fs from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import debug from 'debug';
 
 import { renderModalStates } from './browser/tab.js';
 import { compressAriaSnapshot } from './utils/ariaCompression.js';
 import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
+import { debug } from './utils/log.js';
 
 import type { Tab, TabSnapshot } from './browser/tab.js';
 import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server';
@@ -141,7 +141,7 @@ export class Response {
     try {
       await this._requestContext?.sendNotification({ method: 'notifications/progress', params: { progressToken, ...update } });
     } catch (error) {
-      errorsDebug('Failed to send progress notification for token %o with update %o: %o', progressToken, update, error);
+      errorsDebug('Failed to send progress notification for token %O with update %O: %O', progressToken, update, error);
     }
   }
 
