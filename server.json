@@ -6,12 +6,12 @@
     "url": "https://github.com/JustasMonkev/mcp-accessibility-scanner",
     "source": "github"
   },
-  "version": "6.1.2",
+  "version": "6.1.3",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mcp-accessibility-scanner",
-      "version": "6.1.2",
+      "version": "6.1.3",
       "transport": { "type": "stdio" }
     }
   ]
