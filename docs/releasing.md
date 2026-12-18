@@ -137,7 +137,7 @@ Commit the resulting `package.json` change.
 
 ### Version requirements
 
-npm 12 requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and trusted publishing requires npm 11.5.1 or newer. The release job selects Node.js `^24.15.0 || >=26.0.0`, the range in this package's `engines` field, and installs npm 12.2.0.
+npm 12 requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and trusted publishing requires npm 11.5.1 or newer. The release job selects Node.js `^24.15.0 || >=26.15.1`, the range in this package's `engines` field, and installs npm 12.2.0.
 
 ## Staged publishing (optional)
 
