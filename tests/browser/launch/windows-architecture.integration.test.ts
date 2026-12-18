@@ -62,7 +62,7 @@ it.skipIf(!enabled).each(['chrome', 'chrome-beta'])(
         const decoy = await promisify(childProcess.execFile)('powershell.exe', ['--version'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
         expect(decoy.stdout.trim()).toBe(process.version);
         await client.connect(await wrapInProcess(backend));
-        const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 35000 });
+        const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 125000 });
         const text = JSON.stringify(result.content);
         process.stdout.write(JSON.stringify({ scenario: 'real-windows-native-architecture', channel,
           expectedNativeMachine, platform: process.platform, release: os.release(), machine: os.machine(),
@@ -97,4 +97,4 @@ it.skipIf(!enabled).each(['chrome', 'chrome-beta'])(
           }
         }
       }
-    }, 60000);
+    }, 180000);

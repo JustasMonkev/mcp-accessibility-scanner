@@ -2,7 +2,9 @@
 
 Use the local CLI when you want direct automation without attaching an MCP client.
 
-For AI agents using this skill: always launch the interactive REPL with `npx --allow-scripts=re2 mcp-accessibility-scanner interactive` and send tool calls there. Do not use the default MCP server mode from this skill.
+For AI agents using this skill: always launch the interactive REPL with `npx mcp-accessibility-scanner interactive` and send tool calls there. Do not use the default MCP server mode from this skill.
+
+Version 6.1.2 and earlier on npm 12: add `--allow-scripts=re2` to every `npx` command below, as in `npx --allow-scripts=re2 mcp-accessibility-scanner interactive`. Without it the CLI fails with `Cannot find module './build/Release/re2.node'`.
 
 For Electron apps, prefer launching them through this CLI with `--cdp-launch-command` instead of using a separate automation layer.
 
@@ -13,8 +15,8 @@ For Electron apps, prefer launching them through this CLI with `--cdp-launch-com
 Start a readline prompt for tool execution. This is the required mode for AI agents using this skill. Type `<tool-name> <json>` to call tools.
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner interactive
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
+npx mcp-accessibility-scanner interactive
+npx mcp-accessibility-scanner --headless interactive
 ```
 
 REPL example session:
@@ -31,8 +33,8 @@ REPL example session:
 Print all available tools and their descriptions.
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner list-tools
-npx --allow-scripts=re2 mcp-accessibility-scanner --caps vision,pdf list-tools
+npx mcp-accessibility-scanner list-tools
+npx mcp-accessibility-scanner --caps vision,pdf list-tools
 ```
 
 ### MCP Server (do not use from this skill)
@@ -40,8 +42,8 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --caps vision,pdf list-tools
 Running the CLI without a subcommand starts the MCP server over stdio for MCP clients. This skill does not use that mode.
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless --browser chrome
+npx mcp-accessibility-scanner
+npx mcp-accessibility-scanner --headless --browser chrome
 ```
 
 ## Global CLI Options
@@ -264,7 +266,7 @@ Evaluation results are pretty-printed JSON for JSON-compatible values; other val
 
 ### Optional Tools (require `--caps`)
 
-**`--caps install`:** `browser_install {}` - Install the configured browser. Disabled by default. If the browser is missing and installation is authorized, restart the REPL with `npx --allow-scripts=re2 mcp-accessibility-scanner --caps install interactive`, preserving the existing browser options, then call `browser_install {}`. This downloads executable code through Playwright without independent archive checksum/signature verification; trust the download source and TLS configuration before enabling it. Alternatively, use a provisioned browser with `--executable-path`. Explicit `core-install` settings remain supported as a deprecated alias for `install`.
+**`--caps install`:** `browser_install {}` - Install the configured browser. Disabled by default. If the browser is missing and installation is authorized, restart the REPL with `npx mcp-accessibility-scanner --caps install interactive`, preserving the existing browser options, then call `browser_install {}`. This downloads executable code through Playwright without independent archive checksum/signature verification; trust the download source and TLS configuration before enabling it. Alternatively, use a provisioned browser with `--executable-path`. Explicit `core-install` settings remain supported as a deprecated alias for `install`.
 
 Windows Chrome stable/beta installation refuses ARM64 or undetermined native architecture. Provision native Chrome separately and select `--executable-path` instead of retrying a rejected install. Browser channels are not switched automatically.
 
@@ -285,7 +287,7 @@ Local persistent Firefox with client certificates and a configured proxy is reje
 This crawl is an automated scan and only one input to a full accessibility review — it does not cover interactive UI states, keyboard/focus/screen-reader/text-spacing heuristics, `incomplete` checks requiring human review, or WCAG criteria automation cannot test. Pass all applicable Level A and Level AA tags for the WCAG 2.2 AA target (AA-only tags omit Level A rules such as `image-alt`, `label`, and `button-name`):
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
+npx mcp-accessibility-scanner --headless interactive
 ```
 
 ```
@@ -296,7 +298,7 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
 ### Quick single-page scan
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
+npx mcp-accessibility-scanner --headless interactive
 ```
 
 ```
@@ -323,7 +325,7 @@ For login controls requiring individual key events, clear the field with `browse
 ### Responsive + media variant scan
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
+npx mcp-accessibility-scanner --headless interactive
 ```
 
 ```
@@ -334,7 +336,7 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
 ### Keyboard accessibility audit with screenshots
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
+npx mcp-accessibility-scanner --headless interactive
 ```
 
 ```
@@ -345,7 +347,7 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
 ### Scan specific pages from a list
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
+npx mcp-accessibility-scanner --headless interactive
 ```
 
 ```
@@ -357,7 +359,7 @@ npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive
 Launch the app binary directly if `open -a` does not expose the CDP port. If the app is already running, quit it first so the debug flag is applied on a clean start.
 
 ```bash  
-npx --allow-scripts=re2 mcp-accessibility-scanner interactive --cdp-launch-command /Applications/YourApp.app/Contents/MacOS/YourApp --cdp-launch-args=--remote-debugging-port={port} --cdp-launch-port 9222 --cdp-launch-startup-timeout 20000
+npx mcp-accessibility-scanner interactive --cdp-launch-command /Applications/YourApp.app/Contents/MacOS/YourApp --cdp-launch-args=--remote-debugging-port={port} --cdp-launch-port 9222 --cdp-launch-startup-timeout 20000
 ```
 
 Typical REPL flow:

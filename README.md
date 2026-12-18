@@ -15,10 +15,10 @@ Install [Google Chrome](https://www.google.com/chrome/) before the first audit. 
 Install the scanner:
 
 ```bash
-npm install -g mcp-accessibility-scanner --allow-scripts=re2
+npm install -g mcp-accessibility-scanner
 ```
 
-The flag allows the native `re2` dependency to install on [npm 12](https://docs.npmjs.com/cli/v12/using-npm/config/#allow-scripts). If a prebuilt binary is unavailable, its installer needs a native build toolchain; see [re2's installation notes](https://www.npmjs.com/package/re2).
+Version 6.1.2 and earlier need an [extra flag on npm 12](#npm-12-and-version-612-or-earlier).
 
 Add this stdio server to your coding agent's MCP configuration, then restart or reconnect the client:
 
@@ -90,10 +90,21 @@ You can install the package using any of these methods:
 
 Using npm:
 ```bash
-npm install -g mcp-accessibility-scanner --allow-scripts=re2
+npm install -g mcp-accessibility-scanner
 ```
 
-npm 12 does not run dependency install scripts unless you allow them. The scanner depends on [`re2`](https://www.npmjs.com/package/re2), a native module whose install script downloads or builds `re2.node`; without it the server fails to start with `Cannot find module './build/Release/re2.node'`. Pass `--allow-scripts=re2` to `npm install -g` and `npx` (older npm versions accept and ignore the flag). For a project dependency on npm 12 or later, run `npm install-scripts approve re2` followed by `npm rebuild re2` (approving does not run the script that was already skipped). On npm 11 and earlier, install scripts run by default; use `npm rebuild re2` to restore a missing binary, provided scripts have not been explicitly disabled. To allow it for every global install on npm 12, run `npm config set allow-scripts=re2 --location=user`.
+No dependency needs an install script, a native build toolchain or a platform-specific binary.
+
+#### npm 12 and version 6.1.2 or earlier
+
+These versions depend on the native module `re2`, whose install script npm 12 skips unless you allow it. The server then fails to start with `Cannot find module './build/Release/re2.node'`. Add `--allow-scripts=re2` to every `npm install -g` and `npx` command in this README:
+
+```bash
+npm install -g mcp-accessibility-scanner@6.1.2 --allow-scripts=re2
+npx --allow-scripts=re2 mcp-accessibility-scanner@6.1.2
+```
+
+In an MCP client configuration, put it before the package name: `"args": ["-y", "--allow-scripts=re2", "mcp-accessibility-scanner@6.1.2"]`.
 
 ### Installation with Docker
 
@@ -149,12 +160,12 @@ Install the Accessibility Scanner in VS Code using the VS Code CLI:
 
 For VS Code:
 ```bash
-code --add-mcp '{"name":"accessibility-scanner","command":"npx","args":["--allow-scripts=re2","mcp-accessibility-scanner"]}'
+code --add-mcp '{"name":"accessibility-scanner","command":"npx","args":["mcp-accessibility-scanner"]}'
 ```
 
 For VS Code Insiders:
 ```bash
-code-insiders --add-mcp '{"name":"accessibility-scanner","command":"npx","args":["--allow-scripts=re2","mcp-accessibility-scanner"]}'
+code-insiders --add-mcp '{"name":"accessibility-scanner","command":"npx","args":["mcp-accessibility-scanner"]}'
 ```
 
 ## CLI Modes
@@ -166,7 +177,7 @@ The scanner can run in two modes depending on how you use it.
 When launched without a subcommand, the process starts an MCP server that communicates over stdio. This is the mode used by MCP clients such as Claude Desktop, VS Code, and Claude Code -- you should never need to run it by hand.
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner            # starts the MCP server (stdio)
+npx mcp-accessibility-scanner            # starts the MCP server (stdio)
 ```
 
 All of the MCP client configuration examples in this README already use this default mode.
@@ -181,7 +192,7 @@ retained.
 For manual terminal use, the `interactive` subcommand starts a readline REPL where you can call any tool directly:
 
 ```bash
-$ npx --allow-scripts=re2 mcp-accessibility-scanner interactive
+$ npx mcp-accessibility-scanner interactive
 Interactive mode. Type "<tool-name> <json>" to call a tool. Ctrl+D to exit.
 > browser_navigate {"url": "https://example.com"}
 > scan_page {"violationsTag": ["wcag21aa"]}
@@ -192,7 +203,7 @@ Interactive mode. Type "<tool-name> <json>" to call a tool. Ctrl+D to exit.
 Each line is `<tool-name> <json-arguments>`. Omit the JSON to pass `{}`.
 Tool results, errors and the `Invalid JSON` echo of a rejected line are printed with terminal escape sequences (CSI and OSC) and other control characters removed, so page content such as a console message cannot set the terminal title, write the clipboard, move the cursor or clear the screen. Tab, line feed and carriage return are kept, so a page can still overwrite the start of its own line or print lines that look like a prompt or a result heading. This applies only to the REPL's terminal output: MCP responses and saved session files are unchanged.
 When input ends (Ctrl+D or the end of piped input), calls still running finish and are printed and saved before shutdown begins. Ctrl+C, SIGINT, SIGTERM and SIGHUP start shutdown right away without waiting for running calls. Either way, closing the browser and saving the session are bounded by a 15-second shutdown limit that starts only when shutdown begins.
-Global browser connection flags still apply here, for example `npx --allow-scripts=re2 mcp-accessibility-scanner --headless interactive`.
+Global browser connection flags still apply here, for example `npx mcp-accessibility-scanner --headless interactive`.
 Use `--mobile` or `PLAYWRIGHT_MCP_MOBILE=1` to emulate a generic mobile device (`Pixel 10` for Chromium, `iPhone 17` for WebKit). It cannot be combined with `--device`, CDP attach/launch modes, remote browser endpoints, or `--extension`.
 Device names supplied through `--device` or `PLAYWRIGHT_MCP_DEVICE` must match a Playwright device descriptor; unknown names fail at startup. An explicit `--device` overrides `PLAYWRIGHT_MCP_DEVICE`.
 
@@ -201,7 +212,7 @@ Device names supplied through `--device` or `PLAYWRIGHT_MCP_DEVICE` must match a
 Use `--extension` to connect through the current [Playwright Extension](https://github.com/microsoft/playwright/blob/main/packages/extension/README.md). The relay defaults to extension protocol v2 (compatible with both released v2 extensions and newer v2-compatibility builds that drop `chrome.debugger.detach` and `chrome.tabs.onRemoved`). Set `PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION=3` to use extension protocol v3 (pass-through flat-session CDP for extension builds containing [upstream change #44270](https://github.com/microsoft/playwright/pull/44270)); only trimmed `2` and `3` are accepted (leading-zero forms such as `03`, any other unsupported value, or setting it outside extension mode `--extension` / `--connect-tool` fails at startup), and a blank/whitespace-only value is treated as unset.
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --extension
+npx mcp-accessibility-scanner --extension
 ```
 
 Controlled tabs are grouped by default. Pass `--no-tab-group` with `--extension`, set `PLAYWRIGHT_MCP_NO_TAB_GROUP=1`, or use `"tabGroup": false` in the config file to leave controlled tabs in their existing groups. This also applies when selecting the extension browser provider through `--connect-tool`; it has no effect on other browser providers. Connection approval and single-client tab ownership are unchanged. The environment accepts `1`/`true` to disable grouping and `0`/`false` to enable it, overriding the config file; `--no-tab-group` takes precedence over both.
@@ -222,7 +233,7 @@ Packed extensions require an enabled record in the profile's preferences; a left
 To print the built-in tool names and descriptions (page-registered WebMCP tools require a live MCP `tools/list` request):
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner list-tools
+npx mcp-accessibility-scanner list-tools
 ```
 
 > **Note:** Tool names like `browser_navigate` and `scan_page` are MCP tool identifiers (and REPL commands in interactive mode). They are not shell subcommands -- you cannot run `npx mcp-accessibility-scanner browser_navigate`.
@@ -256,7 +267,7 @@ Here's the Claude Desktop configuration:
   "mcpServers": {
     "accessibility-scanner": {
       "command": "npx",
-      "args": ["-y", "--allow-scripts=re2", "mcp-accessibility-scanner"]
+      "args": ["-y", "mcp-accessibility-scanner"]
     }
   }
 }
@@ -271,7 +282,7 @@ Set `PLAYWRIGHT_MCP_CONFIG` or pass `--config <path>` to load a JSON configurati
   "mcpServers": {
     "accessibility-scanner": {
       "command": "npx",
-      "args": ["-y", "--allow-scripts=re2", "mcp-accessibility-scanner", "--config", "/path/to/config.json"]
+      "args": ["-y", "mcp-accessibility-scanner", "--config", "/path/to/config.json"]
     }
   }
 }
@@ -280,7 +291,7 @@ Set `PLAYWRIGHT_MCP_CONFIG` or pass `--config <path>` to load a JSON configurati
 #### Exact-name tool selection
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --allowed-tools browser_pdf_save --blocked-tools browser_evaluate,browser_file_upload
+npx mcp-accessibility-scanner --allowed-tools browser_pdf_save --blocked-tools browser_evaluate,browser_file_upload
 ```
 
 | CLI | Environment | JSON config |
@@ -571,11 +582,11 @@ Sign in in the opened browser, then close it — `auth.json` now holds the cooki
 Pass it to the server with the CLI flag, the environment variable, or the config file:
 
 ```bash
-npx --allow-scripts=re2 mcp-accessibility-scanner --isolated --storage-state ./auth.json
+npx mcp-accessibility-scanner --isolated --storage-state ./auth.json
 ```
 
 ```bash
-PLAYWRIGHT_MCP_ISOLATED=true PLAYWRIGHT_MCP_STORAGE_STATE=./auth.json npx --allow-scripts=re2 mcp-accessibility-scanner
+PLAYWRIGHT_MCP_ISOLATED=true PLAYWRIGHT_MCP_STORAGE_STATE=./auth.json npx mcp-accessibility-scanner
 ```
 
 ```json
@@ -1078,7 +1089,7 @@ Install the configured browser engine (use when browser executable is missing).
 Disabled by default. Enable it at server startup with `--caps install`, `PLAYWRIGHT_MCP_CAPS=install`, or `"capabilities": ["install"]` in the config file. Exact-name opt-in via `--allowed-tools browser_install` or `allowedTools` is also supported. Explicit `core-install` settings remain supported as a deprecated alias; use `install` in new configurations. Without this opt-in, the tool is neither listed nor callable; existing browser installations can still be used.
 
 On Windows, Chrome stable/beta installation first queries the native OS
-architecture through PowerShell, with a thirty-second timeout. ARM64 installations
+architecture through PowerShell, with a two-minute timeout. ARM64 installations
 are refused because Playwright 1.65.0 selects an x64 MSI. Failed or unrecognized
 architecture detection also refuses installation. This does not install native
 ARM64 Chrome: provision it separately, then select its executable with
@@ -1346,15 +1357,6 @@ git clone https://github.com/JustasMonkev/mcp-accessibility-scanner.git
 cd mcp-accessibility-scanner
 npm install
 ```
-
-On npm 12 or later, check `npm install-scripts list` after upgrading a native
-dependency. If an updated `re2` version is blocked by the pinned `allowScripts`
-approval, run `npm install-scripts approve re2` and then `npm rebuild re2`. Commit
-the updated approval with the dependency update. The `install-scripts` command
-is not available on npm 11 and earlier; those versions run install scripts by
-default, so use `npm rebuild re2` to restore a missing binary, provided scripts
-have not been explicitly disabled. Rebuild `re2` after changing Node.js versions
-as well.
 
 Run `npm run lint` before submitting a change. It runs type-aware Oxlint and
 `npm run typecheck`, and fails on Oxlint warnings as well as errors. TypeScript

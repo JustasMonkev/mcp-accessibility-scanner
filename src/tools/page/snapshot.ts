@@ -16,7 +16,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import RE2 from 're2';
+import RE2 from 'fast-re2';
 import { z } from 'zod';
 import { observations, measure } from '../../utils/telemetry.js';
 import { defineTabTool, defineTool, elementSchema, generateLocator, mouseButtonSchema, resolveLocator } from '../tool.js';

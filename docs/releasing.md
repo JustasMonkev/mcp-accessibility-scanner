@@ -112,17 +112,16 @@ npm 12 no longer runs dependency `preinstall`, `install`, or `postinstall` scrip
 ```json
 "allowScripts": {
   "fsevents@2.3.2": true,
-  "fsevents@2.3.3": true,
-  "re2@1.27.0": true
+  "fsevents@2.3.3": true
 }
 ```
 
-The entries are pinned to exact versions. When a dependency update (for example a `re2` bump) changes one of these versions, update the matching entry in the same pull request. Otherwise the release job's strict `npm ci` fails, and a non-strict install would skip the native build. To review and record approvals:
+The entries are pinned to exact versions. When a dependency update (for example a `fsevents` bump) changes one of these versions, update the matching entry in the same pull request. Otherwise the release job's strict `npm ci` fails, and a non-strict install would skip the native build. To review and record approvals:
 
 ```bash
 npm install-scripts ls            # list scripts and their approval state
-npm install-scripts approve re2   # approve and pin the resolved version
-npm rebuild re2                   # run the script that the earlier install skipped
+npm install-scripts approve fsevents   # approve and pin the resolved version
+npm rebuild fsevents                   # run the script that the earlier install skipped
 npm install-scripts deny <pkg>    # deny explicitly
 ```
 
@@ -130,14 +129,7 @@ Commit the resulting `package.json` change.
 
 ### What it means for users
 
-`allowScripts` in this package's own `package.json` applies only inside this repository. When users install the package, their npm 12 does not read it. `re2` is a native addon that downloads or compiles `re2.node` in its install script. Without that script the server cannot start (`Cannot find module './build/Release/re2.node'`). Users on npm 12 must allow it themselves:
-
-```bash
-npm install -g mcp-accessibility-scanner --allow-scripts=re2
-npx -y --allow-scripts=re2 mcp-accessibility-scanner
-```
-
-Older npm versions accept the flag and ignore it. For a project dependency on npm 12 or later, users run `npm install-scripts approve re2` and then `npm rebuild re2` in their project instead. Approving records the decision but does not run the script that was already skipped. npm 11 and earlier do not provide `install-scripts`; their install scripts run by default, so `npm rebuild re2` restores a missing binary unless scripts have been explicitly disabled. The README installation section documents both workflows for users.
+`allowScripts` in this package's own `package.json` applies only inside this repository. When users install the package, their npm 12 does not read it. No runtime dependency has an install script, so users need no flag. `fsevents` comes only from development dependencies. Adding a runtime dependency with an install script would break installs on npm 12, so avoid it.
 
 ### Git and remote-URL dependencies are blocked
 

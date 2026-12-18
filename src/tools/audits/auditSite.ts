@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import RE2 from 're2';
+import RE2 from 'fast-re2';
 import { z } from 'zod';
 import type { Page, Request, Response } from 'playwright-core';
 import type { FullConfig } from '../../config.js';
