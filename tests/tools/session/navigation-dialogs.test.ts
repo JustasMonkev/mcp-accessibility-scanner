@@ -337,9 +337,10 @@ describe('navigation interrupted by a load-time dialog', () => {
       interception.mockRestore();
     }
     await vi.waitFor(() => expect(tab!.consoleMessages().map(m => m.text)).toContainEqual(expect.stringContaining('Navigation failed after dialog interruption')), { timeout: 5000 });
-    expect((await callOk('browser_handle_dialog', { accept: true })).text).toContain('Navigation failed after dialog interruption: page.goto: Timeout 500ms exceeded');
+    // Playwright names the call from the stack trace; Bun's frames omit the class, so it reads "goto" there.
+    expect((await callOk('browser_handle_dialog', { accept: true })).text).toMatch(/Navigation failed after dialog interruption: (page\.)?goto: Timeout 500ms exceeded/);
     const consoleText = (await callOk('browser_console_messages')).text;
-    expect(consoleText).toContain('Error: Navigation failed after dialog interruption: page.goto: Timeout 500ms exceeded');
+    expect(consoleText).toMatch(/Error: Navigation failed after dialog interruption: (page\.)?goto: Timeout 500ms exceeded/);
     expect(consoleText).not.toMatch(/\n\s+at /);
   });
 

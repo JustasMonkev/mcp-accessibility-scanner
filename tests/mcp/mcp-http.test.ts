@@ -364,7 +364,7 @@ describe('mcp http transport hardening', () => {
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
         signal: AbortSignal.timeout(2000),
-      }).then(response => response.text())).rejects.toThrow(/fetch failed|terminated/);
+      }).then(response => response.text())).rejects.toThrow(/fetch failed|terminated|ECONNRESET/);
       expect(escapedErrors).toEqual([]);
     });
   });
