@@ -547,6 +547,24 @@ describe('browserContextFactory', () => {
     }
   });
 
+  it.each([true, false])('leaves shutdown signals to the scanner for owned browsers (isolated=%s)', async isolated => {
+    temporaryProfiles();
+    const browserContext = createMockBrowserContext();
+    if (isolated)
+      vi.mocked(playwright.chromium.launch).mockResolvedValueOnce(createMockBrowser(browserContext));
+    else
+      vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValueOnce(browserContext);
+    const signals = { handleSIGINT: true, handleSIGTERM: true, handleSIGHUP: true };
+    const factory = await makeFactory({ isolated, launchOptions: signals, contextOptions: signals });
+    const result = await factory.createContext(clientInfo, makeSignal());
+    await result.close();
+    const options = expect.objectContaining({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+    if (isolated)
+      expect(playwright.chromium.launch).toHaveBeenCalledWith(options);
+    else
+      expect(playwright.chromium.launchPersistentContext).toHaveBeenCalledWith(expect.any(String), options);
+  });
+
   it('falls back to the generic not-installed message when no executable path is present', async () => {
     vi.mocked(playwright.chromium.launchPersistentContext).mockRejectedValue(new Error(`Executable doesn't exist`));
     await expect((await makeFactory()).createContext(clientInfo, makeSignal()))
