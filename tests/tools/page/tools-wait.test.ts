@@ -57,6 +57,15 @@ describe('browser_wait_for', () => {
     return { context, response, replay, frames, texts, isVisible };
   }
 
+  function stalledFrame() {
+    const isVisible = vi.fn(() => Promise.withResolvers<boolean>().promise);
+    const locator: Pick<Locator, 'isVisible'> = { isVisible };
+    return {
+      isVisible,
+      getByText: () => ({ filter: () => ({ first: () => locator }) }),
+    };
+  }
+
   it.each([false, true])('cancels timed waits and removes their timer (already aborted: %s)', async alreadyAborted => {
     const { context, response } = setup();
     const controller = new AbortController();
@@ -105,7 +114,9 @@ describe('browser_wait_for', () => {
     const pending = Promise.withResolvers<boolean>();
     isVisible.mockReturnValue(pending.promise);
     const outcome = waitTools[0].handle(context, { text: 'Ready', textGone: 'Loading' }, response, controller.signal);
-    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(isVisible).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
     controller.abort(new Error('Cancelled by caller'));
     await expect(outcome).rejects.toBe(controller.signal.reason);
     pending.resolve(true);
@@ -163,6 +174,91 @@ describe('browser_wait_for', () => {
       expect(vi.getTimerCount()).toBe(0);
     }
     expect(response.result()).toBe('Waited for Ready');
+  });
+
+  it('keeps polling responsive frames while one read stalls, live and on replay', async () => {
+    const { context, response, replay, frames, isVisible } = setup(200);
+    const stalled = stalledFrame();
+    frames.push({ ...frames[0], ...stalled });
+    for (const live of [true, false]) {
+      isVisible.mockResolvedValue(false);
+      const pending = live ? waitTools[0].handle(context, { text: 'Ready' }, response) : replay();
+      await vi.advanceTimersByTimeAsync(125);
+      isVisible.mockResolvedValue(true);
+      await Promise.all([pending, vi.advanceTimersByTimeAsync(75)]);
+      expect(isVisible).toHaveBeenCalledTimes(4);
+      expect(stalled.isVisible).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      isVisible.mockClear();
+      stalled.isVisible.mockClear();
+    }
+    expect(response.result()).toBe('Waited for Ready');
+  });
+
+  it('discovers a newly attached frame even if all original reads are pending', async () => {
+    const { context, response, frames, isVisible } = setup(200);
+    const stalled = stalledFrame();
+    const main = frames[0];
+    frames[0] = { ...main, ...stalled };
+    const pending = waitTools[0].handle(context, { text: 'Ready', textGone: 'Loading' }, response);
+    await vi.advanceTimersByTimeAsync(75);
+    frames.push({ ...main });
+    isVisible.mockResolvedValue(true);
+    await Promise.all([pending, vi.advanceTimersByTimeAsync(125)]);
+    expect(response.result()).toBe('Waited for Ready');
+    expect(stalled.isVisible).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('checks new frames and waits for a stalled frame to detach before reporting disappearance', async () => {
+    const { context, response, frames, isVisible } = setup(300);
+    const stalled = stalledFrame();
+    frames.push({ ...frames[0], ...stalled });
+    const pending = waitTools[0].handle(context, { textGone: 'Loading' }, response);
+    await vi.advanceTimersByTimeAsync(75);
+    expect(response.result()).toBe('');
+    frames.splice(1, 1, { ...frames[0] });
+    isVisible.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(response.result()).toBe('');
+    isVisible.mockResolvedValue(false);
+    await Promise.all([pending, vi.advanceTimersByTimeAsync(125)]);
+    expect(response.result()).toBe('Waited for Loading');
+    expect(stalled.isVisible).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rechecks the main frame after a stalled child detaches during an absence check', async () => {
+    const { context, response, frames, isVisible } = setup(200);
+    frames.push({ ...frames[0], ...stalledFrame() });
+    const previous = Promise.withResolvers<boolean>();
+    isVisible.mockReturnValueOnce(previous.promise).mockResolvedValue(true);
+    const pending = waitTools[0].handle(context, { textGone: 'Loading' }, response);
+    frames.pop();
+    previous.resolve(false);
+    await vi.advanceTimersByTimeAsync(75);
+    expect(response.result()).toBe('');
+    isVisible.mockResolvedValue(false);
+    await Promise.all([pending, vi.advanceTimersByTimeAsync(125)]);
+    expect(response.result()).toBe('Waited for Loading');
+  });
+
+  it('does not reuse a stale absence when a previously responsive frame stalls', async () => {
+    const { context, response, frames, isVisible } = setup(500);
+    frames.push({ ...frames[0] });
+    const slow = Promise.withResolvers<boolean>();
+    isVisible.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    isVisible.mockResolvedValueOnce(false).mockReturnValueOnce(slow.promise);
+    const pending = waitTools[0].handle(context, { textGone: 'Loading' }, response);
+    await vi.advanceTimersByTimeAsync(75);
+    isVisible.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(175);
+    slow.resolve(false);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(response.result()).toBe('');
+    isVisible.mockResolvedValue(false);
+    await Promise.all([pending, vi.advanceTimersByTimeAsync(225)]);
+    expect(response.result()).toBe('Waited for Loading');
   });
 
   it('rechecks every frame when text moves to a newly attached frame mid-read', async () => {

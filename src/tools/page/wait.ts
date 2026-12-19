@@ -17,15 +17,14 @@
 import type { Frame, Page } from 'playwright-core';
 import { z } from 'zod';
 import { defineTool } from '../tool.js';
-import { rejectOnAbort, sleep } from '../../utils/timeout.js';
+import { sleep } from '../../utils/timeout.js';
 
 const maxWaitSeconds = 30;
 type TextCondition = { text: string; state: 'visible' | 'hidden' };
 
 async function frameHasText(frame: Frame, text: string) {
   try {
-    const visible = await frame.getByText(text).filter({ visible: true }).first().isVisible();
-    return visible && !frame.isDetached();
+    return await frame.getByText(text).filter({ visible: true }).first().isVisible();
   } catch (error) {
     if (!frame.isDetached() || frame.page().isClosed())
       throw error;
@@ -33,31 +32,62 @@ async function frameHasText(frame: Frame, text: string) {
   }
 }
 
-async function conditionMet(page: Page, { text, state }: TextCondition) {
-  const frames = new Set(page.frames());
-  const found = Promise.withResolvers<boolean>();
-  const checks = Array.from(frames, async frame => {
+function createFramePoll(page: Page, { text, state }: TextCondition, signal: AbortSignal) {
+  const result = Promise.withResolvers<string>();
+  const pending = new WeakSet<Frame>();
+  const hidden = new WeakSet<Frame>();
+
+  async function check(frame: Frame, snapshot: Set<Frame>) {
+    pending.add(frame);
     const visible = await frameHasText(frame, text);
-    if (visible && state === 'visible')
-      found.resolve(true);
-    return visible;
-  });
-  const allChecked = Promise.all(checks).then(results => results.some(Boolean));
-  const visible = await Promise.race([found.promise, allChecked]);
-  if (page.isClosed())
-    throw new Error('Page closed while waiting for text');
-  if (state === 'visible')
-    return visible;
-  const current = page.frames();
-  return !visible && current.length === frames.size && current.every(frame => frames.has(frame));
+    pending.delete(frame);
+    if (signal.aborted || frame.isDetached())
+      return;
+    if (page.isClosed())
+      throw new Error('Page closed while waiting for text');
+    if (state === 'visible') {
+      if (visible)
+        result.resolve(text);
+      return;
+    }
+    if (visible) {
+      hidden.delete(frame);
+      return;
+    }
+    const current = page.frames();
+    if (current.length !== snapshot.size || current.some(candidate => !snapshot.has(candidate))) {
+      hidden.delete(frame);
+      return;
+    }
+    hidden.add(frame);
+    if (current.every(candidate => hidden.has(candidate) && !pending.has(candidate)))
+      result.resolve(text);
+  }
+
+  function poll() {
+    const frames = page.frames();
+    const confirmingAbsence = frames.every(frame => hidden.has(frame)) && frames.some(frame => pending.has(frame));
+    const snapshot = new Set(frames);
+    for (const frame of frames) {
+      if (pending.has(frame))
+        hidden.delete(frame);
+      else if (!confirmingAbsence)
+        void check(frame, snapshot).catch(result.reject);
+    }
+  }
+  return { poll, matched: result.promise };
 }
 
-async function pollCondition(page: Page, condition: TextCondition, signal: AbortSignal, pause: typeof sleep) {
-  while (!await conditionMet(page, condition)) {
-    await pause(50, signal);
-    signal.throwIfAborted();
-  }
-  return condition.text;
+function pollConditions(page: Page, conditions: TextCondition[], signal: AbortSignal) {
+  const polls = conditions.map(condition => createFramePoll(page, condition, signal));
+  const poll = () => {
+    for (const condition of polls)
+      condition.poll();
+  };
+  const timer = setInterval(poll, 50);
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  poll();
+  return Promise.race(polls.map(condition => condition.matched));
 }
 
 async function waitForPageClose(page: Page, timeout: number | undefined, signal: AbortSignal): Promise<never> {
@@ -71,13 +101,12 @@ async function waitForPageClose(page: Page, timeout: number | undefined, signal:
   throw new Error('Page closed while waiting for text');
 }
 
-async function waitForText(page: Page, conditions: TextCondition[], timeout: number | undefined, pause: typeof sleep, signal?: AbortSignal) {
+async function waitForText(page: Page, conditions: TextCondition[], timeout: number | undefined, signal?: AbortSignal) {
   const stop = new AbortController();
   const waitSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   const deadline = waitForPageClose(page, timeout, waitSignal);
-  const polls = conditions.map(condition => pollCondition(page, condition, waitSignal, pause));
   try {
-    return await Promise.race([deadline, ...polls]);
+    return await Promise.race([deadline, pollConditions(page, conditions, waitSignal)]);
   } finally {
     stop.abort();
     await Promise.allSettled([deadline]);
@@ -88,9 +117,8 @@ async function waitForText(page: Page, conditions: TextCondition[], timeout: num
 function textWaitCode(conditions: TextCondition[], timeout?: number) {
   return [
     '{',
-    frameHasText, conditionMet, pollCondition, waitForPageClose, waitForText,
-    rejectOnAbort, sleep,
-    `await waitForText(page, ${JSON.stringify(conditions)}, ${timeout}, sleep);`,
+    frameHasText, createFramePoll, pollConditions, waitForPageClose, waitForText,
+    `await waitForText(page, ${JSON.stringify(conditions)}, ${timeout});`,
     '}',
   ].join('\n');
 }
@@ -120,7 +148,7 @@ export default [
       if (conditions.length) {
         const timeout = seconds ? seconds * 1000 : undefined;
         response.addCode(textWaitCode(conditions, timeout));
-        response.addResult(`Waited for ${await waitForText(tab.page, conditions, timeout, sleep, signal)}`);
+        response.addResult(`Waited for ${await waitForText(tab.page, conditions, timeout, signal)}`);
       } else if (seconds) {
         response.addCode(`await new Promise(f => setTimeout(f, ${seconds} * 1000));`);
         await sleep(seconds * 1000, signal);
