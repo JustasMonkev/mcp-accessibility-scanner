@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import { expect, it } from 'vitest';
+import { assert, expect, it } from 'vitest';
 import { useChromiumBrowser } from '../../helpers/fixtures.js';
 import { Response } from '../../../src/response.js';
 import waitTools from '../../../src/tools/page/wait.js';
@@ -62,4 +62,32 @@ it('lets appearance win after the remaining match moves to the main frame', asyn
     }),
   ]);
   expect(response.result()).toBe('Waited for Ready');
+});
+
+it('uses the current Playwright timeout for live waits and replay, including zero', async () => {
+  const { page, wait } = await setup();
+  assert('listenerCount' in page && typeof page.listenerCount === 'function');
+  const listeners = page.listenerCount('close');
+  page.setDefaultTimeout(100);
+  await expect(wait({ text: 'Ready', time: 0 })).rejects.toMatchObject({ name: 'TimeoutError', message: expect.stringContaining('text') });
+  page.setDefaultTimeout(0);
+  const [response] = await Promise.all([
+    wait({ text: 'Ready', time: 0 }),
+    page.evaluate(() => setTimeout(() => document.body.append('Ready'), 150)),
+  ]);
+  expect(response.result()).toBe('Waited for Ready');
+  await page.evaluate(() => document.body.replaceChildren());
+  page.setDefaultTimeout(100);
+  const replay = new Function('page', 'return (async () => {\n' + response.code() + '\n})();');
+  await expect(replay(page)).rejects.toMatchObject({ name: 'TimeoutError' });
+  expect(page.listenerCount('close')).toBe(listeners);
+});
+
+it('rejects instead of treating a closed page as disappearance', async () => {
+  const { page, wait } = await setup();
+  page.setDefaultTimeout(0);
+  await Promise.all([
+    expect(wait({ textGone: 'Loading', time: 0 })).rejects.toThrow(/closed/i),
+    page.close(),
+  ]);
 });

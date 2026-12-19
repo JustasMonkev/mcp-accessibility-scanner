@@ -14,60 +14,85 @@
  * limitations under the License.
  */
 
-import type { Page } from 'playwright-core';
+import type { Frame, Page } from 'playwright-core';
 import { z } from 'zod';
 import { defineTool } from '../tool.js';
-import { sleep } from '../../utils/timeout.js';
+import { rejectOnAbort, sleep } from '../../utils/timeout.js';
 
 const maxWaitSeconds = 30;
 type TextCondition = { text: string; state: 'visible' | 'hidden' };
 
-async function waitForText(page: Page, conditions: TextCondition[], timeout: number, signal?: AbortSignal) {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const onAbort = () => reject(signal?.reason);
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const deadline = timeout ? setTimeout(() => reject(new DOMException(`Timeout ${timeout}ms exceeded waiting for text`, 'TimeoutError')), timeout) : undefined;
-  const timers = new Map<TextCondition, ReturnType<typeof setTimeout>>();
-  let stopped = false;
-  async function poll(condition: TextCondition) {
-    const { text, state } = condition;
-    const frames = new Set(page.frames());
-    const visible = await Promise.all(Array.from(frames, async frame => {
-      try {
-        const matches = await frame.getByText(text).filter({ visible: true }).first().isVisible();
-        if (matches && state === 'visible' && !frame.isDetached() && !page.isClosed())
-          resolve(text);
-        return matches;
-      } catch (error) {
-        if (!frame.isDetached() || page.isClosed())
-          throw error;
-        return false;
-      }
-    }));
-    if (stopped)
-      return;
-    if (page.isClosed())
-      throw new Error('Page closed while waiting for text');
-    if (state === 'hidden' && !visible.some(Boolean)) {
-      const current = page.frames();
-      if (current.length === frames.size && current.every(frame => frames.has(frame))) {
-        resolve(text);
-        return;
-      }
-    }
-    timers.set(condition, setTimeout(() => { void poll(condition).catch(reject); }, 50));
-  }
+async function frameHasText(frame: Frame, text: string) {
   try {
-    for (const condition of conditions)
-      void poll(condition).catch(reject);
-    return await promise;
-  } finally {
-    stopped = true;
-    clearTimeout(deadline);
-    for (const timer of timers.values())
-      clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
+    const visible = await frame.getByText(text).filter({ visible: true }).first().isVisible();
+    return visible && !frame.isDetached();
+  } catch (error) {
+    if (!frame.isDetached() || frame.page().isClosed())
+      throw error;
+    return false;
   }
+}
+
+async function conditionMet(page: Page, { text, state }: TextCondition) {
+  const frames = new Set(page.frames());
+  const found = Promise.withResolvers<boolean>();
+  const checks = Array.from(frames, async frame => {
+    const visible = await frameHasText(frame, text);
+    if (visible && state === 'visible')
+      found.resolve(true);
+    return visible;
+  });
+  const allChecked = Promise.all(checks).then(results => results.some(Boolean));
+  const visible = await Promise.race([found.promise, allChecked]);
+  if (page.isClosed())
+    throw new Error('Page closed while waiting for text');
+  if (state === 'visible')
+    return visible;
+  const current = page.frames();
+  return !visible && current.length === frames.size && current.every(frame => frames.has(frame));
+}
+
+async function pollCondition(page: Page, condition: TextCondition, signal: AbortSignal, pause: typeof sleep) {
+  while (!await conditionMet(page, condition)) {
+    await pause(50, signal);
+    signal.throwIfAborted();
+  }
+  return condition.text;
+}
+
+async function waitForPageClose(page: Page, timeout: number | undefined, signal: AbortSignal): Promise<never> {
+  try {
+    await page.waitForEvent('close', { timeout, signal });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError')
+      throw new DOMException(timeout ? `Timeout ${timeout}ms exceeded waiting for text` : 'Timed out waiting for text', 'TimeoutError');
+    throw error;
+  }
+  throw new Error('Page closed while waiting for text');
+}
+
+async function waitForText(page: Page, conditions: TextCondition[], timeout: number | undefined, pause: typeof sleep, signal?: AbortSignal) {
+  const stop = new AbortController();
+  const waitSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  const deadline = waitForPageClose(page, timeout, waitSignal);
+  const polls = conditions.map(condition => pollCondition(page, condition, waitSignal, pause));
+  try {
+    return await Promise.race([deadline, ...polls]);
+  } finally {
+    stop.abort();
+    await Promise.allSettled([deadline]);
+    signal?.throwIfAborted();
+  }
+}
+
+function textWaitCode(conditions: TextCondition[], timeout?: number) {
+  return [
+    '{',
+    frameHasText, conditionMet, pollCondition, waitForPageClose, waitForText,
+    rejectOnAbort, sleep,
+    `await waitForText(page, ${JSON.stringify(conditions)}, ${timeout}, sleep);`,
+    '}',
+  ].join('\n');
 }
 
 export default [
@@ -93,9 +118,9 @@ export default [
         ...(params.textGone ? [{ text: params.textGone, state: 'hidden' as const }] : []),
       ];
       if (conditions.length) {
-        const timeout = seconds ? seconds * 1000 : tab.defaultTimeout();
-        response.addCode(`await (${waitForText})(page, ${JSON.stringify(conditions)}, ${timeout});`);
-        response.addResult(`Waited for ${await waitForText(tab.page, conditions, timeout, signal)}`);
+        const timeout = seconds ? seconds * 1000 : undefined;
+        response.addCode(textWaitCode(conditions, timeout));
+        response.addResult(`Waited for ${await waitForText(tab.page, conditions, timeout, sleep, signal)}`);
       } else if (seconds) {
         response.addCode(`await new Promise(f => setTimeout(f, ${seconds} * 1000));`);
         await sleep(seconds * 1000, signal);

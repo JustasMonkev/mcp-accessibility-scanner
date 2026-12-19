@@ -268,12 +268,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     pageDefaultTimeouts.set(this.page, timeout);
   }
 
-  defaultTimeout(): number {
-    return pageDefaultTimeouts.get(this.page) ?? defaultActionTimeoutMs;
-  }
-
   operationTimeout(): number {
-    const defaultTimeout = this.defaultTimeout();
+    const defaultTimeout = pageDefaultTimeouts.get(this.page) ?? defaultActionTimeoutMs;
     return defaultTimeout > 0 ? defaultTimeout : fallbackOperationTimeoutMs;
   }
 

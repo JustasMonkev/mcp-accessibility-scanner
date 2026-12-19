@@ -18,7 +18,8 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import waitTools from '../../../src/tools/page/wait.js';
 import { Response } from '../../../src/response.js';
-import type { Locator } from 'playwright-core';
+import { rejectOnAbort, sleep } from '../../../src/utils/timeout.js';
+import type { Locator, Page } from 'playwright-core';
 import type { Context } from '../../../src/browser/context.js';
 
 describe('browser_wait_for', () => {
@@ -29,7 +30,9 @@ describe('browser_wait_for', () => {
     const isVisible = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
     const locator: Pick<Locator, 'isVisible'> = { isVisible };
     const texts: (string | RegExp)[] = [];
+    const isClosed = () => false;
     const frame = {
+      page: () => ({ isClosed }),
       getByText(text: string | RegExp) {
         texts.push(text);
         return { filter: () => ({ first: () => locator }) };
@@ -37,8 +40,18 @@ describe('browser_wait_for', () => {
       isDetached: () => false,
     };
     const frames = [frame];
-    const page = { frames: () => frames, isClosed: () => false };
-    const context = { config: {}, currentTabOrDie: () => ({ page, defaultTimeout: () => defaultTimeout }) } as Context;
+    const page = {
+      frames: () => frames,
+      isClosed,
+      async waitForEvent(event: 'close', { timeout = defaultTimeout, signal }: { timeout?: number, signal: AbortSignal }): Promise<Page> {
+        expect(event).toBe('close');
+        if (!timeout)
+          return rejectOnAbort(() => Promise.withResolvers<never>().promise, signal);
+        await sleep(timeout, signal);
+        throw new DOMException('Timed out', 'TimeoutError');
+      },
+    };
+    const context = { config: {}, currentTabOrDie: () => ({ page }) } as Context;
     const response = new Response(context, 'browser_wait_for', {});
     const replay = () => new Function('page', 'return (async () => {\n' + response.code() + '\n})();')(page);
     return { context, response, replay, frames, texts, isVisible };
@@ -77,6 +90,13 @@ describe('browser_wait_for', () => {
       }
       expect(response.result()).toBe(fail ? '' : 'Waited for ' + (hiddenWins ? gone : ready));
     }), { numRuns: 40, examples: [['Ready', 'Loading', 0, true, false], ['Ready', 'Loading', 31, false, true]] });
+  });
+
+  it('reports appearance when both conditions already hold', async () => {
+    const { context, response, isVisible } = setup();
+    isVisible.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await waitTools[0].handle(context, { text: 'Ready', textGone: 'Loading' }, response);
+    expect(response.result()).toBe('Waited for Ready');
   });
 
   it('cancels pending frame reads without restarting either poll on late completion', async () => {
@@ -130,6 +150,19 @@ describe('browser_wait_for', () => {
       expect(vi.getTimerCount()).toBe(0);
     }
     expect(response.result()).toBe('');
+  });
+
+  it('finds a match without waiting for an unrelated stalled frame in live and replayed polls', async () => {
+    const { context, response, replay, frames, isVisible } = setup();
+    frames.push({ ...frames[0] });
+    for (const live of [true, false]) {
+      isVisible.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      isVisible.mockReturnValueOnce(Promise.withResolvers<boolean>().promise).mockResolvedValueOnce(true);
+      const result = live ? waitTools[0].handle(context, { text: 'Ready' }, response) : replay();
+      await Promise.all([result, vi.advanceTimersByTimeAsync(50)]);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    expect(response.result()).toBe('Waited for Ready');
   });
 
   it('rechecks every frame when text moves to a newly attached frame mid-read', async () => {
