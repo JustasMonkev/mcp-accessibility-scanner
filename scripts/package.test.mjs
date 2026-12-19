@@ -21,8 +21,10 @@ test('every npm registry entry identifies the current scanner release', () => {
 test('every public root entrypoint and CLI alias ships in the npm package', () => {
   const args = ['pack', '--dry-run', '--offline', '--ignore-scripts', '--json'];
   const options = { cwd: new URL('../', import.meta.url), encoding: 'utf8' };
-  const output = process.env.npm_execpath
-    ? execFileSync(process.execPath, [process.env.npm_execpath, ...args], options)
+  // npm publishes the package, so npm packs it here. Under `bun run`, npm_execpath is the bun binary instead.
+  const npmCli = /npm-cli\.js$/.test(process.env.npm_execpath ?? '') ? process.env.npm_execpath : undefined;
+  const output = npmCli
+    ? execFileSync(process.execPath, [npmCli, ...args], options)
     : execFileSync('npm', args, { ...options, shell: process.platform === 'win32' });
   // npm 12 keys records by package name; earlier npm versions return an array.
   const [pack] = Object.values(JSON.parse(output));
@@ -38,6 +40,12 @@ test('every public root entrypoint and CLI alias ships in the npm package', () =
     assert.notEqual(name, manifest.name, 'package must not depend on itself');
     assert.doesNotMatch(dependency, /^(file|link):/);
   }
+});
+
+test('the Docker build stage uses the Bun version that packageManager pins', () => {
+  const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
+  const [, version] = /^FROM oven\/bun:([^@\s]+)@sha256:/m.exec(dockerfile) ?? [];
+  assert.equal(`bun@${version}`, manifest.packageManager);
 });
 
 test('a typed package consumer gets the same connection API as the implementation', () => {

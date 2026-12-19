@@ -1,18 +1,26 @@
 # syntax=docker/dockerfile:1.7
 
+# Bun installs the dependencies and runs the build. The image itself runs on Node.js.
+# The digest names the multi-platform image index, so it covers linux/amd64 and linux/arm64.
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
+
 FROM node:24-bookworm-slim AS build
 
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm ci
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY . .
-RUN npm run build \
-  && npm prune --omit=dev \
-  && npm cache clean --force
+# `bun install --production` leaves installed devDependencies in place, so remove them first.
+RUN bun run build \
+  && rm -rf node_modules \
+  && bun install --frozen-lockfile --production \
+  && bun pm cache rm
 
 FROM node:24-bookworm-slim AS runtime
 
@@ -24,7 +32,7 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-COPY --from=build /app/package*.json ./
+COPY --from=build /app/package.json /app/bun.lock ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/lib ./lib
 COPY --from=build /app/skills ./skills

@@ -42,7 +42,7 @@ After the first successful trusted publish, open **Settings → Publishing acces
 1. Open a pull request that bumps the version:
 
    ```bash
-   npm version 4.0.1 --no-git-tag-version   # updates package.json and package-lock.json
+   npm version 4.0.1 --no-git-tag-version   # updates package.json; bun.lock does not record the version
    ```
 
    Also set `version` and `packages[0].version` in `server.json` to the same version. That file is the MCP Registry entry.
@@ -77,7 +77,7 @@ The workflow has two jobs:
 - The tag equals `v` + `package.json` `version`. Pushing `v4.0.1` while `package.json` says `4.0.0` fails.
 - `server.json` `version` and every `packages[].version` equal that version too, so the MCP Registry entry cannot drift from npm.
 - That version is not yet on npm, and it is newer than the version the target dist-tag (`latest` or `next`) points at. Publishing passes `--tag` explicitly, which skips npm's own lower-version check, so without this an older tag would move `latest` or `next` backward.
-- `npm ci` passes under npm 12 with `strict-allow-scripts`. Any dependency install script not approved in `allowScripts` fails the release (see below).
+- `bun install --frozen-lockfile` passes, so the installed dependencies are the ones `bun.lock` records. Any dependency install script not approved in `trustedDependencies` fails the release (see below).
 - Lint, typecheck, unit tests, and a clean build pass. `npm pack` lists the tarball contents in the log.
 
 Releases run one at a time. Tags pushed while a release is running, or waiting for environment approval, queue up instead of replacing each other. GitHub does not guarantee the queue order, so if a newer tag happens to run first, the older one fails the dist-tag check rather than moving `latest` backward. Push one release tag at a time and wait for it to finish.
@@ -101,35 +101,34 @@ Deleting the tag also fires the workflow, but the job skips tag deletions, so on
 
 If the publish step itself succeeded, the version is final. npm never allows republishing a version, even after unpublishing it. Release a new patch version instead.
 
-## npm 12 rules that affect this package
+## Install rules that affect this package
 
-npm 12 changed several install defaults ([GitHub changelog](https://github.blog/changelog/2026-06-09-upcoming-breaking-changes-for-npm-v12/)). The release job pins npm 12.2.0 so it builds under the same rules users will have.
+Bun installs this repository's dependencies from `bun.lock`, the only lockfile. npm still packs and publishes the release, and users install the package with npm, where npm 12 changed several install defaults ([GitHub changelog](https://github.blog/changelog/2026-06-09-upcoming-breaking-changes-for-npm-v12/)). The release job pins npm 12.2.0.
 
-### Dependency install scripts are opt-in (`allowScripts`)
+### Dependency install scripts are opt-in (`trustedDependencies`)
 
-npm 12 no longer runs dependency `preinstall`, `install`, or `postinstall` scripts, or implicit `node-gyp` builds, unless the project approves them. This repository approves them in the `allowScripts` field of `package.json`:
+Bun runs a dependency's `preinstall`, `install`, or `postinstall` script, or an implicit `node-gyp` build, only when `trustedDependencies` in `package.json` names the package. This repository trusts none:
 
 ```json
-"allowScripts": {
-  "fsevents@2.3.2": true,
-  "fsevents@2.3.3": true
-}
+"trustedDependencies": []
 ```
 
-The entries are pinned to exact versions. When a dependency update (for example a `fsevents` bump) changes one of these versions, update the matching entry in the same pull request. Otherwise the release job's strict `npm ci` fails, and a non-strict install would skip the native build. To review and record approvals:
+Keep the empty list: without the field, Bun runs the install scripts of a built-in list of popular packages. No installed dependency has an install script today; `fsevents` ships a prebuilt binary.
+
+Bun skips an untrusted install script without failing the install, so a native build can go missing unnoticed. `bun run test:scripts` therefore fails when an installed dependency has an install script that `trustedDependencies` does not name. To review and record a decision:
 
 ```bash
-npm install-scripts ls            # list scripts and their approval state
-npm install-scripts approve fsevents   # approve and pin the resolved version
-npm rebuild fsevents                   # run the script that the earlier install skipped
-npm install-scripts deny <pkg>    # deny explicitly
+bun pm untrusted          # list the install scripts Bun skipped
+bun pm trust <pkg>        # run the script and add the package to trustedDependencies
 ```
 
-Commit the resulting `package.json` change.
+`bun pm trust` rewrites `package.json` with two-space indentation; restore the tabs, or add the name to `trustedDependencies` by hand and run `bun install`. Commit the resulting `package.json` and `bun.lock` changes.
+
+The check inspects the dependencies installed on the machine that runs it, so it covers Linux x64 in CI and in the release build. An install script in a dependency that only installs on Windows or macOS is skipped by Bun there without a report.
 
 ### What it means for users
 
-`allowScripts` in this package's own `package.json` applies only inside this repository. When users install the package, their npm 12 does not read it. No runtime dependency has an install script, so users need no flag. `fsevents` comes only from development dependencies. Adding a runtime dependency with an install script would break installs on npm 12, so avoid it.
+`trustedDependencies` in this package's own `package.json` applies only inside this repository. When users install the package, their package manager does not read it. No runtime dependency has an install script, so users need no flag. `fsevents` comes only from development dependencies. Adding a runtime dependency with an install script would break installs on npm 12, so avoid it.
 
 ### Git and remote-URL dependencies are blocked
 
@@ -137,7 +136,7 @@ Commit the resulting `package.json` change.
 
 ### Version requirements
 
-npm 12 requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and trusted publishing requires npm 11.5.1 or newer. The release job selects Node.js `^24.15.0 || >=26.0.0` and installs npm 12.2.0.
+npm 12 requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and trusted publishing requires npm 11.5.1 or newer. The release job selects Node.js `^24.15.0 || >=26.0.0` and installs npm 12.2.0. It installs dependencies and runs the package scripts with the Bun version that `packageManager` in `package.json` names.
 
 ## Staged publishing (optional)
 
@@ -162,7 +161,8 @@ The workflow's dist-tag check runs when a version is staged, not when it is appr
 | `... is already on npm` | That version was already published. Bump to a new version. |
 | `... is not newer than the current latest` (or `next`) | The tag is older than what that dist-tag already points at. Bump to a higher version. To publish a backport to an older release line, publish it by hand with a separate dist-tag, for example `npm publish --tag v3-latest`. |
 | `is not on main` | The tag points at a branch commit. Tag the merge commit on `main`. |
-| `--strict-allow-scripts: ... not covered by allowScripts` | A dependency's install script is new or its version changed. Review it, run `npm install-scripts approve <pkg>` or `deny`, and commit `package.json`. |
+| `lockfile had changes, but lockfile is frozen` | `package.json` and `bun.lock` disagree. Run `bun install` with the Bun version in `packageManager`, review the `bun.lock` change and commit it. |
+| A dependency install script is reported as untrusted | A dependency's install script is new. Review it, then run `bun pm trust <pkg>` and commit `package.json` and `bun.lock`. |
 | `Could not read the current latest dist-tag` (or `next`) | The registry lookup failed, so the release stops instead of skipping the downgrade check. Re-run the job once npm is reachable. |
 | `E404`/`ENEEDAUTH`/`403` on publish | The trusted publisher is missing, expired, or mismatched. Check the owner, repository, `release.yml`, the `npm` environment, and that `npm publish` is allowed. |
 | Publish succeeds without provenance | Provenance is generated only when both the repository and the package are public. |

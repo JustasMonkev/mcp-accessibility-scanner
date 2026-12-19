@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
+import { installScriptProblems, parseBunLock } from './bunLock.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const fixtures = [];
@@ -166,33 +167,44 @@ describe('check-pinned-deps', () => {
 });
 
 describe('check-lockfile-commit', () => {
-  const lock = packages => JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages });
-  const native = { 'node_modules/binding-linux-x64-gnu': { version: '1.0.0', optional: true, os: ['linux'], cpu: ['x64'], libc: ['glibc'] } };
+  // Bun ends every entry with a comma, the last one too.
+  const lock = packages => '{\n  "lockfileVersion": 2,\n  "packages": {\n' + Object.entries(packages).map(([path, entry]) => `    ${JSON.stringify(path)}: ${JSON.stringify(entry)},\n`).join('\n') + '  },\n}\n';
+  const locked = (id, metadata = {}, integrity = 'sha512-' + id) => [id, '', metadata, integrity];
+  const native = { 'binding-linux-x64-gnu': locked('binding-linux-x64-gnu@1.0.0', { os: 'linux', cpu: 'x64', libc: 'glibc' }) };
 
-  test('ignores commits that do not stage package-lock.json', () => {
-    const cwd = repository(lock(native));
+  test('ignores commits that do not stage bun.lock', () => {
+    const cwd = repository({ 'bun.lock': lock(native) });
     stage(cwd, 'README.md', 'docs\n');
     assert.equal(run('check-lockfile-commit.mjs', cwd).status, 0);
   });
 
   test('blocks a staged lockfile change unless ALLOW_LOCKFILE_CHANGE is set', () => {
-    const cwd = repository(lock(native));
-    stage(cwd, 'package-lock.json', lock({ ...native, 'node_modules/zod': { version: '4.6.7' } }));
+    const cwd = repository({ 'bun.lock': lock({ ...native, 'eslint/espree': locked('espree@11.2.0'), 'ws': locked('ws@8.23.0') }) });
+    stage(cwd, 'bun.lock', lock({
+      'binding-linux-x64-gnu': locked('binding-linux-x64-gnu@1.0.0', { os: 'linux', cpu: 'x64', libc: 'glibc' }, 'sha512-other'),
+      'eslint/espree': locked('espree@11.3.0'),
+      'zod': locked('zod@4.6.7'),
+    }));
     const blocked = run('check-lockfile-commit.mjs', cwd);
     assert.equal(blocked.status, 1);
-    assert.match(blocked.output, /added zod@4\.6\.7/);
+    assert.deepEqual(blocked.output.match(/^ {2}- (added|removed|changed) .*/gm), [
+      '  - changed binding-linux-x64-gnu@1.0.0 metadata',
+      '  - changed espree@11.2.0 -> espree@11.3.0',
+      '  - removed ws@8.23.0',
+      '  - added zod@4.6.7',
+    ]);
     assert.equal(run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
   });
 
   test('accepts a platform-specific package update exactly when none of its platform fields are dropped', () => {
-    const fields = { os: ['linux'], cpu: ['x64'], libc: ['musl'] };
-    const packagePath = 'node_modules/@fixture/native';
-    const cwd = repository(lock({ [packagePath]: { version: '1.0.0', ...fields } }));
+    const fields = { os: 'linux', cpu: 'x64', libc: 'musl' };
+    const packagePath = '@fixture/native';
+    const cwd = repository({ 'bun.lock': lock({ [packagePath]: locked('@fixture/native@1.0.0', fields) }) });
     // There are only eight possible field subsets; run every one.
     for (let mask = 0; mask < 8; mask++) {
       const retained = Object.keys(fields).filter((_, index) => (mask & (1 << index)) !== 0);
       const entry = Object.fromEntries(retained.map(field => [field, fields[field]]));
-      stage(cwd, 'package-lock.json', lock({ [packagePath]: { version: '1.1.0', ...entry } }));
+      stage(cwd, 'bun.lock', lock({ [packagePath]: locked('@fixture/native@1.1.0', entry) }));
       const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' });
       assert.equal(result.status, retained.length === 3 ? 0 : 1, result.output);
       for (const field of Object.keys(fields))
@@ -200,71 +212,145 @@ describe('check-lockfile-commit', () => {
     }
   });
 
+  test('rejects a platform field that becomes "none", which Bun never installs, unless it already was', () => {
+    const riscv = { os: 'linux', cpu: 'none', libc: 'glibc' };
+    const cwd = repository({ 'bun.lock': lock({ ...native, 'binding-linux-riscv64-gnu': locked('binding-linux-riscv64-gnu@1.0.0', riscv) }) });
+    const update = metadata => lock({ 'binding-linux-x64-gnu': locked('binding-linux-x64-gnu@1.1.0', metadata), 'binding-linux-riscv64-gnu': locked('binding-linux-riscv64-gnu@1.1.0', riscv) });
+    stage(cwd, 'bun.lock', update({ os: 'linux', cpu: 'x64', libc: 'glibc' }));
+    assert.equal(run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
+    for (const field of ['os', 'cpu', 'libc']) {
+      stage(cwd, 'bun.lock', update({ os: 'linux', cpu: 'x64', libc: 'glibc', [field]: 'none' }));
+      const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' });
+      assert.equal(result.status, 1, result.output);
+      assert.deepEqual(result.output.match(/^ {2}- .*/gm), [`  - binding-linux-x64-gnu changed "${field}" to "none"`]);
+    }
+  });
+
   test('distinguishes absent, malformed and unreadable committed locks from a valid base before allowing a staged replacement', () => {
     for (const state of ['no HEAD', 'no committed lock', 'malformed', 'missing blob', 'valid']) {
-      const cwd = ['no HEAD', 'no committed lock'].includes(state) ? project({}) : repository(state === 'malformed' ? '{"bad":' : lock(native));
+      const cwd = ['no HEAD', 'no committed lock'].includes(state) ? project({}) : repository({ 'bun.lock': state === 'malformed' ? '{"bad":' : lock(native) });
       if (state === 'no HEAD' || state === 'no committed lock') {
         execFileSync('git', ['init', '-q'], { cwd });
         if (state === 'no committed lock')
           execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '--no-verify', '--no-gpg-sign', '-qm', 'base'], { cwd });
       } else if (state === 'missing blob') {
-        const blob = execFileSync('git', ['rev-parse', 'HEAD:package-lock.json'], { cwd, encoding: 'utf8' }).trim();
+        const blob = execFileSync('git', ['rev-parse', 'HEAD:bun.lock'], { cwd, encoding: 'utf8' }).trim();
         rmSync(join(cwd, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
       }
       for (const malformed of [true, false]) {
-        const staged = malformed ? '{' : lock({ ...native, 'node_modules/new': { version: '2.0.0' } });
-        stage(cwd, 'package-lock.json', staged);
+        const staged = malformed ? '{' : lock({ ...native, 'new': locked('new@2.0.0') });
+        stage(cwd, 'bun.lock', staged);
         // The working copy is not the candidate being committed.
-        writeFileSync(join(cwd, 'package-lock.json'), malformed ? lock(native) : '{');
+        writeFileSync(join(cwd, 'bun.lock'), malformed ? lock(native) : '{');
         const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: 'yes' });
         const badHead = state === 'malformed' || state === 'missing blob';
         assert.equal(result.status, badHead || malformed ? 1 : 0, state + ': ' + result.output);
         if (badHead || malformed)
-          assert.match(result.output, badHead ? /at HEAD cannot be read/ : /staged package-lock.json cannot be read/);
+          assert.match(result.output, badHead ? /at HEAD cannot be read/ : /staged bun\.lock cannot be read/);
       }
     }
   });
 
-  test('rejects a staged or committed lockfile that is not JSON, and allows deleting the lockfile', () => {
-    const malformed = repository(lock(native));
-    stage(malformed, 'package-lock.json', '{ "packages": ');
-    const result = run('check-lockfile-commit.mjs', malformed, { ALLOW_LOCKFILE_CHANGE: '1' });
-    assert.equal(result.status, 1);
-    assert.match(result.output, /cannot be read as JSON/);
+  test('rejects a staged or committed lockfile that cannot be parsed, and allows deleting the lockfile', () => {
+    // Strict JSON is not enough: an entry must be the array Bun writes.
+    for (const unreadable of ['{ "packages": ', '{ "packages": { "zod": "4.6.7" } }']) {
+      const malformed = repository({ 'bun.lock': lock(native) });
+      stage(malformed, 'bun.lock', unreadable);
+      const result = run('check-lockfile-commit.mjs', malformed, { ALLOW_LOCKFILE_CHANGE: '1' });
+      assert.equal(result.status, 1);
+      assert.match(result.output, /staged bun\.lock cannot be read/);
 
-    const corruptBase = repository('{ "packages": ');
-    stage(corruptBase, 'package-lock.json', lock(native));
-    const unreadableBase = run('check-lockfile-commit.mjs', corruptBase, { ALLOW_LOCKFILE_CHANGE: '1' });
-    assert.equal(unreadableBase.status, 1);
-    assert.match(unreadableBase.output, /at HEAD cannot be read as JSON/);
+      const corruptBase = repository({ 'bun.lock': unreadable });
+      stage(corruptBase, 'bun.lock', lock(native));
+      const unreadableBase = run('check-lockfile-commit.mjs', corruptBase, { ALLOW_LOCKFILE_CHANGE: '1' });
+      assert.equal(unreadableBase.status, 1);
+      assert.match(unreadableBase.output, /at HEAD cannot be read/);
+    }
 
-    const missingBlob = repository(lock(native));
-    const blob = execFileSync('git', ['rev-parse', 'HEAD:package-lock.json'], { cwd: missingBlob, encoding: 'utf8' }).trim();
+    const missingBlob = repository({ 'bun.lock': lock(native) });
+    const blob = execFileSync('git', ['rev-parse', 'HEAD:bun.lock'], { cwd: missingBlob, encoding: 'utf8' }).trim();
     rmSync(join(missingBlob, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
-    stage(missingBlob, 'package-lock.json', lock({ ...native, 'node_modules/zod': { version: '4.6.7' } }));
+    stage(missingBlob, 'bun.lock', lock({ ...native, 'zod': locked('zod@4.6.7') }));
     assert.equal(run('check-lockfile-commit.mjs', missingBlob, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 1);
 
     const firstCommit = project({});
     execFileSync('git', ['init', '-q'], { cwd: firstCommit });
-    stage(firstCommit, 'package-lock.json', lock(native));
+    stage(firstCommit, 'bun.lock', lock(native));
     assert.equal(run('check-lockfile-commit.mjs', firstCommit, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
 
-    const removed = repository(lock(native));
-    execFileSync('git', ['rm', '-q', 'package-lock.json'], { cwd: removed });
+    const removed = repository({ 'bun.lock': lock(native) });
+    execFileSync('git', ['rm', '-q', 'bun.lock'], { cwd: removed });
+    assert.equal(run('check-lockfile-commit.mjs', removed).status, 1);
     assert.equal(run('check-lockfile-commit.mjs', removed, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
+
+    // A rename removes the lockfile too, though git would list only the new name.
+    const moved = repository({ 'bun.lock': lock(native) });
+    execFileSync('git', ['mv', 'bun.lock', 'old.lock'], { cwd: moved });
+    assert.match(run('check-lockfile-commit.mjs', moved).output, /removed binding-linux-x64-gnu@1\.0\.0/);
+  });
+
+  test('rejects a staged package-lock.json whatever the override, and allows removing one', () => {
+    const npmLock = JSON.stringify({ name: 'fixture', lockfileVersion: 3, packages: {} });
+    for (const files of [{ 'bun.lock': lock(native) }, { 'bun.lock': lock(native), 'package-lock.json': npmLock }]) {
+      const cwd = repository(files);
+      stage(cwd, 'package-lock.json', npmLock + '\n');
+      const result = run('check-lockfile-commit.mjs', cwd, { ALLOW_LOCKFILE_CHANGE: '1' });
+      assert.equal(result.status, 1);
+      assert.match(result.output, /package-lock\.json is staged, but bun\.lock is the only lockfile/);
+    }
+
+    const renamed = repository({ 'bun.lock': lock(native) });
+    execFileSync('git', ['mv', 'bun.lock', 'package-lock.json'], { cwd: renamed });
+    assert.match(run('check-lockfile-commit.mjs', renamed, { ALLOW_LOCKFILE_CHANGE: '1' }).output, /package-lock\.json is staged/);
+
+    const migration = repository({ 'package-lock.json': npmLock });
+    execFileSync('git', ['rm', '-q', 'package-lock.json'], { cwd: migration });
+    assert.equal(run('check-lockfile-commit.mjs', migration).status, 0);
+    stage(migration, 'bun.lock', lock(native));
+    assert.match(run('check-lockfile-commit.mjs', migration).output, /added binding-linux-x64-gnu@1\.0\.0/);
+    assert.equal(run('check-lockfile-commit.mjs', migration, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
   });
 });
 
-test('every locked re2 and fsevents version has its own npm install approval', () => {
-  const { allowScripts } = JSON.parse(readFileSync(join(scripts, '../package.json'), 'utf8'));
-  const { packages } = JSON.parse(readFileSync(join(scripts, '../package-lock.json'), 'utf8'));
-  for (const [path, entry] of Object.entries(packages)) {
-    const name = entry.name ?? path.split('node_modules/').at(-1);
-    if (name === 're2' || name === 'fsevents') {
-      const key = name + '@' + entry.version;
-      assert.equal(allowScripts[key], true, key);
-    }
-  }
+describe('bun.lock', () => {
+  test('reads trailing commas as Bun writes them without touching commas inside strings', () => {
+    const text = '{\n  "trustedDependencies": ["a", ],\n  "packages": {\n    "a/b": ["b@1.0.0", "", { "bin": { "b": "x,}" }, "os": "linux", }, "sha512-,]\\",]"],\n  },\n}\n';
+    assert.deepEqual(parseBunLock(text), {
+      trustedDependencies: ['a'],
+      packages: { 'a/b': { id: 'b@1.0.0', metadata: { bin: { b: 'x,}' }, os: 'linux' }, source: ['', { bin: { b: 'x,}' }, os: 'linux' }, 'sha512-,]",]'] } },
+    });
+    assert.throws(() => parseBunLock('{ "packages": { "a": ["a@1.0.0"], }'));
+    assert.throws(() => parseBunLock('{ "packages": { "a": "a@1.0.0" } }'), /entry a is not a package/);
+  });
+});
+
+describe('dependency install scripts', () => {
+  test('reports each installed script that Bun skips, and a missing trustedDependencies list', () => {
+    const files = {
+      'node_modules/.bin/hooked': '',
+      'node_modules/plain/package.json': '{"scripts":{"prepare":"tsc","test":"vitest"}}',
+      'node_modules/hooked/package.json': '{"scripts":{"postinstall":"node fetch.js"}}',
+      'node_modules/hooked/node_modules/nested/package.json': '{"scripts":{"preinstall":"a","install":"b"}}',
+      'node_modules/@scope/gyp/package.json': '{}',
+      'node_modules/@scope/gyp/binding.gyp': '{}',
+      'node_modules/@scope/own-build/package.json': '{"scripts":{"install":"make"}}',
+      'node_modules/@scope/own-build/binding.gyp': '{}',
+    };
+    const trusting = trustedDependencies => project(files, { ...manifest, trustedDependencies });
+    assert.deepEqual(installScriptProblems(trusting([])).map(problem => problem.split(' that ')[0]).sort(), [
+      '@scope/gyp has an install script (node-gyp rebuild)',
+      '@scope/own-build has an install script (install)',
+      'hooked has an install script (postinstall)',
+      'nested has an install script (preinstall, install)',
+    ]);
+    assert.deepEqual(installScriptProblems(trusting(['hooked', 'nested', '@scope/gyp', '@scope/own-build'])), []);
+    // Without the field Bun trusts its built-in list, which no review here has seen.
+    assert.match(installScriptProblems(project(files))[0], /package\.json has no trustedDependencies list/);
+  });
+
+  test('Bun runs no dependency install script that this repository has not approved', () => {
+    assert.deepEqual(installScriptProblems(join(scripts, '..')), []);
+  });
 });
 
 test('history replay distinguishes silent failures on either revision from reported violations', () => {
@@ -316,8 +402,8 @@ test('coverage rejects passing tests that miss any of the four documented thresh
     assert.match(output, new RegExp(String.raw`Coverage for ${metric} .* does not meet global threshold \(90%\)`), output);
 });
 
-function repository(lockfile) {
-  const cwd = project({ 'package-lock.json': lockfile });
+function repository(files) {
+  const cwd = project(files);
   const git = args => execFileSync('git', args, { cwd, stdio: 'ignore' });
   git(['init', '-q']);
   git(['add', '.']);

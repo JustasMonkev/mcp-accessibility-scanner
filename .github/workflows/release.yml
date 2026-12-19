@@ -80,8 +80,8 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
-      # npm 12 is pinned so installs follow its rules (dependency install scripts run only
-      # when package.json `allowScripts` approves them) and publishing supports OIDC.
+      # npm no longer installs the dependencies, but it still reads the registry and packs the
+      # release here. It stays pinned to the version the publish job uses for OIDC publishing.
       - name: Install npm 12
         run: |
           npm install -g npm@12.2.0
@@ -134,23 +134,32 @@ jobs:
             echo "dist_tag=$DIST_TAG"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+
       - name: Install dependencies
-        run: npm ci
-        env:
-          # Fail instead of warn when a dependency install script is not reviewed in allowScripts.
-          NPM_CONFIG_STRICT_ALLOW_SCRIPTS: 'true'
+        run: bun install --frozen-lockfile
+
+      # Bun skips a dependency install script that package.json `trustedDependencies` does not
+      # name, and the install still passes. These tests fail when a skipped script has no
+      # recorded review, so it stops the release.
+      - name: Test the check scripts
+        run: bun run test:scripts
+
+      - name: Check that Bun starts Vitest on Node.js
+        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
 
       - name: Install Playwright browsers
-        run: npx playwright-core install --with-deps chromium chrome
+        run: bun x playwright-core install --with-deps chromium chrome
 
       - name: Run lint
-        run: npm run lint
+        run: bun run lint
 
       - name: Run tests
-        run: npm test
+        run: bun run test
 
       - name: Build
-        run: npm run clean && npm run build
+        run: bun run clean && bun run build
 
       - name: Pack
         run: |

@@ -28,9 +28,9 @@
 	"scripts": {
 		"build": "tsc --project tsconfig.json",
 		"docker:build:multiarch": "docker buildx build --platform linux/amd64,linux/arm64 -t ${IMAGE:-ghcr.io/justasmonkev/mcp-accessibility-scanner}:latest -t ${IMAGE:-ghcr.io/justasmonkev/mcp-accessibility-scanner}:$npm_package_version --push .",
-		"lint": "oxlint --type-aware --deny-warnings . && npm run typecheck",
+		"lint": "oxlint --type-aware --deny-warnings . && bun run typecheck",
 		"typecheck": "tsc --noEmit --project tsconfig.all.json",
-		"check": "npm run lint && npm run knip && npm run check:pinned-deps && npm run check:runtime-deps && npm run check:deps-list",
+		"check": "bun run lint && bun run knip && bun run check:pinned-deps && bun run check:runtime-deps && bun run check:deps-list",
 		"check:pinned-deps": "node scripts/check-pinned-deps.mjs",
 		"check:runtime-deps": "node scripts/check-runtime-deps.mjs",
 		"check:deps-list": "node scripts/check-deps-list.mjs",
@@ -38,12 +38,12 @@
 		"prepare": "node -e \"try{require('node:child_process').execFileSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})}catch{}\"",
 		"watch": "tsc --watch --project tsconfig.json",
 		"clean": "rm -rf lib",
-		"npm-publish": "npm run clean && npm run build && npm publish",
+		"npm-publish": "bun run clean && bun run build && npm publish",
 		"test": "vitest run",
 		"test:bun": "bun --bun vitest run",
 		"test:docker": "bash ./tests/docker-smoke.sh",
-		"test:mcp": "npm run build && node .codex/run-mcp-direct-harness.mjs",
-		"test:mcp:install": "npm run build && node .codex/run-mcp-direct-harness.mjs --include-install",
+		"test:mcp": "bun run build && node .codex/run-mcp-direct-harness.mjs",
+		"test:mcp:install": "bun run build && node .codex/run-mcp-direct-harness.mjs --include-install",
 		"test:mcp:luna": "node .codex/run-mcp-tool-loop.mjs --concurrency 5",
 		"bench": "node bench/mcp-bench.mjs",
 		"bench:compare": "node bench/mcp-bench.mjs --compare",
@@ -106,6 +106,7 @@
 	"engines": {
 		"node": "^24.15.0 || >=26.15.1"
 	},
+	"packageManager": "bun@1.5.0",
 	"publishConfig": {
 		"access": "public"
 	},
@@ -115,8 +116,5 @@
 		"rollup": "^4.62.2",
 		"qs": ">=6.15.3"
 	},
-	"allowScripts": {
-		"fsevents@2.3.2": true,
-		"fsevents@2.3.3": true
-	}
+	"trustedDependencies": []
 }
