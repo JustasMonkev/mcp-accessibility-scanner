@@ -74,3 +74,23 @@ it('keeps the current document through page-initiated 204s, downloads and same-d
   expect(page.url()).toBe(`${origin}/submit`);
   expect(await requests()).toEqual(['[1] [GET] /submit', '[2] [GET] /empty', '[3] [GET] /download']);
 });
+
+it('clears HTTP diagnostics on request-less back navigation but not on history or fragment changes', async () => {
+  const { page, origin, callText, requests } = await openPage();
+  await callText('browser_navigate', { url: 'data:text/html,<title>Saved</title>' });
+  expect(await callText('browser_navigate', { url: `${origin}/submit` })).toContain('HTTP status: 409');
+  await page.evaluate(() => history.pushState({}, '', '/other?view=1'));
+  await page.evaluate(() => { location.hash = 'section'; });
+  for (const path of ['/other?view=1', '/submit']) {
+    expect(await callText('browser_navigate_back')).toContain('HTTP status: 409');
+    expect(page.url()).toBe(origin + path);
+    expect(await requests()).toEqual(['[1] [GET] /submit']);
+  }
+
+  const back = await callText('browser_navigate_back');
+  expect(back).toContain('Page Title: Saved');
+  expect.soft(back).not.toContain('HTTP status:');
+  expect.soft(await callText('browser_snapshot')).not.toContain('HTTP status:');
+  expect(await requests()).toEqual([]);
+  expect(await requests(true)).toEqual(['[1] [GET] /submit']);
+});

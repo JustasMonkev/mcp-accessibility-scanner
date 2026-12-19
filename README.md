@@ -1168,7 +1168,7 @@ Source locations use `url:line` with one-based line numbers, both here and in pa
 Large `data:` URL payloads in console messages are truncated to their media type prefix.
 
 #### `browser_network_requests`
-Lists the most recent 200 requests starting with the request that loaded the current main document, including its redirect chain. A link click, form submission, location change or `browser_navigate_back` starts a new list when the main frame commits the requested document. Iframe loads, same-document history changes, downloads and 204 responses do not reset the list or replace the document’s HTTP status.
+Lists the most recent 200 requests starting with the request that loaded the current main document, including its redirect chain. A link click, form submission, location change or `browser_navigate_back` starts a new list when the main frame commits the requested document. Returning from an HTTP page to a `data:` document starts a fresh list without carrying over the HTTP status. Iframe loads, same-document history changes, downloads and 204 responses do not reset the list or replace the document’s HTTP status.
 
 Set `all: true` to include up to 200 retained earlier requests alongside the current list, for example to review a multi-page login flow. Use the listed IDs with `browser_network_request` to inspect individual requests. When older requests in the requested range were dropped, the listing starts with a line saying how many were omitted.
 Large `data:` URL payloads in request URLs are truncated to their media type prefix.

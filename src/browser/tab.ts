@@ -22,6 +22,7 @@ import { isToolBlocked } from '../mcp/server.js';
 import { truncateDataUrls } from '../utils/dataUrl.js';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '../utils/fileUtils.js';
 import { rejectAfterTimeout, settleWithin, sleep } from '../utils/timeout.js';
+import { isHttpUrl } from '../utils/url/httpUrl.js';
 import type { FullConfig } from '../config.js';
 
 export type ModalState =
@@ -122,6 +123,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _nextRequestId = 0;
   private _navigationRequestId = 0;
   private _pendingNavigation?: PendingNavigation;
+  private _historyScope?: string;
   private _mainDocumentStatus: { status: number; statusText: string } | undefined;
   private _modalStates: ModalState[] = [];
   private _downloads: TabSnapshot['downloads'] = [];
@@ -335,29 +337,35 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _commitNavigation() {
     const pending = this._pendingNavigation;
-    if (!pending)
-      return;
     const url = withoutFragment(this.url());
-    const target = pending.request ? withoutFragment(pending.request.url()) : pending.explicit?.target;
-    const response = pending.request?.existingResponse();
-    if (url !== target && !(url.startsWith('chrome-error:') && pending.request?.failure()))
+    const parsed = URL.parse(url);
+    const scope = parsed && isHttpUrl(parsed) ? parsed.origin : parsed?.protocol;
+    const request = pending?.request;
+    const response = request?.existingResponse();
+    if (pending) {
+      const target = request ? withoutFragment(request.url()) : pending.explicit?.target;
+      if (url !== target && !(url.startsWith('chrome-error:') && request?.failure()))
+        return;
+      if (request && !response && !request.failure())
+        return;
+    } else if (!this._historyScope || scope === this._historyScope) {
       return;
-    if (pending.request && !response && !pending.request.failure())
-      return;
+    }
+    this._historyScope = scope;
     this._pendingNavigation = undefined;
-    if (pending.explicit) {
+    if (pending?.explicit) {
       pending.explicit.committed.resolve();
       this._clearConsole();
     }
-    if (pending.evicted.length)
+    if (pending?.evicted.length)
       this._requests = new Map([...this._requests, ...pending.evicted].sort(([left], [right]) => left - right));
-    const currentCount = Math.min(this._nextRequestId - pending.boundary, maxCurrentPageRequests);
+    this._navigationRequestId = pending?.boundary ?? this._nextRequestId;
+    const currentCount = Math.min(this._nextRequestId - this._navigationRequestId, maxCurrentPageRequests);
     for (const id of this._requests.keys()) {
-      if (id > pending.boundary || this._requests.size <= maxRetainedRequests + currentCount)
+      if (id > this._navigationRequestId || this._requests.size <= maxRetainedRequests + currentCount)
         break;
       this._requests.delete(id);
     }
-    this._navigationRequestId = pending.boundary;
     this._mainDocumentStatus = response ? { status: response.status(), statusText: response.statusText() } : undefined;
   }
 
