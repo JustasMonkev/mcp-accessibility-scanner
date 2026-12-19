@@ -104,10 +104,9 @@ const withoutSnapshotBox = (line: string) => line.replace(/ \[box=[^\]]+\](?='?(
 
 type PendingNavigation = {
   boundary: number;
-  target: string | undefined;
   request?: Request;
   evicted: [number, Request][];
-  committed: PromiseWithResolvers<void>;
+  explicit?: { target: string | undefined; committed: PromiseWithResolvers<void> };
 };
 
 const withoutFragment = (url: string) => url.split('#', 1)[0];
@@ -123,7 +122,6 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _nextRequestId = 0;
   private _navigationRequestId = 0;
   private _pendingNavigation?: PendingNavigation;
-  private _explicitRequests = new WeakSet<Request>();
   private _mainDocumentStatus: { status: number; statusText: string } | undefined;
   private _modalStates: ModalState[] = [];
   private _downloads: TabSnapshot['downloads'] = [];
@@ -155,12 +153,24 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this._handleConsoleMessage({ type: undefined, text, toString: () => details });
       }],
       ['request', (request: Request) => this._addRequest(request)],
-      ['response', (response: Response) => this._handleResponse(response)],
+      ['response', (response: Response) => {
+        const request = response.request();
+        if (!this.page.isClosed() && !this._requestIds.has(request))
+          this._addRequest(request);
+      }],
+      ['requestfailed', (request: Request) => {
+        if (request !== this._pendingNavigation?.request)
+          return;
+        const error = request.failure()?.errorText;
+        if (request.existingResponse() || error === 'net::ERR_ABORTED' || error === 'NS_BINDING_ABORTED' || error === 'cancelled')
+          this._pendingNavigation = undefined;
+      }],
       ['close', () => {
         pageDefaultTimeouts.delete(this.page);
         this._pendingNavigation = undefined;
         this._requests.clear();
-        this._clearCollectedArtifacts();
+        this._clearConsole();
+        this._mainDocumentStatus = undefined;
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
         this._onPageClose(this);
@@ -209,6 +219,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _downloadStarted(download: Download) {
+    const request = this._pendingNavigation?.request;
+    if (request && withoutFragment(download.url()) === withoutFragment(request.url()))
+      this._pendingNavigation = undefined;
     const entry: TabSnapshot['downloads'][number] = {
       download,
       finished: false,
@@ -224,10 +237,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     }
   }
 
-  private _clearCollectedArtifacts() {
+  private _clearConsole() {
     this._consoleMessages.length = this._recentConsoleMessages.length = 0;
     this._omittedConsoleMessages = this._omittedRecentConsoleMessages = 0;
-    this._mainDocumentStatus = undefined;
   }
 
   private _invalidateAriaSnapshot() {
@@ -244,36 +256,38 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const id = ++this._nextRequestId;
     this._requestIds.set(request, id);
     this._requests.set(id, request);
-    const pending = this._pendingNavigation;
-    if (pending && request.isNavigationRequest() && request.frame() === this.page.mainFrame()) {
-      if (pending.request && request.redirectedFrom() !== pending.request) {
-        this._pendingNavigation = undefined;
-      } else {
-        if (!pending.request)
-          pending.boundary = id - 1;
-        pending.request = request;
-        this._explicitRequests.add(request);
-      }
-    }
+    if (request.isNavigationRequest())
+      this._trackNavigation(request, id - 1);
     const evicted = id - maxCurrentPageRequests;
     if (evicted > this._navigationRequestId) {
+      const pending = this._pendingNavigation;
       const displaced = this._requests.get(evicted);
       if (pending?.request && evicted <= pending.boundary && displaced)
         pending.evicted.push([evicted, displaced]);
       this._requests.delete(evicted);
     }
-    return id;
   }
 
-  private _handleResponse(response: Response) {
-    if (this.page.isClosed())
+  private _trackNavigation(request: Request, boundary: number) {
+    let frame: Frame;
+    try {
+      frame = request.frame();
+    } catch {
       return;
-    const request = response.request();
-    const id = this._requestIds.get(request) ?? this._addRequest(request);
-    if (this._explicitRequests.has(request))
+    }
+    if (frame !== this.page.mainFrame())
       return;
-    if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo())
-      this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
+    const pending = this._pendingNavigation;
+    const previous = request.redirectedFrom();
+    if (previous && this._requestIds.has(previous)) {
+      if (pending?.request === previous)
+        pending.request = request;
+    } else if (pending && !pending.request) {
+      pending.boundary = boundary;
+      pending.request = request;
+    } else {
+      this._pendingNavigation = { boundary, request, evicted: [] };
+    }
   }
 
   async updateTitle() {
@@ -324,14 +338,17 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     if (!pending)
       return;
     const url = withoutFragment(this.url());
-    const target = pending.request ? withoutFragment(pending.request.url()) : pending.target;
+    const target = pending.request ? withoutFragment(pending.request.url()) : pending.explicit?.target;
     const response = pending.request?.existingResponse();
-    if (url !== target && !url.startsWith('chrome-error:'))
+    if (url !== target && !(url.startsWith('chrome-error:') && pending.request?.failure()))
       return;
     if (pending.request && !response && !pending.request.failure())
       return;
     this._pendingNavigation = undefined;
-    pending.committed.resolve();
+    if (pending.explicit) {
+      pending.explicit.committed.resolve();
+      this._clearConsole();
+    }
     if (pending.evicted.length)
       this._requests = new Map([...this._requests, ...pending.evicted].sort(([left], [right]) => left - right));
     const currentCount = Math.min(this._nextRequestId - pending.boundary, maxCurrentPageRequests);
@@ -341,9 +358,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       this._requests.delete(id);
     }
     this._navigationRequestId = pending.boundary;
-    this._clearCollectedArtifacts();
-    if (response)
-      this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
+    this._mainDocumentStatus = response ? { status: response.status(), statusText: response.statusText() } : undefined;
   }
 
   private async _navigateReturningOnDialog(start: () => Promise<unknown>): Promise<ModalState[]> {
@@ -368,11 +383,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const current = this.url();
     const target = URL.parse(url, current)?.href ?? url;
     const hashOnly = target.includes('#') && withoutFragment(target) === withoutFragment(current);
+    const committed = Promise.withResolvers<void>();
     const pending: PendingNavigation = {
       boundary: this._nextRequestId,
-      target: hashOnly ? undefined : withoutFragment(target),
       evicted: [],
-      committed: Promise.withResolvers<void>(),
+      explicit: { target: hashOnly ? undefined : withoutFragment(target), committed },
     };
     this._pendingNavigation = pending;
     const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<Download>();
@@ -382,7 +397,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     } catch (error) {
       if (!errorMessage(error).includes('Download is starting')) {
         if (this._pendingNavigation === pending && pending.request && !pending.request.existingResponse())
-          await settleWithin(pending.committed.promise, errorPageCommitTimeoutMs);
+          await settleWithin(committed.promise, errorPageCommitTimeoutMs);
         throw error;
       }
       if (this._pendingNavigation === pending)
@@ -401,8 +416,6 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   goBack(options?: Parameters<Page['goBack']>[0]) {
-    this._pendingNavigation = undefined;
-    this._mainDocumentStatus = undefined;
     return this.page.goBack(options);
   }
 

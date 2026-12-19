@@ -880,32 +880,45 @@ describe('Tab', () => {
   });
 
   describe('requests', () => {
+    it('lists a navigation issued before its frame exists without taking over a pending document', () => {
+      const tab = makeTab();
+      const main = navigationRequest('https://example.com/page', 200);
+      const child = { ...navigationRequest('https://example.com/child', 200), frame: () => { throw new Error('Frame is not available'); } };
+      mockPage.emit('request', { isNavigationRequest: () => false });
+      mockPage.emit('request', main);
+      mockPage.emit('request', child);
+      emitMainNav(main.url());
+      expect([...tab.requests().values()]).toEqual([main, child]);
+    });
+
     it('reports only final main-document status despite late archived, redirected and iframe responses', async () => {
       const kinds = fc.array(fc.constantFrom('old', 'redirect', 'child', 'asset'), { minLength: 1, maxLength: 16 });
       await fc.assert(fc.asyncProperty(kinds, fc.integer({ min: 200, max: 599 }), fc.boolean(), async (late, status, evict) => {
         const tab = makeTab();
-        const old = { isNavigationRequest: () => true, redirectedTo: () => null };
+        const old = navigationRequest('https://example.com/old', 503);
         mockPage.emit('request', old);
         try {
-          await tab.navigate('https://example.com/new');
-          const current = { ...old };
+          const redirect = navigationRequest('https://example.com/redirect', 302);
+          const current = navigationRequest('https://example.com/new', status, redirect);
+          mockPage.emit('request', redirect);
           mockPage.emit('request', current);
           if (evict) {
             for (let i = 0; i < 201; i++)
               mockPage.emit('request', { isNavigationRequest: () => false });
           }
-          const reply = (request: object, main: boolean, code: number) => mockPage.emit('response', {
-            request: () => request, frame: () => main ? mockPage.mainFrame() : {}, status: () => code, statusText: () => String(code),
-          });
-          reply(current, true, status);
-          for (const kind of late) {
-            const request = kind === 'old' ? old : { isNavigationRequest: () => kind !== 'asset', redirectedTo: () => kind === 'redirect' ? {} : null };
-            reply(request, kind !== 'child', 100);
-          }
+          emitResponse(current);
+          emitMainNav(current.url());
+          const replies = {
+            old, redirect,
+            child: { ...navigationRequest('https://example.com/frame', 401), frame: () => ({}) },
+            asset: { ...navigationRequest('https://example.com/style.css', 404), isNavigationRequest: () => false },
+          };
+          for (const kind of late)
+            emitResponse(replies[kind]);
           expect((await tab.captureSnapshot()).mainDocumentStatus).toEqual({ status, statusText: String(status) });
           await tab.goBack({ waitUntil: 'commit' });
           expect(mockPage.goBack).toHaveBeenLastCalledWith({ waitUntil: 'commit' });
-          expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
+          expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(status);
         } finally {
           tab.dispose();
         }
@@ -918,25 +931,42 @@ describe('Tab', () => {
       });
     });
 
-    it.each(['204', 'download', 'abort', 'hash'])('keeps the current document and ends tracking after %s', async kind => {
+    it.each(['net::ERR_ABORTED', 'NS_BINDING_ABORTED', 'cancelled', 'download'])('ignores history changes to an uncommitted URL after %s', async reason => {
+      const tab = makeTab();
+      const home = navigationRequest('https://example.com/home', 409);
+      emitResponse(home);
+      emitMainNav(home.url());
+      const url = 'https://example.com/next';
+      const request = reason === 'download' ? navigationRequest(url, 200) : { ...navigationRequest(url), failure: () => ({ errorText: reason }) };
+      mockPage.emit('request', request);
+      if (reason === 'download')
+        mockPage.emit('download', { ...makeDownload('file.txt'), url: () => url });
+      else
+        mockPage.emit('requestfailed', request);
+      emitMainNav(url + '#section');
+      expect([...tab.requests().values()]).toEqual([home, request]);
+      expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(409);
+    });
+
+    it.each(['204', '205', 'download', 'abort', 'hash'])('keeps the current document and ends tracking after %s', async kind => {
       vi.useFakeTimers();
       const tab = makeTab();
       const home = navigationRequest('https://example.com/', 201);
-      mockPage.url.mockReturnValue(home.url());
       emitResponse(home);
+      emitMainNav(home.url());
       mockPage.emit('request', { isNavigationRequest: () => false });
       mockPage.emit('console', { type: () => 'log', text: () => 'home' });
       const url = home.url() + (kind === 'hash' ? '#section' : kind);
       mockPage.goto = async () => {
         if (kind === 'hash')
           return emitMainNav(url);
-        const request = navigationRequest(url, kind === '204' ? 204 : kind === 'download' ? 200 : undefined);
+        const request = navigationRequest(url, kind === 'abort' ? undefined : kind === 'download' ? 200 : Number(kind));
         mockPage.emit('request', request);
         if (request.existingResponse())
           emitResponse(request);
         mockPage.emit('requestfailed', request);
         if (kind === 'download') {
-          mockPage.emit('download', makeDownload('report.txt'));
+          mockPage.emit('download', { ...makeDownload('report.txt'), url: () => url });
           throw new Error('Download is starting');
         }
         throw new Error('aborted');
@@ -953,7 +983,8 @@ describe('Tab', () => {
       emitResponse(click);
       emitMainNav(click.url());
       expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(403);
-      expect(tab.requests().get(1)).toBe(home);
+      expect([...tab.requests().values()]).toEqual([click]);
+      expect(tab.requests(true).get(1)).toBe(home);
       expect(tab.consoleMessages().map(message => message.text)).toEqual(['home']);
       expect(vi.getTimerCount()).toBe(0);
     });
@@ -988,13 +1019,13 @@ describe('Tab', () => {
       expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(404);
     });
 
-    it('ignores a history update to the pending URL before its response and archives a full page', async () => {
+    it.each(['explicit', 'page'])('ignores history changes before a pending %s navigation responds and archives a full page', async source => {
       const tab = makeTab();
       for (let index = 0; index < 200; ++index)
         mockPage.emit('request', { isNavigationRequest: () => false });
       mockPage.emit('console', { type: () => 'log', text: () => 'old' });
       const request = navigationRequest('https://example.com/slow', 202);
-      mockPage.goto = async () => {
+      const navigate = () => {
         const response = vi.spyOn(request, 'existingResponse').mockReturnValue(null);
         mockPage.emit('request', request);
         emitMainNav(request.url() + '#fragment');
@@ -1002,9 +1033,15 @@ describe('Tab', () => {
         expect(tab.requests().size).toBe(200);
         response.mockRestore();
         emitResponse(request);
-        emitMainNav(request.url());
+        emitMainNav(request.url() + '#destination');
       };
-      await tab.navigate(request.url());
+      if (source === 'explicit') {
+        mockPage.goto = navigate;
+        await tab.navigate(request.url());
+      } else {
+        navigate();
+      }
+      expect(tab.consoleMessages()).toHaveLength(source === 'explicit' ? 0 : 1);
       expect(tab.requests(true).size).toBe(201);
       expect([...tab.requests().keys()]).toEqual([201]);
       expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(202);
@@ -1035,8 +1072,10 @@ describe('Tab', () => {
     it('archives the previous page when an error document commits after goto rejects', async () => {
       vi.useFakeTimers();
       const tab = makeTab();
-      emitResponse(navigationRequest('https://example.com/', 201));
-      const failed = { url: () => 'https://example.com/failed', failure: () => ({ errorText: 'net::ERR_FAILED' }) };
+      const home = navigationRequest('https://example.com/', 201);
+      emitResponse(home);
+      emitMainNav(home.url());
+      const failed = { isNavigationRequest: () => false, url: () => 'https://example.com/failed', failure: () => ({ errorText: 'net::ERR_FAILED' }) };
       mockPage.emit('request', failed);
       mockPage.emit('requestfailed', failed);
       mockPage.emit('console', { type: () => 'log', text: () => 'old' });
@@ -1062,7 +1101,7 @@ describe('Tab', () => {
       const old = { url: () => 'https://example.com/old', isNavigationRequest: () => false };
       mockPage.emit('request', old);
       await tab.navigate('https://example.com/new');
-      mockPage.emit('request', { url: () => 'https://example.com/new' });
+      mockPage.emit('request', { url: () => 'https://example.com/new', isNavigationRequest: () => false });
       if (action === 'dispose') {
         tab.dispose();
       } else {
@@ -1076,14 +1115,15 @@ describe('Tab', () => {
 
     it('retains responses for requests that started before the tab was attached', async () => {
       const tab = makeTab();
-      const request = { isNavigationRequest: () => true, redirectedTo: () => null };
-      const response = { request: () => request, frame: () => mockPage.mainFrame(), status: () => 402, statusText: () => 'Payment Required' };
+      const request = navigationRequest('https://example.com/payment', 402);
 
-      mockPage.emit('response', response);
+      emitResponse(request);
       expect([...tab.requests().keys()]).toEqual([1]);
       expect(tab.request(1)).toBe(request);
-      expect((await tab.captureSnapshot()).mainDocumentStatus).toEqual({ status: 402, statusText: 'Payment Required' });
-      mockPage.emit('response', response);
+      expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
+      emitMainNav(request.url());
+      expect((await tab.captureSnapshot()).mainDocumentStatus).toEqual({ status: 402, statusText: '402' });
+      emitResponse(request);
       expect([...tab.requests(true).keys()]).toEqual([1]);
       mockPage.emit('request', { isNavigationRequest: () => false });
       expect([...tab.requests().keys()]).toEqual([1, 2]);

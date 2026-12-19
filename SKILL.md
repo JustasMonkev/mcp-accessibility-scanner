@@ -260,8 +260,8 @@ Evaluation results are pretty-printed JSON for JSON-compatible values; other val
 
 | Tool | Description |
 |------|-------------|
-| `browser_console_messages` | Get all console messages; source locations use one-based line numbers, as in snapshot console snippets |
-| `browser_network_requests` | List requests since explicit navigation with stable tab-local IDs; `{"all": true}` also includes up to 200 earlier requests. Poll with `afterId` set to the last listed ID; optionally bound the page with `limit`. |
+| `browser_console_messages` | Get up to 200 messages since the last explicit `browser_navigate` that loaded a new document; source locations use one-based line numbers, as in snapshot console snippets |
+| `browser_network_requests` | List up to 200 requests for the current main document, including redirects, with stable tab-local IDs; `{"all": true}` also includes up to 200 earlier requests. Poll with `afterId` set to the last listed ID; optionally bound the page with `limit`. |
 | `browser_network_request` | Get credential-redacted headers and body metadata using a retained request ID: `{"index": 3}` |
 
 ### Optional Tools (require `--caps`)
