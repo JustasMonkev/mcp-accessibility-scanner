@@ -1482,6 +1482,19 @@ On 1.65.0 Chromium, touch properties survived full-page and element screenshots
 and navigation, and the retry scrolled once. The recorder gate alone does not
 verify these.
 
+For [#451](https://github.com/JustasMonkev/mcp-accessibility-scanner/issues/451),
+run this opt-in check with the candidate `playwright-core` installed:
+
+```bash
+PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install --only-shell chromium firefox webkit
+node --test tests/tooling/accessible-name-probe.mjs
+```
+
+In all three engines, AI snapshots and role locators must use `aria-label`
+when `aria-labelledby` yields only whitespace, but prefer real referenced text.
+The fallback assertions fail on 1.66.0 and 1.66.1. This probe runs separately
+from `npm test` until a stable release includes [Playwright #44787](https://github.com/microsoft/playwright/pull/44787).
+
 Tests that characterize a known upstream deviation name the exact paired versions
 on which it was measured; any other version must show the intended behavior. The
 1.65.0 upgrade proved the fixes for the WebKit nested-`<details>` leak (#246),
