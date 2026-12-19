@@ -1219,7 +1219,8 @@ Cancelling an MCP request stops its pending timer or text waits and releases the
 Wait for text to appear/disappear or time to pass.
 - Parameters: `time` (optional), `text` (optional), `textGone` (optional)
 - `time` is in seconds, must be non-negative, and is capped at 30. `0` is treated the same as omitting it. Generated code uses the capped delay; time-only results report seconds and disclose when the requested delay exceeded the cap.
-- When `text` and `textGone` are both provided, the call resolves on whichever happens first (text appears or the other text disappears) and reports which one it waited for. The other wait is cancelled, and the generated code replays both as a `Promise.race` that cancels its loser the same way.
+- Like snapshots, text waits include the main frame and all attached iframes, including nested cross-origin frames. `text` succeeds when any frame has a visible match. `textGone` succeeds only when no frame has a visible match. Newly attached frames are checked and detached frames stop counting.
+- When both conditions are provided, the first one observed wins. The result reports which text it waited for. The tool and generated Playwright code both stop polling the other condition.
 - When `time` is combined with `text` or `textGone`, it is applied as the (capped) timeout for those waits instead of running as a separate delay; on its own, `time` still just waits out the duration.
 
 #### `browser_handle_dialog`

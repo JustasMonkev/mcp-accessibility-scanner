@@ -102,9 +102,11 @@ describe('Tab', () => {
       const second = makeTab(new Proxy(mockContext, {}));
       expect(mockPage.setDefaultNavigationTimeout).not.toHaveBeenCalled();
       expect(mockPage.setDefaultTimeout).not.toHaveBeenCalled();
+      expect(second.defaultTimeout()).toBe(65000);
       expect(second.operationTimeout()).toBe(65000);
 
       second.setDefaultTimeout(0);
+      expect(first.defaultTimeout()).toBe(0);
       expect([first.operationTimeout(), second.operationTimeout()]).toEqual([5000, 5000]);
       first.setDefaultTimeout(45000);
       expect([first.operationTimeout(), second.operationTimeout()]).toEqual([45000, 45000]);
