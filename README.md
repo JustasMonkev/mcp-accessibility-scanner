@@ -1379,6 +1379,11 @@ Chained type assertions are rejected in `src/**/*.ts`, and module mocking is
 rejected in `tests/**/*.integration.test.ts`. Oxlint also checks for accumulating
 spreads. When updating Oxlint, keep `@oxlint/plugins` pinned to the same version.
 
+`npm run test:bun` runs the same Vitest suite on Bun 1.5 or later instead of Node.
+It is a development check only: the published CLI, CI and the Docker image run on
+Node. Playwright names an API call from its stack trace, so an error that reads
+`page.goto: Timeout` on Node reads `goto: Timeout` on Bun.
+
 `npm run knip` checks the server's sources, tests, benchmarks and tooling.
 
 `npm run check` runs every static check CI runs: oxlint, `tsc`, knip, exact dependency

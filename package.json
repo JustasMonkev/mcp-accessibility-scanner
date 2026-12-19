@@ -40,6 +40,7 @@
 		"clean": "rm -rf lib",
 		"npm-publish": "npm run clean && npm run build && npm publish",
 		"test": "vitest run",
+		"test:bun": "bun --bun vitest run",
 		"test:docker": "bash ./tests/docker-smoke.sh",
 		"test:mcp": "npm run build && node .codex/run-mcp-direct-harness.mjs",
 		"test:mcp:install": "npm run build && node .codex/run-mcp-direct-harness.mjs --include-install",

@@ -41,7 +41,7 @@ if (options.compare) {
   // process.exit() drops whatever is still buffered, and stdout is only
   // synchronous on a TTY - piped into anything that applies backpressure, the
   // tail of the table is simply lost. Wait for the writes to drain first.
-  await new Promise(resolve => process.stdout.write('', resolve));
+  await new Promise(resolve => process.stdout.end(resolve));
   process.exit(0);
 }
 if (!!options.server !== !!options.lib)

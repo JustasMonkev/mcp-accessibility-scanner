@@ -55,8 +55,9 @@ describe('browser_install platform selection', () => {
   beforeEach(() => {
     mocks.fork.mockReset().mockImplementation(() => {
       const child = new ChildProcess();
-      child.stdout = new PassThrough();
-      child.stderr = new PassThrough();
+      // Bun exposes these as getters, so they cannot be assigned.
+      Object.defineProperty(child, 'stdout', { value: new PassThrough() });
+      Object.defineProperty(child, 'stderr', { value: new PassThrough() });
       queueMicrotask(() => child.emit('close', 0));
       return child;
     });
@@ -84,7 +85,7 @@ describe('browser_install platform selection', () => {
   it.each(['spawn', 'exit'])('reports installer %s failures', async failure => {
     mocks.fork.mockImplementationOnce(() => {
       const child = new ChildProcess();
-      child.stderr = new PassThrough();
+      Object.defineProperty(child, 'stderr', { value: new PassThrough() });
       queueMicrotask(() => {
         if (failure === 'spawn') {
           child.emit('error', new Error('spawn failed'));
