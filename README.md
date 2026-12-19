@@ -1002,6 +1002,8 @@ AI snapshots mark a visually present subtree excluded from accessibility queries
   - When `compress` is true, repeated non-interactive ARIA snapshot nodes are collapsed in the rendered response when a repeated structural pattern appears more than 100 times. The first 10 examples of each collapsed pattern are kept. Siblings with different nested role sequences are separate patterns: a late card with a status where the others have a paragraph is not hidden by their count. This is a structural sample, not a lossless copy of names or text.
   - Use `browser_evaluate()` to retrieve the full uncompressed list when needed.
   - When `boxes` is true, each element includes `[box=x,y,width,height]` in viewport-relative CSS pixels.
+    **Iframe limitation:** Playwright 1.66.0 and 1.66.1 report elements inside iframes relative to the frame, not the main viewport. Do not pass those coordinates to `browser_mouse_click_xy`. In Chromium, cross-origin locator clicks can also miss the center by the iframe's border and padding.
+    Before upgrading Playwright, install its matching Chromium with `npx playwright-core install chromium --only-shell` and run `node --test tests/tooling/iframe-coordinates-probe.mjs`. This opt-in check fails on both versions above. It requires main-viewport boxes, centered clicks and hidden-frame handling in nested same-origin and cross-origin frames.
 
 #### `browser_find`
 Search the current page accessibility snapshot without returning the full snapshot.
