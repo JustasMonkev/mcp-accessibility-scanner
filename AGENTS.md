@@ -6,7 +6,7 @@
 - Use named Playwright type imports (e.g. `Page`, `Browser`, `Request`, `Response`); never use namespace-qualified Playwright types like `playwright.Page` (enforced by `anti-slop/no-playwright-namespace-types`).
 - Use descriptive identifier and callback parameter names in `src/` (e.g. `candidate => ...`, not `c => ...`; enforced by `id-length`).
 - Do not rename the published package, binary name, or exported tool names unless explicitly requested.
-- Update `README.md` when user-facing behavior, commands, configuration, or tool surfaces change.
+- Before editing `README.md`, ask the user for permission and wait for explicit approval unless they already requested or approved that edit.
 - Prefer editing source files in `src/`; do not hand-edit generated files in `lib/`.
 - `src/tools/`: MCP tool implementations: `audits/` (accessibility scans and audits, with `audits/interaction/` for caller-defined scenarios), `page/` (page interaction and inspection), `browser/` (browser, tab, session and install control); `tool.ts` and `utils.ts` are shared by all of them.
 - `src/browser/`: browser lifecycle: context factory, browser sessions, context, tabs, session log and input recording.

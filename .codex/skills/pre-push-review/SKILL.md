@@ -108,7 +108,7 @@ False positives matter as much as false negatives — several findings were "thi
 
 ## 11. Docs and contract sync
 
-AGENTS.md requires README updates for user-facing changes, and Codex enforces it:
+Check whether user-facing changes affect the docs. Follow the README approval rule in `AGENTS.md` before editing `README.md`:
 
 - Grep `README.md` and `SKILL.md` for every flag, field, tool output line, or behavior you changed. A report field you renamed (`sessionLoss` → `sessionLosses`) leaves recipes reading an absent field.
 - Docs must describe what the code *does*: don't claim the harness builds first when it doesn't, or document an install command that also runs the full harness.
