@@ -13,7 +13,9 @@ WORKDIR /app
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile
+COPY scripts/bunLock.mjs scripts/check-trusted-dependencies.mjs scripts/
+# The check stops the build before Bun runs the install script of an unreviewed version.
+RUN bun scripts/check-trusted-dependencies.mjs && bun install --frozen-lockfile
 
 COPY . .
 # `bun install --production` leaves installed devDependencies in place, so remove them first.

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
-import { installScriptProblems, parseBunLock } from './bunLock.mjs';
+import { installScriptProblems, parseBunLock, trustedDependencyProblems } from './bunLock.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const fixtures = [];
@@ -348,8 +348,22 @@ describe('dependency install scripts', () => {
     assert.match(installScriptProblems(project(files))[0], /package\.json has no trustedDependencies list/);
   });
 
+  test('a trusted package needs a recorded review for every version the lockfile holds', () => {
+    const packages = { 'hooked': ['hooked@1.0.0', '', {}, 'sha512-a'], 'app/hooked': ['hooked@2.0.0', '', {}, 'sha512-b'], '@scope/gyp': ['@scope/gyp@3.0.0', '', {}, 'sha512-c'], 'plain': ['plain@1.0.0', '', {}, 'sha512-d'] };
+    const trusting = trustedDependencies => project({ 'bun.lock': JSON.stringify({ packages }) }, { ...manifest, trustedDependencies });
+    const unreviewed = (directory, reviewed) => trustedDependencyProblems(directory, reviewed).map(problem => problem.split(' ')[0]).sort();
+    assert.deepEqual(unreviewed(trusting(['hooked', '@scope/gyp']), ['hooked@1.0.0']), ['@scope/gyp@3.0.0', 'hooked@2.0.0']);
+    assert.deepEqual(unreviewed(trusting(['hooked', '@scope/gyp']), ['hooked@1.0.0', 'hooked@2.0.0', '@scope/gyp@3.0.0']), []);
+    assert.deepEqual(unreviewed(trusting([]), []), []);
+    assert.match(trustedDependencyProblems(project({ 'bun.lock': JSON.stringify({ packages }) }))[0], /package\.json has no trustedDependencies list/);
+    assert.equal(run('check-trusted-dependencies.mjs', trusting(['hooked'])).status, 1);
+    assert.equal(run('check-trusted-dependencies.mjs', trusting([])).status, 0);
+  });
+
   test('Bun runs no dependency install script that this repository has not approved', () => {
-    assert.deepEqual(installScriptProblems(join(scripts, '..')), []);
+    const repositoryRoot = join(scripts, '..');
+    assert.deepEqual(trustedDependencyProblems(repositoryRoot), []);
+    assert.deepEqual(installScriptProblems(repositoryRoot), []);
   });
 });
 

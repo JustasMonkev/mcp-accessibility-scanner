@@ -166,6 +166,23 @@ jobs:
           mkdir release
           npm pack --pack-destination release
 
+      # Bun installs Git and remote-tarball dependencies that npm 12 refuses by default. Installing
+      # the packed tarball with npm 12 finds one here, before the package is uploaded for publishing.
+      - name: Install the packed tarball as an npm 12 consumer
+        run: |
+          TARBALLS=(release/*.tgz)
+          if [ "${#TARBALLS[@]}" -ne 1 ] || [ ! -f "${TARBALLS[0]}" ]; then
+            echo "::error::Expected exactly one package tarball, found: ${TARBALLS[*]}"
+            exit 1
+          fi
+          tarball="$PWD/${TARBALLS[0]}"
+          consumer="$RUNNER_TEMP/npm-consumer"
+          mkdir "$consumer"
+          cd "$consumer"
+          echo '{"private":true}' > package.json
+          npm install --no-audit --no-fund "$tarball"
+          npx --no-install mcp-accessibility-scanner --version
+
       - name: Upload package
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

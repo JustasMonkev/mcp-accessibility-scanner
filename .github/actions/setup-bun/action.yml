@@ -4,7 +4,8 @@ description: >-
   `bun` on PATH. Bun installs the dependencies and runs the package scripts; the tests
   and the published CLI still run on the Node.js the job selected. Call this after the
   repository is checked out: it fails when bun.lock is missing, because
-  `bun install --frozen-lockfile` then installs unlocked versions instead of failing.
+  `bun install --frozen-lockfile` then installs unlocked versions instead of failing, and
+  when a dependency trusted to run its install script is locked at an unreviewed version.
 
 # To change the Bun version, update the version and every checksum below, the Bun image in
 # Dockerfile and `packageManager` in package.json. The steps fail when `packageManager`
@@ -81,6 +82,8 @@ runs:
           exit 1
         fi
         echo "Verified $bun_package $BUN_VERSION SHA256=$actual_sha256"
+        # Before `bun install` can run an install script: every trusted version must be reviewed.
+        "$bun_directory/bun" scripts/check-trusted-dependencies.mjs
         echo "$bun_directory" >> "$GITHUB_PATH"
 
     # Bun 1.5.0 ships the same bun.exe in its x64 and x64-baseline packages, so there is no
@@ -120,4 +123,7 @@ runs:
         $installedArchitecture = & $bunExecutable -p process.arch
         if ($LASTEXITCODE -ne 0 -or $installedArchitecture -ne $architecture) { throw "Expected Bun for $architecture, found '$installedArchitecture'" }
         Write-Host "Verified $bunPackage $bunVersion ($installedArchitecture) SHA256=$actualSha256"
+        # Before `bun install` can run an install script: every trusted version must be reviewed.
+        & $bunExecutable scripts/check-trusted-dependencies.mjs
+        if ($LASTEXITCODE -ne 0) { throw 'A trusted dependency version has no recorded review' }
         $bunDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append

@@ -36,13 +36,34 @@ function withoutTrailingCommas(text) {
   return json;
 }
 
+// `trustedDependencies` approves a package name for every version. Each `name@version` here records the version
+// whose install script was reviewed, so an update needs a new review before Bun runs the new script.
+export const reviewedInstallScripts = [];
+
+// Without the field Bun trusts a built-in list of popular packages instead.
+const missingTrustList = 'package.json has no trustedDependencies list, so Bun runs the install scripts of its built-in list. Add "trustedDependencies": [].';
+
+// Needs only package.json and bun.lock, so it can run before `bun install` runs any install script.
+export function trustedDependencyProblems(projectDirectory, reviewed = reviewedInstallScripts) {
+  const { trustedDependencies } = JSON.parse(readFileSync(join(projectDirectory, 'package.json'), 'utf8'));
+  if (!Array.isArray(trustedDependencies))
+    return [missingTrustList];
+  const { packages } = parseBunLock(readFileSync(join(projectDirectory, 'bun.lock'), 'utf8'));
+  const problems = [];
+  for (const id of new Set(Object.values(packages).map(entry => entry.id))) {
+    // The name ends at the first `@` after a possible scope prefix.
+    if (trustedDependencies.includes(id.slice(0, id.indexOf('@', 1))) && !reviewed.includes(id))
+      problems.push(`${id} is trusted to run its install script, but that version has no recorded review. Review the script, then add '${id}' to reviewedInstallScripts in scripts/bunLock.mjs.`);
+  }
+  return problems;
+}
+
 // Bun runs a dependency's install script only when `trustedDependencies` in package.json names the package, and
 // skips the others without failing the install, so a skipped native build would go unnoticed.
 export function installScriptProblems(projectDirectory) {
   const { trustedDependencies } = JSON.parse(readFileSync(join(projectDirectory, 'package.json'), 'utf8'));
-  // Without the field Bun trusts a built-in list of popular packages instead.
   if (!Array.isArray(trustedDependencies))
-    return ['package.json has no trustedDependencies list, so Bun runs the install scripts of its built-in list. Add "trustedDependencies": [].'];
+    return [missingTrustList];
   const problems = [];
   for (const [name, directory] of installedPackages(join(projectDirectory, 'node_modules'))) {
     const { scripts = {} } = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
@@ -51,7 +72,7 @@ export function installScriptProblems(projectDirectory) {
     if (!scripts.preinstall && !scripts.install && existsSync(join(directory, 'binding.gyp')))
       events.push('node-gyp rebuild');
     if (events.length > 0 && !trustedDependencies.includes(name))
-      problems.push(`${name} has an install script (${events.join(', ')}) that Bun skips. Review it, then run \`bun pm trust ${name}\` to add it to trustedDependencies in package.json.`);
+      problems.push(`${name} has an install script (${events.join(', ')}) that Bun skips. Review it, then add ${name} to trustedDependencies in package.json and its locked version to reviewedInstallScripts in scripts/bunLock.mjs.`);
   }
   return problems;
 }

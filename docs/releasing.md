@@ -77,8 +77,9 @@ The workflow has two jobs:
 - The tag equals `v` + `package.json` `version`. Pushing `v4.0.1` while `package.json` says `4.0.0` fails.
 - `server.json` `version` and every `packages[].version` equal that version too, so the MCP Registry entry cannot drift from npm.
 - That version is not yet on npm, and it is newer than the version the target dist-tag (`latest` or `next`) points at. Publishing passes `--tag` explicitly, which skips npm's own lower-version check, so without this an older tag would move `latest` or `next` backward.
-- `bun install --frozen-lockfile` passes, so the installed dependencies are the ones `bun.lock` records. Any dependency install script not approved in `trustedDependencies` fails the release (see below).
+- `bun install --frozen-lockfile` passes, so the installed dependencies are the ones `bun.lock` records. Any dependency install script not approved in `trustedDependencies` fails the release, and so does a trusted dependency locked at a version without a recorded review (see below).
 - Lint, typecheck, unit tests, and a clean build pass. `npm pack` lists the tarball contents in the log.
+- The packed tarball installs with npm 12 in an empty project and the installed CLI prints its version, so a dependency source that npm 12 refuses stops the release before upload.
 
 Releases run one at a time. Tags pushed while a release is running, or waiting for environment approval, queue up instead of replacing each other. GitHub does not guarantee the queue order, so if a newer tag happens to run first, the older one fails the dist-tag check rather than moving `latest` backward. Push one release tag at a time and wait for it to finish.
 
@@ -124,6 +125,8 @@ bun pm trust <pkg>        # run the script and add the package to trustedDepende
 
 `bun pm trust` rewrites `package.json` with two-space indentation; restore the tabs, or add the name to `trustedDependencies` by hand and run `bun install`. Commit the resulting `package.json` and `bun.lock` changes.
 
+`trustedDependencies` names a package, not a version, so on its own an approval would carry over to every later version. Record each reviewed version as `name@version` in `reviewedInstallScripts` in `scripts/bunLock.mjs`. `scripts/check-trusted-dependencies.mjs` reads only `package.json` and `bun.lock` and fails when a trusted package is locked at a version that is not listed. CI, the release build and the Docker build run it before `bun install`, so an updated dependency cannot run a new install script until someone reviews it and adds the new version. `bun run test:scripts` runs the same check. A local `bun install` does not run it first.
+
 The check inspects the dependencies installed on the machine that runs it, so it covers Linux x64 in CI and in the release build. An install script in a dependency that only installs on Windows or macOS is skipped by Bun there without a report.
 
 ### What it means for users
@@ -132,7 +135,7 @@ The check inspects the dependencies installed on the machine that runs it, so it
 
 ### Git and remote-URL dependencies are blocked
 
-`allow-git` and `allow-remote` now default to `none`. All dependencies of this package come from the npm registry, so nothing changes here. Keep it that way, because a git or tarball-URL dependency would make the package fail to install for npm 12 users.
+`allow-git` and `allow-remote` now default to `none`. All dependencies of this package come from the npm registry, so nothing changes here. Keep it that way, because a git or tarball-URL dependency would make the package fail to install for npm 12 users. Bun installs such dependencies without complaint, so the release build installs the packed tarball with npm 12 before uploading it.
 
 ### Version requirements
 
@@ -162,7 +165,9 @@ The workflow's dist-tag check runs when a version is staged, not when it is appr
 | `... is not newer than the current latest` (or `next`) | The tag is older than what that dist-tag already points at. Bump to a higher version. To publish a backport to an older release line, publish it by hand with a separate dist-tag, for example `npm publish --tag v3-latest`. |
 | `is not on main` | The tag points at a branch commit. Tag the merge commit on `main`. |
 | `lockfile had changes, but lockfile is frozen` | `package.json` and `bun.lock` disagree. Run `bun install` with the Bun version in `packageManager`, review the `bun.lock` change and commit it. |
-| A dependency install script is reported as untrusted | A dependency's install script is new. Review it, then run `bun pm trust <pkg>` and commit `package.json` and `bun.lock`. |
+| A dependency install script is reported as untrusted | A dependency's install script is new. Review it, then run `bun pm trust <pkg>`, add its `name@version` to `reviewedInstallScripts` in `scripts/bunLock.mjs`, and commit. |
+| A trusted dependency version has no recorded review | A trusted dependency was updated. Review the new version's install script, then add its `name@version` to `reviewedInstallScripts` in `scripts/bunLock.mjs`. |
+| `EALLOWGIT` or `EALLOWREMOTE` when installing the packed tarball | A runtime dependency comes from a Git or tarball URL, which npm 12 refuses. Use a registry version. |
 | `Could not read the current latest dist-tag` (or `next`) | The registry lookup failed, so the release stops instead of skipping the downgrade check. Re-run the job once npm is reachable. |
 | `E404`/`ENEEDAUTH`/`403` on publish | The trusted publisher is missing, expired, or mismatched. Check the owner, repository, `release.yml`, the `npm` environment, and that `npm publish` is allowed. |
 | Publish succeeds without provenance | Provenance is generated only when both the repository and the package are public. |
