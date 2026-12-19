@@ -153,7 +153,7 @@ Images built from this Dockerfile include `tini` as an init process; Docker's `-
 #### Docker smoke test
 
 ```bash
-npm run test:docker
+bun run test:docker
 ```
 
 ### Installation in VS Code
@@ -355,7 +355,7 @@ Use the default configuration for sign-in, clicks, typing, dialogs, uploads, scr
 | Default | 37 | 54,049 bytes |
 | Compact | 10 | 24,747 bytes |
 
-Measured over stdio with scanner 5.0.1, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 54.2% cut is in discovery bytes, not per-turn tokens. Reproduce it with `npm run build && node bench/tool-surface-bench.mjs`.
+Measured over stdio with scanner 5.0.1, before navigation, with no extra `--caps`: UTF-8 bytes of `JSON.stringify(await client.listTools())`. The 54.2% cut is in discovery bytes, not per-turn tokens. Reproduce it with `bun run build && node bench/tool-surface-bench.mjs`.
 
 #### Configuration Options
 
@@ -1383,15 +1383,20 @@ The [domain glossary](CONTEXT.md) defines browser and audit terminology. See the
 [architecture decisions](docs/decisions/003-deep-module-ownership.md) for resource
 ownership, measurement lifetimes and proxy relay constraints.
 
+Development needs [Bun](https://bun.com/) 1.5.0, the version `packageManager` in
+`package.json` pins, and Node.js `^24.15.0 || >=26.15.1`. Bun installs the dependencies
+from `bun.lock` and runs the package scripts. The build, the checks and `bun run test`
+still run on Node.js, the runtime of the published CLI.
+
 Clone and set up the project:
 ```bash
 git clone https://github.com/JustasMonkev/mcp-accessibility-scanner.git
 cd mcp-accessibility-scanner
-npm install
+bun install --frozen-lockfile
 ```
 
-Run `npm run lint` before submitting a change. It runs type-aware Oxlint and
-`npm run typecheck`, and fails on Oxlint warnings as well as errors. TypeScript
+Run `bun run lint` before submitting a change. It runs type-aware Oxlint and
+`bun run typecheck`, and fails on Oxlint warnings as well as errors. TypeScript
 checks the scanner, tests and tooling together using `tsconfig.all.json` without
 emitting files. The build still compiles only `src/` using `tsconfig.json`.
 The scanner adopts [selected rules from OpenClaw](https://github.com/openclaw/openclaw/blob/b894fe5e3729482eeab747b5758bd79acb2511d1/.oxlintrc.json).
@@ -1406,28 +1411,30 @@ Chained type assertions are rejected in `src/**/*.ts`, and module mocking is
 rejected in `tests/**/*.integration.test.ts`. Oxlint also checks for accumulating
 spreads. When updating Oxlint, keep `@oxlint/plugins` pinned to the same version.
 
-`npm run test:bun` runs the same Vitest suite on Bun 1.5.0 or later instead of Node.
+`bun run test:bun` runs the same Vitest suite on Bun 1.5.0 or later instead of Node.
 CI runs it on Linux with Bun 1.5.0. The published CLI keeps its `node` shebang and
 the Docker image runs on Node; [Running on Bun](#running-on-bun) covers the opt-in
 command and the difference in Playwright error names.
 
-`npm run knip` checks the server's sources, tests, benchmarks and tooling.
+`bun run knip` checks the server's sources, tests, benchmarks and tooling.
 
-`npm run check` runs every static check CI runs: oxlint, `tsc`, knip, exact dependency
+`bun run check` runs every static check CI runs: oxlint, `tsc`, knip, exact dependency
 versions, runtime imports declared in `dependencies`, and the module boundaries in
 `src/**/DEPS.list`. The Static analysis workflow also runs it daily on the default branch.
-`npm run test:scripts` tests those check scripts. `npm install`
-enables a pre-commit hook (`.githooks/pre-commit`) that runs `npm run check` and asks
-for `ALLOW_LOCKFILE_CHANGE=1` before a `package-lock.json` change is committed.
+`bun run test:scripts` tests those check scripts. `bun install`
+enables a pre-commit hook (`.githooks/pre-commit`) that runs `bun run check`, asks
+for `ALLOW_LOCKFILE_CHANGE=1` before a `bun.lock` change is committed, and rejects a
+`package-lock.json`: `bun.lock` is the only lockfile.
 `node bench/checks-history.mjs` replays the checks over `main`'s history.
 
-`npm run test:coverage` enforces 90% statements, branches, functions and lines
+`bun run test:coverage` enforces 90% statements, branches, functions and lines
 using Vitest's `coverage.thresholds`. It exits nonzero when any target is missed,
 even if every test passes. The current suite is below these targets. Coverage
 includes runtime TypeScript under `src/`, including the browser tools, MCP
 transports and editor providers. To write reports when tests fail, run
-`npx vitest run --coverage.enabled --coverage.reportOnFailure`.
-`npm test` runs the tests without enforcing coverage. The [regression property index](docs/historical-regression-properties.md) maps historical fixes to their test suites and explains how to replay a failing seed.
+`bun x vitest run --coverage.enabled --coverage.reportOnFailure`.
+`bun run test` runs the tests on Node.js without enforcing coverage; `bun test`, without
+`run`, starts Bun's own test runner, which this project does not use. The [regression property index](docs/historical-regression-properties.md) maps historical fixes to their test suites and explains how to replay a failing seed.
 
 The default report measures code in Vitest's test workers. `src/program.ts`, `src/programRuntime.ts` and
 `src/vscode/main.ts` can show 0% because the built entry points run in child
@@ -1496,8 +1503,8 @@ Install the pinned Chromium browser, then run the real recorder gate alongside
 its failure and concurrency tests:
 
 ```bash
-npx playwright-core install chromium
-npx vitest run tests/browser/recording/recorder.integration.test.ts tests/browser/context.test.ts tests/browser/browserSessions.test.ts tests/browser/launch/browserContextFactory.test.ts tests/tools/session/tools-recorder.test.ts tests/browser/recording/sessionLog.test.ts
+bun x playwright-core install chromium
+bun x vitest run tests/browser/recording/recorder.integration.test.ts tests/browser/context.test.ts tests/browser/browserSessions.test.ts tests/browser/launch/browserContextFactory.test.ts tests/tools/session/tools-recorder.test.ts tests/browser/recording/sessionLog.test.ts
 ```
 
 The real-browser tests cover concurrent starts, duplicate-start rejection,
@@ -1570,9 +1577,9 @@ fixtures. To include optional tools as well as browser installation, use
 the third command:
 
 ```bash
-npm run test:mcp
-npm run test:mcp:install
-PLAYWRIGHT_MCP_BROWSER=chromium npm run test:mcp -- --include-optional --include-install
+bun run test:mcp
+bun run test:mcp:install
+PLAYWRIGHT_MCP_BROWSER=chromium bun run test:mcp -- --include-optional --include-install
 ```
 
 The Luna wrapper runs each prompt through Codex `gpt-6-luna` with xhigh
@@ -1581,11 +1588,11 @@ structured PASS/FAIL evidence, and a per-prompt timeout. Build first: the
 Luna wrapper runs the compiled CLI without rebuilding it.
 
 ```bash
-npm run build
-npm run test:mcp:luna
-npm run test:mcp:luna -- --concurrency 5
-npm run test:mcp:luna -- --only browser_snapshot
-npm run test:mcp:luna -- --skip-optional --limit 1
+bun run build
+bun run test:mcp:luna
+bun run test:mcp:luna -- --concurrency 5
+bun run test:mcp:luna -- --only browser_snapshot
+bun run test:mcp:luna -- --skip-optional --limit 1
 ```
 
 The loop script defaults to one prompt at a time; `--concurrency N` runs up to N
@@ -1620,8 +1627,8 @@ tool. The benchmark uses a fixed 1280×720 viewport so the matrix audit can
 restore the original size. Build first — it runs the compiled server from `lib/`.
 
 ```bash
-npm run build
-npm run bench -- --out after.json --label after
+bun run build
+bun run bench -- --out after.json --label after
 ```
 
 Useful flags: `--iterations <n>` and `--warmups <n>` (defaults 5 and 1),
@@ -1631,10 +1638,10 @@ download directory, and `--server <path/to/cli.js>` plus `--lib <path/to/lib>`
 (supplied together) to point at a different build — that is how revisions compare:
 
 ```bash
-git worktree add /tmp/baseline main && (cd /tmp/baseline && npm install && npm run build)
-npm run bench -- --server /tmp/baseline/cli.js --lib /tmp/baseline/lib --out before.json --label before
-npm run bench -- --out after.json --label after
-npm run bench:compare -- before.json after.json
+git worktree add /tmp/baseline main && (cd /tmp/baseline && bun install --frozen-lockfile && bun run build)
+bun run bench -- --server /tmp/baseline/cli.js --lib /tmp/baseline/lib --out before.json --label before
+bun run bench -- --out after.json --label after
+bun run bench:compare -- before.json after.json
 ```
 
 For timings across all built-in tools, run `node .codex/run-mcp-direct-harness.mjs --include-optional --include-install` after the build. Measure the provider switch separately with `--only browser_connect`. Each JSON file under the run’s `calls/` directory records the MCP call duration in `elapsedMs`. This includes failed calls, marked with `isError`. The optional fixtures use Chromium. The installer can download a browser. Set `PLAYWRIGHT_MCP_BROWSER` and `PLAYWRIGHT_MCP_EXECUTABLE_PATH` to select a local binary.
@@ -1655,8 +1662,8 @@ checks the exact five URLs visited, their order, and the skipped count. Its
 static fixtures use `waitAfterNavigationMs: 0` on both builds.
 
 ```bash
-npm run bench -- --only 'scan_page (3000 missing alternatives)'
-npm run bench -- --only 'audit_site (50000 provided URLs, 5 pages)'
+bun run bench -- --only 'scan_page (3000 missing alternatives)'
+bun run bench -- --only 'audit_site (50000 provided URLs, 5 pages)'
 ```
 
 Run the 50-tab, zero-settle keyboard scenario separately from the full suite.
@@ -1665,9 +1672,9 @@ in the saved report. Use the same harness checkout for both builds:
 
 ```bash
 scenario='audit_keyboard (50 tabs, settleAfterKeyMs=0)'
-npm run bench -- --only "$scenario" --server /tmp/baseline/cli.js --lib /tmp/baseline/lib --out keyboard-before.json --label before
-npm run bench -- --only "$scenario" --out keyboard-after.json --label after
-npm run bench:compare -- keyboard-before.json keyboard-after.json
+bun run bench -- --only "$scenario" --server /tmp/baseline/cli.js --lib /tmp/baseline/lib --out keyboard-before.json --label before
+bun run bench -- --only "$scenario" --out keyboard-after.json --label after
+bun run bench:compare -- keyboard-before.json keyboard-after.json
 ```
 
 The screen-reader scenarios cover a small page, 400 and 2,000 elements with

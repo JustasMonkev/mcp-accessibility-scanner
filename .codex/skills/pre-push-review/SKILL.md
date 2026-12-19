@@ -94,7 +94,7 @@ False positives matter as much as false negatives — several findings were "thi
 ## 9. Refactors and dependency bumps: don't narrow behavior silently
 
 - After a refactor, diff the *behavior*, not just the code: "refresh all tabs" quietly became "refresh current tab"; SHA-256 fingerprints became a 32-bit FNV hash with demonstrated collisions; forcing `noDefaults` for **all** CDP sessions removed download/focus/media defaults with no opt-out.
-- **Lockfile diffs are review surface.** Twice, a regenerated `package-lock.json` dropped `libc` fields from native optional deps (npm 10 vs 11), making `npm ci` install incompatible glibc/musl binaries. Also check for version splits (`playwright` bumped while `@playwright/test` lagged, nesting a duplicate runtime). Don't ship unrelated lockfile rewrites inside a focused change.
+- **Lockfile diffs are review surface.** Twice, a regenerated `package-lock.json` dropped `libc` fields from native optional deps (npm 10 vs 11), making `npm ci` install incompatible glibc/musl binaries. Also check for version splits (`playwright` bumped while `@playwright/test` lagged, nesting a duplicate runtime). Don't ship unrelated lockfile rewrites inside a focused change. The lockfile is `bun.lock` now: check that native optional deps keep `os`, `cpu` and `libc`, and that none of those turns into `"none"`.
 - Never change `engines.node` (or any published contract: package name, binary name, tool names, report fields) as a side effect of an unrelated change.
 - ESM/CJS interop: use default-import + destructure for CommonJS bundles (`playwright-core/lib/...`); named ESM imports from CJS rely on lexer heuristics.
 - If a consumed field/behavior was removed or renamed, grep the whole repo for readers of the old name.
@@ -126,9 +126,9 @@ Check whether user-facing changes affect the docs. Follow the README approval ru
 After fixing what the checklist surfaced, run and pass:
 
 ```bash
-npm run lint    # oxlint --type-aware + tsc --noEmit
-npm test        # vitest
-npm run build   # tsc — required before test:mcp, which runs the built cli.js
+bun run lint    # oxlint --type-aware + tsc --noEmit
+bun run test    # vitest on Node.js; `bun test` without `run` is a different runner
+bun run build   # tsc — required before test:mcp, which runs the built cli.js
 ```
 
 Then re-read your full diff one last time with fresh eyes, asking the two questions Codex asks best:

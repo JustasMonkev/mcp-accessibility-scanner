@@ -1,36 +1,43 @@
 import { execFileSync } from 'node:child_process';
+import { parseBunLock } from './bunLock.mjs';
 
-const staged = git(['diff', '--cached', '--name-only']).split('\n').map(line => line.trim());
-if (!staged.includes('package-lock.json'))
+const staged = stagedPaths([]);
+const deleted = stagedPaths(['--diff-filter=D']);
+// `npm install` writes a package-lock.json. Committing it would give npm and Bun separate trees to resolve.
+if (staged.includes('package-lock.json') && !deleted.includes('package-lock.json')) {
+  console.error('package-lock.json is staged, but bun.lock is the only lockfile of this repository.');
+  console.error('Unstage it with `git rm --cached package-lock.json`, delete it, and install with `bun install`.');
+  process.exit(1);
+}
+if (!staged.includes('bun.lock'))
   process.exit(0);
-const committed = inHeadTree('package-lock.json');
-const before = committed ? readLock('HEAD:package-lock.json') : {};
+const committed = inHeadTree('bun.lock');
+const before = committed ? readLock('HEAD:bun.lock') : {};
 if (!before) {
-  console.error('The committed package-lock.json at HEAD cannot be read as JSON, so the staged one cannot be compared.');
+  console.error('The committed bun.lock at HEAD cannot be read, so the staged one cannot be compared.');
   process.exit(1);
 }
-const deleted = git(['diff', '--cached', '--name-only', '--diff-filter=D']).split('\n').includes('package-lock.json');
-const after = deleted ? {} : readLock(':package-lock.json');
+const after = deleted.includes('bun.lock') ? {} : readLock(':bun.lock');
 if (!after) {
-  console.error('The staged package-lock.json cannot be read as JSON. Regenerate it with `npm install --package-lock-only`.');
+  console.error('The staged bun.lock cannot be read. Regenerate it with `bun install --lockfile-only`.');
   process.exit(1);
 }
-// Without os/cpu/libc, npm ci installs the wrong native binary (PR #139), so ALLOW_LOCKFILE_CHANGE cannot override this.
+// Without os/cpu/libc, the install picks the wrong native binary (PR #139), so ALLOW_LOCKFILE_CHANGE cannot override this.
 const platformLosses = lostPlatformFields(before, after);
 if (platformLosses.length > 0) {
-  console.error('package-lock.json drops platform fields from native packages:');
+  console.error('bun.lock drops platform fields from native packages:');
   for (const loss of platformLosses.slice(0, 20))
     console.error(`  - ${loss}`);
-  console.error('Regenerate it with the npm version CI uses (npm --version in .github/workflows/ci.yml), from a clean');
-  console.error('install, so npm keeps the fields. ALLOW_LOCKFILE_CHANGE does not override this.');
+  console.error('Regenerate it with the Bun version that packageManager in package.json names, so Bun keeps the fields.');
+  console.error('ALLOW_LOCKFILE_CHANGE does not override this.');
   process.exit(1);
 }
 if (['1', 'true', 'yes'].includes(process.env.ALLOW_LOCKFILE_CHANGE ?? '')) {
-  console.error('package-lock.json is staged; ALLOW_LOCKFILE_CHANGE is set, allowing the commit.');
+  console.error('bun.lock is staged; ALLOW_LOCKFILE_CHANGE is set, allowing the commit.');
   process.exit(0);
 }
 
-console.error('package-lock.json is staged. Review it before committing:');
+console.error('bun.lock is staged. Review it before committing:');
 console.error('  - every added or updated package is intentional');
 console.error('  - no new install scripts appear in the dependency tree');
 console.error('  - playwright-core stays on an exact version');
@@ -49,6 +56,11 @@ function git(args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
+// Without --no-renames, a lockfile staged under another name is listed under the new name only.
+function stagedPaths(filters) {
+  return git(['diff', '--cached', '--name-only', '--no-renames', ...filters]).split('\n').map(line => line.trim());
+}
+
 function inHeadTree(path) {
   try {
     return git(['ls-tree', '--name-only', 'HEAD', '--', path]).trim() === path;
@@ -59,18 +71,25 @@ function inHeadTree(path) {
 
 function readLock(ref) {
   try {
-    return JSON.parse(git(['show', ref])).packages ?? {};
+    return parseBunLock(git(['show', ref])).packages;
   } catch {
     return undefined;
   }
 }
 
+// Bun writes "none" for a platform it cannot name. An os or cpu of "none" is never installed;
+// a libc of "none" is installed on every libc.
 function lostPlatformFields(before, after) {
   const losses = [];
-  for (const [path, entry] of Object.entries(before)) {
+  for (const [path, { metadata }] of Object.entries(before)) {
+    const next = after[path]?.metadata;
     for (const field of ['os', 'cpu', 'libc']) {
-      if (field in entry && after[path] && !(field in after[path]))
+      if (!next || !(field in metadata))
+        continue;
+      if (!(field in next))
         losses.push(`${path} lost "${field}"`);
+      else if (next[field] === 'none' && metadata[field] !== 'none')
+        losses.push(`${path} changed "${field}" to "none"`);
     }
   }
   return losses;
@@ -80,17 +99,16 @@ function summarizeChanges(before, after) {
   const changes = [];
   for (const path of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
     const [old, next] = [before[path], after[path]];
-    if (!path.includes('node_modules/') || JSON.stringify(old) === JSON.stringify(next))
+    if (JSON.stringify(old) === JSON.stringify(next))
       continue;
-    const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
     if (!old)
-      changes.push(`added ${name}@${next.version}`);
+      changes.push(`added ${next.id}`);
     else if (!next)
-      changes.push(`removed ${name}@${old.version}`);
-    else if (old.version !== next.version)
-      changes.push(`changed ${name} ${old.version} -> ${next.version}`);
+      changes.push(`removed ${old.id}`);
+    else if (old.id !== next.id)
+      changes.push(`changed ${old.id} -> ${next.id}`);
     else
-      changes.push(`changed ${name}@${next.version} metadata`);
+      changes.push(`changed ${next.id} metadata`);
   }
   return changes;
 }

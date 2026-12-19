@@ -5,9 +5,9 @@ The review considered the 913 non-merge commits reachable from `184b8ee`, not ju
 ## Run or replay a failure
 
 ```sh
-npm test -- tests/tools/audits/site/tools-auditSite-report.test.ts -t 'counts distinct normalized HTML'
-npm test                    # Vitest, including the local browser integration tests
-npm run test:scripts        # npm package contents, consumer types and repository checks
+bun run test -- tests/tools/audits/site/tools-auditSite-report.test.ts -t 'counts distinct normalized HTML'
+bun run test                # Vitest on Node.js, including the local browser integration tests
+bun run test:scripts        # npm package contents, consumer types and repository checks
 ```
 
 Fast-check prints the seed, shrink path and smallest failing input. To reproduce the exact run, set `seed` and `path` from its output in that property's `fc.assert` options, then rerun the named test. Keep the minimized input in `examples` when fixing it; future runs will exercise both the example and new inputs. Tests with a small finite domain sometimes enumerate every case instead of drawing a random sample.
@@ -119,7 +119,7 @@ Fast-check prints the seed, shrink path and smallest failing input. To reproduce
 | [program](../tests/program/program.test.ts) | `b5aaf21` | Program.test.ts: all four direct harness optional-tools × install-cap modes reconcile against real tools/list. Without opt-in installation is skipped; with opt-in a no-browser session-close is exercised, never a software installation. Backend independently exercises both install aliases. |
 | [bench](../tests/tooling/bench.test.ts) | `c73fef1` | Bench.test.ts: three invalid --out path classes reject with report-specific errors before touching an unusable benchmark workspace or starting a server; preserves caller files. |
 | [checks](../scripts/checks.test.mjs) | `7817778` | Scripts/checks.test.mjs: real checks-history replay over three disposable commits; silent and whitespace-only failed children with distinct statuses error both as candidate and base, rather than producing spurious counts; control child reports a genuine introduced/removed finding. |
-| [checks](../scripts/checks.test.mjs) | `c40c98e` | Scripts/checks.test.mjs: all locked versions, including nested copies, of the reviewed re2/fsevents native dependencies have their exact positive approval in the actual npm manifest. No install performed. |
+| [checks](../scripts/checks.test.mjs) | `c40c98e` | Scripts/checks.test.mjs: every install script in the installed dependencies, including nested copies, is approved in the actual manifest's `trustedDependencies`, and the manifest keeps that list. Bun, which replaced npm's install approvals, would otherwise skip the script silently or trust its built-in list. |
 | [checks](../scripts/checks.test.mjs) | `1eb4b20` | Scripts/checks.test.mjs: exercises the actual Vitest config against a passing but under-covered disposable project; nonzero exit and separately identified 90% global thresholds for all four metrics. |
 
 ## Providers, transports and sessions

@@ -15,19 +15,22 @@
 - `src/utils/`: shared utilities, with `url/` for URL helpers and `crawl/` for the `audit_site` crawl helpers.
 - `tests/` mirrors `src/`: `tools/`, `browser/` (with `launch/`, `cdp/` and `recording/`), `mcp/`, `webmcp/`, `utils/` (with `url/` and `crawl/`), `vscode/`, `extension/`, `program/` and `networkPolicy/` for the root modules with several test files, `helpers/` for shared test helpers, and `tooling/` for bench and harness scripts.
 - Use nearby Vitest coverage when adding or changing behavior that is already tested.
-- Install dependencies: `npm install`
-- Build: `npm run build`
-- Lint: `npm run lint`
-- Test: `npm test`
-- Knip: `npm run knip`
-- Coverage: `npm run test:coverage`
-- Docker smoke test: `npm run test:docker`
-- Tool latency benchmark: `npm run bench` (see the Benchmarking section of `README.md`; build first, and compare revisions with `npm run bench:compare`)
+- Bun 1.5.0 installs dependencies and runs the package scripts; `bun.lock` is the only lockfile. Node.js is still required: the build, the checks and `bun run test` run on it.
+- Install dependencies: `bun install --frozen-lockfile`
+- Build: `bun run build`
+- Lint: `bun run lint`
+- Test: `bun run test` (Vitest on Node.js; `bun test` without `run` is Bun's own runner, which this repository does not use)
+- Test on Bun: `bun run test:bun`
+- Static checks and their tests: `bun run check`, `bun run test:scripts`
+- Knip: `bun run knip`
+- Coverage: `bun run test:coverage`
+- Docker smoke test: `bun run test:docker`
+- Tool latency benchmark: `bun run bench` (see the Benchmarking section of `README.md`; build first, and compare revisions with `bun run bench:compare`)
 - TypeScript config is driven by `tsconfig.json` and `tsconfig.all.json`.
 - Accessibility behavior centers around Axe + Playwright integrations in `src/tools/audits/axe.ts`, `src/tools/audits/auditSite.ts`, `src/tools/audits/auditKeyboard.ts`, and related helpers.
 - Keep output and report paths compatible with the current README and CLI expectations.
 - Reuse existing helpers before introducing new abstractions.
 - Prefer targeted validation first, then broader checks if needed.
-- When touching build, lint, or test behavior, run the relevant npm script before finalizing.
+- When touching build, lint, or test behavior, run the relevant package script before finalizing.
 - Before committing or pushing, self-review your diff against `.codex/skills/pre-push-review/SKILL.md` — a checklist of the recurring defect patterns automated PR review keeps finding in this repo.
 - Avoid introducing ignored or generated artifacts into version control; `.gitignore` already excludes `lib/`, `coverage/`, Playwright reports, and similar outputs.

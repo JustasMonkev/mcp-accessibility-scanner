@@ -49,16 +49,16 @@ Invocation checks the active tab, live frame/document and registration descripto
 With the repository's dependencies installed:
 
 ```bash
-npm test -- tests/webmcp/webmcp.test.ts tests/webmcp/webmcp-backend.test.ts tests/webmcp/webmcp-proxy.test.ts
-npm run lint
-npm run build
+bun run test -- tests/webmcp/webmcp.test.ts tests/webmcp/webmcp-backend.test.ts tests/webmcp/webmcp-proxy.test.ts
+bun run lint
+bun run build
 ```
 
 For the browser-boundary fixture, install the pinned Chromium build, then run:
 
 ```bash
-npx playwright-core install chromium
-WEBMCP_BROWSER_TEST=1 npm test -- tests/webmcp/webmcp-browser.test.ts
+bun x playwright-core install chromium
+WEBMCP_BROWSER_TEST=1 bun run test -- tests/webmcp/webmcp-browser.test.ts
 ```
 
 `WEBMCP_BROWSER_EXECUTABLE_PATH` can select an already-provisioned Chromium executable. `WEBMCP_BROWSER_NO_SANDBOX=1` is only for an isolated test container that requires it; it is not a recommended production browser setting.

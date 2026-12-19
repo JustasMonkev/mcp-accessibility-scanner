@@ -56,11 +56,17 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+
       - name: Install dependencies
         run: |
           node --version
-          npm --version
-          npm ci
+          bun --version
+          bun install --frozen-lockfile
+
+      - name: Check that Bun starts Vitest on Node.js
+        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
 
       - name: Verify preinstalled browsers
         run: |
@@ -74,40 +80,41 @@ jobs:
           NODE
 
       - name: Run checks (lint, types, knip, pinned and runtime dependencies, DEPS.list)
-        run: npm run check
+        run: bun run check
 
       - name: Test the check scripts
-        run: npm run test:scripts
+        run: bun run test:scripts
 
       - name: Run tests
-        run: npm test
+        run: bun run test
 
       - name: Run native WebMCP integration
-        run: npm test -- tests/webmcp/webmcp-browser.test.ts
+        run: bun run test tests/webmcp/webmcp-browser.test.ts
         env:
           WEBMCP_BROWSER_TEST: '1'
           WEBMCP_BROWSER_NO_SANDBOX: '1'
 
       - name: Build
-        run: npm run build
+        run: bun run build
 
       - name: Verify client-certificate proxy routing
         run: node tests/browser/launch/client-certificate-proxy-probe.mjs
 
       - if: ${{ !cancelled() }}
         name: Strict shared-worker browser survival gate
-        run: npx vitest run tests/browser/cdp/cdp-worker.integration.test.ts
+        run: bun x vitest run tests/browser/cdp/cdp-worker.integration.test.ts
         env:
           MCP_TEST_SHARED_WORKER: '1'
 
       - if: ${{ !cancelled() }}
         name: Verify Firefox mobile screen configuration contracts
-        run: npx vitest run tests/tools/playwright-165-accessibility.integration.test.ts
+        run: bun x vitest run tests/tools/playwright-165-accessibility.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: firefox
 
   # Running the server on Bun is opt-in (`bunx --bun`). This job runs the same suite on
-  # the oldest Bun the README names, then starts the packed CLI the way the README says.
+  # the Bun version the setup-bun action pins, then starts the packed CLI the way the
+  # README says. The README names that version as the oldest supported one.
   test-bun:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -132,7 +139,7 @@ jobs:
           git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
           git checkout --detach "$CHECKOUT_SHA"
 
-      # npm installs the dependencies and starts the test script, so Node is still needed.
+      # Node.js is still needed: the build (tsc) and `npm pack` below run on it.
       - name: Select installed supported Node.js
         shell: bash
         run: |
@@ -157,33 +164,15 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
-      # Bun's official npm package for linux-x64 holds the same binary as the GitHub release
-      # archive, as a .tgz: the image has tar but no unzip. The SHA-256 below pins the archive.
       - name: Install checksum-verified Bun
-        env:
-          BUN_VERSION: 1.5.0
-          BUN_ARCHIVE_SHA256: ad27ca7de655a39872dbc6827bb41cd1bdc321eeeacb6d84861d28908784f7b6
-        run: |
-          set -euo pipefail
-          bun_archive="$RUNNER_TEMP/bun-linux-x64-$BUN_VERSION.tgz"
-          bun_directory="$RUNNER_TEMP/bun-$BUN_VERSION"
-          curl -fsSL --retry 3 -o "$bun_archive" "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-$BUN_VERSION.tgz"
-          echo "$BUN_ARCHIVE_SHA256  $bun_archive" | sha256sum -c -
-          mkdir -p "$bun_directory"
-          tar -xzf "$bun_archive" -C "$bun_directory" --strip-components=2 package/bin/bun
-          installed_version="$("$bun_directory/bun" --version)"
-          if [ "$installed_version" != "$BUN_VERSION" ]; then
-            echo "::error::Expected Bun $BUN_VERSION, found $installed_version."
-            exit 1
-          fi
-          echo "$bun_directory" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup-bun
 
       - name: Install dependencies
         run: |
           node --version
           npm --version
           bun --version
-          npm ci
+          bun install --frozen-lockfile
 
       - name: Verify preinstalled Chromium on Bun
         run: |
@@ -195,12 +184,13 @@ jobs:
           JS
 
       - name: Run tests on Bun
-        run: npm run test:bun
+        run: bun run test:bun
 
       - name: Start the packed CLI with bunx --bun
         run: |
           set -euo pipefail
-          npm run build
+          bun run build
+          # npm packs the release, so npm packs here too.
           tarball="$RUNNER_TEMP/$(npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -n 1)"
           mkdir "$RUNNER_TEMP/bunx-smoke"
           cd "$RUNNER_TEMP/bunx-smoke"
@@ -222,8 +212,10 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
           git checkout --detach "$CHECKOUT_SHA"
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
       - name: Test Docker image
-        run: npm run test:docker
+        run: bun run test:docker
       - name: Verify cleanup with a non-reaping Linux PID 1
         shell: bash
         run: |
@@ -240,11 +232,16 @@ jobs:
             --env NODE_ENV=test --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 --env MCP_TEST_HEADED_DISCARD=0 \
             "$cleanup_image" -f /dev/null)"
           docker cp "$GITHUB_WORKSPACE/." "$cleanup_container_id:/tmp/cleanup-no-init"
+          # The image runs on Node.js and has no Bun, so copy in the runner's verified Bun
+          # to install the locked dependencies. The test itself still runs on the image's Node.js.
+          docker cp "$(command -v bun)" "$cleanup_container_id:/usr/local/bin/bun"
           docker exec "$cleanup_container_id" node --version
+          docker exec "$cleanup_container_id" bun --version
           docker exec "$cleanup_container_id" sh -c 'echo "PID1=$(cat /proc/1/comm)"'
           docker exec "$cleanup_container_id" sh -c 'test "$(cat /proc/1/comm)" = tail'
-          docker exec "$cleanup_container_id" npm ci --include=dev --no-audit --no-fund
-          docker exec "$cleanup_container_id" npx vitest run tests/browser/cdp/cdp-discard.integration.test.ts
+          docker exec "$cleanup_container_id" bun install --frozen-lockfile
+          docker exec "$cleanup_container_id" bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
+          docker exec "$cleanup_container_id" bun x vitest run tests/browser/cdp/cdp-discard.integration.test.ts
 
   browser-regressions:
     name: Browser regressions (${{ matrix.os }}, ${{ matrix.channel }})
@@ -297,26 +294,30 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
-      - run: npm ci
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Check that Bun starts Vitest on Node.js
+        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
       - name: Verify CDP connection and process cleanup on Windows
         if: ${{ runner.os == 'Windows' && matrix.channel == 'chromium' }}
-        run: npx vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/utils/cdpConnection.test.ts
+        run: bun x vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/utils/cdpConnection.test.ts
         env:
           MCP_TEST_HEADED_DISCARD: '0'
       - id: browser_install
-        run: npx playwright-core install --with-deps ${{ matrix.channel }}
-      - run: npx vitest run tests/browser/history-downloads.integration.test.ts
+        run: bun x playwright-core install --with-deps ${{ matrix.channel }}
+      - run: bun x vitest run tests/browser/history-downloads.integration.test.ts
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}
           DEBUG: pw:browser,pw:mcp:errors
       - if: ${{ !cancelled() && runner.os == 'Windows' && steps.browser_install.outcome == 'success' }}
         name: Verify native Windows architecture through MCP
-        run: npx vitest run tests/browser/launch/windows-architecture.integration.test.ts
+        run: bun x vitest run tests/browser/launch/windows-architecture.integration.test.ts
         env:
           MCP_TEST_EXPECT_NATIVE_MACHINE: ${{ runner.arch }}
       - if: ${{ !cancelled() && runner.os == 'Windows' && steps.browser_install.outcome == 'success' }}
         name: Verify Windows networking through MCP
-        run: npx vitest run tests/browser/launch/windows-network.integration.test.ts
+        run: bun x vitest run tests/browser/launch/windows-network.integration.test.ts
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}
 
@@ -367,19 +368,23 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
-      - run: npm ci
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Check that Bun starts Vitest on Node.js
+        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
       - run: node tests/browser/launch/webkit-network-probe.mjs
       # Independent checks: a probe or WebKit failure must not hide the others.
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/tools/page/details-visibility.integration.test.ts
+        run: bun x vitest run tests/tools/page/details-visibility.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: webkit
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/tools/page/details-visibility.integration.test.ts
+        run: bun x vitest run tests/tools/page/details-visibility.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: firefox
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/tools/page/network-bodies.integration.test.ts
+        run: bun x vitest run tests/tools/page/network-bodies.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: webkit
 
@@ -431,24 +436,28 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
           NODE
 
-      - run: npm ci
-      - run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Check that Bun starts Vitest on Node.js
+        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
+      - run: bun x playwright-core install --with-deps ${{ matrix.browser }}
       - if: ${{ matrix.browser != 'chromium' }}
-        run: npx vitest run tests/tools/page/numpad-keys.integration.test.ts
+        run: bun x vitest run tests/tools/page/numpad-keys.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
       - if: ${{ !cancelled() }}
-        run: npx vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts
+        run: bun x vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
       - if: ${{ !cancelled() && matrix.browser == 'firefox' }}
         name: Verify Firefox client-certificate proxy combinations
-        run: npx vitest run tests/browser/launch/client-certificates.integration.test.ts
+        run: bun x vitest run tests/browser/launch/client-certificates.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: firefox
 
       - if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.browser == 'firefox' }}
         name: Probe crashes only in this disposable runner's Firefox
-        run: npx vitest run tests/browser/launch/firefox-crash.integration.test.ts
+        run: bun x vitest run tests/browser/launch/firefox-crash.integration.test.ts
         env:
           MCP_TEST_FIREFOX_CRASH: '1'
