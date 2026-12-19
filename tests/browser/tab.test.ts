@@ -43,7 +43,23 @@ describe('Tab', () => {
     suggestedFilename: vi.fn().mockReturnValue(suggested),
     saveAs: vi.fn().mockResolvedValue(undefined),
   });
-  const emitMainNav = () => mockPage.emit('framenavigated', { parentFrame: () => null });
+  const emitMainNav = (url = mockPage.url()) => {
+    mockPage.url.mockReturnValue(url);
+    mockPage.emit('framenavigated', { parentFrame: () => null });
+  };
+  const navigationRequest = (url: string, status?: number, redirectedFrom?: { url(): string }) => ({
+    url: () => url,
+    isNavigationRequest: () => true,
+    frame: () => mockPage.mainFrame(),
+    failure: () => null,
+    existingResponse: () => status === undefined ? null : { status: () => status, statusText: () => String(status) },
+    redirectedFrom: () => redirectedFrom ?? null,
+    redirectedTo: () => null,
+  });
+
+  const emitResponse = (request: ReturnType<typeof navigationRequest>) => {
+    mockPage.emit('response', { ...request.existingResponse(), request: () => request, frame: request.frame });
+  };
 
   beforeEach(() => {
     mockPage = new EventEmitter();
@@ -57,6 +73,8 @@ describe('Tab', () => {
       setDefaultNavigationTimeout: vi.fn(),
       setDefaultTimeout: vi.fn(),
       goBack: vi.fn().mockResolvedValue(null),
+      goto: vi.fn(async (url: string) => emitMainNav(url)),
+      waitForLoadState: vi.fn().mockResolvedValue(undefined),
       ariaSnapshot: vi.fn().mockResolvedValue('button "Submit" [ref=1]'),
     });
     locatorSnapshot = 'button "Submit" [ref=1]';
@@ -663,8 +681,6 @@ describe('Tab', () => {
       } else if (action === 'added') {
         mockPage.ariaSnapshot.mockResolvedValue('button "Submit" [ref=1] button "Added" [ref=2]');
       } else if (action === 'navigate') {
-        mockPage.goto = vi.fn().mockResolvedValue(undefined);
-        mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
         await tab.navigate('https://example.com/next');
       } else {
         mockPage.emit('framenavigated', { parentFrame: () => ({}) });
@@ -704,8 +720,6 @@ describe('Tab', () => {
         mockPage.emit('console', { type: () => 'log', text: () => `Message ${index}`, location: () => ({ url: 'test.js', lineNumber: 1 }) });
       expect(tab.omittedConsoleMessages()).toBe(1);
 
-      mockPage.goto = vi.fn().mockResolvedValue(undefined);
-      mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
       await tab.navigate('https://example.com/new');
       expect(tab.consoleMessages()).toEqual([]);
       expect(tab.omittedConsoleMessages()).toBe(0);
@@ -715,8 +729,6 @@ describe('Tab', () => {
   it('pages stable request IDs across navigation, initial attachment, late responses and eviction gaps', async () => {
     const traffic = fc.array(fc.record({ size: fc.integer({ min: 1, max: 245 }), late: fc.boolean() }), { minLength: 2, maxLength: 5 });
     await fc.assert(fc.asyncProperty(traffic, fc.nat(600), fc.integer({ min: 1, max: 75 }), async (batches, cursor, limit) => {
-      mockPage.goto = vi.fn().mockResolvedValue(null);
-      mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
       const tab = makeTab();
       const requests = Array.from({ length: batches.reduce((n, batch) => n + batch.size, 0) }, () => ({ isNavigationRequest: () => false }));
       let previous: number[] = [];
@@ -872,8 +884,6 @@ describe('Tab', () => {
       const kinds = fc.array(fc.constantFrom('old', 'redirect', 'child', 'asset'), { minLength: 1, maxLength: 16 });
       await fc.assert(fc.asyncProperty(kinds, fc.integer({ min: 200, max: 599 }), fc.boolean(), async (late, status, evict) => {
         const tab = makeTab();
-        mockPage.goto = vi.fn(async () => {});
-        mockPage.waitForLoadState = vi.fn(async () => {});
         const old = { isNavigationRequest: () => true, redirectedTo: () => null };
         mockPage.emit('request', old);
         try {
@@ -908,21 +918,147 @@ describe('Tab', () => {
       });
     });
 
-    it('keeps failed requests in history and archives even when navigation fails', async () => {
+    it.each(['204', 'download', 'abort', 'hash'])('keeps the current document and ends tracking after %s', async kind => {
+      vi.useFakeTimers();
       const tab = makeTab();
-      mockPage.goto = vi.fn().mockRejectedValue(new Error('net::ERR_CONNECTION_REFUSED'));
+      const home = navigationRequest('https://example.com/', 201);
+      mockPage.url.mockReturnValue(home.url());
+      emitResponse(home);
+      mockPage.emit('request', { isNavigationRequest: () => false });
+      mockPage.emit('console', { type: () => 'log', text: () => 'home' });
+      const url = home.url() + (kind === 'hash' ? '#section' : kind);
+      mockPage.goto = async () => {
+        if (kind === 'hash')
+          return emitMainNav(url);
+        const request = navigationRequest(url, kind === '204' ? 204 : kind === 'download' ? 200 : undefined);
+        mockPage.emit('request', request);
+        if (request.existingResponse())
+          emitResponse(request);
+        mockPage.emit('requestfailed', request);
+        if (kind === 'download') {
+          mockPage.emit('download', makeDownload('report.txt'));
+          throw new Error('Download is starting');
+        }
+        throw new Error('aborted');
+      };
+      const result = tab.navigate(url).catch((error: Error) => error.message);
+      await vi.runAllTimersAsync();
+      expect(await result).toBe(kind === 'download' ? 'download' : kind === 'hash' ? 'document' : 'aborted');
+      expect([...tab.requests().keys()]).toEqual(kind === 'hash' ? [1, 2] : [1, 2, 3]);
+      const snapshot = await tab.captureSnapshot();
+      expect(snapshot.mainDocumentStatus?.status).toBe(201);
+      expect(snapshot.consoleMessages.map(message => message.text)).toEqual(['home']);
+      const click = navigationRequest('https://example.com/click', 403);
+      mockPage.emit('request', click);
+      emitResponse(click);
+      emitMainNav(click.url());
+      expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(403);
+      expect(tab.requests().get(1)).toBe(home);
+      expect(tab.consoleMessages().map(message => message.text)).toEqual(['home']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('commits the final redirect response and retains all new requests outside the archive cap', async () => {
+      const tab = makeTab();
+      for (let index = 0; index < 200; ++index)
+        mockPage.emit('request', { isNavigationRequest: () => false });
+      await tab.navigate('https://example.com/old');
+      mockPage.emit('console', { type: () => 'log', text: () => 'old' });
+      const first = navigationRequest('https://example.com/redirect', 302);
+      const last = navigationRequest('https://example.com/missing', 404, first);
+      mockPage.goto = async () => {
+        mockPage.emit('request', { isNavigationRequest: () => false });
+        for (const request of [first, last]) {
+          mockPage.emit('request', request);
+          emitResponse(request);
+        }
+        mockPage.emit('framenavigated', { parentFrame: () => ({}) });
+        expect(tab.consoleMessages()).toHaveLength(1);
+        expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
+        emitMainNav(last.url());
+        mockPage.emit('console', { type: () => 'log', text: () => 'new' });
+        emitMainNav(last.url() + '#section');
+      };
+      await tab.navigate(first.url());
+      expect([...tab.requests().values()]).toEqual([first, last]);
+      expect(tab.requests(true).size).toBe(202);
+      expect(tab.request(1)).toBeUndefined();
+      expect(tab.request(2)).toBeDefined();
+      expect(tab.consoleMessages().map(message => message.text)).toEqual(['new']);
+      expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(404);
+    });
+
+    it('ignores a history update to the pending URL before its response and archives a full page', async () => {
+      const tab = makeTab();
+      for (let index = 0; index < 200; ++index)
+        mockPage.emit('request', { isNavigationRequest: () => false });
+      mockPage.emit('console', { type: () => 'log', text: () => 'old' });
+      const request = navigationRequest('https://example.com/slow', 202);
+      mockPage.goto = async () => {
+        const response = vi.spyOn(request, 'existingResponse').mockReturnValue(null);
+        mockPage.emit('request', request);
+        emitMainNav(request.url() + '#fragment');
+        expect(tab.consoleMessages()).toHaveLength(1);
+        expect(tab.requests().size).toBe(200);
+        response.mockRestore();
+        emitResponse(request);
+        emitMainNav(request.url());
+      };
+      await tab.navigate(request.url());
+      expect(tab.requests(true).size).toBe(201);
+      expect([...tab.requests().keys()]).toEqual([201]);
+      expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(202);
+    });
+
+    it('does not let a superseded goto clear the next navigation or publish a late response', async () => {
+      const tab = makeTab();
+      const first = navigationRequest('https://example.com/first');
+      const second = navigationRequest('https://example.com/second', 202);
+      const interrupted = Promise.withResolvers<void>();
+      const loading = Promise.withResolvers<void>();
+      mockPage.goto.mockReturnValueOnce(interrupted.promise).mockReturnValueOnce(loading.promise);
+      const firstResult = expect(tab.navigate(first.url())).rejects.toThrow('interrupted');
+      mockPage.emit('request', first);
+      const secondResult = tab.navigate(second.url());
+      mockPage.emit('request', second);
+      interrupted.reject(new Error('interrupted'));
+      await firstResult;
+      emitResponse(second);
+      emitMainNav(second.url());
+      loading.resolve();
+      await secondResult;
+      mockPage.emit('response', { request: () => first, frame: first.frame, status: () => 500, statusText: () => 'Error' });
+      expect([...tab.requests().values()]).toEqual([second]);
+      expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(202);
+    });
+
+    it('archives the previous page when an error document commits after goto rejects', async () => {
+      vi.useFakeTimers();
+      const tab = makeTab();
+      emitResponse(navigationRequest('https://example.com/', 201));
       const failed = { url: () => 'https://example.com/failed', failure: () => ({ errorText: 'net::ERR_FAILED' }) };
       mockPage.emit('request', failed);
       mockPage.emit('requestfailed', failed);
-      await expect(tab.navigate('https://example.com/unreachable')).rejects.toThrow('ERR_CONNECTION_REFUSED');
-      expect(tab.requests().size).toBe(0);
-      expect(tab.requests(true).get(1)?.failure()).toEqual({ errorText: 'net::ERR_FAILED' });
+      mockPage.emit('console', { type: () => 'log', text: () => 'old' });
+      const request = { ...navigationRequest('https://example.com/unreachable'), failure: () => ({ errorText: 'net::ERR_CONNECTION_REFUSED' }) };
+      mockPage.goto = async () => {
+        mockPage.emit('request', request);
+        mockPage.emit('requestfailed', request);
+        setTimeout(() => emitMainNav('chrome-error://chromewebdata/'), 20);
+        throw new Error('net::ERR_CONNECTION_REFUSED');
+      };
+      const rejection = expect(tab.navigate(request.url())).rejects.toThrow('ERR_CONNECTION_REFUSED');
+      await vi.advanceTimersByTimeAsync(20);
+      await rejection;
+      expect([...tab.requests().values()]).toEqual([request]);
+      expect(tab.consoleMessages()).toEqual([]);
+      expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
+      expect(tab.requests(true).get(2)?.failure()).toEqual({ errorText: 'net::ERR_FAILED' });
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it.each(['close', 'dispose'])('releases all request history on %s', async action => {
       const tab = makeTab();
-      mockPage.goto = vi.fn().mockResolvedValue(undefined);
-      mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
       const old = { url: () => 'https://example.com/old', isNavigationRequest: () => false };
       mockPage.emit('request', old);
       await tab.navigate('https://example.com/new');

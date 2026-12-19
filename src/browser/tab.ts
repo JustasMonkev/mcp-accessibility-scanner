@@ -59,6 +59,7 @@ class StaleAriaSnapshotError extends Error {}
 
 const defaultActionTimeoutMs = 5000;
 const defaultNavigationTimeoutMs = 60000;
+const errorPageCommitTimeoutMs = 250;
 const fallbackOperationTimeoutMs = 5000;
 const pageDefaultTimeouts = new WeakMap<Page, number>();
 const maxRetainedRequests = 200;
@@ -101,6 +102,16 @@ function listenAll(page: Page, handlers: [string, (...args: any[]) => void][]): 
 
 const withoutSnapshotBox = (line: string) => line.replace(/ \[box=[^\]]+\](?='?(?::|$))/, '');
 
+type PendingNavigation = {
+  boundary: number;
+  target: string | undefined;
+  request?: Request;
+  evicted: [number, Request][];
+  committed: PromiseWithResolvers<void>;
+};
+
+const withoutFragment = (url: string) => url.split('#', 1)[0];
+
 export class Tab extends EventEmitter<TabEventsInterface> {
   private _lastTitle = 'about:blank';
   private _consoleMessages: ConsoleMessage[] = [];
@@ -111,6 +122,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _requestIds = new WeakMap<Request, number>();
   private _nextRequestId = 0;
   private _navigationRequestId = 0;
+  private _pendingNavigation?: PendingNavigation;
+  private _explicitRequests = new WeakSet<Request>();
   private _mainDocumentStatus: { status: number; statusText: string } | undefined;
   private _modalStates: ModalState[] = [];
   private _downloads: TabSnapshot['downloads'] = [];
@@ -125,6 +138,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._unlisten = listenAll(page, [
       ['framenavigated', (frame: Frame) => {
         if (!frame.parentFrame()) {
+          this._commitNavigation();
           ++this._pageGeneration;
           this._invalidateAriaSnapshot();
           this._modalStates = [];
@@ -144,8 +158,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       ['response', (response: Response) => this._handleResponse(response)],
       ['close', () => {
         pageDefaultTimeouts.delete(this.page);
+        this._pendingNavigation = undefined;
         this._requests.clear();
         this._clearCollectedArtifacts();
+        ++this._pageGeneration;
+        this._invalidateAriaSnapshot();
         this._onPageClose(this);
       }],
       ['filechooser', (fileChooser: FileChooser) => this.setModalState({ type: 'fileChooser', description: 'File chooser', fileChooser })],
@@ -168,6 +185,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   dispose() {
     this._unlisten?.();
     this._unlisten = undefined;
+    this._pendingNavigation = undefined;
     this._requests.clear();
   }
 
@@ -210,8 +228,6 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._consoleMessages.length = this._recentConsoleMessages.length = 0;
     this._omittedConsoleMessages = this._omittedRecentConsoleMessages = 0;
     this._mainDocumentStatus = undefined;
-    ++this._pageGeneration;
-    this._invalidateAriaSnapshot();
   }
 
   private _invalidateAriaSnapshot() {
@@ -228,9 +244,24 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const id = ++this._nextRequestId;
     this._requestIds.set(request, id);
     this._requests.set(id, request);
+    const pending = this._pendingNavigation;
+    if (pending && request.isNavigationRequest() && request.frame() === this.page.mainFrame()) {
+      if (pending.request && request.redirectedFrom() !== pending.request) {
+        this._pendingNavigation = undefined;
+      } else {
+        if (!pending.request)
+          pending.boundary = id - 1;
+        pending.request = request;
+        this._explicitRequests.add(request);
+      }
+    }
     const evicted = id - maxCurrentPageRequests;
-    if (evicted > this._navigationRequestId)
+    if (evicted > this._navigationRequestId) {
+      const displaced = this._requests.get(evicted);
+      if (pending?.request && evicted <= pending.boundary && displaced)
+        pending.evicted.push([evicted, displaced]);
       this._requests.delete(evicted);
+    }
     return id;
   }
 
@@ -239,6 +270,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       return;
     const request = response.request();
     const id = this._requestIds.get(request) ?? this._addRequest(request);
+    if (this._explicitRequests.has(request))
+      return;
     if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo())
       this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
   }
@@ -280,17 +313,37 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   async navigate(url: string, options?: { returnOnDialog?: boolean }): Promise<'document' | 'download' | undefined> {
     if (options?.returnOnDialog && this._javaScriptBlocked())
       throw new Error(`Cannot navigate while a modal state is present.\n${this.modalStatesMarkdown().join('\n')}`);
-    for (const id of this._requests.keys()) {
-      if (this._requests.size <= maxRetainedRequests)
-        break;
-      this._requests.delete(id);
-    }
-    this._navigationRequestId = this._nextRequestId;
-    this._clearCollectedArtifacts();
     if (!options?.returnOnDialog)
       return await this._navigate(url);
     await this._navigateReturningOnDialog(() => this._navigate(url));
     return undefined;
+  }
+
+  private _commitNavigation() {
+    const pending = this._pendingNavigation;
+    if (!pending)
+      return;
+    const url = withoutFragment(this.url());
+    const target = pending.request ? withoutFragment(pending.request.url()) : pending.target;
+    const response = pending.request?.existingResponse();
+    if (url !== target && !url.startsWith('chrome-error:'))
+      return;
+    if (pending.request && !response && !pending.request.failure())
+      return;
+    this._pendingNavigation = undefined;
+    pending.committed.resolve();
+    if (pending.evicted.length)
+      this._requests = new Map([...this._requests, ...pending.evicted].sort(([left], [right]) => left - right));
+    const currentCount = Math.min(this._nextRequestId - pending.boundary, maxCurrentPageRequests);
+    for (const id of this._requests.keys()) {
+      if (id > pending.boundary || this._requests.size <= maxRetainedRequests + currentCount)
+        break;
+      this._requests.delete(id);
+    }
+    this._navigationRequestId = pending.boundary;
+    this._clearCollectedArtifacts();
+    if (response)
+      this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
   }
 
   private async _navigateReturningOnDialog(start: () => Promise<unknown>): Promise<ModalState[]> {
@@ -312,18 +365,35 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _navigate(url: string): Promise<'document' | 'download'> {
+    const current = this.url();
+    const target = URL.parse(url, current)?.href ?? url;
+    const hashOnly = target.includes('#') && withoutFragment(target) === withoutFragment(current);
+    const pending: PendingNavigation = {
+      boundary: this._nextRequestId,
+      target: hashOnly ? undefined : withoutFragment(target),
+      evicted: [],
+      committed: Promise.withResolvers<void>(),
+    };
+    this._pendingNavigation = pending;
     const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<Download>();
     this.page.once('download', downloadListener);
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded' });
     } catch (error) {
-      if (!errorMessage(error).includes('Download is starting'))
+      if (!errorMessage(error).includes('Download is starting')) {
+        if (this._pendingNavigation === pending && pending.request && !pending.request.existingResponse())
+          await settleWithin(pending.committed.promise, errorPageCommitTimeoutMs);
         throw error;
+      }
+      if (this._pendingNavigation === pending)
+        this._pendingNavigation = undefined;
       if (!await this.withPageStateTimeout(downloadEvent, 'waiting for download').catch(() => undefined))
         throw error;
       await sleep(500);
       return 'download';
     } finally {
+      if (this._pendingNavigation === pending)
+        this._pendingNavigation = undefined;
       this.page.off('download', downloadListener);
     }
     await this.waitForLoadState('load', { timeout: fallbackOperationTimeoutMs });
@@ -331,6 +401,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   goBack(options?: Parameters<Page['goBack']>[0]) {
+    this._pendingNavigation = undefined;
     this._mainDocumentStatus = undefined;
     return this.page.goBack(options);
   }
