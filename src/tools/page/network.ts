@@ -103,9 +103,9 @@ export default [
     capability: 'core',
     schema: {
       name: 'browser_network_requests', title: 'List network requests', type: 'readOnly',
-      description: 'Returns the most recent 200 network requests since the last explicit navigation that loaded a new document, optionally including up to 200 requests from earlier navigations in this tab',
+      description: 'Returns the most recent 200 requests for the current main document, including redirects. Link clicks, form submissions and back navigation start a new list when a new document loads',
       inputSchema: z.object({
-        all: z.boolean().optional().describe('Include up to 200 requests from earlier explicit navigations in this tab'),
+        all: z.boolean().optional().describe('Include up to 200 retained requests from earlier documents in this tab'),
         afterId: z.number().int().min(0).optional().describe('Only list newly assigned request IDs greater than this ID in the same tab (0 starts at the beginning). Updates to older requests are not replayed.'),
         limit: z.number().int().min(1).optional().describe('Maximum number of matching requests to return in ascending ID order. Continue with the last returned ID as afterId.'),
       }),

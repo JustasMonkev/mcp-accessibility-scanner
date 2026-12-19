@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import * as playwright from 'playwright-core';
-import type { Browser, BrowserContext, BrowserType, Page } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, BrowserType, Page } from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
 import { createGuid, createHash, createShortGuid } from '../utils/guid.js';
@@ -170,15 +170,17 @@ abstract class BaseContextFactory implements BrowserContextFactory {
   }
 }
 
-async function withCdpLaunchEnv<T>(config: FullConfig, run: (baseOptions: Record<string, unknown>) => Promise<T>): Promise<T> {
+async function withCdpLaunchEnv<T>(config: FullConfig, contextOptions: BrowserContextOptions, run: (baseOptions: Record<string, unknown>) => Promise<T>): Promise<T> {
   const tracesDir = await startTraceServer(config);
   const reserved = config.browser.browserName === 'chromium' ? await reserveFreePort() : undefined;
   try {
     const baseOptions: Record<string, unknown> = {
       tracesDir,
       ...config.browser.launchOptions,
+      ...contextOptions,
       handleSIGINT: false,
       handleSIGTERM: false,
+      handleSIGHUP: false,
     };
     if (reserved)
       baseOptions.cdpPort = reserved.port;
@@ -195,7 +197,7 @@ class IsolatedContextFactory extends BaseContextFactory {
   constructor(config: FullConfig) { super('isolated', config); }
 
   protected override _doObtainBrowser(): Promise<Browser> {
-    return withCdpLaunchEnv(this.config, baseOptions =>
+    return withCdpLaunchEnv(this.config, {}, baseOptions =>
       playwright[this.config.browser.browserName].launch(baseOptions).catch(error => {
         if (errorMessage(error).includes("Executable doesn't exist"))
           throw browserNotInstalledError(errorMessage(error));
@@ -418,7 +420,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
   async createContext(_clientInfo: ClientInfo, _abortSignal?: AbortSignal, options?: CreateContextOptions): Promise<ContextHandle> {
     const { storageState, ...contextOptions } = this.config.browser.contextOptions ?? {};
     assertStorageStateDoesNotResetUserProfile(this.config, persistentProfileConflictRemedy);
-    return withCdpLaunchEnv(this.config, async baseOptions => {
+    return withCdpLaunchEnv(this.config, contextOptions, async baseOptions => {
       let claim: SlotClaim | undefined;
       let userDataDir: string | undefined;
       let disposableProfile = false;
@@ -444,7 +446,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
           await fs.promises.mkdir(userDataDir, { recursive: true });
           disposableProfile = !!suffix;
         }
-        const browserContext = await this._launchPersistentContext(userDataDir, { ...baseOptions, ...contextOptions });
+        const browserContext = await this._launchPersistentContext(userDataDir, baseOptions);
         const result = await this._applyStorageState(browserContext, storageState, userDataDir, disposableProfile);
         if (!claim)
           return result;

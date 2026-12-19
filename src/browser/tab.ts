@@ -107,10 +107,9 @@ type FrameEvents = Pick<EventEmitter<{ navigated: [FrameNavigation] }>, 'on' | '
 
 type PendingNavigation = {
   boundary: number;
-  target: string;
   request?: Request;
   evicted: [number, Request][];
-  finish: () => void;
+  explicit?: { target: string; finish: () => void };
 };
 
 const withoutFragment = (url: string) => url.split('#', 1)[0];
@@ -126,7 +125,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private _nextRequestId = 0;
   private _navigationRequestId = 0;
   private _pendingNavigation?: PendingNavigation;
-  private _explicitRequests = new WeakSet<Request>();
+  private _unlistenFrame?: () => void;
   private _mainDocumentStatus: { status: number; statusText: string } | undefined;
   private _modalStates: ModalState[] = [];
   private _downloads: TabSnapshot['downloads'] = [];
@@ -157,12 +156,20 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         this._handleConsoleMessage({ type: undefined, text, toString: () => details });
       }],
       ['request', (request: Request) => this._addRequest(request)],
-      ['response', (response: Response) => this._handleResponse(response)],
+      ['response', (response: Response) => {
+        const request = response.request();
+        if (!this.page.isClosed() && !this._requestIds.has(request))
+          this._addRequest(request);
+      }],
+      ['requestfailed', (request: Request) => {
+        if (request === this._pendingNavigation?.request && request.existingResponse())
+          this._endNavigation();
+      }],
       ['close', () => {
         pageDefaultTimeouts.delete(this.page);
-        this._endNavigation();
-        this._requests.clear();
-        this._clearCollectedArtifacts();
+        this.dispose();
+        this._clearConsole();
+        this._mainDocumentStatus = undefined;
         ++this._pageGeneration;
         this._invalidateAriaSnapshot();
         this._onPageClose(this);
@@ -187,6 +194,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   dispose() {
     this._unlisten?.();
     this._unlisten = undefined;
+    this._unlistenFrame?.();
+    this._unlistenFrame = undefined;
     this._endNavigation();
     this._requests.clear();
   }
@@ -211,6 +220,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _downloadStarted(download: Download) {
+    const request = this._pendingNavigation?.request;
+    if (request && withoutFragment(download.url()) === withoutFragment(request.url()))
+      this._endNavigation();
     const entry: TabSnapshot['downloads'][number] = {
       download,
       finished: false,
@@ -226,10 +238,9 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     }
   }
 
-  private _clearCollectedArtifacts() {
+  private _clearConsole() {
     this._consoleMessages.length = this._recentConsoleMessages.length = 0;
     this._omittedConsoleMessages = this._omittedRecentConsoleMessages = 0;
-    this._mainDocumentStatus = undefined;
   }
 
   private _invalidateAriaSnapshot() {
@@ -242,40 +253,56 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._omittedRecentConsoleMessages += retainRecent(this._recentConsoleMessages, message, maxRetainedConsoleMessages);
   }
 
+  private _observeDocumentCommits() {
+    if (this._unlistenFrame || !this._unlisten)
+      return;
+    const frame = this.page.mainFrame() as Frame & { _eventEmitter: FrameEvents };
+    const onNavigation = (event: FrameNavigation) => {
+      if (!event.error && event.newDocument)
+        this._commitNavigation(withoutFragment(event.url));
+    };
+    frame._eventEmitter.on('navigated', onNavigation);
+    this._unlistenFrame = () => frame._eventEmitter.off('navigated', onNavigation);
+  }
+
   private _addRequest(request: Request) {
+    this._observeDocumentCommits();
     const id = ++this._nextRequestId;
     this._requestIds.set(request, id);
     this._requests.set(id, request);
-    const pending = this._pendingNavigation;
-    if (pending && request.isNavigationRequest() && request.frame() === this.page.mainFrame()) {
-      if (pending.request && request.redirectedFrom() !== pending.request) {
-        this._endNavigation();
-      } else {
-        if (!pending.request)
-          pending.boundary = id - 1;
-        pending.request = request;
-        this._explicitRequests.add(request);
-      }
-    }
+    if (request.isNavigationRequest())
+      this._trackNavigation(request, id - 1);
     const evicted = id - maxCurrentPageRequests;
     if (evicted > this._navigationRequestId) {
+      const pending = this._pendingNavigation;
       const displaced = this._requests.get(evicted);
       if (pending?.request && evicted <= pending.boundary && displaced)
         pending.evicted.push([evicted, displaced]);
       this._requests.delete(evicted);
     }
-    return id;
   }
 
-  private _handleResponse(response: Response) {
-    if (this.page.isClosed())
+  private _trackNavigation(request: Request, boundary: number) {
+    let frame: Frame;
+    try {
+      frame = request.frame();
+    } catch {
       return;
-    const request = response.request();
-    const id = this._requestIds.get(request) ?? this._addRequest(request);
-    if (this._explicitRequests.has(request))
+    }
+    if (frame !== this.page.mainFrame())
       return;
-    if (id > this._navigationRequestId && request.isNavigationRequest() && response.frame() === this.page.mainFrame() && !request.redirectedTo())
-      this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
+    const pending = this._pendingNavigation;
+    const previous = request.redirectedFrom();
+    if (previous && this._requestIds.has(previous)) {
+      if (pending?.request === previous)
+        pending.request = request;
+    } else if (pending && !pending.request) {
+      pending.boundary = boundary;
+      pending.request = request;
+    } else {
+      this._endNavigation();
+      this._pendingNavigation = { boundary, request, evicted: [] };
+    }
   }
 
   async updateTitle() {
@@ -323,32 +350,32 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _endNavigation(pending = this._pendingNavigation) {
     if (pending && pending === this._pendingNavigation) {
-      pending.finish();
+      pending.explicit?.finish();
       this._pendingNavigation = undefined;
     }
   }
 
-  private _commitNavigation(pending: PendingNavigation, url: string) {
+  private _commitNavigation(url: string) {
+    const pending = this._pendingNavigation;
     const chromiumErrorPage = url.startsWith('chrome-error:');
-    if (chromiumErrorPage && !pending.request?.failure())
+    if (chromiumErrorPage && !pending?.request?.failure())
       return;
-    this._endNavigation(pending);
-    const target = pending.request ? withoutFragment(pending.request.url()) : pending.target;
-    if (!chromiumErrorPage && url !== target)
-      return;
-    const response = pending.request?.existingResponse();
-    if (pending.evicted.length)
-      this._requests = new Map([...this._requests, ...pending.evicted].sort(([left], [right]) => left - right));
-    const currentCount = Math.min(this._nextRequestId - pending.boundary, maxCurrentPageRequests);
+    this._endNavigation();
+    const target = pending?.request ? withoutFragment(pending.request.url()) : pending?.explicit?.target;
+    const committed = chromiumErrorPage || url === target ? pending : undefined;
+    if (committed?.explicit)
+      this._clearConsole();
+    const response = committed?.request?.existingResponse();
+    if (committed?.evicted.length)
+      this._requests = new Map([...this._requests, ...committed.evicted].sort(([left], [right]) => left - right));
+    this._navigationRequestId = committed?.boundary ?? this._nextRequestId;
+    const currentCount = Math.min(this._nextRequestId - this._navigationRequestId, maxCurrentPageRequests);
     for (const id of this._requests.keys()) {
-      if (id > pending.boundary || this._requests.size <= maxRetainedRequests + currentCount)
+      if (id > this._navigationRequestId || this._requests.size <= maxRetainedRequests + currentCount)
         break;
       this._requests.delete(id);
     }
-    this._navigationRequestId = pending.boundary;
-    this._clearCollectedArtifacts();
-    if (response)
-      this._mainDocumentStatus = { status: response.status(), statusText: response.statusText() };
+    this._mainDocumentStatus = response ? { status: response.status(), statusText: response.statusText() } : undefined;
   }
 
   private async _navigateReturningOnDialog(start: () => Promise<unknown>): Promise<ModalState[]> {
@@ -371,23 +398,14 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private async _navigate(url: string): Promise<'document' | 'download'> {
     this._endNavigation();
-    const frame = this.page.mainFrame() as Frame & { _eventEmitter: FrameEvents };
+    this._observeDocumentCommits();
     const finished = Promise.withResolvers<void>();
-    const onNavigation = (event: FrameNavigation) => {
-      if (!event.error && event.newDocument)
-        this._commitNavigation(pending, withoutFragment(event.url));
-    };
     const pending: PendingNavigation = {
       boundary: this._nextRequestId,
-      target: withoutFragment(URL.parse(url, this.url())?.href ?? url),
       evicted: [],
-      finish: () => {
-        frame._eventEmitter.off('navigated', onNavigation);
-        finished.resolve();
-      },
+      explicit: { target: withoutFragment(URL.parse(url, this.url())?.href ?? url), finish: finished.resolve },
     };
     this._pendingNavigation = pending;
-    frame._eventEmitter.on('navigated', onNavigation);
     const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<Download>();
     this.page.once('download', downloadListener);
     try {
@@ -415,7 +433,6 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   goBack(options?: Parameters<Page['goBack']>[0]) {
     this._endNavigation();
-    this._mainDocumentStatus = undefined;
     return this.page.goBack(options);
   }
 

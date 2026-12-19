@@ -10,7 +10,7 @@ The previous request list reset on explicit `browser_navigate` and assigned posi
 
 ## Decisions
 
-Keep the default request-list scope: explicit `browser_navigate` starts a new list; link clicks, form submissions and history changes keep appending. Add `all: true` to include the most recent 200 earlier requests plus current requests. The current list retains its existing uncapped behavior. Retention is per tab within its browser session, not shared across tabs or sessions.
+Updated for #455: start the default list at the first request of the latest committed main-frame navigation, including redirects. This replaces the explicit-only boundary so that the list follows the current page across clicks, form submissions and back navigation. Same-document changes and uncommitted attempts keep the current list. Retain up to 200 current requests; `all: true` adds up to 200 earlier requests. Keep the explicit navigation boundary for console messages because there is no equivalent history option. Retention is per tab within its browser session, not shared across tabs or sessions.
 
 Assign monotonically increasing tab-lifetime IDs. Keep the public detail argument named `index`, but resolve it by retained ID instead of array position. Both list modes use the same IDs. Eviction removes the oldest historical IDs without recycling them. Missing IDs return an error. Late responses can update retained entries but cannot reinsert evicted requests or overwrite current-navigation status. Close and disposal release both lists.
 
@@ -26,7 +26,7 @@ The extension UI change in upstream Playwright #43258 cannot be copied here: thi
 
 - Do not retain history: preserves positional numbering but loses earlier diagnostics and leaves stale-index ambiguity.
 - Renumber the combined list: rejected because an ID could refer to a different request after navigation or eviction.
-- Automatically clear on every browser navigation: deferred because it changes existing link/form/history behavior and requires a separate document/redirect boundary contract.
+- Start a new list when a navigation request begins: rejected because a download or 204 response can leave the current document in place.
 - Rewrite every artifact: rejected because binary/native traces and browser state have different formats and lifetimes; text replacement would create false assurances or damage evidence.
 - Redact only normal result text: rejected because structured data, proxy errors, progress, WebMCP descriptions and saved session snapshots would bypass the selected policy.
 
