@@ -26,6 +26,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createConnection } from '../../src/index.js';
 import { makeTempDirSync } from '../helpers/fixtures.js';
 import { descendants } from '../helpers/processes.js';
+import { importGuard, startupFlags } from '../helpers/runtime.js';
 
 const rootDir = path.resolve(__dirname, '../..');
 const cliArgs = [path.join(rootDir, 'cli.js')];
@@ -80,17 +81,6 @@ function collectOutput(args: string[], timeoutMs = 3000, options?: { env: NodeJS
     child.once('close', () => resolve({ stdout, stderr }));
   });
 }
-
-const importGuard = (blocked: RegExp) => `--import=data:text/javascript,${encodeURIComponent(`
-  import { registerHooks } from 'node:module';
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (${blocked}.test(specifier))
-        throw new Error('Unexpected dependency: ' + specifier);
-      return nextResolve(specifier, context);
-    },
-  });
-`)}`;
 
 async function connectStdioClient(args: string[], env?: Record<string, string>) {
   const client = new Client({ name: 'cli-test-client', version: '1' });
@@ -175,7 +165,7 @@ describe('CLI startup validation', () => {
     const preload = path.join(startupDir, 'delay.mjs');
     fs.writeFileSync(preload, 'await new Promise(resolve => setTimeout(resolve, 3100));');
     const result = await collectFailure(['--vscode', '--port', '0', '--redact-url-params', 'token,,code'],
-        { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` });
+        startupFlags(`--import=${pathToFileURL(preload).href}`));
     expect(result.stderr).toContain('redactUrlParams must be an array of non-blank parameter names');
     expect(result.stderr).not.toContain('Listening on');
   });
@@ -240,7 +230,7 @@ describe('CLI help, version and list-tools contracts', () => {
 
 describe('CLI server startup, stdio clients and process lifecycle', () => {
   it('serves default stdio without loading the MCP client or unminified axe', async () => {
-    const client = await connectStdioClient([], { NODE_OPTIONS: importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/) });
+    const client = await connectStdioClient([], startupFlags(importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/)));
     expect((await client.listTools()).tools.map(tool => tool.name)).toContain('scan_page');
   });
 

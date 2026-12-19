@@ -14,7 +14,12 @@
  * limitations under the License.
  */
 
-export const printToStdout = (text: string): void => { console.log(text); };
+import { Console } from 'node:console';
+
+// A Console over process.stdout, not the global one: Bun's console.log writes synchronously,
+// so a slow reader of a piped stdout would block the whole process.
+const stdoutConsole = new Console(process.stdout);
+export const printToStdout = (text: string): void => { stdoutConsole.log(text); };
 export const printToStderr = (text: string): void => { console.error(text); };
 
 export const terminalSafeText = (text: string): string => text

@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { allTools } from '../../src/tools.js';
+import { startupFlags } from '../helpers/runtime.js';
 
 const runner = path.resolve('.codex/run-mcp-tool-loop.mjs');
 let fixtureDir: string;
@@ -273,7 +274,7 @@ describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
     const preload = path.join(fixtureDir, 'disk-error.cjs');
     fs.writeFileSync(preload, `const fs = require('node:fs'); const { Writable } = require('node:stream'); const original = fs.createWriteStream;
 fs.createWriteStream = (file, ...args) => String(file).endsWith('.stderr') ? new Writable({write(chunk, encoding, done) {done(new Error('simulated disk full'));}}) : original(file, ...args);`);
-    const result = await run('log-error', [], false, { NODE_OPTIONS: `--require=${preload}` });
+    const result = await run('log-error', [], false, startupFlags(`--require=${preload}`));
     expect(result.code).toBe(1);
     expect(result.output).toContain('CLI_ERROR');
     expect(result.pid).toBeDefined();

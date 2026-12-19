@@ -194,8 +194,9 @@ const exitWatchdogMs = Number(process.env.PWMCP_EXIT_WATCHDOG_MS_FOR_TEST) || 15
 
 function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdinClose = true } = {}) {
   let isExiting = false;
+  // end(), not an empty write: Bun calls an empty write back at once, before earlier output has drained.
   const flushed = (stream: NodeJS.WriteStream) => new Promise<void>(resolve =>
-    stream.writable ? stream.once('error', () => resolve()).write('', () => resolve()) : resolve());
+    stream.writable ? stream.on('error', () => resolve()).end(() => resolve()) : resolve());
   const handleExit = async () => {
     if (isExiting)
       return;

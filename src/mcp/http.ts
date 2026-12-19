@@ -15,6 +15,7 @@
  */
 
 import assert from 'node:assert';
+import dns from 'node:dns';
 import { once } from 'node:events';
 import net from 'node:net';
 import http from 'node:http';
@@ -55,7 +56,17 @@ export async function startHttpServer(config: { host?: string, port?: number }, 
     return close.call(httpServer, callback);
   };
   try {
-    await once(httpServer.listen(config.port, host), 'listening', { signal: abortSignal });
+    const listening = once(httpServer, 'listening', { signal: abortSignal });
+    // Resolve the name here, as Node's listen() does. Bun's listen() rejects Unicode hostnames.
+    dns.lookup(domainToASCII(host) || host, (error, address) => {
+      if (abortSignal?.aborted)
+        return;
+      if (error)
+        httpServer.emit('error', error);
+      else
+        httpServer.listen(config.port, address);
+    });
+    await listening;
   } catch (error) {
     if (!abortSignal?.aborted || !(error instanceof Error) || error.name !== 'AbortError')
       throw error;

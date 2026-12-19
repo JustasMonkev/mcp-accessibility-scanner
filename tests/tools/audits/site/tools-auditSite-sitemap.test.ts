@@ -383,7 +383,8 @@ describe('audit_site sitemaps and representative pages', () => {
     {
       name: 'body larger than 10 MiB',
       params: { sitemapUrl: 'https://example.com/sitemap.xml', excludePathPatterns: [], ignoreQueryParams: [] },
-      options: { sitemapXmlByUrl: { 'https://example.com/sitemap.xml': 'x'.repeat(10 * 1024 * 1024 + 1) } },
+      // Well-formed, so only its size can fail: a runtime that streams the body in small chunks parses the start first.
+      options: { sitemapXmlByUrl: { 'https://example.com/sitemap.xml': `<urlset>${' '.repeat(10 * 1024 * 1024)}</urlset>` } },
       error: /10 MiB/,
       fetchCalls: 1,
     },
