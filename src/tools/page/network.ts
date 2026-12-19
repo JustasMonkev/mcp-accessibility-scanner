@@ -90,7 +90,7 @@ async function requestDetailsLines(tab: Tab, index: number, request: Request): P
 export default [
   defineTabTool({
     capability: 'core',
-    schema: { name: 'browser_console_messages', title: 'Get console messages', description: 'Returns the most recent 200 console messages since the last explicit navigation, including messages from pages reached by link clicks or back navigation, with a count of any omitted ones', inputSchema: emptySchema, type: 'readOnly' },
+    schema: { name: 'browser_console_messages', title: 'Get console messages', description: 'Returns the most recent 200 console messages since the last explicit navigation that loaded a new document, including messages from pages reached by link clicks or back navigation, with a count of any omitted ones', inputSchema: emptySchema, type: 'readOnly' },
     handle: async (tab, _params, response) => {
       const omitted = tab.omittedConsoleMessages();
       if (omitted)
@@ -103,7 +103,7 @@ export default [
     capability: 'core',
     schema: {
       name: 'browser_network_requests', title: 'List network requests', type: 'readOnly',
-      description: 'Returns the most recent 200 network requests since the last explicit navigation, optionally including up to 200 requests from earlier navigations in this tab',
+      description: 'Returns the most recent 200 network requests since the last explicit navigation that loaded a new document, optionally including up to 200 requests from earlier navigations in this tab',
       inputSchema: z.object({
         all: z.boolean().optional().describe('Include up to 200 requests from earlier explicit navigations in this tab'),
         afterId: z.number().int().min(0).optional().describe('Only list newly assigned request IDs greater than this ID in the same tab (0 starts at the beginning). Updates to older requests are not replayed.'),
