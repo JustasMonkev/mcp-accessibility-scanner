@@ -81,6 +81,17 @@ function collectOutput(args: string[], timeoutMs = 3000, options?: { env: NodeJS
   });
 }
 
+const importGuard = (blocked: RegExp) => `--import=data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from 'node:module';
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (${blocked}.test(specifier))
+        throw new Error('Unexpected dependency: ' + specifier);
+      return nextResolve(specifier, context);
+    },
+  });
+`)}`;
+
 async function connectStdioClient(args: string[], env?: Record<string, string>) {
   const client = new Client({ name: 'cli-test-client', version: '1' });
   onTestFinished(() => client.close().catch(() => {}));
@@ -181,18 +192,8 @@ describe('CLI startup validation', () => {
 
 describe('CLI help, version and list-tools contracts', () => {
   it.each(['--help', '--version'])('prints %s without loading the scanner runtime', flag => {
-    const guard = `
-      import { registerHooks } from 'node:module';
-      registerHooks({
-        resolve(specifier, context, nextResolve) {
-          if (/^(playwright(-core)?|axe-core|@modelcontextprotocol)(\\/|$)/.test(specifier))
-            throw new Error('Unexpected runtime dependency: ' + specifier);
-          return nextResolve(specifier, context);
-        },
-      });
-    `;
     const output = execFileSync(process.execPath, [
-      `--import=data:text/javascript,${encodeURIComponent(guard)}`, ...cliArgs, flag,
+      importGuard(/^(playwright(-core)?|axe-core|@modelcontextprotocol)(\/|$)/), ...cliArgs, flag,
     ], { encoding: 'utf8' });
     expect(output).toMatch(flag === '--help' ? /^Usage:/ : /^Version /);
   });
@@ -238,6 +239,11 @@ describe('CLI help, version and list-tools contracts', () => {
 });
 
 describe('CLI server startup, stdio clients and process lifecycle', () => {
+  it('serves default stdio without loading the MCP client or unminified axe', async () => {
+    const client = await connectStdioClient([], { NODE_OPTIONS: importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/) });
+    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('scan_page');
+  });
+
   it.each(['--connect-tool', '--vscode'])('rejects %s provider switches under origin restrictions', async mode => {
     const client = await connectStdioClient([mode, '--blocked-origins', 'example.com']);
     const before = await client.listTools();

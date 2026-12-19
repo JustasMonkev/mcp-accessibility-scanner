@@ -22,7 +22,6 @@ import { resolveCLIConfig } from './config.js';
 import { packageJSON } from './utils/package.js';
 import { Context } from './browser/context.js';
 import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory, PersistentContextFactory, persistentProfileConflictRemedy } from './browser/browserContextFactory.js';
-import { ProxyBackend } from './mcp/proxyBackend.js';
 import { SharedClientSlot } from './mcp/sharedClientSlot.js';
 import { BrowserServerBackend } from './browserServerBackend.js';
 import { SessionLog } from './browser/sessionLog.js';
@@ -34,7 +33,6 @@ import { filteredTools, serverInstructions } from './tools.js';
 import { logUnhandledError } from './utils/log.js';
 import { createUrlRedactor, redactToolResult } from './utils/url/urlRedaction.js';
 import { printToStderr, printToStdout, terminalSafeText } from './utils/terminal.js';
-import { runVSCodeTools } from './vscode/host.js';
 
 import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
 import type { CLIOptions, FullConfig } from './config.js';
@@ -88,12 +86,15 @@ export async function runServer(options: ProgramOptions): Promise<void> {
   if (telemetry)
     exitCleanups.push(() => telemetry.shutdown());
   const skills = await mcpServer.loadBundledSkills();
-  if (options.vscode)
+  if (options.vscode) {
+    const { runVSCodeTools } = await import('./vscode/host.js');
     return await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);
+  }
 
   const sessionRegistry = new BrowserSessionRegistry();
   const baseFactory = { telemetry, skills, telemetrySession: sessionRegistry.peek, version: packageJSON.version, redactUrlParams: config.redactUrlParams };
   if (options.connectTool) {
+    const { ProxyBackend } = await import('./mcp/proxyBackend.js');
     const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => {
       const connect = (contextFactory: typeof browserContextFactory | typeof extensionContextFactory) =>
         () => mcpServer.wrapInProcess(new BrowserServerBackend(config, contextFactory, sessionRegistry, { ephemeralDefaultContext }));

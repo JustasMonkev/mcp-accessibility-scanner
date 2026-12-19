@@ -331,7 +331,7 @@ function validateRequest(httpServer: http.Server, req: http.IncomingMessage, aut
   if (!host)
     return reject(400, 'Invalid Host header', 'reject request with invalid host header: %o', hostHeader);
   if (!allowedHosts.has(host.hostname))
-    return reject(403, 'Forbidden Host header', 'reject request for disallowed host %s; allowed hosts: %o', host.hostname, [...allowedHosts]);
+    return reject(403, 'Forbidden Host header', 'reject request for disallowed host %s; allowed hosts: %O', host.hostname, [...allowedHosts]);
   if (req.headers.origin) {
     const origin = parseOriginAuthority(req.headers.origin);
     if (!origin)

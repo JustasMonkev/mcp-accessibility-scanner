@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 
-import debug from 'debug';
 import * as playwright from 'playwright-core';
 import { startHttpServer } from '../mcp/http.js';
 import { CDPRelayServer } from './cdpRelay.js';
+import { debug } from '../utils/log.js';
 
 import type { ExtensionBrowserOptions } from './cdpRelay.js';
 import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browser/browserContextFactory.js';
