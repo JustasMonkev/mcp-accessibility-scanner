@@ -170,6 +170,33 @@ For VS Code Insiders:
 code-insiders --add-mcp '{"name":"accessibility-scanner","command":"npx","args":["mcp-accessibility-scanner"]}'
 ```
 
+### Running on Bun
+
+The server also runs on [Bun](https://bun.com/) 1.5.0 or later. Pass `--bun` to `bunx`, before the package name:
+
+```bash
+bunx --bun mcp-accessibility-scanner
+```
+
+In an MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "accessibility-scanner": {
+      "command": "bunx",
+      "args": ["--bun", "mcp-accessibility-scanner"]
+    }
+  }
+}
+```
+
+Without `--bun`, `bunx` follows the `node` shebang of the CLI and runs the server on Node.js whenever `node` is on the `PATH`.
+
+Running on Bun is tested on Linux and macOS; Bun on Windows is untested. Versions 6.1.3 and earlier are not tested on Bun. The Docker image runs on Node.js.
+
+Playwright names an API call from its stack trace, so an error that reads `page.goto: Timeout` on Node.js reads `goto: Timeout` on Bun.
+
 ## CLI Modes
 
 The scanner can run in two modes depending on how you use it.
@@ -1379,10 +1406,10 @@ Chained type assertions are rejected in `src/**/*.ts`, and module mocking is
 rejected in `tests/**/*.integration.test.ts`. Oxlint also checks for accumulating
 spreads. When updating Oxlint, keep `@oxlint/plugins` pinned to the same version.
 
-`npm run test:bun` runs the same Vitest suite on Bun 1.5 or later instead of Node.
-It is a development check only: the published CLI, CI and the Docker image run on
-Node. Playwright names an API call from its stack trace, so an error that reads
-`page.goto: Timeout` on Node reads `goto: Timeout` on Bun.
+`npm run test:bun` runs the same Vitest suite on Bun 1.5.0 or later instead of Node.
+CI runs it on Linux with Bun 1.5.0. The published CLI keeps its `node` shebang and
+the Docker image runs on Node; [Running on Bun](#running-on-bun) covers the opt-in
+command and the difference in Playwright error names.
 
 `npm run knip` checks the server's sources, tests, benchmarks and tooling.
 
@@ -1421,11 +1448,11 @@ respective host applications.
 
 ### Playwright upgrade gate
 
-The Linux `test` and `webkit-regressions` CI jobs use the official
+The Linux `test`, `test-bun` and `webkit-regressions` CI jobs use the official
 `mcr.microsoft.com/playwright:v1.66.0-noble` image with its preinstalled browsers
 and system dependencies, rather than downloading browsers during each job.
 They run as `pwuser` so Firefox can use GitHub's user-owned home directory.
-Keep both image tags in `.github/workflows/ci.yml` aligned with the pinned
+Keep all three image tags in `.github/workflows/ci.yml` aligned with the pinned
 `playwright-core` version. Native-runner browser matrices and
 the package's Docker smoke test remain separate; branded Chrome and Edge are
 not included in the Playwright image. See the
