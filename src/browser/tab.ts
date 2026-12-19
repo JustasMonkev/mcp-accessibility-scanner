@@ -102,12 +102,15 @@ function listenAll(page: Page, handlers: [string, (...args: any[]) => void][]): 
 
 const withoutSnapshotBox = (line: string) => line.replace(/ \[box=[^\]]+\](?='?(?::|$))/, '');
 
+type FrameNavigation = { url: string; error?: string; newDocument?: unknown };
+type FrameEvents = Pick<EventEmitter<{ navigated: [FrameNavigation] }>, 'on' | 'off'>;
+
 type PendingNavigation = {
   boundary: number;
-  target: string | undefined;
+  target: string;
   request?: Request;
   evicted: [number, Request][];
-  committed: PromiseWithResolvers<void>;
+  finish: () => void;
 };
 
 const withoutFragment = (url: string) => url.split('#', 1)[0];
@@ -138,7 +141,6 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     this._unlisten = listenAll(page, [
       ['framenavigated', (frame: Frame) => {
         if (!frame.parentFrame()) {
-          this._commitNavigation();
           ++this._pageGeneration;
           this._invalidateAriaSnapshot();
           this._modalStates = [];
@@ -158,7 +160,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       ['response', (response: Response) => this._handleResponse(response)],
       ['close', () => {
         pageDefaultTimeouts.delete(this.page);
-        this._pendingNavigation = undefined;
+        this._endNavigation();
         this._requests.clear();
         this._clearCollectedArtifacts();
         ++this._pageGeneration;
@@ -185,7 +187,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   dispose() {
     this._unlisten?.();
     this._unlisten = undefined;
-    this._pendingNavigation = undefined;
+    this._endNavigation();
     this._requests.clear();
   }
 
@@ -247,7 +249,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const pending = this._pendingNavigation;
     if (pending && request.isNavigationRequest() && request.frame() === this.page.mainFrame()) {
       if (pending.request && request.redirectedFrom() !== pending.request) {
-        this._pendingNavigation = undefined;
+        this._endNavigation();
       } else {
         if (!pending.request)
           pending.boundary = id - 1;
@@ -319,19 +321,22 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return undefined;
   }
 
-  private _commitNavigation() {
-    const pending = this._pendingNavigation;
-    if (!pending)
+  private _endNavigation(pending = this._pendingNavigation) {
+    if (pending && pending === this._pendingNavigation) {
+      pending.finish();
+      this._pendingNavigation = undefined;
+    }
+  }
+
+  private _commitNavigation(pending: PendingNavigation, url: string) {
+    const chromiumErrorPage = url.startsWith('chrome-error:');
+    if (chromiumErrorPage && !pending.request?.failure())
       return;
-    const url = withoutFragment(this.url());
+    this._endNavigation(pending);
     const target = pending.request ? withoutFragment(pending.request.url()) : pending.target;
+    if (!chromiumErrorPage && url !== target)
+      return;
     const response = pending.request?.existingResponse();
-    if (url !== target && !url.startsWith('chrome-error:'))
-      return;
-    if (pending.request && !response && !pending.request.failure())
-      return;
-    this._pendingNavigation = undefined;
-    pending.committed.resolve();
     if (pending.evicted.length)
       this._requests = new Map([...this._requests, ...pending.evicted].sort(([left], [right]) => left - right));
     const currentCount = Math.min(this._nextRequestId - pending.boundary, maxCurrentPageRequests);
@@ -365,43 +370,51 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   private async _navigate(url: string): Promise<'document' | 'download'> {
-    const current = this.url();
-    const target = URL.parse(url, current)?.href ?? url;
-    const hashOnly = target.includes('#') && withoutFragment(target) === withoutFragment(current);
+    this._endNavigation();
+    const frame = this.page.mainFrame() as Frame & { _eventEmitter: FrameEvents };
+    const finished = Promise.withResolvers<void>();
+    const onNavigation = (event: FrameNavigation) => {
+      if (!event.error && event.newDocument)
+        this._commitNavigation(pending, withoutFragment(event.url));
+    };
     const pending: PendingNavigation = {
       boundary: this._nextRequestId,
-      target: hashOnly ? undefined : withoutFragment(target),
+      target: withoutFragment(URL.parse(url, this.url())?.href ?? url),
       evicted: [],
-      committed: Promise.withResolvers<void>(),
+      finish: () => {
+        frame._eventEmitter.off('navigated', onNavigation);
+        finished.resolve();
+      },
     };
     this._pendingNavigation = pending;
+    frame._eventEmitter.on('navigated', onNavigation);
     const { promise: downloadEvent, resolve: downloadListener } = Promise.withResolvers<Download>();
     this.page.once('download', downloadListener);
     try {
       await this.page.goto(url, { waitUntil: 'domcontentloaded' });
     } catch (error) {
       if (!errorMessage(error).includes('Download is starting')) {
-        if (this._pendingNavigation === pending && pending.request && !pending.request.existingResponse())
-          await settleWithin(pending.committed.promise, errorPageCommitTimeoutMs);
+        if (pending.request && !pending.request.existingResponse())
+          await settleWithin(finished.promise, errorPageCommitTimeoutMs);
+        else
+          this._endNavigation(pending);
         throw error;
       }
-      if (this._pendingNavigation === pending)
-        this._pendingNavigation = undefined;
+      this._endNavigation(pending);
       if (!await this.withPageStateTimeout(downloadEvent, 'waiting for download').catch(() => undefined))
         throw error;
       await sleep(500);
       return 'download';
     } finally {
-      if (this._pendingNavigation === pending)
-        this._pendingNavigation = undefined;
       this.page.off('download', downloadListener);
     }
+    this._endNavigation(pending);
     await this.waitForLoadState('load', { timeout: fallbackOperationTimeoutMs });
     return 'document';
   }
 
   goBack(options?: Parameters<Page['goBack']>[0]) {
-    this._pendingNavigation = undefined;
+    this._endNavigation();
     this._mainDocumentStatus = undefined;
     return this.page.goBack(options);
   }

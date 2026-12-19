@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import path from 'node:path';
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
 import { Tab, renderModalStates } from '../../src/browser/tab.js';
 import { Context } from '../../src/browser/context.js';
@@ -43,8 +43,9 @@ describe('Tab', () => {
     suggestedFilename: vi.fn().mockReturnValue(suggested),
     saveAs: vi.fn().mockResolvedValue(undefined),
   });
-  const emitMainNav = (url = mockPage.url()) => {
+  const emitMainNav = (url = mockPage.url(), newDocument = true) => {
     mockPage.url.mockReturnValue(url);
+    mockPage.mainFrame()._eventEmitter.emit('navigated', { url, newDocument: newDocument ? {} : undefined });
     mockPage.emit('framenavigated', { parentFrame: () => null });
   };
   const navigationRequest = (url: string, status?: number, redirectedFrom?: { url(): string }) => ({
@@ -66,7 +67,7 @@ describe('Tab', () => {
     Object.assign(mockPage, {
       url: vi.fn().mockReturnValue('https://example.com'),
       title: vi.fn().mockResolvedValue('Example Page'),
-      mainFrame: vi.fn().mockReturnValue('main-frame'),
+      mainFrame: vi.fn().mockReturnValue({ _eventEmitter: new EventEmitter() }),
       isClosed: vi.fn().mockReturnValue(false),
       waitForTimeout: vi.fn().mockResolvedValue(undefined),
       _wrapApiCall: vi.fn(async (callback: () => Promise<unknown>) => await callback()),
@@ -929,7 +930,7 @@ describe('Tab', () => {
       const url = home.url() + (kind === 'hash' ? '#section' : kind);
       mockPage.goto = async () => {
         if (kind === 'hash')
-          return emitMainNav(url);
+          return emitMainNav(url, false);
         const request = navigationRequest(url, kind === '204' ? 204 : kind === 'download' ? 200 : undefined);
         mockPage.emit('request', request);
         if (request.existingResponse())
@@ -977,7 +978,7 @@ describe('Tab', () => {
         expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
         emitMainNav(last.url());
         mockPage.emit('console', { type: () => 'log', text: () => 'new' });
-        emitMainNav(last.url() + '#section');
+        emitMainNav(last.url() + '#section', false);
       };
       await tab.navigate(first.url());
       expect([...tab.requests().values()]).toEqual([first, last]);
@@ -997,7 +998,7 @@ describe('Tab', () => {
       mockPage.goto = async () => {
         const response = vi.spyOn(request, 'existingResponse').mockReturnValue(null);
         mockPage.emit('request', request);
-        emitMainNav(request.url() + '#fragment');
+        emitMainNav(request.url() + '#fragment', false);
         expect(tab.consoleMessages()).toHaveLength(1);
         expect(tab.requests().size).toBe(200);
         response.mockRestore();
@@ -1023,6 +1024,7 @@ describe('Tab', () => {
       mockPage.emit('request', second);
       interrupted.reject(new Error('interrupted'));
       await firstResult;
+      emitMainNav('chrome-error://chromewebdata/');
       emitResponse(second);
       emitMainNav(second.url());
       loading.resolve();
@@ -1032,7 +1034,36 @@ describe('Tab', () => {
       expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(202);
     });
 
-    it('archives the previous page when an error document commits after goto rejects', async () => {
+    it('keeps diagnostics if the old page pushes the target URL before the request and goto aborts', async () => {
+      vi.useFakeTimers();
+      const tab = makeTab();
+      const home = navigationRequest('https://example.com/', 201);
+      emitResponse(home);
+      mockPage.emit('console', { type: () => 'log', text: () => 'old' });
+      const request = { ...navigationRequest('https://example.com/next'), failure: () => ({ errorText: 'net::ERR_ABORTED' }) };
+      mockPage.goto = async () => {
+        emitMainNav(request.url(), false);
+        mockPage.emit('request', request);
+        mockPage.emit('requestfailed', request);
+        throw new Error('aborted');
+      };
+      const rejection = expect(tab.navigate(request.url())).rejects.toThrow('aborted');
+      await vi.runAllTimersAsync();
+      await rejection;
+      emitMainNav(request.url(), false);
+      expect(tab.requests().get(1)).toBe(home);
+      expect(tab.consoleMessages().map(message => message.text)).toEqual(['old']);
+      expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(201);
+      const click = navigationRequest(request.url(), 202);
+      mockPage.emit('request', click);
+      emitResponse(click);
+      emitMainNav(click.url());
+      expect(tab.requests().get(1)).toBe(home);
+      expect(tab.consoleMessages()).toHaveLength(1);
+      expect(mockPage.mainFrame()._eventEmitter.listenerCount('navigated')).toBe(0);
+    });
+
+    it.each([20, 1000])('archives the previous page when an error document commits %i ms after goto rejects', async delay => {
       vi.useFakeTimers();
       const tab = makeTab();
       emitResponse(navigationRequest('https://example.com/', 201));
@@ -1043,13 +1074,18 @@ describe('Tab', () => {
       const request = { ...navigationRequest('https://example.com/unreachable'), failure: () => ({ errorText: 'net::ERR_CONNECTION_REFUSED' }) };
       mockPage.goto = async () => {
         mockPage.emit('request', request);
+        mockPage.mainFrame()._eventEmitter.emit('navigated', { error: 'net::ERR_CONNECTION_REFUSED', newDocument: {} });
         mockPage.emit('requestfailed', request);
-        setTimeout(() => emitMainNav('chrome-error://chromewebdata/'), 20);
         throw new Error('net::ERR_CONNECTION_REFUSED');
       };
       const rejection = expect(tab.navigate(request.url())).rejects.toThrow('ERR_CONNECTION_REFUSED');
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(delay);
+      if (delay > 250)
+        expect(vi.getTimerCount()).toBe(0);
+      expect(tab.consoleMessages()).toHaveLength(1);
+      emitMainNav('chrome-error://chromewebdata/');
       await rejection;
+      expect(mockPage.mainFrame()._eventEmitter.listenerCount('navigated')).toBe(0);
       expect([...tab.requests().values()]).toEqual([request]);
       expect(tab.consoleMessages()).toEqual([]);
       expect((await tab.captureSnapshot()).mainDocumentStatus).toBeUndefined();
@@ -1098,7 +1134,7 @@ const hasBundledChromium = await chromium.launch({ headless: true, chromiumSandb
     })
     .catch(() => false);
 
-describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () => {
+describe.skipIf(!hasBundledChromium)('Playwright Tab compatibility', () => {
   let browser: Browser;
 
   beforeAll(async () => {
@@ -1109,11 +1145,8 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
     await browser?.close();
   });
 
-  it('surfaces one aria-hidden boundary marker without invalidating its cached ref', async () => {
+  async function openTab() {
     const page = await browser.newPage();
-    await page.setContent(`<h2>Visible heading</h2><div aria-hidden="true"><h1>Hidden heading</h1><p>Hidden content</p></div>`);
-    expect(await page.locator('body').ariaSnapshot()).not.toContain('Hidden content');
-    const snapshotSpy = vi.spyOn(page, 'ariaSnapshot');
     const context = new Context({
       config: await resolveConfig({ timeouts: { navigationTimeout: 30000, defaultTimeout: 6000 } }),
       tools: [],
@@ -1122,20 +1155,38 @@ describe.skipIf(!hasBundledChromium)('Playwright AI snapshot compatibility', () 
       sessionLog: undefined,
     });
     const tab = new Tab(context, page, () => {});
-    try {
-      const { ariaSnapshot } = await tab.captureSnapshot();
-      const hiddenBoundary = ariaSnapshot.match(/generic \[aria-hidden\] \[ref=([^\]]+)\]/);
-      expect(hiddenBoundary).not.toBeNull();
-      expect(ariaSnapshot.match(/\[aria-hidden\]/g)).toHaveLength(1);
-
-      const capturesBeforeValidation = snapshotSpy.mock.calls.length;
-      await tab.refLocators([{ element: 'Hidden subtree', ref: hiddenBoundary![1] }]);
-      expect(snapshotSpy).toHaveBeenCalledTimes(capturesBeforeValidation);
-    } finally {
+    onTestFinished(async () => {
       tab.dispose();
       await context.dispose();
       await page.close();
-    }
+    });
+    return tab;
+  }
+
+  it('distinguishes requestless document commits from fragment changes in Chromium', async () => {
+    const tab = await openTab();
+    const url = 'data:text/html,<script>console.log("home")</script>';
+    await tab.navigate(url);
+    await tab.navigate(url + '#section');
+    expect(tab.consoleMessages().map(message => message.text)).toEqual(['home']);
+    await tab.navigate('about:blank');
+    expect(tab.consoleMessages()).toEqual([]);
+  });
+
+  it('surfaces one aria-hidden boundary marker without invalidating its cached ref', async () => {
+    const tab = await openTab();
+    const page = tab.page;
+    await page.setContent(`<h2>Visible heading</h2><div aria-hidden="true"><h1>Hidden heading</h1><p>Hidden content</p></div>`);
+    expect(await page.locator('body').ariaSnapshot()).not.toContain('Hidden content');
+    const snapshotSpy = vi.spyOn(page, 'ariaSnapshot');
+    const { ariaSnapshot } = await tab.captureSnapshot();
+    const hiddenBoundary = ariaSnapshot.match(/generic \[aria-hidden\] \[ref=([^\]]+)\]/);
+    expect(hiddenBoundary).not.toBeNull();
+    expect(ariaSnapshot.match(/\[aria-hidden\]/g)).toHaveLength(1);
+
+    const capturesBeforeValidation = snapshotSpy.mock.calls.length;
+    await tab.refLocators([{ element: 'Hidden subtree', ref: hiddenBoundary![1] }]);
+    expect(snapshotSpy).toHaveBeenCalledTimes(capturesBeforeValidation);
   });
 });
 
