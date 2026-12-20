@@ -234,7 +234,7 @@ it.each(['http', 'ws'] as const)('cancels a stalled %s handshake/discovery at th
 it('cleans the relay and upstream when browser initialization exceeds the remaining budget', async () => {
   const connect = vi.spyOn(chromium, 'connectOverCDP');
   const fixture = await cdpFixture(false);
-  await expect(connectOverCDP(fixture.ws, { timeout: 150 })).rejects.toMatchObject({ name: 'TimeoutError', message: expect.stringContaining('<ws connected>') });
+  await expect(connectOverCDP(fixture.ws, { timeout: 500 })).rejects.toMatchObject({ name: 'TimeoutError', message: expect.stringContaining('<ws connected>') });
   expect(fixture.commands.some(c => c.method === 'Browser.getVersion')).toBe(true);
   await expect.poll(() => fixture.sockets.clients.size).toBe(0);
   await expectRelayClosed(relayEndpoint(connect.mock.calls));

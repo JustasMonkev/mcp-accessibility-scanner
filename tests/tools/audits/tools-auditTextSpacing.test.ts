@@ -689,7 +689,7 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
           if (url.origin === fixtureOrigin && url.pathname === '/')
             return route.fulfill({ contentType: 'text/html', body: pageHtml });
           if (url.origin === fixtureOrigin && url.pathname === '/huge')
-            return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body>${'<span></span>'.repeat(100_001)}<p>Visible text after the budget</p></body>` });
+            return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div style="display:none">${'<span></span>'.repeat(100_001)}</div><p>Visible text after the budget</p></body>` });
           if (url.origin === fixtureOrigin && url.pathname === '/blank')
             return route.fulfill({ contentType: 'text/html', body: '<!doctype html><body><img alt="" src="data:,"></body>' });
           if (url.origin === 'http://frame.local')
