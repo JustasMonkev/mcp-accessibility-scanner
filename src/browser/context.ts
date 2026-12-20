@@ -15,20 +15,20 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { measure } from '../utils/telemetry.js';
-import { errorMessage, logUnhandledError, testDebug } from '../utils/log.js';
-import { createShortGuid } from '../utils/guid.js';
-import { truncateDataUrls } from '../utils/dataUrl.js';
-import { truncateWithMarker } from '../utils/fileUtils.js';
-import { formatDownloadError, Tab, type ToolInfo } from './tab.js';
-import { outputFile } from '../config.js';
-import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../networkPolicy.js';
-import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from './inputRecorder.js';
-import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '../utils/timeout.js';
+import { measure } from '@/utils/telemetry';
+import { errorMessage, logUnhandledError, testDebug } from '@/utils/log';
+import { createShortGuid } from '@/utils/guid';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { truncateWithMarker } from '@/utils/fileUtils';
+import { formatDownloadError, Tab, type ToolInfo } from '@/browser/tab';
+import { outputFile } from '@/config';
+import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '@/networkPolicy';
+import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from '@/browser/inputRecorder';
+import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '@/utils/timeout';
 import type { BrowserContext, Page } from 'playwright-core';
-import type { FullConfig } from '../config.js';
-import type { BrowserContextFactory, ClientInfo, ContextHandle } from './browserContextFactory.js';
-import type { SessionLog } from './sessionLog.js';
+import type { FullConfig } from '@/config';
+import type { BrowserContextFactory, ClientInfo, ContextHandle } from '@/browser/browserContextFactory';
+import type { SessionLog } from '@/browser/sessionLog';
 
 const recorderControlTools = new Set(['browser_start_recording', 'browser_stop_recording']);
 const teardownTools = new Set(['browser_close', 'browser_session_close']);

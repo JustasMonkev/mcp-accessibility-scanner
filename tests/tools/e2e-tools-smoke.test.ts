@@ -20,9 +20,9 @@ import path from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
-import { canLaunchBundledChromium } from '../helpers/chromium.js';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { resolveConfig } from '../../src/config.js';
+import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
 
 const fixtureOrigin = 'http://fixture.local';
 

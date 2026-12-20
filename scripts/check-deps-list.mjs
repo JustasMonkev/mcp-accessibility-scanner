@@ -3,6 +3,7 @@
 // `***` anything. Same-directory imports and `import type` declarations are always allowed.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { readImportAliases, resolveImportAlias } from './importAliases.mjs';
 import { listImports } from './sourceImports.mjs';
 
 const sourceRoot = resolve('src');
@@ -15,13 +16,16 @@ const rulesByDirectory = new Map(depsLists.map(rules => [rules.directory, rules]
 const failures = depsLists.flatMap(rules => rules.stale.map(entry => `${show(rules.file)}: entry ${entry} matches nothing. Remove it.`));
 
 const { imports } = listImports(resolve('tsconfig.json'));
+const { aliases } = await readImportAliases(resolve('tsconfig.json'));
 for (const { file, line, specifier, typeOnly } of imports) {
-  if (typeOnly || !specifier.startsWith('.'))
+  // An aliased specifier such as `@/utils/log` is the path of a source file. Any other bare specifier is a package.
+  const path = specifier.startsWith('.') ? resolve(dirname(file), specifier) : resolveImportAlias(aliases, specifier);
+  if (typeOnly || !path)
     continue;
   const rules = rulesFor(dirname(file));
   if (!rules)
     continue;
-  const target = resolveSourceFile(dirname(file), specifier);
+  const target = resolveSourceFile(path);
   const fileSection = relative(rules.directory, file).split(sep).join('/');
   const allowed = [...rules.sections.get('*') ?? [], ...rules.sections.get(fileSection) ?? []];
   if (!target || isAllowed(file, target, allowed))
@@ -98,9 +102,8 @@ function isAllowed(from, to, entries) {
     || (entry.kind === 'file' && to === entry.path));
 }
 
-// Specifiers name the emitted `.js` file; the file to check is the `.ts` source beside it.
-function resolveSourceFile(directory, specifier) {
-  const path = resolve(directory, specifier);
+// A relative specifier names the emitted `.js` file; the file to check is the `.ts` source beside it.
+function resolveSourceFile(path) {
   for (const candidate of [path.replace(/\.js$/, '.ts'), path, `${path}.ts`, join(path, 'index.ts')]) {
     if (existsSync(candidate) && statSync(candidate).isFile())
       return candidate;

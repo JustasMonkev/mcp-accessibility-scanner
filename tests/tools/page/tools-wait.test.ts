@@ -16,11 +16,11 @@
 
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import waitTools from '../../../src/tools/page/wait.js';
-import { Response } from '../../../src/response.js';
-import { rejectOnAbort, sleep } from '../../../src/utils/timeout.js';
+import waitTools from '@/tools/page/wait';
+import { Response } from '@/response';
+import { rejectOnAbort, sleep } from '@/utils/timeout';
 import type { Locator, Page } from 'playwright-core';
-import type { Context } from '../../../src/browser/context.js';
+import type { Context } from '@/browser/context';
 
 describe('browser_wait_for', () => {
   beforeEach(() => vi.useFakeTimers());

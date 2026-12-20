@@ -15,8 +15,8 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, fieldTypeSchema, resolveLocator } from '../tool.js';
-import * as javascript from '../../utils/codegen.js';
+import { defineTabTool, fieldTypeSchema, resolveLocator } from '@/tools/tool';
+import * as javascript from '@/utils/codegen';
 import type { Page } from 'playwright-core';
 
 type AriaRole = Parameters<Page['getByRole']>[0];

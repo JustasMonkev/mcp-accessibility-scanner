@@ -15,10 +15,10 @@
  */
 
 import { program, Option } from 'commander';
-import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from './optionLists.js';
-import { packageJSON } from './utils/package.js';
+import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from '@/optionLists';
+import { packageJSON } from '@/utils/package';
 
-import type { ProgramOptions } from './programRuntime.js';
+import type { ProgramOptions } from '@/programRuntime';
 
 // Strict number parsing: parseInt accepts "30s" or "1.5"; config resolution validates integers.
 const cliNumber = (value: string): number => value.trim() ? Number(value) : NaN;
@@ -84,11 +84,11 @@ program
     .option('--timeout-idle <ms>', 'release the default browser context after inactivity, in milliseconds. Defaults to 0 (disabled).', cliNumber)
     .addOption(new Option('--connect-tool', 'Allow to switch between different browser connection methods.').hideHelp())
     .addOption(new Option('--vscode', 'VS Code tools.').hideHelp())
-    .action(async (options: ProgramOptions) => (await import('./programRuntime.js')).runServer(options));
+    .action(async (options: ProgramOptions) => (await import('@/programRuntime')).runServer(options));
 
 program.command('list-tools').description('List available MCP tools')
-    .action(async () => (await import('./programRuntime.js')).listTools(program.opts<ProgramOptions>()));
+    .action(async () => (await import('@/programRuntime')).listTools(program.opts<ProgramOptions>()));
 program.command('interactive').description('Start an interactive REPL for manual tool execution')
-    .action(async () => (await import('./programRuntime.js')).runInteractive(program.opts<ProgramOptions>()));
+    .action(async () => (await import('@/programRuntime')).runInteractive(program.opts<ProgramOptions>()));
 
 void program.parseAsync(process.argv);

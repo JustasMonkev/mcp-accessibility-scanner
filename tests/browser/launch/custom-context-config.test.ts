@@ -15,7 +15,7 @@
  */
 
 import { expect, it, vi } from 'vitest';
-import { createConnection } from '../../../src/index.js';
+import { createConnection } from '@/index';
 
 it.each(['launch', 'context'])('accepts a custom context getter with Firefox certificates and a %s proxy', async level => {
   const proxy = { server: 'http://fixture-proxy.test:3128' };

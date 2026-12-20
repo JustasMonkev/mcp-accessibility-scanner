@@ -23,10 +23,10 @@ import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../../src/config.js';
-import { wrapInProcess } from '../../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
 
 // Playwright 1.63.0 answered a website's 401 challenge with the cached proxy
 // credentials after a 407 had been answered (microsoft/playwright#43482, #284).

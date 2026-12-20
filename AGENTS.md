@@ -3,6 +3,8 @@
 - Built output lives in `lib/` and should be treated as generated artifacts.
 - Keep changes focused and minimal; fix root causes instead of layering workarounds.
 - Match the existing TypeScript and ESM style already used in `src/`.
+- TypeScript files in `src/` and `tests/` import each other through an alias, without a file extension: `@/` is `src/`, `@tests/` is `tests/`, and `@root/` is a declaration file in the repository root (`@root/config` is `config.d.ts`). Lint rejects a relative `.js` or `.ts` import there (`no-restricted-imports`).
+- Keep a relative path with its extension for JSON and `.mjs` imports, and in every file Node.js runs as written: `scripts/`, `bench/`, `.codex/`, `tools/oxlint/` and the root `cli.js`, `index.js` and `index.d.ts`.
 - Use named Playwright type imports (e.g. `Page`, `Browser`, `Request`, `Response`); never use namespace-qualified Playwright types like `playwright.Page` (enforced by `anti-slop/no-playwright-namespace-types`).
 - Use descriptive identifier and callback parameter names in `src/` (e.g. `candidate => ...`, not `c => ...`; enforced by `id-length`).
 - Do not rename the published package, binary name, or exported tool names unless explicitly requested.
@@ -17,7 +19,7 @@
 - Use nearby Vitest coverage when adding or changing behavior that is already tested.
 - Bun 1.5.0 installs dependencies and runs the package scripts; `bun.lock` is the only lockfile. Node.js is still required: the build, the checks and `bun run test` run on it.
 - Install dependencies: `bun install --frozen-lockfile`
-- Build: `bun run build`
+- Build: `bun run build` (`tsc`, then `scripts/rewrite-import-aliases.mjs` rewrites each alias in `lib/` to the relative `.js` path Node.js loads; never run `tsc` alone to produce `lib/`)
 - Lint: `bun run lint`
 - Test: `bun run test` (Vitest on Node.js; `bun test` without `run` is Bun's own runner, which this repository does not use)
 - Test on Bun: `bun run test:bun`
@@ -26,7 +28,7 @@
 - Coverage: `bun run test:coverage`
 - Docker smoke test: `bun run test:docker`
 - Tool latency benchmark: `bun run bench` (see the Benchmarking section of `README.md`; build first, and compare revisions with `bun run bench:compare`)
-- TypeScript config is driven by `tsconfig.json` and `tsconfig.all.json`.
+- TypeScript config is driven by `tsconfig.json` and `tsconfig.all.json`. Vitest, editors and type-aware lint read the import aliases from these configs. `tests/tsconfig.json` selects `tsconfig.all.json` for the tests.
 - Accessibility behavior centers around Axe + Playwright integrations in `src/tools/audits/axe.ts`, `src/tools/audits/auditSite.ts`, `src/tools/audits/auditKeyboard.ts`, and related helpers.
 - Keep output and report paths compatible with the current README and CLI expectations.
 - Reuse existing helpers before introducing new abstractions.

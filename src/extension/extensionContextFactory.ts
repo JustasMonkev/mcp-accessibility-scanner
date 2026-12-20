@@ -15,12 +15,12 @@
  */
 
 import * as playwright from 'playwright-core';
-import { startHttpServer } from '../mcp/http.js';
-import { CDPRelayServer } from './cdpRelay.js';
-import { debug } from '../utils/log.js';
+import { startHttpServer } from '@/mcp/http';
+import { CDPRelayServer } from '@/extension/cdpRelay';
+import { debug } from '@/utils/log';
 
-import type { ExtensionBrowserOptions } from './cdpRelay.js';
-import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browser/browserContextFactory.js';
+import type { ExtensionBrowserOptions } from '@/extension/cdpRelay';
+import type { BrowserContextFactory, ClientInfo, ContextHandle } from '@/browser/browserContextFactory';
 
 const debugLogger = debug('pw:mcp:relay');
 

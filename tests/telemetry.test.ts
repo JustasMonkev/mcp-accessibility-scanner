@@ -21,15 +21,15 @@ import { chromium } from 'playwright-core';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { makeTempDir, startHttpServer } from './helpers/fixtures.js';
-import { resolveCLIConfig, resolveConfig } from '../src/config.js';
-import { createConnection } from '../src/index.js';
-import { createServer, type Server } from '../src/mcp/server.js';
-import { InProcessTransport } from '../src/mcp/inProcessTransport.js';
-import { Telemetry } from '../src/telemetry.js';
-import { observations, measure } from '../src/utils/telemetry.js';
+import { makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
+import { resolveCLIConfig, resolveConfig } from '@/config';
+import { createConnection } from '@/index';
+import { createServer, type Server } from '@/mcp/server';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { Telemetry } from '@/telemetry';
+import { observations, measure } from '@/utils/telemetry';
 
-import type { Config } from '../config.js';
+import type { Config } from '@root/config';
 
 let outputDir: string;
 const traceId = '1234567890abcdef1234567890abcdef';

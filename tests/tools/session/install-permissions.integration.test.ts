@@ -22,11 +22,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
-import { connectInProcessClient, makeTempDir } from '../../helpers/fixtures.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../../src/config.js';
-import { Context } from '../../../src/browser/context.js';
+import { connectInProcessClient, makeTempDir } from '@tests/helpers/fixtures';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
 
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a prompt read-only browser-cache error through MCP and remains responsive', async () => {
   const directory = await makeTempDir('mcp-install-permissions-');

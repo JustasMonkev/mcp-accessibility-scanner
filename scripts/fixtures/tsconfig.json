@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "files": ["../../src/external-modules.d.ts", "public-connection.mts"],
+  "include": []
+}

@@ -20,10 +20,10 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
-import { createConnection } from '../../../src/index.js';
-import { InProcessTransport } from '../../../src/mcp/inProcessTransport.js';
-import type { AxeNode } from '../../../src/tools/audits/axe.js';
-import { openBrowserSession } from '../../helpers/tool.js';
+import { createConnection } from '@/index';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import type { AxeNode } from '@/tools/audits/axe';
+import { openBrowserSession } from '@tests/helpers/tool';
 
 it('pages through all 73 observed nodes after navigation, but never through a foreign or replaced scan ID', async () => {
   const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'retained-findings-'));

@@ -6,11 +6,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveCLIConfig, type CLIOptions } from '../../../src/config.js';
-import { canLaunchBundledChromium } from '../../helpers/chromium.js';
-import { connectInProcessClient, makeTempDir, startHttpServer, useChromiumBrowser } from '../../helpers/fixtures.js';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveCLIConfig, type CLIOptions } from '@/config';
+import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { connectInProcessClient, makeTempDir, startHttpServer, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 // Uses the real playwright-core: the unit tests mock its trace viewer, which hid a broken call (#453).
 describe.skipIf(!await canLaunchBundledChromium())('--save-trace in a real browser', () => {

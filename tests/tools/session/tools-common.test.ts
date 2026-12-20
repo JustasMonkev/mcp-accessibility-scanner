@@ -16,12 +16,12 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { useChromiumBrowser } from '../../helpers/fixtures.js';
-import { toolByName } from '../../helpers/tool.js';
-import commonTools from '../../../src/tools/session/common.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import { toolByName } from '@tests/helpers/tool';
+import commonTools from '@/tools/session/common';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 describe('Common Tools', () => {
   const closeTool = toolByName(commonTools, 'browser_close');

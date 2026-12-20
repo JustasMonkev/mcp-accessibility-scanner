@@ -21,10 +21,10 @@ import { EventEmitter } from 'node:events';
 import vm from 'node:vm';
 import { setTimeout as delay } from 'node:timers/promises';
 import { describe, it, onTestFinished, vi } from 'vitest';
-import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from '../../src/webmcp.js';
-import type { WebMCPToolDefinition } from '../../src/webmcp.js';
-import type { Tab } from '../../src/browser/tab.js';
-import type { Response } from '../../src/response.js';
+import { listWebMCPTools, webMCPSessionId, WebMCPObserver } from '@/webmcp';
+import type { WebMCPToolDefinition } from '@/webmcp';
+import type { Tab } from '@/browser/tab';
+import type { Response } from '@/response';
 
 function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
   let registrations = initial;

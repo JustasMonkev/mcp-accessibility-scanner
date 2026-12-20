@@ -23,12 +23,12 @@ import net, { type Socket } from 'net';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
-import { resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
-import { httpAddressToString, installHttpTransport, legacySessionIdleTimeoutMs, startHttpServer } from '../../src/mcp/http.js';
-import type { ServerBackendFactory } from '../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { httpAddressToString, installHttpTransport, legacySessionIdleTimeoutMs, startHttpServer } from '@/mcp/http';
+import type { ServerBackendFactory } from '@/mcp/server';
 
 const testBackendFactory: ServerBackendFactory = {
   name: 'test-http-backend',

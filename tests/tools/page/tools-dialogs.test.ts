@@ -16,14 +16,14 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { BrowserContext } from 'playwright-core';
-import { canLaunchBundledChromium } from '../../helpers/chromium.js';
-import { textOf, useChromiumBrowser } from '../../helpers/fixtures.js';
-import dialogTools from '../../../src/tools/page/dialogs.js';
-import { Response } from '../../../src/response.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
-import type { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { textOf, useChromiumBrowser } from '@tests/helpers/fixtures';
+import dialogTools from '@/tools/page/dialogs';
+import { Response } from '@/response';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import type { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 const handleDialogTool = dialogTools.find(t => t.schema.name === 'browser_handle_dialog')!;
 const hasBundledChromium = await canLaunchBundledChromium();

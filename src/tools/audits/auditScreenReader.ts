@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { measure } from '../../utils/telemetry.js';
-import { defineTabTool } from '../tool.js';
-import { measureScreenReaderElements, type ElementFacts, type Rect } from './screenReaderMeasurement.js';
-import { renderCheckSummaryTable, reserveReportPath, writeJsonReport } from './report.js';
+import { measure } from '@/utils/telemetry';
+import { defineTabTool } from '@/tools/tool';
+import { measureScreenReaderElements, type ElementFacts, type Rect } from '@/tools/audits/screenReaderMeasurement';
+import { renderCheckSummaryTable, reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 
 /** @public */
-export type { ElementFacts, Rect } from './screenReaderMeasurement.js';
+export type { ElementFacts, Rect } from '@/tools/audits/screenReaderMeasurement';
 
 type AriaTreeNode = { role: string; name: string | null; level: number | null; ref: string | null; depth: number; parent: number | null };
 

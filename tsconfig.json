@@ -9,7 +9,11 @@
     "verbatimModuleSyntax": true,
     "sourceMap": true,
     "esModuleInterop": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "paths": {
+      "@/*": ["./src/*.ts"],
+      "@root/*": ["./*.d.ts"]
+    }
   },
   "include": [
     "src"

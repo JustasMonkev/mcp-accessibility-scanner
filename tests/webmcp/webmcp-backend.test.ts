@@ -22,16 +22,16 @@ import vm from 'node:vm';
 import { Client } from '@modelcontextprotocol/client';
 import { describe, it, onTestFinished, vi } from 'vitest';
 import type { BrowserContext } from 'playwright-core';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
-import type { Context } from '../../src/browser/context.js';
-import { resolveConfig } from '../../src/config.js';
-import { createConnection } from '../../src/index.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
-import type { CallToolRequestContext } from '../../src/mcp/server.js';
-import type { Response } from '../../src/response.js';
-import { VSCodeBrowserContextFactory } from '../../src/vscode/browserContextFactory.js';
-import { connectInProcessClient, textOf } from '../helpers/fixtures.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import type { Context } from '@/browser/context';
+import { resolveConfig } from '@/config';
+import { createConnection } from '@/index';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import type { CallToolRequestContext } from '@/mcp/server';
+import type { Response } from '@/response';
+import { VSCodeBrowserContextFactory } from '@/vscode/browserContextFactory';
+import { connectInProcessClient, textOf } from '@tests/helpers/fixtures';
 
 const echoSchema = {
   type: 'object',
@@ -375,7 +375,7 @@ describe('WebMCP backend scope and argument contracts', () => {
   });
 
   it('attaches the extension for a listing when a token makes approval unnecessary', async () => {
-    const { ExtensionContextFactory } = await import('../../src/extension/extensionContextFactory.js');
+    const { ExtensionContextFactory } = await import('@/extension/extensionContextFactory');
     const factory = new ExtensionContextFactory({ browserChannel: 'chrome' });
     onTestFinished(() => { vi.unstubAllEnvs(); });
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', '');

@@ -15,7 +15,7 @@
  */
 
 import { z } from 'zod';
-import type { Tool as McpTool } from './server.js';
+import type { Tool as McpTool } from '@/mcp/server';
 
 export type ToolSchema<Input extends z.Schema, Name extends string = string> = {
   name: Name;

@@ -17,9 +17,9 @@
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/client';
-import { createServer, type ServerBackend } from '../../src/mcp/server.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
-import { connectInProcessClient, textOf } from '../helpers/fixtures.js';
+import { createServer, type ServerBackend } from '@/mcp/server';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { connectInProcessClient, textOf } from '@tests/helpers/fixtures';
 
 async function connectHeartbeatClient(backend: ServerBackend, pingHandler: () => object | Promise<object>, autoClose = true) {
   const server = createServer('Test', '1.0.0', backend, true);

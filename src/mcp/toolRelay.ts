@@ -15,7 +15,7 @@
  */
 
 import { Client, type Transport } from '@modelcontextprotocol/client';
-import type { CallToolRequestContext, CallToolRequest, CallToolResult, ClientVersion, Tool } from './server.js';
+import type { CallToolRequestContext, CallToolRequest, CallToolResult, ClientVersion, Tool } from '@/mcp/server';
 
 type Discovery = { pending: number; changed: boolean; notification?: ReturnType<typeof setImmediate> };
 

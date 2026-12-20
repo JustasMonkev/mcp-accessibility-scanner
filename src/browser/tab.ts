@@ -17,12 +17,12 @@
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import type { ConsoleMessage as PlaywrightConsoleMessage, Dialog, Download, FileChooser, Frame, Locator, Page, Request, Response } from 'playwright-core';
-import { errorMessage, logUnhandledError } from '../utils/log.js';
-import { isToolBlocked } from '../mcp/server.js';
-import { truncateDataUrls } from '../utils/dataUrl.js';
-import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '../utils/fileUtils.js';
-import { rejectAfterTimeout, settleWithin, sleep } from '../utils/timeout.js';
-import type { FullConfig } from '../config.js';
+import { errorMessage, logUnhandledError } from '@/utils/log';
+import { isToolBlocked } from '@/mcp/server';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '@/utils/fileUtils';
+import { rejectAfterTimeout, settleWithin, sleep } from '@/utils/timeout';
+import type { FullConfig } from '@/config';
 
 export type ModalState =
   | { type: 'fileChooser'; description: string; fileChooser: FileChooser }

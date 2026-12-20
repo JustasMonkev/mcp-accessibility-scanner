@@ -16,11 +16,11 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Context } from '../../src/browser/context.js';
-import { Response } from '../../src/response.js';
-import { allTools } from '../../src/tools.js';
-import { toolByName } from '../helpers/tool.js';
-import { createMockBrowserContext, createMockPage } from './contextHarness.js';
+import { Context } from '@/browser/context';
+import { Response } from '@/response';
+import { allTools } from '@/tools';
+import { toolByName } from '@tests/helpers/tool';
+import { createMockBrowserContext, createMockPage } from '@tests/browser/contextHarness';
 
 describe('Context', () => {
   let mockBrowserContext: any;

@@ -15,9 +15,9 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveConfig } from '../../src/config.js';
-import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from '../../src/vscode/browserContextFactory.js';
-import { VSCodeProxyBackend } from '../../src/vscode/host.js';
+import { resolveConfig } from '@/config';
+import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from '@/vscode/browserContextFactory';
+import { VSCodeProxyBackend } from '@/vscode/host';
 
 describe('browser_connect validation', () => {
   afterEach(() => {

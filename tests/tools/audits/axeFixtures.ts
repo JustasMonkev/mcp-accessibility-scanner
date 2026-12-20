@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import type { AxeScanResult, AxeViolation } from '../../../src/tools/audits/axe.js';
+import type { AxeScanResult, AxeViolation } from '@/tools/audits/axe';
 
 export function createViolation(id: string, html: string, target: string[] = ['#target']): AxeViolation {
   return {

@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
-import { SharedClientSlot } from '../../src/mcp/sharedClientSlot.js';
+import { SharedClientSlot } from '@/mcp/sharedClientSlot';
 
 import type { Client } from '@modelcontextprotocol/client';
 

@@ -19,12 +19,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright-core';
 import { devices } from 'playwright-core';
-import { assertNetworkPolicySupported } from './networkPolicy.js';
-import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from './optionLists.js';
-import { validateAuthToken } from './utils/authToken.js';
-import { safeIsoTimestampForFileName, sanitizeForFilePath } from './utils/fileUtils.js';
+import { assertNetworkPolicySupported } from '@/networkPolicy';
+import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from '@/optionLists';
+import { validateAuthToken } from '@/utils/authToken';
+import { safeIsoTimestampForFileName, sanitizeForFilePath } from '@/utils/fileUtils';
 
-import type { Config, ToolCapability } from '../config.js';
+import type { Config, ToolCapability } from '@root/config';
 
 type StringCLIKey = 'authToken' | 'browser' | 'cdpLaunchCommand' | 'cdpLaunchCwd' | 'cdpEndpoint' | 'config' | 'device'
   | 'executablePath' | 'host' | 'otelDetail' | 'otelScreenshots' | 'outputDir' | 'filePaths' | 'profileDirName'
@@ -134,7 +134,7 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
       validateIntegerSetting(`telemetry.${key}`, telemetry[key], 1, maxTimerDelayMs);
   }
   if (config.allowedTools !== undefined || config.blockedTools !== undefined)
-    (await import('./tools.js')).validateToolPolicy(config);
+    (await import('@/tools')).validateToolPolicy(config);
   validateAuthToken(server.authToken);
   applyProxyToClientCertificates(config);
   const numericChecks: [string, string, unknown, number, number, string?][] = [

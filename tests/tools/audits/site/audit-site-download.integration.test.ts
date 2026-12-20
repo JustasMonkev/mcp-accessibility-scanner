@@ -20,11 +20,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../../../src/config.js';
-import { wrapInProcess } from '../../../../src/mcp/server.js';
-import { textOf } from '../../../helpers/fixtures.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
+import { textOf } from '@tests/helpers/fixtures';
 
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;

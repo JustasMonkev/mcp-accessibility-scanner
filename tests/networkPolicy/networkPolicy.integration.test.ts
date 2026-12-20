@@ -19,14 +19,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
-import { createConnection } from '../../src/index.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
+import { createConnection } from '@/index';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
 import { once } from 'node:events';
 import { chromium, type Browser } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { resolveConfig } from '../../src/config.js';
-import { ensureNetworkPolicyRoutes } from '../../src/networkPolicy.js';
+import { resolveConfig } from '@/config';
+import { ensureNetworkPolicyRoutes } from '@/networkPolicy';
 
 let browser: Browser;
 let allowed: string;

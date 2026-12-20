@@ -20,7 +20,7 @@ import { execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding } from
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import fc from 'fast-check';
-import { makeTempDirSync } from '../helpers/fixtures.js';
+import { makeTempDirSync } from '@tests/helpers/fixtures';
 import { verifyScreenReader } from '../../bench/screen-reader.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');

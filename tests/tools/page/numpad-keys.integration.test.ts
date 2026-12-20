@@ -18,8 +18,8 @@ import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright-core';
 import type { Browser } from 'playwright-core';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')

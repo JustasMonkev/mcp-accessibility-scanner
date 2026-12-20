@@ -4,7 +4,12 @@
     "rootDir": ".",
     "noEmit": true,
     "allowJs": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@/*": ["./src/*.ts"],
+      "@root/*": ["./*.d.ts"],
+      "@tests/*": ["./tests/*.ts"]
+    }
   },
   "include": [
     "*.ts", "*.js", "src", "tests", "tools", "bench", "scripts", "utils"

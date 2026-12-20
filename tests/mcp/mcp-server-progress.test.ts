@@ -16,7 +16,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { wrapInProcess } from '../../src/mcp/server.js';
+import { wrapInProcess } from '@/mcp/server';
 
 describe('mcp server progress plumbing', () => {
   it('passes request context into backend tool calls and delivers progress notifications', async () => {

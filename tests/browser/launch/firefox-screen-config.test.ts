@@ -15,9 +15,9 @@
  */
 
 import { expect, it, vi } from 'vitest';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig, resolveConfig } from '../../../src/config.js';
-import { createConnection } from '../../../src/index.js';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig, resolveConfig } from '@/config';
+import { createConnection } from '@/index';
 
 const mobileOptions = { isMobile: true, viewport: { width: 393, height: 659 }, screen: { width: 393, height: 852 }, deviceScaleFactor: 3 };
 

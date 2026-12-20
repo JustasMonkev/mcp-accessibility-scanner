@@ -6,11 +6,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ElementHandle, Page } from 'playwright-core';
 import { z } from 'zod';
-import { measure } from '../../../utils/telemetry.js';
-import { defineTabTool } from '../../tool.js';
-import { reserveReportPath, writeJsonReport } from '../report.js';
-import { createFeedbackReader, readFeedback, readFields, uniqueElement, type FieldEvidence, type FeedbackEvidence } from './formValidationMeasurement.js';
-import { assertFocusedEditable, scenarioGuard, typeIntoFocusedElement, type Bounded, type ScenarioGuard } from './scenarioGuard.js';
+import { measure } from '@/utils/telemetry';
+import { defineTabTool } from '@/tools/tool';
+import { reserveReportPath, writeJsonReport } from '@/tools/audits/report';
+import { createFeedbackReader, readFeedback, readFields, uniqueElement, type FieldEvidence, type FeedbackEvidence } from '@/tools/audits/interaction/formValidationMeasurement';
+import { assertFocusedEditable, scenarioGuard, typeIntoFocusedElement, type Bounded, type ScenarioGuard } from '@/tools/audits/interaction/scenarioGuard';
 
 const selector = z.string().trim().min(1).max(500);
 const inputSchema = z.object({

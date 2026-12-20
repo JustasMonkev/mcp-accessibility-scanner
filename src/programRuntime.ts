@@ -16,26 +16,26 @@
 
 import readline from 'node:readline';
 
-import * as mcpServer from './mcp/server.js';
-import { start } from './mcp/start.js';
-import { resolveCLIConfig } from './config.js';
-import { packageJSON } from './utils/package.js';
-import { Context } from './browser/context.js';
-import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory, PersistentContextFactory, persistentProfileConflictRemedy } from './browser/browserContextFactory.js';
-import { SharedClientSlot } from './mcp/sharedClientSlot.js';
-import { BrowserServerBackend } from './browserServerBackend.js';
-import { SessionLog } from './browser/sessionLog.js';
-import { BrowserSessionRegistry } from './browser/browserSessions.js';
-import { assertNetworkPolicySupported } from './networkPolicy.js';
-import { ExtensionContextFactory } from './extension/extensionContextFactory.js';
-import { parseExtensionProtocolVersion } from './extension/protocol.js';
-import { filteredTools, serverInstructions } from './tools.js';
-import { logUnhandledError } from './utils/log.js';
-import { createUrlRedactor, redactToolResult } from './utils/url/urlRedaction.js';
-import { printToStderr, printToStdout, terminalSafeText } from './utils/terminal.js';
+import * as mcpServer from '@/mcp/server';
+import { start } from '@/mcp/start';
+import { resolveCLIConfig } from '@/config';
+import { packageJSON } from '@/utils/package';
+import { Context } from '@/browser/context';
+import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory, PersistentContextFactory, persistentProfileConflictRemedy } from '@/browser/browserContextFactory';
+import { SharedClientSlot } from '@/mcp/sharedClientSlot';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { SessionLog } from '@/browser/sessionLog';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { assertNetworkPolicySupported } from '@/networkPolicy';
+import { ExtensionContextFactory } from '@/extension/extensionContextFactory';
+import { parseExtensionProtocolVersion } from '@/extension/protocol';
+import { filteredTools, serverInstructions } from '@/tools';
+import { logUnhandledError } from '@/utils/log';
+import { createUrlRedactor, redactToolResult } from '@/utils/url/urlRedaction';
+import { printToStderr, printToStdout, terminalSafeText } from '@/utils/terminal';
 
-import type { MCPProvider, SharedProxySelection } from './mcp/proxyBackend.js';
-import type { CLIOptions, FullConfig } from './config.js';
+import type { MCPProvider, SharedProxySelection } from '@/mcp/proxyBackend';
+import type { CLIOptions, FullConfig } from '@/config';
 
 export type ProgramOptions = CLIOptions & { connectTool?: boolean; vscode?: boolean };
 
@@ -76,7 +76,7 @@ async function resolveProgramContext(options: ProgramOptions, extensionProviderR
 }
 
 const startTelemetry = async (config: FullConfig) =>
-  config.telemetry?.enabled ? new (await import('./telemetry.js')).Telemetry(config).initialize() : undefined;
+  config.telemetry?.enabled ? new (await import('@/telemetry')).Telemetry(config).initialize() : undefined;
 
 export async function runServer(options: ProgramOptions): Promise<void> {
   const exitCleanups: Array<() => Promise<void>> = [];
@@ -87,14 +87,14 @@ export async function runServer(options: ProgramOptions): Promise<void> {
     exitCleanups.push(() => telemetry.shutdown());
   const skills = await mcpServer.loadBundledSkills();
   if (options.vscode) {
-    const { runVSCodeTools } = await import('./vscode/host.js');
+    const { runVSCodeTools } = await import('@/vscode/host');
     return await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);
   }
 
   const sessionRegistry = new BrowserSessionRegistry();
   const baseFactory = { telemetry, skills, telemetrySession: sessionRegistry.peek, version: packageJSON.version, redactUrlParams: config.redactUrlParams };
   if (options.connectTool) {
-    const { ProxyBackend } = await import('./mcp/proxyBackend.js');
+    const { ProxyBackend } = await import('@/mcp/proxyBackend');
     const makeProviders = (ephemeralDefaultContext: boolean): MCPProvider[] => {
       const connect = (contextFactory: typeof browserContextFactory | typeof extensionContextFactory) =>
         () => mcpServer.wrapInProcess(new BrowserServerBackend(config, contextFactory, sessionRegistry, { ephemeralDefaultContext }));

@@ -15,8 +15,8 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, elementSchema as refElementSchema, mouseButtonSchema } from '../tool.js';
-import * as javascript from '../../utils/codegen.js';
+import { defineTabTool, elementSchema as refElementSchema, mouseButtonSchema } from '@/tools/tool';
+import * as javascript from '@/utils/codegen';
 
 const elementOnly = refElementSchema.pick({ element: true });
 const positionSchema = elementOnly.extend({ x: z.number().describe('X coordinate'), y: z.number().describe('Y coordinate') });

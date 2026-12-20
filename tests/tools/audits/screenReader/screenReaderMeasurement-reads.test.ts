@@ -5,7 +5,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
-import { readElementFacts } from '../../../../src/tools/audits/screenReaderMeasurement.js';
+import { readElementFacts } from '@/tools/audits/screenReaderMeasurement';
 
 describe('screen-reader DOM reads', () => {
   let browser: Browser;

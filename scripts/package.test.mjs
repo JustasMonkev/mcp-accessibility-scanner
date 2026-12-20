@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { findAliasedImports, readImportAliases } from './importAliases.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -18,17 +20,9 @@ test('every npm registry entry identifies the current scanner release', () => {
   }
 });
 
+const files = packedFiles();
+
 test('every public root entrypoint and CLI alias ships in the npm package', () => {
-  const args = ['pack', '--dry-run', '--offline', '--ignore-scripts', '--json'];
-  const options = { cwd: new URL('../', import.meta.url), encoding: 'utf8' };
-  // npm publishes the package, so npm packs it here. Under `bun run`, npm_execpath is the bun binary instead.
-  const npmCli = /npm-cli\.js$/.test(process.env.npm_execpath ?? '') ? process.env.npm_execpath : undefined;
-  const output = npmCli
-    ? execFileSync(process.execPath, [npmCli, ...args], options)
-    : execFileSync('npm', args, { ...options, shell: process.platform === 'win32' });
-  // npm 12 keys records by package name; earlier npm versions return an array.
-  const [pack] = Object.values(JSON.parse(output));
-  const files = new Set(pack.files.map(file => file.path));
   const entry = manifest.exports['.'];
   for (const alias of ['mcp-accessibility-scanner', 'mcp-server-playwright'])
     assert.equal(manifest.bin[alias], 'cli.js');
@@ -42,6 +36,14 @@ test('every public root entrypoint and CLI alias ships in the npm package', () =
   }
 });
 
+test('no shipped module imports through an alias that only TypeScript resolves', async () => {
+  assert.ok(files.has('lib/index.js'), 'Missing compiled package. Run bun run build first.');
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const built = [...files].flatMap(file => /^lib\/.*\.js$/.test(file) ? [join(root, file)] : []);
+  const { aliases } = await readImportAliases(join(root, 'tsconfig.json'));
+  assert.deepEqual((await findAliasedImports(aliases, built)).map(({ file, line, specifier }) => `${relative(root, file)}:${line}: ${specifier}`), []);
+});
+
 test('the Docker build stage uses the Bun version that packageManager pins', () => {
   const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
   const [, version] = /^FROM oven\/bun:([^@\s]+)@sha256:/m.exec(dockerfile) ?? [];
@@ -51,7 +53,19 @@ test('the Docker build stage uses the Bun version that packageManager pins', () 
 test('a typed package consumer gets the same connection API as the implementation', () => {
   execFileSync(process.execPath, [
     fileURLToPath(new URL('../node_modules/typescript/bin/tsc', import.meta.url)),
-    '--ignoreConfig', '--noEmit', '--strict', '--skipLibCheck', '--resolveJsonModule', '--module', 'NodeNext', '--target', 'ESNext',
-    'src/external-modules.d.ts', 'scripts/fixtures/public-connection.mts',
+    '--project', 'scripts/fixtures/tsconfig.json',
   ], { cwd: new URL('../', import.meta.url), stdio: 'inherit' });
 });
+
+function packedFiles() {
+  const args = ['pack', '--dry-run', '--offline', '--ignore-scripts', '--json'];
+  const options = { cwd: new URL('../', import.meta.url), encoding: 'utf8' };
+  // npm publishes the package, so npm packs it here. Under `bun run`, npm_execpath is the bun binary instead.
+  const npmCli = /npm-cli\.js$/.test(process.env.npm_execpath ?? '') ? process.env.npm_execpath : undefined;
+  const output = npmCli
+    ? execFileSync(process.execPath, [npmCli, ...args], options)
+    : execFileSync('npm', args, { ...options, shell: process.platform === 'win32' });
+  // npm 12 keys records by package name; earlier npm versions return an array.
+  const [pack] = Object.values(JSON.parse(output));
+  return new Set(pack.files.map(file => file.path));
+}

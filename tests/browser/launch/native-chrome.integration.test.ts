@@ -22,11 +22,11 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../../src/config.js';
-import { Context } from '../../../src/browser/context.js';
-import { wrapInProcess } from '../../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { wrapInProcess } from '@/mcp/server';
 
 const executablePath = process.env.MCP_TEST_NATIVE_CHROME_PATH;
 

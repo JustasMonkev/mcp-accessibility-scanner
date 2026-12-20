@@ -16,11 +16,11 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { toolByName } from '../../helpers/tool.js';
-import mouseTools from '../../../src/tools/page/mouse.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import { toolByName } from '@tests/helpers/tool';
+import mouseTools from '@/tools/page/mouse';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 describe('Mouse Tools', () => {
   let mockContext: Context;

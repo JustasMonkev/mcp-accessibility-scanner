@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { Page } from 'playwright-core';
-import { observations, measure } from '../../utils/telemetry.js';
-import { rejectOnAbort } from '../../utils/timeout.js';
-import { logUnhandledError } from '../../utils/log.js';
-import { defineTabTool } from '../tool.js';
-import { reserveReportPath, writeJsonReport } from './report.js';
+import { observations, measure } from '@/utils/telemetry';
+import { rejectOnAbort } from '@/utils/timeout';
+import { logUnhandledError } from '@/utils/log';
+import { defineTabTool } from '@/tools/tool';
+import { reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 import {
   assertRuleOptionsValid,
   axeReportOptions,
@@ -16,11 +16,11 @@ import {
   trimAxeResults,
   unscannedFrameLines,
   type AxeNode,
-} from './axe.js';
+} from '@/tools/audits/axe';
 
-import type { ModalState, Tab } from '../../browser/tab.js';
-import type { Context } from '../../browser/context.js';
-import type { Response } from '../../response.js';
+import type { ModalState, Tab } from '@/browser/tab';
+import type { Context } from '@/browser/context';
+import type { Response } from '@/response';
 
 const variantSchema = z.object({
   name: z.string().min(1).describe('Variant name.'),

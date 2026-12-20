@@ -4,8 +4,8 @@
  */
 
 import type { ElementHandle, Frame, JSHandle, Page } from 'playwright-core';
-import type { Tab } from '../../../browser/tab.js';
-import { rejectAfterTimeout, rejectOnAbort } from '../../../utils/timeout.js';
+import type { Tab } from '@/browser/tab';
+import { rejectAfterTimeout, rejectOnAbort } from '@/utils/timeout';
 
 export type Interruption = 'aborted' | 'modal' | 'navigation' | 'popup' | 'page-closed' | 'time-budget';
 export type Bounded = <T>(run: (timeout: number) => Promise<T>) => Promise<T>;

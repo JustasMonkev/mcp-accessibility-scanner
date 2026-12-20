@@ -18,15 +18,15 @@ import path from 'node:path';
 
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
-import { InProcessTransport } from './inProcessTransport.js';
-import { createUrlRedactor, redactToolResult } from '../utils/url/urlRedaction.js';
-import { debug, logUnhandledError } from '../utils/log.js';
-import { observations } from '../utils/telemetry.js';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { createUrlRedactor, redactToolResult } from '@/utils/url/urlRedaction';
+import { debug, logUnhandledError } from '@/utils/log';
+import { observations } from '@/utils/telemetry';
 
 import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
 import type { SkillCatalog, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
-import type { Config } from '../../config.js';
-import type { Telemetry } from '../telemetry.js';
+import type { Config } from '@root/config';
+import type { Telemetry } from '@/telemetry';
 export type { Server, Tool, CallToolResult, CallToolRequest } from '@modelcontextprotocol/server';
 
 export type ToolPolicy = Pick<Config, 'allowedTools' | 'blockedTools'>;

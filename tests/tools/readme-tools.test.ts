@@ -15,7 +15,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { allTools } from '../../src/tools.js';
+import { allTools } from '@/tools';
 
 const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
 

@@ -20,12 +20,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { makeTempDir } from '../../helpers/fixtures.js';
-import uploadFileTools, { prepareUploadFiles } from '../../../src/tools/page/files.js';
-import { resolveConfig } from '../../../src/config.js';
-import { Tab } from '../../../src/browser/tab.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
+import { makeTempDir } from '@tests/helpers/fixtures';
+import uploadFileTools, { prepareUploadFiles } from '@/tools/page/files';
+import { resolveConfig } from '@/config';
+import { Tab } from '@/browser/tab';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
 import type { Page } from 'playwright-core';
 
 const uploadFile = uploadFileTools.find(entry => entry.schema.name === 'browser_file_upload')!;

@@ -17,10 +17,10 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { Page } from 'playwright-core';
-import { measure } from '../../../utils/telemetry.js';
-import { defineTabTool } from '../../tool.js';
-import { reserveReportPath, writeJsonReport } from '../report.js';
-import { scenarioGuard, typeIntoFocusedElement, type Interruption, type ScenarioGuard } from './scenarioGuard.js';
+import { measure } from '@/utils/telemetry';
+import { defineTabTool } from '@/tools/tool';
+import { reserveReportPath, writeJsonReport } from '@/tools/audits/report';
+import { scenarioGuard, typeIntoFocusedElement, type Interruption, type ScenarioGuard } from '@/tools/audits/interaction/scenarioGuard';
 
 const expectationSchema = z.strictObject({
   selector: z.string().min(1).max(500).describe('CSS selector in the main frame, including open shadow roots; must resolve to at most one element. May target a future element.'),

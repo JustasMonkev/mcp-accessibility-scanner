@@ -16,10 +16,10 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { Context } from '../../../src/browser/context.js';
-import { SessionLog } from '../../../src/browser/sessionLog.js';
-import type { BrowserContextFactory } from '../../../src/browser/browserContextFactory.js';
-import { createMockBrowserContext, createMockPage } from '../contextHarness.js';
+import { Context } from '@/browser/context';
+import { SessionLog } from '@/browser/sessionLog';
+import type { BrowserContextFactory } from '@/browser/browserContextFactory';
+import { createMockBrowserContext, createMockPage } from '@tests/browser/contextHarness';
 
 function createMockSessionLog() {
   const log = new SessionLog('/unused');

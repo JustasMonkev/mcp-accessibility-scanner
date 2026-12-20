@@ -16,9 +16,9 @@
 
 import { expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { createServer } from '../../src/mcp/server.js';
-import type { ServerBackend } from '../../src/mcp/server.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
+import { createServer } from '@/mcp/server';
+import type { ServerBackend } from '@/mcp/server';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
 
 it.each(['result', 'error'])('redacts final %s output and forwarded progress outside Response.serialize', async mode => {
   const url = 'https://fixture.test/?code=synthetic-proxy-secret&keep=visible';

@@ -7,9 +7,9 @@ import fc from 'fast-check';
 import fs from 'fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
-import auditTextSpacingTools, { buildTextSpacingFindings } from '../../../src/tools/audits/auditTextSpacing.js';
-import { Response } from '../../../src/response.js';
-import { Tab } from '../../../src/browser/tab.js';
+import auditTextSpacingTools, { buildTextSpacingFindings } from '@/tools/audits/auditTextSpacing';
+import { Response } from '@/response';
+import { Tab } from '@/browser/tab';
 import {
   applyTextSpacing,
   measureTextSpacing,
@@ -17,10 +17,10 @@ import {
   textSpacingLayerPrefix,
   textSpacingOverrides,
   type TextSpacingFrameMeasurement,
-} from '../../../src/tools/audits/textSpacingMeasurement.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
-import { makeTempDir, useChromiumBrowser } from '../../helpers/fixtures.js';
+} from '@/tools/audits/textSpacingMeasurement';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 const emptyMeasurement: TextSpacingFrameMeasurement = { candidates: 1, measured: 1, truncated: 0, stoppedEarly: null, paragraphsTruncated: 0, stale: 0, overlapLinesTruncated: 0, clipped: [], overlaps: [], blocked: [] };
 const defaultMeasurement: TextSpacingFrameMeasurement = { ...emptyMeasurement, candidates: 2, measured: 2 };

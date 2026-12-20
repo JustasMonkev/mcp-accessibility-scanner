@@ -18,15 +18,15 @@ import fs from 'node:fs';
 import { basename, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { renderModalStates } from './browser/tab.js';
-import { compressAriaSnapshot } from './utils/ariaCompression.js';
-import { formatConsoleMessage, truncateDataUrls } from './utils/dataUrl.js';
-import { debug } from './utils/log.js';
+import { renderModalStates } from '@/browser/tab';
+import { compressAriaSnapshot } from '@/utils/ariaCompression';
+import { formatConsoleMessage, truncateDataUrls } from '@/utils/dataUrl';
+import { debug } from '@/utils/log';
 
-import type { Tab, TabSnapshot } from './browser/tab.js';
+import type { Tab, TabSnapshot } from '@/browser/tab';
 import type { CallToolResult, ResourceLink } from '@modelcontextprotocol/server';
-import type { Context } from './browser/context.js';
-import type { CallToolRequestContext } from './mcp/server.js';
+import type { Context } from '@/browser/context';
+import type { CallToolRequestContext } from '@/mcp/server';
 
 const errorsDebug = debug('pw:mcp:errors');
 

@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-import { isUrlAllowedByOriginPolicy } from './utils/url/originPolicy.js';
+import { isUrlAllowedByOriginPolicy } from '@/utils/url/originPolicy';
 import type { Browser, BrowserContext, CDPSession } from 'playwright-core';
-import type { Config } from '../config.js';
+import type { Config } from '@root/config';
 
 type PolicyConfig = Pick<Config, 'network'> & { browser: NonNullable<Config['browser']> & { browserName: 'chromium' | 'firefox' | 'webkit' } };
 

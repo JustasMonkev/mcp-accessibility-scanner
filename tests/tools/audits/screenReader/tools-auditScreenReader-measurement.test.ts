@@ -1,10 +1,10 @@
 import fc from 'fast-check';
 import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import auditScreenReaderTools, { parseAriaSnapshot } from '../../../../src/tools/audits/auditScreenReader.js';
-import { Response } from '../../../../src/response.js';
-import { measureScreenReaderElements } from '../../../../src/tools/audits/screenReaderMeasurement.js';
-import { createToolHarness, rect, snapshotOf } from './auditScreenReaderHarness.js';
+import auditScreenReaderTools, { parseAriaSnapshot } from '@/tools/audits/auditScreenReader';
+import { Response } from '@/response';
+import { measureScreenReaderElements } from '@/tools/audits/screenReaderMeasurement';
+import { createToolHarness, rect, snapshotOf } from '@tests/tools/audits/screenReader/auditScreenReaderHarness';
 
 function buttonSnapshot(count: number, prefix = 'b') {
   return snapshotOf(Array.from({ length: count }, (_, index) => ({ role: 'button', ref: `${prefix}${index}` })));

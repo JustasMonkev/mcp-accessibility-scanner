@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,8 +22,9 @@ import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import fc from 'fast-check';
-import { descendants } from '../helpers/processes.js';
-import { settlesWithin } from '../helpers/settlesWithin.js';
+import { buildInto } from '@tests/helpers/build';
+import { descendants } from '@tests/helpers/processes';
+import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const rootDir = path.resolve(__dirname, '../..');
 const triggers = ['stdin', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
@@ -55,7 +56,7 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
     await Promise.all(['cli.js', 'package.json'].map(file => fs.copyFile(path.join(rootDir, file), path.join(buildDir, file))));
     // The server serves the packaged skills/ folder next to lib/ and refuses to start without it.
     await fs.cp(path.join(rootDir, 'skills'), path.join(buildDir, 'skills'), { recursive: true });
-    execFileSync(process.execPath, [path.join(rootDir, 'node_modules/typescript/bin/tsc'), '--project', path.join(rootDir, 'tsconfig.json'), '--outDir', path.join(buildDir, 'lib')]);
+    buildInto(path.join(buildDir, 'lib'));
   });
 
   afterAll(async () => {

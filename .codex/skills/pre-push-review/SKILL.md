@@ -128,7 +128,7 @@ After fixing what the checklist surfaced, run and pass:
 ```bash
 bun run lint    # oxlint --type-aware + tsc --noEmit
 bun run test    # vitest on Node.js; `bun test` without `run` is a different runner
-bun run build   # tsc — required before test:mcp, which runs the built cli.js
+bun run build   # tsc + import alias rewrite — required before test:mcp, which runs the built cli.js
 ```
 
 Then re-read your full diff one last time with fresh eyes, asking the two questions Codex asks best:
