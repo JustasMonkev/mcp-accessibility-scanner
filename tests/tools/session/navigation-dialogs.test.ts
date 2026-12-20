@@ -24,6 +24,7 @@ import { resolveConfig } from '@/config';
 import { Tab } from '@/browser/tab';
 
 const SCRIPTS: Record<string, string> = {
+  'slow-image': '<img src="/hold" alt="Still loading">',
   'late': '<script>addEventListener("load", () => alert("After load"));</script>',
   'outgoing': '<script>fetch("/hold").then(() => { document.cookie = "sid=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT"; alert("From the previous page"); });</script>',
   'outgoing-pushstate': '<script>fetch("/hold").then(() => { history.pushState(null, "", location.pathname + "#moved"); alert("From the previous page"); });</script>',
@@ -135,6 +136,12 @@ describe('navigation interrupted by a load-time dialog', () => {
       await audit;
     }
   }
+
+  it('returns a snapshot at DOMContentLoaded while an image is still pending', async () => {
+    const result = await callOk('browser_navigate', { url: 'http://fixture.local/slow-image', waitUntil: 'domcontentloaded' });
+    expect(result.text).toContain('button "Loaded"');
+    expect(await browserContext.pages()[0].evaluate(() => document.readyState)).toBe('interactive');
+  });
 
   it.each([
     { type: 'alert', accept: true, promptText: undefined, value: undefined },

@@ -253,6 +253,15 @@ describe('Tab', () => {
   });
 
   describe('navigate', () => {
+    it.each([false, true])('can stop at DOMContentLoaded without the load wait (returnOnDialog=%s)', async returnOnDialog => {
+      const tab = makeTab();
+      const url = 'https://example.com/early';
+      await tab.navigate(url, { returnOnDialog, waitUntil: 'domcontentloaded' });
+      expect(mockPage.goto).toHaveBeenCalledWith(url, { waitUntil: 'domcontentloaded' });
+      expect(mockPage.waitForLoadState).not.toHaveBeenCalled();
+      expect(mockPage.listenerCount('download')).toBe(1);
+    });
+
     it('rejects an existing modal without clearing collected artifacts or navigating', async () => {
       mockPage.goto = vi.fn();
       const tab = makeTab();

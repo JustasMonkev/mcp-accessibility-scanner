@@ -45,6 +45,7 @@ Use `audit_site` instead of calling `scan_page` once per URL.
 
 - `strategy: "sitemap"` with `pageSelection: "representative"` gives broad coverage of a large site with few pages: it picks one page per URL template.
 - `strategy: "links"` crawls from `startUrl` up to `maxDepth`. `strategy: "provided"` scans the exact `urls` you give it.
+- Both `browser_navigate` and `audit_site` wait for `load` by default. For static pages, `waitUntil: "domcontentloaded"` avoids waiting for slow assets. Only use it when the content and links are already present: late content and frames may be missed. The crawl still waits `waitAfterNavigationMs` (default 250) after that milestone.
 - Keep `maxPages` small (the default is 25) unless the user asks for more, and leave `excludePathPatterns` excluding logout links.
 - Group site-wide results by rule. When one rule fails on every page, it usually comes from a shared template or component, so it needs one fix, not one per page.
 

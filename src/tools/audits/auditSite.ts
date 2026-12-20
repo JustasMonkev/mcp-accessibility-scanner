@@ -15,7 +15,7 @@ import { isUrlAllowedByOriginPolicy } from '@/utils/url/originPolicy';
 import { HtmlPatternGroups } from '@/utils/crawl/htmlPatterns';
 import { extractSitemapPages } from '@/utils/crawl/sitemap';
 import { selectRepresentativeUrls } from '@/utils/crawl/representativeUrls';
-import { defineTabTool } from '@/tools/tool';
+import { defineTabTool, navigationWaitUntil } from '@/tools/tool';
 import { orNone, reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 import {
   assertRuleOptionsValid,
@@ -78,6 +78,7 @@ const auditSiteSchema = z.object({
   excludePathPatterns: z.array(z.string()).default(['logout|signout']).describe('Regex patterns applied to pathname+query. Avoid complex nested quantifiers to prevent performance issues.'),
   ignoreQueryParams: z.array(z.string()).default(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid']).describe('Query parameters dropped during URL normalization.'),
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
+  waitUntil: navigationWaitUntil,
   waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Extra wait after navigation before scanning.'),
   concurrency: z.number().int().min(1).max(8).default(4).describe('Pages audited at the same time, each in its own temporary tab. Discovered links are queued in visit order, so the same pages are chosen as with 1. Use 1 when pages depend on sessionStorage set by earlier crawled pages, or to pin a lost session cookie on exactly one page.'),
   ...axeScanSchema.shape,
@@ -425,13 +426,14 @@ async function scanCrawledPage(
   const { tab, item, report, dialogWatch } = visit;
   signal?.throwIfAborted();
   await rejectOnAbort(() => dialogWatch.ready(), signal);
-  const outcome = await rejectOnAbort(() => dialogWatch.guard(measure('page.navigate', () => tab.navigate(item.url))), signal);
+  const outcome = await rejectOnAbort(() => dialogWatch.guard(measure('page.navigate', () => tab.navigate(item.url, { waitUntil: params.waitUntil }))), signal);
   if (outcome === 'download') {
     report.status = 'skipped';
     report.skipReason = 'The URL started a file download instead of loading a document, so there was no page to audit.';
     return null;
   }
-  await rejectOnAbort(() => dialogWatch.guard(measure('page.ready', () => tab.waitForTimeout(params.waitAfterNavigationMs), true)), signal);
+  if (params.waitAfterNavigationMs > 0)
+    await rejectOnAbort(() => dialogWatch.guard(measure('page.ready', () => tab.waitForTimeout(params.waitAfterNavigationMs), true)), signal);
 
   const reachedUrl = tab.url();
   if (!scope.admit(reachedUrl))
@@ -675,6 +677,7 @@ const auditSite = defineTabTool({
           excludePathPatterns: params.excludePathPatterns,
           ignoreQueryParams: params.ignoreQueryParams,
           ...axeReportOptions(params),
+          waitUntil: params.waitUntil,
           waitAfterNavigationMs: params.waitAfterNavigationMs,
           concurrency: params.concurrency,
         },
@@ -713,6 +716,7 @@ const auditSite = defineTabTool({
       ...(sel ? [sel.complete
         ? `Representative selection: queued ${sel.selected} of ${sel.candidates} listed URLs, spread across site sections and URL templates.`
         : `WARNING: representative selection exceeded its work budget for ${sel.candidates} listed URLs, so the first ${sel.selected} in listed order were queued instead of a spread across site sections and URL templates.`] : []),
+      ...(params.waitUntil === 'domcontentloaded' ? ['Navigation waited for DOMContentLoaded, not full load. Late content and links may be missing.'] : []),
       `Scanned pages: ${summary.totals.scannedPages}`,
       `Errored pages: ${summary.totals.erroredPages}`,
       `Skipped URLs: ${summary.totals.skippedUrls}`,

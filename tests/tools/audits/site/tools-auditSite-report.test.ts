@@ -62,10 +62,22 @@ describe('audit_site scan results and report', () => {
       includeSelectors: ['#main'], excludeSelectors: ['#chat-widget'], withRules: ['image-alt'], disableRules: ['color-contrast'],
     });
     expect(runAxeScanSpy.mock.calls[0][1]).toEqual({
-      tags: ['wcag2aa'], rules: ['image-alt'], disableRules: ['color-contrast'], include: ['#main'], exclude: ['#chat-widget'],
+      includeIncomplete: false, tags: ['wcag2aa'], rules: ['image-alt'], disableRules: ['color-contrast'], include: ['#main'], exclude: ['#chat-widget'],
     });
     expect(report.metadata.options.withRules).toEqual(['image-alt']);
     expect(report.metadata.options.disableRules).toEqual(['color-contrast']);
+  });
+
+  it('records early navigation on every page and does not schedule a zero-length delay', async () => {
+    mockCleanScan();
+    const root = 'https://example.com/';
+    const { crawlTab, report, response } = await runReport({ [root]: [root + 'about'] }, {
+      waitUntil: 'domcontentloaded', waitAfterNavigationMs: 0, maxDepth: 1, maxPages: 2,
+    });
+    expect(crawlTab.navigate.mock.calls).toEqual([root, root + 'about'].map(url => [url, { waitUntil: 'domcontentloaded' }]));
+    expect(crawlTab.waitForTimeout).not.toHaveBeenCalled();
+    expect(response.result()).toContain('Late content and links may be missing');
+    expect(report.metadata.options).toMatchObject({ waitUntil: 'domcontentloaded', waitAfterNavigationMs: 0 });
   });
 
   it('reports incomplete results per page and aggregated, and drops them when disabled', async () => {

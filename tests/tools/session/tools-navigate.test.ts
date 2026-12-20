@@ -45,10 +45,19 @@ describe('Navigate Tools', () => {
     expect(navigateTool.capability).toBe('core');
     expect(navigateTool.schema).toMatchObject({ title: 'Navigate to a URL', type: 'destructive' });
     const snapshotSpy = vi.spyOn(response, 'setIncludeSnapshot');
-    await navigateTool.handle(mockContext, { url: 'https://example.com' }, response);
+    await navigateTool.handle(mockContext, navigateTool.schema.inputSchema.parse({ url: 'https://example.com' }), response);
     expect(mockContext.ensureTab).toHaveBeenCalled();
-    expect(mockTab.navigate).toHaveBeenCalledWith('https://example.com', { returnOnDialog: true });
+    expect(mockTab.navigate).toHaveBeenCalledWith('https://example.com', { returnOnDialog: true, waitUntil: 'load' });
+    expect(response.code()).toBe(`await page.goto('https://example.com');`);
     expect(snapshotSpy).toHaveBeenCalled();
+  });
+
+  it('replays the chosen navigation milestone and rejects unknown milestones', async () => {
+    const url = 'https://example.com';
+    expect(navigateTool.schema.inputSchema.safeParse({ url, waitUntil: 'commit' }).success).toBe(false);
+    await navigateTool.handle(mockContext, { url, waitUntil: 'domcontentloaded' }, response);
+    expect(mockTab.navigate).toHaveBeenCalledWith(url, { returnOnDialog: true, waitUntil: 'domcontentloaded' });
+    expect(response.code()).toBe(`await page.goto('https://example.com', { waitUntil: 'domcontentloaded' });`);
   });
 
   it('browser_navigate_back waits for commit, emits code, includes snapshot, and exposes schema/capability', async () => {

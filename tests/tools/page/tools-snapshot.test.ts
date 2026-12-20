@@ -414,7 +414,7 @@ describe('Snapshot Tools', () => {
       const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([]));
       await scanText({ includeSelectors: ['#checkout'], excludeSelectors: ['#cookie-banner'], withRules: ['image-alt'], disableRules: ['color-contrast'] });
       expect(runAxeScanSpy.mock.calls[0][1]).toEqual({
-        tags: ['wcag2aa'], rules: ['image-alt'], disableRules: ['color-contrast'], include: ['#checkout'], exclude: ['#cookie-banner'],
+        includeIncomplete: true, tags: ['wcag2aa'], rules: ['image-alt'], disableRules: ['color-contrast'], include: ['#checkout'], exclude: ['#cookie-banner'],
       });
     });
 

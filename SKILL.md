@@ -132,6 +132,8 @@ Crawl and aggregate accessibility violations across multiple pages. Writes a JSO
 
 **Key options:**
 - `maxPages` (1-200, default 25)
+- `waitUntil` (also on `browser_navigate`) defaults to `"load"`. Use `"domcontentloaded"` only when the content is ready before images and frames finish loading. Early audits can miss late content and links. The report records the selected milestone.
+- `waitAfterNavigationMs` adds 250 ms by default after that milestone. Set it to 0 for static pages that need no extra settling time.
 - `maxDepth` (0-5, default 2, links strategy only)
 - `pageSelection` - `discovery` (default) or `representative`; with `sitemap`/`provided` lists longer than `maxPages`, `representative` gives every section a page when `maxPages` covers the number of sections, then fills the rest by URL template (path and query) instead of taking the first URLs listed
 - `includeSubdomains` - Allow subdomains when `sameOriginOnly=true`

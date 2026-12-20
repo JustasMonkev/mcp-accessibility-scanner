@@ -43,6 +43,8 @@ export const TabEvents = { modalState: 'modalState' };
 export type TabEventsInterface = { [TabEvents.modalState]: [modalState: ModalState] };
 export type ConsoleMessage = { type: ReturnType<PlaywrightConsoleMessage['type']> | undefined; text: string; toString(): string };
 
+type NavigationOptions = { returnOnDialog?: boolean; waitUntil?: 'load' | 'domcontentloaded' };
+
 export type TabSnapshot = {
   url: string;
   title: string;
@@ -339,12 +341,12 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     await callOnPageNoTrace(this.page, page => page.waitForLoadState(state, options).catch(logUnhandledError));
   }
 
-  async navigate(url: string, options?: { returnOnDialog?: boolean }): Promise<'document' | 'download' | undefined> {
+  async navigate(url: string, options?: NavigationOptions): Promise<'document' | 'download' | undefined> {
     if (options?.returnOnDialog && this._javaScriptBlocked())
       throw new Error(`Cannot navigate while a modal state is present.\n${this.modalStatesMarkdown().join('\n')}`);
     if (!options?.returnOnDialog)
-      return await this._navigate(url);
-    await this._navigateReturningOnDialog(() => this._navigate(url));
+      return await this._navigate(url, options?.waitUntil);
+    await this._navigateReturningOnDialog(() => this._navigate(url, options.waitUntil));
     return undefined;
   }
 
@@ -396,7 +398,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     return modalStates;
   }
 
-  private async _navigate(url: string): Promise<'document' | 'download'> {
+  private async _navigate(url: string, waitUntil: NavigationOptions['waitUntil'] = 'load'): Promise<'document' | 'download'> {
     this._endNavigation();
     this._observeDocumentCommits();
     const finished = Promise.withResolvers<void>();
@@ -427,7 +429,8 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       this.page.off('download', downloadListener);
     }
     this._endNavigation(pending);
-    await this.waitForLoadState('load', { timeout: fallbackOperationTimeoutMs });
+    if (waitUntil === 'load')
+      await this.waitForLoadState('load', { timeout: fallbackOperationTimeoutMs });
     return 'document';
   }
 

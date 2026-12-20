@@ -485,6 +485,21 @@ describe('axe helpers', () => {
     }
   });
 
+  it('keeps the main installer source stable across navigations but changes child readiness tokens', async () => {
+    const child = makeFrame({}, 'https://example.com/widget');
+    const page = pageWithSelectorCounts({}, [child]);
+    const mainSource = vi.spyOn(page.mainFrame(), 'evaluateHandle');
+    const childSource = vi.spyOn(child, 'evaluateHandle');
+    await runAxeScan(page);
+    page.emit('framenavigated', page.mainFrame());
+    page.emit('framenavigated', child);
+    await runAxeScan(page);
+    expect(mainSource).toHaveBeenCalledTimes(2);
+    expect(mainSource.mock.calls[1][0]).toBe(mainSource.mock.calls[0][0]);
+    expect(childSource).toHaveBeenCalledTimes(2);
+    expect(childSource.mock.calls[1][0]).not.toBe(childSource.mock.calls[0][0]);
+  });
+
   it('reuses a live installer without retrying errors thrown by the engine', async () => {
     const page = pageWithSelectorCounts();
     const frame = page.mainFrame();
@@ -774,6 +789,18 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
 
     await page.evaluate(() => { JSON.stringify = JSON.stringify.bind(JSON); });
     expect(await scan()).toStrictEqual(expected);
+  });
+
+  it('limits unrequested incomplete details but retains rule IDs and every violation', async () => {
+    await page.setContent('<p style="background:linear-gradient(white,black);color:gray">First</p><p style="background:linear-gradient(white,black);color:gray">Second</p><img id="a"><img id="b">');
+    const rules = ['color-contrast', 'image-alt'];
+    const full = await runAxeScan(page, { rules });
+    const compact = await runAxeScan(page, { rules, includeIncomplete: false });
+    expect(full.incomplete[0].nodes).toHaveLength(2);
+    expect(compact.incomplete.map(rule => rule.id)).toEqual(['color-contrast']);
+    expect(compact.incomplete[0].nodes.length).toBeLessThan(2);
+    expect(compact.violations).toEqual(full.violations);
+    expect(compact.violations[0].nodes).toHaveLength(2);
   });
 
   it('preserves incomplete findings and their nodes from the browser scan', async () => {
