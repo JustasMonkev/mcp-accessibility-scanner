@@ -18,10 +18,10 @@ import fs from 'fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import auditKeyboardTools from '../../../../src/tools/audits/auditKeyboard.js';
-import { Response } from '../../../../src/response.js';
-import { Tab } from '../../../../src/browser/tab.js';
-import type { FocusPoint } from '../../../../src/tools/audits/auditKeyboard.js';
+import auditKeyboardTools from '@/tools/audits/auditKeyboard';
+import { Response } from '@/response';
+import { Tab } from '@/browser/tab';
+import type { FocusPoint } from '@/tools/audits/auditKeyboard';
 
 function focusPoint(overrides: Partial<FocusPoint>): FocusPoint {
   return {

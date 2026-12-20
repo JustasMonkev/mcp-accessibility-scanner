@@ -16,9 +16,9 @@
 
 import { inspect } from 'util';
 import { z } from 'zod';
-import { defineTabTool, resolveLocator, withElementRefPair } from '../tool.js';
-import { quote } from '../../utils/codegen.js';
-import { isFunctionSource } from '../../utils/jsSource.js';
+import { defineTabTool, resolveLocator, withElementRefPair } from '@/tools/tool';
+import { quote } from '@/utils/codegen';
+import { isFunctionSource } from '@/utils/jsSource';
 
 function canFormatAsJSON(value: unknown, parents: readonly object[] = []): boolean {
   if (typeof value === 'string' || typeof value === 'boolean' || value === null)

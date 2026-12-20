@@ -18,13 +18,13 @@ import fc from 'fast-check';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
-import { Tab, renderModalStates } from '../../src/browser/tab.js';
-import { Context } from '../../src/browser/context.js';
-import { resolveConfig } from '../../src/config.js';
+import { Tab, renderModalStates } from '@/browser/tab';
+import { Context } from '@/browser/context';
+import { resolveConfig } from '@/config';
 import { EventEmitter } from 'events';
-import navigateTools from '../../src/tools/session/common.js';
-import { Response } from '../../src/response.js';
-import { toolByName } from '../helpers/tool.js';
+import navigateTools from '@/tools/session/common';
+import { Response } from '@/response';
+import { toolByName } from '@tests/helpers/tool';
 
 describe('Tab', () => {
   let mockContext: Context;

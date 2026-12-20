@@ -23,7 +23,7 @@ import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
-import { connectOverCDP, filterAutoAttach } from '../../src/utils/cdpConnection.js';
+import { connectOverCDP, filterAutoAttach } from '@/utils/cdpConnection';
 
 const cleanup: Array<() => Promise<unknown>> = [];
 const browsers: Browser[] = [];

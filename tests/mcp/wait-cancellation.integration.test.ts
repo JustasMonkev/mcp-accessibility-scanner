@@ -19,14 +19,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { contextFactory } from '../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
-import { ProxyBackend } from '../../src/mcp/proxyBackend.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
-import { VSCodeProxyBackend } from '../../src/vscode/host.js';
-import { openBrowserSession } from '../helpers/tool.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { ProxyBackend } from '@/mcp/proxyBackend';
+import { wrapInProcess } from '@/mcp/server';
+import { VSCodeProxyBackend } from '@/vscode/host';
+import { openBrowserSession } from '@tests/helpers/tool';
 
 it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text waits through %s MCP routing', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-wait-cancel-'));

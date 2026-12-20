@@ -17,16 +17,16 @@
 import fc from 'fast-check';
 import path from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { BrowserSessionRegistry } from '../../src/browser/browserSessions.js';
-import { outputFile, resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
-import { SharedClientSlot } from '../../src/mcp/sharedClientSlot.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
-import { VSCodeProxyBackend } from '../../src/vscode/host.js';
-import { mockContextHandle } from '../browser/contextHarness.js';
-import { textOf } from '../helpers/fixtures.js';
-import { makeInnerBackend, mockProvider, refusingTransport } from '../helpers/proxy.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { outputFile, resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { SharedClientSlot } from '@/mcp/sharedClientSlot';
+import { wrapInProcess } from '@/mcp/server';
+import { VSCodeProxyBackend } from '@/vscode/host';
+import { mockContextHandle } from '@tests/browser/contextHarness';
+import { textOf } from '@tests/helpers/fixtures';
+import { makeInnerBackend, mockProvider, refusingTransport } from '@tests/helpers/proxy';
 
 const makeFakeContextFactory = (sessionsUnsupportedReason?: string) => ({
   createContext: vi.fn(async () => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) })),

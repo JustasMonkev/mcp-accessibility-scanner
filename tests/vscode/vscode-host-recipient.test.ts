@@ -16,13 +16,13 @@
 
 import fc from 'fast-check';
 import assert from 'node:assert/strict';
-import { forwardTransport } from '../mcp/transportFixture.js';
+import { forwardTransport } from '@tests/mcp/transportFixture';
 import { describe, it, vi } from 'vitest';
 import type { Transport } from '@modelcontextprotocol/client';
-import { resolveConfig } from '../../src/config.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
-import type { ServerBackendContext } from '../../src/mcp/server.js';
-import { VSCodeProxyBackend } from '../../src/vscode/host.js';
+import { resolveConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
+import type { ServerBackendContext } from '@/mcp/server';
+import { VSCodeProxyBackend } from '@/vscode/host';
 
 const stdio = vi.hoisted(() => {
   const state: { transport?: Transport } = {};

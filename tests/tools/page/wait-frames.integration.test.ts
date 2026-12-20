@@ -4,10 +4,10 @@
  */
 
 import { assert, expect, it } from 'vitest';
-import { useChromiumBrowser } from '../../helpers/fixtures.js';
-import { Response } from '../../../src/response.js';
-import waitTools from '../../../src/tools/page/wait.js';
-import type { Context } from '../../../src/browser/context.js';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import { Response } from '@/response';
+import waitTools from '@/tools/page/wait';
+import type { Context } from '@/browser/context';
 
 const browser = useChromiumBrowser();
 

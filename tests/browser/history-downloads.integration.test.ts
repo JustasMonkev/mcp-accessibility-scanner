@@ -22,12 +22,12 @@ import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { Context } from '../../src/browser/context.js';
-import { contextFactory, type BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
-import { resolveConfig, type FullConfig } from '../../src/config.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
-import { settlesWithin } from '../helpers/settlesWithin.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { Context } from '@/browser/context';
+import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig, type FullConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
+import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL || 'chromium';
 const enableBFCache = process.env.MCP_TEST_ENABLE_BFCACHE === '1';

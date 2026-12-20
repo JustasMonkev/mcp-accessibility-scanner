@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-import { assertStorageStateDoesNotResetUserProfile, existingOrNewBrowserContext } from '../browser/browserContextFactory.js';
-import type { BrowserContextFactory, ClientInfo, ContextHandle } from '../browser/browserContextFactory.js';
-import type { FullConfig } from '../config.js';
+import { assertStorageStateDoesNotResetUserProfile, existingOrNewBrowserContext } from '@/browser/browserContextFactory';
+import type { BrowserContextFactory, ClientInfo, ContextHandle } from '@/browser/browserContextFactory';
+import type { FullConfig } from '@/config';
 
 const ALLOWED_LIBS = new Set(['playwright', 'playwright-core']);
 const EXPECTED_LIB = 'expected one of "playwright", "playwright-core".';

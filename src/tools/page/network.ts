@@ -15,11 +15,11 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, emptySchema } from '../tool.js';
-import { formatConsoleMessage, truncateDataUrls } from '../../utils/dataUrl.js';
-import { errorMessage } from '../../utils/log.js';
+import { defineTabTool, emptySchema } from '@/tools/tool';
+import { formatConsoleMessage, truncateDataUrls } from '@/utils/dataUrl';
+import { errorMessage } from '@/utils/log';
 import type { Request, Response } from 'playwright-core';
-import type { Tab } from '../../browser/tab.js';
+import type { Tab } from '@/browser/tab';
 
 type Read<T> = { value: T; error?: never } | { value?: never; error: string };
 

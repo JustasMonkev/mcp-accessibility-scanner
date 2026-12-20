@@ -1,11 +1,11 @@
 import fs from 'fs';
 import { EventEmitter } from 'node:events';
-import * as axe from '../../../../src/tools/audits/axe.js';
+import * as axe from '@/tools/audits/axe';
 import { vi } from 'vitest';
-import auditSiteTools from '../../../../src/tools/audits/auditSite.js';
-import { Context } from '../../../../src/browser/context.js';
-import { Response } from '../../../../src/response.js';
-import { createAxeResult } from '../axeFixtures.js';
+import auditSiteTools from '@/tools/audits/auditSite';
+import { Context } from '@/browser/context';
+import { Response } from '@/response';
+import { createAxeResult } from '@tests/tools/audits/axeFixtures';
 
 export function createHarness(
   linkMap: Record<string, string[]>,

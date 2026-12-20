@@ -4,9 +4,9 @@
  */
 
 import { expect, it } from 'vitest';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
-import { connectInProcessClient, makeTempDir, startHttpServer, useChromiumBrowser } from '../../helpers/fixtures.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { connectInProcessClient, makeTempDir, startHttpServer, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 const browser = useChromiumBrowser();
 

@@ -16,11 +16,11 @@
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
-import keyboardTools from '../../../src/tools/page/keyboard.js';
-import { toolByName } from '../../helpers/tool.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import keyboardTools from '@/tools/page/keyboard';
+import { toolByName } from '@tests/helpers/tool';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 function setup(actions: { setChecked?: (checked: boolean) => Promise<void>, selectOption?: (option: string | { label: string }) => Promise<void> }) {
   const locator = {

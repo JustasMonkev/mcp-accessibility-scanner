@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import * as representativeUrls from '../../../../src/utils/crawl/representativeUrls.js';
-import { startHttpServer } from '../../../helpers/fixtures.js';
-import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
+import * as representativeUrls from '@/utils/crawl/representativeUrls';
+import { startHttpServer } from '@tests/helpers/fixtures';
+import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
 function sitemapIndex(...children: string[]) {
   return `<sitemapindex>${children.map(child => `<sitemap><loc>${child}</loc></sitemap>`).join('')}</sitemapindex>`;

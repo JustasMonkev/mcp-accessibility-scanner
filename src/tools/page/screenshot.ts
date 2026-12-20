@@ -15,12 +15,12 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, resolveLocator, withElementRefPair } from '../tool.js';
-import * as javascript from '../../utils/codegen.js';
-import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
+import { defineTabTool, resolveLocator, withElementRefPair } from '@/tools/tool';
+import * as javascript from '@/utils/codegen';
+import { safeIsoTimestampForFileName } from '@/utils/fileUtils';
 import type { PageScreenshotOptions } from 'playwright-core';
-import type { Tab } from '../../browser/tab.js';
-import type { Response } from '../../response.js';
+import type { Tab } from '@/browser/tab';
+import type { Response } from '@/response';
 
 async function prepareCaptureFile(tab: Tab, response: Response, filename: string | undefined, ext: string, alwaysDeleteOnError: boolean) {
   const fileName = await tab.context.outputFile(filename ?? `page-${safeIsoTimestampForFileName()}.${ext}`, filename !== undefined);

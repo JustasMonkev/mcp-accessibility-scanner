@@ -21,8 +21,8 @@ import path from 'node:path';
 import { chromium, errors, type ConnectOverCDPOptions } from 'playwright-core';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createGuid } from './guid.js';
-import { rejectOnAbort } from './timeout.js';
+import { createGuid } from '@/utils/guid';
+import { rejectOnAbort } from '@/utils/timeout';
 
 const maxPayload = 256 * 1024 * 1024;
 type Upstream = Awaited<ReturnType<typeof coreBundle.server.WebSocketTransport.connect>>;

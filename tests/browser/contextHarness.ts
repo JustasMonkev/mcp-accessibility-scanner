@@ -16,9 +16,9 @@
 
 import { EventEmitter } from 'events';
 import { vi } from 'vitest';
-import { Context } from '../../src/browser/context.js';
-import { resolveConfig } from '../../src/config.js';
-import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
+import { Context } from '@/browser/context';
+import { resolveConfig } from '@/config';
+import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 
 // Like Playwright, a newly opened page is announced through the context's
 // 'page' event before newPage() resolves; that event is what registers its tab.

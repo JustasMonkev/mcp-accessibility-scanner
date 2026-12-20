@@ -6,10 +6,10 @@
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
-import type { Context } from '../../../src/browser/context.js';
-import { Response } from '../../../src/response.js';
-import type { AxeNode, AxeViolation } from '../../../src/tools/audits/axe.js';
-import { getScanFindings, stageScanFindings } from '../../../src/tools/audits/scanFindings.js';
+import type { Context } from '@/browser/context';
+import { Response } from '@/response';
+import type { AxeNode, AxeViolation } from '@/tools/audits/axe';
+import { getScanFindings, stageScanFindings } from '@/tools/audits/scanFindings';
 
 function findings(nodes: AxeNode[]): AxeViolation[] {
   return [{ id: 'label', impact: 'serious', description: '', help: '', helpUrl: '', tags: [], nodes }];

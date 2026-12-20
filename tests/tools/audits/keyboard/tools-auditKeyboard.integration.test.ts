@@ -22,11 +22,11 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
-import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../../../src/config.js';
-import type { KeyboardAuditOptions } from '../../../../src/tools/audits/auditKeyboard.js';
-import { wrapInProcess } from '../../../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
+import type { KeyboardAuditOptions } from '@/tools/audits/auditKeyboard';
+import { wrapInProcess } from '@/mcp/server';
 
 const browser = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (!['chromium', 'firefox', 'webkit'].includes(browser))

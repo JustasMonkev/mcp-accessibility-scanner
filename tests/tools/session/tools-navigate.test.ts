@@ -15,11 +15,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { toolByName } from '../../helpers/tool.js';
-import navigateTools from '../../../src/tools/session/common.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import { toolByName } from '@tests/helpers/tool';
+import navigateTools from '@/tools/session/common';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 describe('Navigate Tools', () => {
   const navigateTool = toolByName(navigateTools, 'browser_navigate');

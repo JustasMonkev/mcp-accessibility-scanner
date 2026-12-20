@@ -2,9 +2,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as axe from '../../../../src/tools/audits/axe.js';
-import { createViolation, createAxeResult } from '../axeFixtures.js';
-import { createHarness, parseParams, tool } from './auditSiteHarness.js';
+import * as axe from '@/tools/audits/axe';
+import { createViolation, createAxeResult } from '@tests/tools/audits/axeFixtures';
+import { createHarness, parseParams, tool } from '@tests/tools/audits/site/auditSiteHarness';
 
 describe('audit_site integration', () => {
   let tempDir: string | undefined;

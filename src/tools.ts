@@ -14,30 +14,30 @@
  * limitations under the License.
  */
 
-import { isToolBlocked, type ToolPolicy } from './mcp/server.js';
-import common from './tools/session/common.js';
-import dialogs from './tools/page/dialogs.js';
-import evaluate from './tools/page/evaluate.js';
-import files from './tools/page/files.js';
-import install from './tools/session/install.js';
-import keyboard from './tools/page/keyboard.js';
-import mouse from './tools/page/mouse.js';
-import network from './tools/page/network.js';
-import snapshot from './tools/page/snapshot.js';
-import tabs from './tools/session/tabs.js';
-import screenshot from './tools/page/screenshot.js';
-import wait from './tools/page/wait.js';
-import verify from './tools/page/verify.js';
-import auditSite from './tools/audits/auditSite.js';
-import { getScanFindings } from './tools/audits/scanFindings.js';
-import scanPageMatrix from './tools/audits/scanPageMatrix.js';
-import auditKeyboard from './tools/audits/auditKeyboard.js';
-import auditScreenReader from './tools/audits/auditScreenReader.js';
-import auditTextSpacing from './tools/audits/auditTextSpacing.js';
-import auditKeyboardOperation from './tools/audits/interaction/auditKeyboardOperation.js';
-import auditFormValidation from './tools/audits/interaction/auditFormValidation.js';
+import { isToolBlocked, type ToolPolicy } from '@/mcp/server';
+import common from '@/tools/session/common';
+import dialogs from '@/tools/page/dialogs';
+import evaluate from '@/tools/page/evaluate';
+import files from '@/tools/page/files';
+import install from '@/tools/session/install';
+import keyboard from '@/tools/page/keyboard';
+import mouse from '@/tools/page/mouse';
+import network from '@/tools/page/network';
+import snapshot from '@/tools/page/snapshot';
+import tabs from '@/tools/session/tabs';
+import screenshot from '@/tools/page/screenshot';
+import wait from '@/tools/page/wait';
+import verify from '@/tools/page/verify';
+import auditSite from '@/tools/audits/auditSite';
+import { getScanFindings } from '@/tools/audits/scanFindings';
+import scanPageMatrix from '@/tools/audits/scanPageMatrix';
+import auditKeyboard from '@/tools/audits/auditKeyboard';
+import auditScreenReader from '@/tools/audits/auditScreenReader';
+import auditTextSpacing from '@/tools/audits/auditTextSpacing';
+import auditKeyboardOperation from '@/tools/audits/interaction/auditKeyboardOperation';
+import auditFormValidation from '@/tools/audits/interaction/auditFormValidation';
 
-import type { FullConfig } from './config.js';
+import type { FullConfig } from '@/config';
 
 /** @public */
 export const allTools = [

@@ -17,8 +17,8 @@
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { createServer, type ServerBackend } from '../../src/mcp/server.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
+import { createServer, type ServerBackend } from '@/mcp/server';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
 
 import type { JSONRPCResultResponse } from '@modelcontextprotocol/server';
 

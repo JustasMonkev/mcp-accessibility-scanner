@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { errorMessage, logUnhandledError } from '../utils/log.js';
-import { ExtensionProtocolBase, type Debuggee, type DebuggerSession, type Tab } from './protocol.js';
+import { errorMessage, logUnhandledError } from '@/utils/log';
+import { ExtensionProtocolBase, type Debuggee, type DebuggerSession, type Tab } from '@/extension/protocol';
 
 type SendCommand = (method: string, params: any) => Promise<any>;
 type TabSession = { tabId: number; sessionId: string; targetInfo: any; childSessions: Set<string> };

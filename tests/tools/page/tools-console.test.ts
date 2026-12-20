@@ -15,10 +15,10 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { toolByName } from '../../helpers/tool.js';
-import consoleTools from '../../../src/tools/page/network.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
+import { toolByName } from '@tests/helpers/tool';
+import consoleTools from '@/tools/page/network';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
 
 describe('browser_console_messages tool', () => {
   const consoleTool = toolByName(consoleTools, 'browser_console_messages');

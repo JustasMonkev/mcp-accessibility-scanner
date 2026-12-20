@@ -20,13 +20,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { BrowserServerBackend } from '../src/browserServerBackend.js';
-import { Context } from '../src/browser/context.js';
-import { BrowserSessionRegistry } from '../src/browser/browserSessions.js';
-import { resolveConfig } from '../src/config.js';
-import { allTools } from '../src/tools.js';
-import { toolByName } from './helpers/tool.js';
-import type { ToolCapability } from '../config.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { Context } from '@/browser/context';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { resolveConfig } from '@/config';
+import { allTools } from '@/tools';
+import { toolByName } from '@tests/helpers/tool';
+import type { ToolCapability } from '@root/config';
 
 const unusedFactory = {
   createContext: async () => {

@@ -17,10 +17,10 @@
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
 
-import { compressAriaSnapshot } from '../../src/utils/ariaCompression.js';
-import { truncateDataUrls } from '../../src/utils/dataUrl.js';
-import { truncateToUtf8Bytes } from '../../src/utils/fileUtils.js';
-import { createUrlRedactor } from '../../src/utils/url/urlRedaction.js';
+import { compressAriaSnapshot } from '@/utils/ariaCompression';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { truncateToUtf8Bytes } from '@/utils/fileUtils';
+import { createUrlRedactor } from '@/utils/url/urlRedaction';
 
 it('abbreviates only the data payload, preserving adjacent source locations, query fields and snapshot refs', () => {
   const payload = fc.uint8Array({ minLength: 1, maxLength: 96 }).map(bytes => Buffer.from(bytes).toString('base64'));

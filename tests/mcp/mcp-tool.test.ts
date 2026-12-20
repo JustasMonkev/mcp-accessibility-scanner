@@ -17,7 +17,7 @@
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
 import type { JSONSchema7 } from 'json-schema';
-import { toMcpTool } from '../../src/mcp/tool.js';
+import { toMcpTool } from '@/mcp/tool';
 
 describe('mcp/tool', () => {
   it('uses the current schema and metadata even when a tool name is reused', () => {

@@ -14,13 +14,13 @@
  * limitations under the License.
  */
 
-import { sleep } from '../utils/timeout.js';
-import { logUnhandledError } from '../utils/log.js';
-import * as javascript from '../utils/codegen.js';
+import { sleep } from '@/utils/timeout';
+import { logUnhandledError } from '@/utils/log';
+import * as javascript from '@/utils/codegen';
 import type { BrowserContext, Page } from 'playwright-core';
-import type * as actions from './actions.js';
-import type { SessionLog } from './sessionLog.js';
-import type { Tab } from './tab.js';
+import type * as actions from '@/browser/actions';
+import type { SessionLog } from '@/browser/sessionLog';
+import type { Tab } from '@/browser/tab';
 
 export const recorderBufferMs = 500;
 const expectPrelude = "const { expect } = require('playwright/test');";

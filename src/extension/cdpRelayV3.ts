@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { errorMessage } from '../utils/log.js';
-import { ExtensionProtocolBase, type CDPMessage } from './protocol.js';
+import { errorMessage } from '@/utils/log';
+import { ExtensionProtocolBase, type CDPMessage } from '@/extension/protocol';
 
 // Positive 32-bit integer reserved for the initial Browser.getVersion readiness probe
 // so it never collides with Playwright's sequential 1..N command IDs.

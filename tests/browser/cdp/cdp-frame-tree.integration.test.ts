@@ -22,9 +22,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { chromium } from 'playwright-core';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../../src/config.js';
-import { runAxeScan } from '../../../src/tools/audits/axe.js';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { runAxeScan } from '@/tools/audits/axe';
 
 it.each(['endpoint', 'launch'] as const)('characterizes the top document when attaching through %s to a preloaded frame tree (#42955)', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-cdp-frame-tree-'));

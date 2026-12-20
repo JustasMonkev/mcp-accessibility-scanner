@@ -20,14 +20,14 @@ import net from 'node:net';
 import { describe, it } from 'vitest';
 import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
-import { contextFactory } from '../../src/browser/browserContextFactory.js';
-import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { resolveConfig } from '../../src/config.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
-import { listWebMCPTools } from '../../src/webmcp.js';
-import type { Tab } from '../../src/browser/tab.js';
-import type { Response } from '../../src/response.js';
+import { contextFactory } from '@/browser/browserContextFactory';
+import type { BrowserContextFactory } from '@/browser/browserContextFactory';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
+import { listWebMCPTools } from '@/webmcp';
+import type { Tab } from '@/browser/tab';
+import type { Response } from '@/response';
 
 // Opt-in because the default unit suite must not require a browser download.
 // This fixture verifies actual evaluate/serialization across Chromium using a

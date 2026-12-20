@@ -15,10 +15,10 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { defineTabTool, defineTool } from '../../src/tools/tool.js';
+import { defineTabTool, defineTool } from '@/tools/tool';
 import { z } from 'zod';
-import type { Response } from '../../src/response.js';
-import type { Context } from '../../src/browser/context.js';
+import type { Response } from '@/response';
+import type { Context } from '@/browser/context';
 
 describe('Tool Definitions', () => {
   it('prepares distinct calls with their validated inputs before running either handler', async () => {

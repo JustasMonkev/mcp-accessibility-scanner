@@ -17,10 +17,10 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-import { defineTool } from '../tool.js';
-import type { Response } from '../../response.js';
-import type { Context } from '../../browser/context.js';
-import type { AxeNode, AxeViolation } from './axe.js';
+import { defineTool } from '@/tools/tool';
+import type { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import type { AxeNode, AxeViolation } from '@/tools/audits/axe';
 
 const outcomes = ['violation', 'incomplete'] as const;
 type Findings = { outcome: typeof outcomes[number], ruleId: string, nodes: AxeNode[] };

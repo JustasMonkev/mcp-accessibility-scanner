@@ -16,10 +16,10 @@
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
-import { toolByName } from '../helpers/tool.js';
-import keyboardTools from '../../src/tools/page/keyboard.js';
-import navigateTools from '../../src/tools/session/common.js';
-import { Response } from '../../src/response.js';
+import { toolByName } from '@tests/helpers/tool';
+import keyboardTools from '@/tools/page/keyboard';
+import navigateTools from '@/tools/session/common';
+import { Response } from '@/response';
 
 describe('tool code generation', () => {
   it('replays navigation URLs and keyboard input as one unchanged argument', async () => {

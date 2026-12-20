@@ -23,10 +23,10 @@ import path from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig, resolveConfig } from '../../../src/config.js';
-import { wrapInProcess } from '../../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig, resolveConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
 
 let nextDarkReload: ((proceed: () => void) => void) | undefined;
 const resizeWaiters: (() => void)[] = [];

@@ -17,10 +17,10 @@
 import type http from 'node:http';
 import { expect, it, onTestFinished } from 'vitest';
 import { chromium, type BrowserContext } from 'playwright-core';
-import { connectInProcessClient, startHttpServer, textOf } from '../../helpers/fixtures.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
-import { openBrowserSession } from '../../helpers/tool.js';
+import { connectInProcessClient, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { openBrowserSession } from '@tests/helpers/tool';
 
 it('retains bounded request history with stable IDs across real MCP navigation, tabs, and sessions', async () => {
   const heldResponse = Promise.withResolvers<http.ServerResponse>();

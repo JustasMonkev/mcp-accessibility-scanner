@@ -21,10 +21,10 @@ import path from 'node:path';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 
-import { resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
 
-import type { BrowserContextFactory } from '../../src/browser/browserContextFactory.js';
+import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 
 describe.skipIf(!fs.existsSync(chromium.executablePath()))('trace recovery in a real browser', () => {
   it('starts another trace after saving the previous trace fails', async () => {

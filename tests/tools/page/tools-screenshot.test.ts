@@ -18,12 +18,12 @@ import fc from 'fast-check';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { makeTempDir } from '../../helpers/fixtures.js';
-import { toolByName } from '../../helpers/tool.js';
-import screenshotTools from '../../../src/tools/page/screenshot.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
-import { outputFile, resolveConfig } from '../../../src/config.js';
+import { makeTempDir } from '@tests/helpers/fixtures';
+import { toolByName } from '@tests/helpers/tool';
+import screenshotTools from '@/tools/page/screenshot';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import { outputFile, resolveConfig } from '@/config';
 
 describe('Screenshot Tools', () => {
   const screenshotTool = toolByName(screenshotTools, 'browser_take_screenshot');

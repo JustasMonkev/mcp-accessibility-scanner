@@ -6,11 +6,11 @@
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { contextFactory } from '../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../src/config.js';
-import { canLaunchBundledChromium } from '../helpers/chromium.js';
-import { connectInProcessClient, makeTempDir } from '../helpers/fixtures.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
+import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { connectInProcessClient, makeTempDir } from '@tests/helpers/fixtures';
 
 // Whitespace-only aria-labelledby text must fall back to aria-label (playwright#44787, #451).
 const fixture = `<!doctype html><html lang="en"><title>Label fallback</title><main>

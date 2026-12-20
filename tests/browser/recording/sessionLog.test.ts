@@ -19,9 +19,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveConfig } from '../../../src/config.js';
-import { type IFileStorage, SessionLog } from '../../../src/browser/sessionLog.js';
-import { makeTempDir, makeTempDirSync } from '../../helpers/fixtures.js';
+import { resolveConfig } from '@/config';
+import { type IFileStorage, SessionLog } from '@/browser/sessionLog';
+import { makeTempDir, makeTempDirSync } from '@tests/helpers/fixtures';
 
 const handle = (n: number) => `bs_${n.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const label = (value: string) => `bs_redacted_${createHash('sha256').update(value).digest('hex').slice(0, 8)}`;

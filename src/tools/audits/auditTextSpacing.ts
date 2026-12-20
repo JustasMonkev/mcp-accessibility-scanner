@@ -5,13 +5,13 @@
 
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { measure } from '../../utils/telemetry.js';
-import { truncateDataUrls } from '../../utils/dataUrl.js';
-import { errorMessage } from '../../utils/log.js';
-import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
-import { rejectAfterTimeout, settleWithin, withConcurrency } from '../../utils/timeout.js';
-import { defineTabTool } from '../tool.js';
-import { fileResource, renderCheckSummaryTable, reserveReportPath, writeJsonReport } from './report.js';
+import { measure } from '@/utils/telemetry';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { errorMessage } from '@/utils/log';
+import { safeIsoTimestampForFileName } from '@/utils/fileUtils';
+import { rejectAfterTimeout, settleWithin, withConcurrency } from '@/utils/timeout';
+import { defineTabTool } from '@/tools/tool';
+import { fileResource, renderCheckSummaryTable, reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 import {
   applyTextSpacing,
   measureTextSpacing,
@@ -22,11 +22,11 @@ import {
   type TextSpacingClipper,
   type TextSpacingFrameMeasurement,
   type TextSpacingOverlap,
-} from './textSpacingMeasurement.js';
+} from '@/tools/audits/textSpacingMeasurement';
 
 import type { Frame, Page } from 'playwright-core';
-import type { Tab } from '../../browser/tab.js';
-import type { Response } from '../../response.js';
+import type { Tab } from '@/browser/tab';
+import type { Response } from '@/response';
 
 type TextSpacingCheck = 'text-clipped' | 'text-overlap';
 type TextSpacingFinding = {

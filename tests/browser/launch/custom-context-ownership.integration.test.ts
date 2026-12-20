@@ -17,8 +17,8 @@
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
-import { createConnection } from '../../../src/index.js';
-import { InProcessTransport } from '../../../src/mcp/inProcessTransport.js';
+import { createConnection } from '@/index';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
 
 it.each(['browser_close', 'disconnect'] as const)('releases a supplied context on %s without closing its browser or sibling context (#296)', async action => {
   const browser = await chromium.launch();

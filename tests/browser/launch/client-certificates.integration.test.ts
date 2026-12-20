@@ -18,8 +18,8 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterEach, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright-core';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../../src/config.js';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
 import { runClientCertificateProxyProbe } from './client-certificate-proxy-probe.mjs';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';

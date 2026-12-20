@@ -17,11 +17,11 @@
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { ProxyBackend, type SharedProxySelection } from '../../src/mcp/proxyBackend.js';
-import { SharedClientSlot } from '../../src/mcp/sharedClientSlot.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
-import { textOf } from '../helpers/fixtures.js';
-import { makeInnerBackend, mockProvider, refusingTransport } from '../helpers/proxy.js';
+import { ProxyBackend, type SharedProxySelection } from '@/mcp/proxyBackend';
+import { SharedClientSlot } from '@/mcp/sharedClientSlot';
+import { wrapInProcess } from '@/mcp/server';
+import { textOf } from '@tests/helpers/fixtures';
+import { makeInnerBackend, mockProvider, refusingTransport } from '@tests/helpers/proxy';
 
 const toolNames = async (backend: ProxyBackend) => (await backend.listTools()).map(tool => tool.name);
 

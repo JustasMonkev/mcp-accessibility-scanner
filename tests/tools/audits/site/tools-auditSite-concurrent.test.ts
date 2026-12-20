@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fc from 'fast-check';
-import { Context } from '../../../../src/browser/context.js';
-import { Response } from '../../../../src/response.js';
-import * as axe from '../../../../src/tools/audits/axe.js';
-import { createAxeResult, createViolation } from '../axeFixtures.js';
-import { auditSiteTool, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { Context } from '@/browser/context';
+import { Response } from '@/response';
+import * as axe from '@/tools/audits/axe';
+import { createAxeResult, createViolation } from '@tests/tools/audits/axeFixtures';
+import { auditSiteTool, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
 // Every crawl tab gets a page of its own, with its own current URL, and
 // navigations take as long as `delayFor` says, so pages finish out of order.

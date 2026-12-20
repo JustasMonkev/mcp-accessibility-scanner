@@ -18,11 +18,11 @@ import fc from 'fast-check';
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Response } from '../src/response.js';
-import { Context } from '../src/browser/context.js';
-import type { Tab, TabSnapshot } from '../src/browser/tab.js';
+import { Response } from '@/response';
+import { Context } from '@/browser/context';
+import type { Tab, TabSnapshot } from '@/browser/tab';
 import type { Download } from 'playwright-core';
-import { textOf } from './helpers/fixtures.js';
+import { textOf } from '@tests/helpers/fixtures';
 
 const repeatedListSnapshot = (count: number) =>
   Array.from({ length: count }, (_, index) => `- listitem: Item ${index + 1}`).join('\n');

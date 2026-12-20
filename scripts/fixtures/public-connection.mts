@@ -1,5 +1,5 @@
 import type { createConnection } from 'mcp-accessibility-scanner';
-import type { createConnection as implementation } from '../../src/index.js';
+import type { createConnection as implementation } from '@/index';
 
 // Check both directions: a consumer can call every supported overload, and
 // nothing is advertised that the implementation cannot return.

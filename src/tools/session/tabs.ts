@@ -15,8 +15,8 @@
  */
 
 import { z } from 'zod';
-import { defineTool } from '../tool.js';
-import type { Tab } from '../../browser/tab.js';
+import { defineTool } from '@/tools/tool';
+import type { Tab } from '@/browser/tab';
 
 const minTimeoutMs = 30_000;
 const maxTimeoutMs = 1_200_000;

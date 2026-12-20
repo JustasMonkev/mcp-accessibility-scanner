@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { mockCleanScan, createHarness, tool, resetAuditSiteMocks } from './auditSiteHarness.js';
+import { mockCleanScan, createHarness, tool, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
 describe('audit_site navigation commits', () => {
   let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;

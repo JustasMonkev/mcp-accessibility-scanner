@@ -17,23 +17,23 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import * as mcpServer from '../mcp/server.js';
-import { assertToolNotBlocked, isToolBlocked } from '../mcp/server.js';
-import { start } from '../mcp/start.js';
-import { ToolRelay } from '../mcp/toolRelay.js';
-import { ProxyClientOwner, SharedClientSlot } from '../mcp/sharedClientSlot.js';
-import { errorMessage, logUnhandledError } from '../utils/log.js';
-import { packageJSON } from '../utils/package.js';
-import { resolveOutputDir } from '../config.js';
-import { BrowserServerBackend } from '../browserServerBackend.js';
-import { BrowserSessionRegistry } from '../browser/browserSessions.js';
-import { assertStorageStateDoesNotResetUserProfile, contextFactory } from '../browser/browserContextFactory.js';
-import { validateBrowserConnectConnectionString, validateBrowserConnectLib, vscodeProfileConflictRemedy } from './browserContextFactory.js';
-import { assertNetworkPolicySupported } from '../networkPolicy.js';
-import type { FullConfig } from '../config.js';
+import * as mcpServer from '@/mcp/server';
+import { assertToolNotBlocked, isToolBlocked } from '@/mcp/server';
+import { start } from '@/mcp/start';
+import { ToolRelay } from '@/mcp/toolRelay';
+import { ProxyClientOwner, SharedClientSlot } from '@/mcp/sharedClientSlot';
+import { errorMessage, logUnhandledError } from '@/utils/log';
+import { packageJSON } from '@/utils/package';
+import { resolveOutputDir } from '@/config';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { assertStorageStateDoesNotResetUserProfile, contextFactory } from '@/browser/browserContextFactory';
+import { validateBrowserConnectConnectionString, validateBrowserConnectLib, vscodeProfileConflictRemedy } from '@/vscode/browserContextFactory';
+import { assertNetworkPolicySupported } from '@/networkPolicy';
+import type { FullConfig } from '@/config';
 import type { Client, Transport } from '@modelcontextprotocol/client';
 import type { SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
-import type { ClientVersion, ServerBackend, ServerBackendContext, Tool, CallToolResult, CallToolRequest } from '../mcp/server.js';
+import type { ClientVersion, ServerBackend, ServerBackendContext, Tool, CallToolResult, CallToolRequest } from '@/mcp/server';
 
 const contextSwitchOptions = z.object({
   connectionString: z.string().optional().describe('The connection string to use to connect to the browser'),

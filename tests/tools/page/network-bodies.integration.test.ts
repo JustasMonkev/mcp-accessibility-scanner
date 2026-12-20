@@ -16,9 +16,9 @@
 
 import { expect, it, onTestFinished } from 'vitest';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { connectInProcessClient, startHttpServer, textOf } from '../../helpers/fixtures.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
+import { connectInProcessClient, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')

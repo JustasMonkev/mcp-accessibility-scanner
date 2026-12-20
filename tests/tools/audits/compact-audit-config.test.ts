@@ -19,10 +19,10 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
-import { resolveCLIConfig } from '../../../src/config.js';
-import { createConnection } from '../../../src/index.js';
-import { InProcessTransport } from '../../../src/mcp/inProcessTransport.js';
-import { filteredTools } from '../../../src/tools.js';
+import { resolveCLIConfig } from '@/config';
+import { createConnection } from '@/index';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { filteredTools } from '@/tools';
 
 const projectRoot = path.resolve(import.meta.dirname, '../../..');
 const compactConfigPath = path.join(projectRoot, 'docs/configs/compact-audit.json');

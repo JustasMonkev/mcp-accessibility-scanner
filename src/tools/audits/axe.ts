@@ -2,9 +2,9 @@ import axe from 'axe-core/axe.min.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-import { measure } from '../../utils/telemetry.js';
-import { truncateDataUrls } from '../../utils/dataUrl.js';
-import { rejectAfterTimeout, withConcurrency } from '../../utils/timeout.js';
+import { measure } from '@/utils/telemetry';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { rejectAfterTimeout, withConcurrency } from '@/utils/timeout';
 
 import type { ElementHandle, Frame, JSHandle, Page } from 'playwright-core';
 

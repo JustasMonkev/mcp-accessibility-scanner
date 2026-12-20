@@ -1,9 +1,9 @@
 import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import * as axe from '../../../../src/tools/audits/axe.js';
-import { createViolation, createAxeResult } from '../axeFixtures.js';
-import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from './auditSiteHarness.js';
+import * as axe from '@/tools/audits/axe';
+import { createViolation, createAxeResult } from '@tests/tools/audits/axeFixtures';
+import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
 describe('audit_site scan results and report', () => {
   let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;

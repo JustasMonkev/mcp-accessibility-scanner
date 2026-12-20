@@ -1,10 +1,10 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { parseAriaSnapshot } from '../../../../src/tools/audits/auditScreenReader.js';
-import { injectAxeForNames } from '../../../../src/tools/audits/axe.js';
-import { measureScreenReaderElements, readElementFacts } from '../../../../src/tools/audits/screenReaderMeasurement.js';
-import { useChromiumBrowser } from '../../../helpers/fixtures.js';
-import { analyze, baseFacts, node } from './auditScreenReaderHarness.js';
+import { parseAriaSnapshot } from '@/tools/audits/auditScreenReader';
+import { injectAxeForNames } from '@/tools/audits/axe';
+import { measureScreenReaderElements, readElementFacts } from '@/tools/audits/screenReaderMeasurement';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import { analyze, baseFacts, node } from '@tests/tools/audits/screenReader/auditScreenReaderHarness';
 
 describe('collectElementFacts in a real page', () => {
   const browser = useChromiumBrowser();

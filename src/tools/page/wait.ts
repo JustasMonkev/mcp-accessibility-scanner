@@ -16,8 +16,8 @@
 
 import type { Frame, Page } from 'playwright-core';
 import { z } from 'zod';
-import { defineTool } from '../tool.js';
-import { sleep } from '../../utils/timeout.js';
+import { defineTool } from '@/tools/tool';
+import { sleep } from '@/utils/timeout';
 
 const maxWaitSeconds = 30;
 type TextCondition = { text: string; state: 'visible' | 'hidden' };

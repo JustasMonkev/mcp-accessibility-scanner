@@ -2,13 +2,13 @@ import fc from 'fast-check';
 import fs from 'fs';
 import type { Page } from 'playwright-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import scanPageMatrixTools from '../../../src/tools/audits/scanPageMatrix.js';
-import { Context } from '../../../src/browser/context.js';
-import { Response } from '../../../src/response.js';
-import { renderModalStates, type Tab } from '../../../src/browser/tab.js';
-import * as axe from '../../../src/tools/audits/axe.js';
-import { observations } from '../../../src/utils/telemetry.js';
-import { createAxeResult as axeResult, createViolation } from './axeFixtures.js';
+import scanPageMatrixTools from '@/tools/audits/scanPageMatrix';
+import { Context } from '@/browser/context';
+import { Response } from '@/response';
+import { renderModalStates, type Tab } from '@/browser/tab';
+import * as axe from '@/tools/audits/axe';
+import { observations } from '@/utils/telemetry';
+import { createAxeResult as axeResult, createViolation } from '@tests/tools/audits/axeFixtures';
 
 const defaultMedia = {
   colorScheme: 'light',

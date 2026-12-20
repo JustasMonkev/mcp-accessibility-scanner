@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Page } from 'playwright-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { assertRuleOptionsValid, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '../../../src/tools/audits/axe.js';
-import { useChromiumBrowser } from '../../helpers/fixtures.js';
-import { createViolation } from './axeFixtures.js';
+import { assertRuleOptionsValid, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '@/tools/audits/axe';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import { createViolation } from '@tests/tools/audits/axeFixtures';
 
 const defaultAxeTags = axeScanSchema.parse({}).violationsTag;
 
@@ -609,9 +609,9 @@ describe('axe helpers', () => {
 
   it('property: an independently started scanner cannot accept the other scanner’s same-sequence readiness token', async () => {
     vi.resetModules();
-    const first = await import('../../../src/tools/audits/axe.js');
+    const first = await import('@/tools/audits/axe');
     vi.resetModules();
-    const second = await import('../../../src/tools/audits/axe.js');
+    const second = await import('@/tools/audits/axe');
     await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }), async blocked => {
       resetScan();
       const children = blocked.map((_, i) => makeFrame({}, 'https://frame.test/' + i));

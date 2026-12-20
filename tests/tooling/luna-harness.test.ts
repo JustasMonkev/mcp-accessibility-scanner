@@ -20,8 +20,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import { allTools } from '../../src/tools.js';
-import { startupFlags } from '../helpers/runtime.js';
+import { allTools } from '@/tools';
+import { startupFlags } from '@tests/helpers/runtime';
 
 const runner = path.resolve('.codex/run-mcp-tool-loop.mjs');
 let fixtureDir: string;
