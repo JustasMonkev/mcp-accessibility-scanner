@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 import type http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assert, describe, expect, it, vi } from 'vitest';
+import { afterAll, assert, describe, expect, it, vi } from 'vitest';
 import type { Dialog, Page } from 'playwright-core';
 import tools from '@/tools/audits/interaction/auditFormValidation';
 import { pageListenerCount } from '@tests/tools/audits/interaction/pageListenerCount';
@@ -25,11 +25,18 @@ declare global {
 
 const tool = tools[0];
 const browser = useChromiumBrowser();
+let sharedPage: Page | undefined;
+let activeModalStates: { type: string }[] = [];
 let page: Page;
 let tab: EventEmitter & { page: Page; modalStates: () => { type: string }[]; context: { outputFile: (name: string) => Promise<string> } };
-const scenario = { interactionMode: 'direct', fields: [{ selector: '#email', value: 'secret-invalid-value' }], submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }], timeoutMs: 200 };
+const scenario = { interactionMode: 'direct', fields: [{ selector: '#email', value: 'secret-invalid-value' }], submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }], timeoutMs: 100 };
 const withStatus = { ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] };
 const statusOnly = { ...scenario, expectedFeedback: [{ selector: '#status', kind: 'status' }] };
+
+afterAll(async () => {
+  await sharedPage?.close();
+  sharedPage = undefined;
+});
 
 async function run(args: unknown = scenario, signal?: AbortSignal) {
   const params = tool.schema.inputSchema.parse(args);
@@ -42,17 +49,34 @@ async function run(args: unknown = scenario, signal?: AbortSignal) {
   return { report, response };
 }
 
-async function fixture(body: string) {
+async function fixture(body: string, options: { fresh?: boolean } = {}) {
   const directory = await makeTempDir('form audit-');
-  page = await browser.newPage();
   const modalStates: { type: string }[] = [];
-  tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile: async (name: string) => path.join(directory, name) } });
-  const setModalState = (type: string) => {
-    modalStates.push({ type });
-    tab.emit('modalState', modalStates[modalStates.length - 1]);
-  };
-  page.on('dialog', () => setModalState('dialog'));
-  page.on('filechooser', () => setModalState('fileChooser'));
+  if (options.fresh) {
+    page = await browser.newPage();
+    tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile: async (name: string) => path.join(directory, name) } });
+    const setModalState = (type: string) => {
+      modalStates.push({ type });
+      tab.emit('modalState', modalStates[modalStates.length - 1]);
+    };
+    page.on('dialog', () => setModalState('dialog'));
+    page.on('filechooser', () => setModalState('fileChooser'));
+  } else {
+    if (!sharedPage || sharedPage.isClosed()) {
+      sharedPage = await browser.get().newPage();
+      sharedPage.on('dialog', () => {
+        activeModalStates.push({ type: 'dialog' });
+        tab?.emit('modalState', activeModalStates[activeModalStates.length - 1]);
+      });
+      sharedPage.on('filechooser', () => {
+        activeModalStates.push({ type: 'fileChooser' });
+        tab?.emit('modalState', activeModalStates[activeModalStates.length - 1]);
+      });
+    }
+    activeModalStates = modalStates;
+    page = sharedPage;
+    tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile: async (name: string) => path.join(directory, name) } });
+  }
   await page.setContent(body);
 }
 
@@ -510,7 +534,7 @@ describe('audit_form_validation public tool', () => {
   });
 
   it('stops on fill modal and keeps modal as first interruption when abort follows submit modal', async () => {
-    await fixture('<input id=email oninput="alert(\'pause\')"><input id=second><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>');
+    await fixture('<input id=email oninput="alert(\'pause\')"><input id=second><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>', { fresh: true });
     let dialog: Dialog | undefined;
     page.once('dialog', current => { dialog = current; });
     const fillModal = await run({ ...scenario, fields: [...scenario.fields, { selector: '#second', value: 'must-not-be-filled' }] });
@@ -520,7 +544,7 @@ describe('audit_form_validation public tool', () => {
     expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
     expect(pageListenerCount(page, 'framenavigated')).toBe(0);
 
-    await fixture(`<form novalidate><input id=email><button id=submit>Submit</button><p id=error></p></form><script>document.querySelector('form').onsubmit=e=>{e.preventDefault(); alert('pause')}</script>`);
+    await fixture(`<form novalidate><input id=email><button id=submit>Submit</button><p id=error></p></form><script>document.querySelector('form').onsubmit=e=>{e.preventDefault(); alert('pause')}</script>`, { fresh: true });
     const controller = new AbortController();
     let submitDialog: Dialog | undefined;
     page.once('dialog', current => { submitDialog = current; controller.abort(); });
@@ -541,7 +565,7 @@ describe('audit_form_validation public tool', () => {
   });
 
   it('aborts a pending DOM read without waiting for the page or leaving a scenario listener', async () => {
-    await fixture('<input id=email><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>');
+    await fixture('<input id=email><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>', { fresh: true });
     const controller = new AbortController();
     await page.exposeFunction('cancelAudit', () => controller.abort());
     const held: http.ServerResponse[] = [];
@@ -641,7 +665,7 @@ describe('keyboard form scenarios', () => {
   });
 
   it('stops when keyboard input opens a modal without typing into later fields', async () => {
-    await fixture('<input id=email oninput="if(this.value)alert(\'pause\')"><input id=second><button id=submit>Submit</button><p id=error></p>');
+    await fixture('<input id=email oninput="if(this.value)alert(\'pause\')"><input id=second><button id=submit>Submit</button><p id=error></p>', { fresh: true });
     let dialog: Dialog | undefined;
     page.once('dialog', current => { dialog = current; });
     const { report } = await run({ ...scenario, interactionMode: undefined, fields: [...scenario.fields, { selector: '#second', value: 'later' }] });
@@ -651,7 +675,7 @@ describe('keyboard form scenarios', () => {
   });
 
   it('stops typing after cancellation without later keys or submission', async () => {
-    await fixture('<form novalidate><input id=email><button id=submit>Submit</button><p id=error></p></form>');
+    await fixture('<form novalidate><input id=email><button id=submit>Submit</button><p id=error></p></form>', { fresh: true });
     const controller = new AbortController();
     await page.exposeFunction('cancelAudit', () => controller.abort());
     await page.evaluate(() => {

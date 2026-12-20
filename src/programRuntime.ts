@@ -143,8 +143,11 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
   const backend = new BrowserServerBackend(config, parentOptions.extension ? extensionContextFactory : browserContextFactory);
   const redactSecrets = createUrlRedactor(config.redactUrlParams);
   const inFlightLines = new Set<Promise<void>>();
+  const exitCleanups: Array<() => Promise<unknown>> = [];
+  const handleExit = setupExitWatchdog(exitCleanups, { exitOnStdinClose: false });
   const telemetry = await startTelemetry(config);
-  const handleExit = setupExitWatchdog([async () => telemetry?.shutdown()], { exitOnStdinClose: false });
+  if (telemetry)
+    exitCleanups.push(() => telemetry.shutdown());
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'interactive-cli', version: packageJSON.version });
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -194,9 +197,17 @@ const exitWatchdogMs = Number(process.env.PWMCP_EXIT_WATCHDOG_MS_FOR_TEST) || 15
 
 function setupExitWatchdog(cleanups: Array<() => Promise<unknown>>, { exitOnStdinClose = true } = {}) {
   let isExiting = false;
+  const brokenStreams = new WeakSet<NodeJS.WriteStream>();
+  for (const stream of [process.stdout, process.stderr])
+    stream.on('error', () => { brokenStreams.add(stream); });
   // end(), not an empty write: Bun calls an empty write back at once, before earlier output has drained.
-  const flushed = (stream: NodeJS.WriteStream) => new Promise<void>(resolve =>
-    stream.writable ? stream.on('error', () => resolve()).end(() => resolve()) : resolve());
+  const flushed = (stream: NodeJS.WriteStream) => new Promise<void>(resolve => {
+    if (brokenStreams.has(stream) || !stream.writable || stream.writableEnded || stream.destroyed || stream.errored)
+      return resolve();
+    stream.once('error', () => resolve());
+    stream.once('close', () => resolve());
+    stream.end(() => resolve());
+  });
   const handleExit = async () => {
     if (isExiting)
       return;

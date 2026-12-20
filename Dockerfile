@@ -34,25 +34,27 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-COPY --from=build /app/package.json /app/bun.lock ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/lib ./lib
-COPY --from=build /app/skills ./skills
-COPY --from=build /app/cli.js ./cli.js
-COPY --from=build /app/index.js ./index.js
-COPY --from=build /app/index.d.ts ./index.d.ts
-COPY --from=build /app/config.d.ts ./config.d.ts
-COPY --from=build /app/README.md ./README.md
-COPY --from=build /app/LICENSE ./LICENSE
-COPY --from=build /app/NOTICE.md ./NOTICE.md
+RUN groupadd --system mcp \
+  && useradd --system --gid mcp --create-home --shell /usr/sbin/nologin mcp \
+  && mkdir -p /app/output /ms-playwright \
+  && chown -R mcp:mcp /app /ms-playwright /home/mcp
+
+COPY --from=build --chown=mcp:mcp /app/package.json /app/bun.lock ./
+COPY --from=build --chown=mcp:mcp /app/node_modules ./node_modules
+COPY --from=build --chown=mcp:mcp /app/lib ./lib
+COPY --from=build --chown=mcp:mcp /app/skills ./skills
+COPY --from=build --chown=mcp:mcp /app/cli.js ./cli.js
+COPY --from=build --chown=mcp:mcp /app/index.js ./index.js
+COPY --from=build --chown=mcp:mcp /app/index.d.ts ./index.d.ts
+COPY --from=build --chown=mcp:mcp /app/config.d.ts ./config.d.ts
+COPY --from=build --chown=mcp:mcp /app/README.md ./README.md
+COPY --from=build --chown=mcp:mcp /app/LICENSE ./LICENSE
+COPY --from=build --chown=mcp:mcp /app/NOTICE.md ./NOTICE.md
 
 RUN node ./node_modules/playwright-core/cli.js install --with-deps chromium \
   && apt-get install -y --no-install-recommends tini \
   && rm -rf /var/lib/apt/lists/* \
-  && groupadd --system mcp \
-  && useradd --system --gid mcp --create-home --shell /usr/sbin/nologin mcp \
-  && mkdir -p /app/output /ms-playwright \
-  && chown -R mcp:mcp /app /ms-playwright /home/mcp
+  && chown -R mcp:mcp /ms-playwright
 
 USER mcp
 

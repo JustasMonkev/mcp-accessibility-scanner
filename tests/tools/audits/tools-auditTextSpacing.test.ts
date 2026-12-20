@@ -5,8 +5,8 @@
 
 import fc from 'fast-check';
 import fs from 'fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import auditTextSpacingTools, { buildTextSpacingFindings } from '@/tools/audits/auditTextSpacing';
 import { Response } from '@/response';
 import { Tab } from '@/browser/tab';
@@ -310,12 +310,20 @@ const hasBundledChromium = fs.existsSync(chromium.executablePath());
 
 describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => {
   const browser = useChromiumBrowser();
+  let sharedPage: Page | undefined;
+
+  afterAll(async () => {
+    await sharedPage?.close();
+    sharedPage = undefined;
+  });
 
   async function measure(
     html: string,
     options: { maxElements?: number; maxOverlapLines?: number; maxNodes?: number; timeBudgetMs?: number; waitRaf?: boolean; keepPage?: boolean } = {},
   ) {
-    const page = await browser.get().newPage({ viewport: { width: 800, height: 600 } });
+    const page = options.keepPage
+      ? await browser.get().newPage({ viewport: { width: 800, height: 600 } })
+      : (sharedPage ??= await browser.get().newPage({ viewport: { width: 800, height: 600 } }));
     try {
       await page.setContent(`<!doctype html><html><body style="font: 16px/1.2 sans-serif; margin: 8px">${html}</body></html>`);
       if (options.waitRaf)
@@ -330,10 +338,10 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       });
       if (options.keepPage)
         return { result, page };
-      await page.close();
       return { result, page: undefined as any };
     } catch (error) {
-      await page.close();
+      if (options.keepPage)
+        await page.close();
       throw error;
     }
   }
@@ -681,7 +689,7 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
           if (url.origin === fixtureOrigin && url.pathname === '/')
             return route.fulfill({ contentType: 'text/html', body: pageHtml });
           if (url.origin === fixtureOrigin && url.pathname === '/huge')
-            return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body>${'<span></span>'.repeat(100_001)}<p>Visible text after the budget</p></body>` });
+            return route.fulfill({ contentType: 'text/html', body: `<!doctype html><body><div style="display:none">${'<span></span>'.repeat(100_001)}</div><p>Visible text after the budget</p></body>` });
           if (url.origin === fixtureOrigin && url.pathname === '/blank')
             return route.fulfill({ contentType: 'text/html', body: '<!doctype html><body><img alt="" src="data:,"></body>' });
           if (url.origin === 'http://frame.local')

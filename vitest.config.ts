@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import os from 'node:os';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
@@ -47,6 +48,7 @@ export default defineConfig({
     testTimeout: 30000,
     hookTimeout: 30000,
     maxWorkers: 6,
+    maxConcurrency: Math.min(5, Math.max(2, Math.floor(os.availableParallelism() / 2))),
     fileParallelism: true
   },
 });

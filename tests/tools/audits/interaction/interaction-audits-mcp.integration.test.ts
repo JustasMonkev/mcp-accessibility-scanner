@@ -71,7 +71,7 @@ beforeAll(async () => {
     throw new Error('Expected a TCP fixture server');
   url = `http://127.0.0.1:${address.port}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'interaction-audits-mcp-'));
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory });
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
   client = new Client({ name: 'interaction-audits-test', version: '1' });
   await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
 });
@@ -97,6 +97,7 @@ it('publishes non-idempotent mutation annotations and runs both audits through M
   expect(navigate.isError).not.toBe(true);
   const keyboard = await client.callTool({ name: 'audit_keyboard_operation', arguments: {
     reportFile: 'keyboard.json',
+    timeoutMs: 0,
     steps: [
       { key: 'Tab', expect: [{ selector: '#toggle', focused: true }] },
       { key: 'Enter', expect: [{ selector: '#toggle', expanded: true }] },
@@ -109,7 +110,7 @@ it('publishes non-idempotent mutation annotations and runs both audits through M
   expect(keyboardReport.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'passed']);
 
   const forms = await client.callTool({ name: 'audit_form_validation', arguments: {
-    reportFile: 'forms.json', fields: [{ selector: '#email', value: 'invalid-email' }],
+    reportFile: 'forms.json', timeoutMs: 100, fields: [{ selector: '#email', value: 'invalid-email' }],
     submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }],
   } });
   expect(forms.isError).not.toBe(true);
@@ -129,6 +130,7 @@ it('publishes non-idempotent mutation annotations and runs both audits through M
 it('accepts text and editing steps through the MCP schema', async () => {
   await client.callTool({ name: 'browser_navigate', arguments: { url } });
   const result = await client.callTool({ name: 'audit_keyboard_operation', arguments: {
+    timeoutMs: 0,
     steps: [
       { key: 'Tab', expect: [{ selector: '#toggle', focused: true }] },
       { key: 'Tab', expect: [{ selector: '#email', focused: true }] },
@@ -154,7 +156,7 @@ it('routes a strict-schema audit into a named browser session and still rejects 
       { key: 'Tab', expect: [{ selector: '#toggle', focused: true }] },
       { key: 'Enter', expect: [{ selector: '#toggle', expanded: true }] },
     ];
-    const routed = await client.callTool({ name: 'audit_keyboard_operation', arguments: { browserSessionId, steps } });
+    const routed = await client.callTool({ name: 'audit_keyboard_operation', arguments: { browserSessionId, timeoutMs: 0, steps } });
     expect(routed.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).not.toContain('Unrecognized key');
     expect(routed.isError).not.toBe(true);
     expect(routed.structuredContent).toMatchObject({ kind: 'audit_keyboard_operation', status: 'passed' });
@@ -180,7 +182,7 @@ it('admits interactive audits exclusively per browser context and releases admis
 
   const keyboardStarted = waitForFixtureEvent('keyboard');
   const audit = client.callTool({ name: 'audit_keyboard_operation', arguments: {
-    timeoutMs: 1000,
+    timeoutMs: 300,
     steps: [{ key: 'Tab', expect: [{ selector: '#toggle', focused: true }] }],
   } });
   await keyboardStarted;
