@@ -33,15 +33,21 @@ export function withinEditDistance(a: readonly string[], b: readonly string[], l
   if (Math.max(rows, cols) <= limit)
     return true;
   const over = limit + 1;
-  let prev = Array.from({ length: cols + 1 }, (_, j) => j <= limit ? j : over);
+  // A path through (i, j) needs at least |i-j| edits before it and
+  // |(rows-i)-(cols-j)| after it. Only visit cells that can still fit.
+  const below = Math.floor((limit + rows - cols) / 2);
+  const above = Math.floor((limit + cols - rows) / 2);
+  let prev = new Array<number>(cols + 1);
+  for (let j = 0; j <= cols; j++)
+    prev[j] = j <= above ? j : over;
   let curr = new Array<number>(cols + 1);
   for (let i = 1; i <= rows; i++) {
-    const from = Math.max(1, i - limit);
-    const to = Math.min(cols, i + limit);
+    const from = Math.max(1, i - below);
+    const to = Math.min(cols, i + above);
     curr[from - 1] = over;
     if (to < cols)
       curr[to + 1] = over;
-    curr[0] = i <= limit ? i : over;
+    curr[0] = i <= below ? i : over;
     let rowMin = curr[0];
     for (let j = from; j <= to; j++) {
       const value = Math.min(prev[j - 1] + Number(a[start + i - 1] !== b[start + j - 1]), prev[j] + 1, curr[j - 1] + 1, over);
@@ -111,6 +117,9 @@ export class HtmlPatternGroups<T> {
     const rest: Entry<T>[] = [];
     let capped = this._truncated;
     for (const entry of [...this._entries.values()].sort(byKey)) {
+      // Once overflow is known, further entries can only append to the sample tail.
+      if (capped && firsts.length === this._maxPatterns && firsts.length + rest.length >= maxSamples)
+        break;
       const sameSignature = leaders.get(entry.signature) ?? [];
       const similar = sameSignature.some(leader => withinEditDistance(leader.tokens, entry.tokens, Math.max(1, Math.floor(distanceRatio * Math.max(leader.tokens.length, entry.tokens.length)))));
       if (similar) {
