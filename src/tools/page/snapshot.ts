@@ -361,6 +361,7 @@ export default [
   }),
   defineTool({
     capability: 'core',
+    needsTab: true,
     schema: {
       name: 'scan_page', title: 'Scan page for accessibility violations', description: 'Scan the current page for accessibility violations using Axe', type: 'destructive',
       inputSchema: z.object({

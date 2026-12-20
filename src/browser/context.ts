@@ -255,6 +255,13 @@ export class Context {
     return this._useTab(this._currentTab);
   }
 
+  // A shared browser can already have tabs before this session attaches; attach so tools that need a tab see them.
+  async attachSharedBrowserContext(signal?: AbortSignal): Promise<void> {
+    const factory = this._browserContextFactory;
+    if (!this._currentTab && factory.sharedContext && !factory.attachNeedsUser)
+      await rejectOnAbort(() => this._ensureBrowserContext(), signal);
+  }
+
   private _useTab(tab: Tab): Tab {
     const call = activeToolCall.getStore();
     if (call?.context !== this || !this._runningTools.includes(call))

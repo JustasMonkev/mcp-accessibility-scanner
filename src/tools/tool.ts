@@ -30,6 +30,7 @@ export type Tool<Input extends ToolInputSchema = ToolInputSchema, Name extends s
   clearsModalState?: ModalState['type'];
   exclusive?: boolean;
   browserless?: boolean;
+  needsTab?: boolean;
   handle: (context: Context, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -56,6 +57,7 @@ export function defineTool<Input extends ToolInputSchema, Name extends string>(t
 export function defineTabTool<Input extends ToolInputSchema, Name extends string>(tool: TabTool<Input, Name>) {
   return defineTool({
     ...tool,
+    needsTab: true,
     handle: async (context, params, response, signal) => {
       const tab = context.currentTabOrDie();
       const openModalTypes = tab.modalStates().map(state => state.type);
