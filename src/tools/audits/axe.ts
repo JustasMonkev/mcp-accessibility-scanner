@@ -31,7 +31,7 @@ const defaultAxeTags: readonly AxeTag[] = axeTagValues.filter(tag => tag.startsW
 export type AxeNode = { target: axe.NodeResult['target']; html: string; failureSummary: string | null };
 export type AxeViolation = { id: string; impact: axe.ImpactValue | null | undefined; tags: string[]; help: string; helpUrl: string; description: string; nodes: AxeNode[] };
 export type AxeScanResult = { url: string; violations: AxeViolation[]; incomplete: AxeViolation[]; passes: { id: string }[]; inapplicable: { id: string }[]; unscannedFrames: string[] };
-export type AxeScanOptions = { tags?: readonly AxeTag[]; rules?: readonly string[]; disableRules?: readonly string[]; include?: readonly string[]; exclude?: readonly string[] };
+export type AxeScanOptions = { includeIncomplete?: boolean; tags?: readonly AxeTag[]; rules?: readonly string[]; disableRules?: readonly string[]; include?: readonly string[]; exclude?: readonly string[] };
 
 export const axeFilters = {
   includeSelectors: z.array(z.string().min(1)).optional().describe('CSS selectors to restrict the scan to, e.g. ["#checkout-form"]. Omit to scan the whole page. Each selector may match multiple elements.'),
@@ -47,9 +47,9 @@ export const axeScanSchema = z.object({
   ...axeFilters,
 });
 
-type ScanParams = z.output<typeof axeScanSchema>;
+type ScanParams = z.output<typeof axeScanSchema> & { includeIncomplete: boolean };
 
-export const axeReportOptions = ({ violationsTag, includeIncomplete, includeSelectors, excludeSelectors, withRules, disableRules, maxNodesPerViolation }: ScanParams & { includeIncomplete: boolean }) => ({
+export const axeReportOptions = ({ violationsTag, includeIncomplete, includeSelectors, excludeSelectors, withRules, disableRules, maxNodesPerViolation }: ScanParams) => ({
   violationsTag,
   includeIncomplete,
   includeSelectors: includeSelectors ?? null,
@@ -60,7 +60,7 @@ export const axeReportOptions = ({ violationsTag, includeIncomplete, includeSele
 });
 
 export const axeScanOptions = (params: ScanParams): AxeScanOptions =>
-  ({ tags: params.violationsTag, rules: params.withRules, disableRules: params.disableRules, include: params.includeSelectors, exclude: params.excludeSelectors });
+  ({ includeIncomplete: params.includeIncomplete, tags: params.violationsTag, rules: params.withRules, disableRules: params.disableRules, include: params.includeSelectors, exclude: params.excludeSelectors });
 
 let knownRuleIds: Set<string> | undefined;
 
@@ -110,7 +110,7 @@ const installerVersions = new WeakMap<Frame, number>();
 const watchedPages = new WeakSet<Page>();
 
 // Return `{ install }` so Playwright's remote-object description stays tiny instead of serializing axe.source.
-const installerSource = `(function install(token) {\n${axe.source}\n;axe.configure({ allowedOrigins: ['<unsafe_all_origins>'], branding: { application: 'playwright' } });\nwindow[${JSON.stringify(axeReadyMarker)}] = token;\nreturn { install };\n})`;
+const installerSource = `(function install(token) {\n${axe.source}\n;axe.configure({ allowedOrigins: ['<unsafe_all_origins>'], branding: { application: 'playwright' } });\nif (token) window[${JSON.stringify(axeReadyMarker)}] = token;\nreturn { install };\n})`;
 const axeForNamesSource = `(() => {\nconst hadAxe = 'axe' in window, pageAxe = window.axe;\nlet installed;\ntry {\n${axe.source}\ninstalled = window.axe;\n} finally { if (hadAxe) window.axe = pageAxe; else delete window.axe; }\nif (!installed || installed === pageAxe) throw new Error('axe-core was not installed');\nwindow["__mcpAccessibilityScannerAxe"] = installed;\n})();`;
 
 const disposeHandle = (handle?: JSHandle<AxeInstaller>) => { void handle?.dispose().catch(() => {}); };
@@ -121,7 +121,7 @@ function invalidateInstaller(frame: Frame) {
   disposeHandle(existing);
 }
 
-async function installAxe(frame: Frame, token: string) {
+async function installAxe(frame: Frame, token = '') {
   const existing = cachedInstallers.get(frame);
   if (existing) {
     try {
@@ -268,7 +268,9 @@ async function injectAxeIntoFrames(page: Page, include: readonly string[], exclu
   const token = `${axe.version}:${axeReadyNonce}:${++axeReadySequence}`;
   const mainFrame = page.mainFrame();
   const childFrames = () => page.frames().filter(frame => frame !== mainFrame);
-  await installAxe(mainFrame, token);
+  // Only child frames need a per-scan readiness marker. Keeping the main script
+  // byte-identical across navigations lets the browser reuse compiled code, not Axe state.
+  await installAxe(mainFrame);
   await withConcurrency(childFrames(), frame => withFrameTimeout(installAxe(frame, token), undefined));
 
   let previous: { frames: Frame[]; covered: boolean[]; inScope: Frame[] } | undefined;
@@ -329,7 +331,8 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
     : { runOnly: { type: 'tag', values: [...(options.tags ?? defaultAxeTags)] } };
   if (!rules.length && options.disableRules?.length)
     axeOptions.rules = Object.fromEntries(options.disableRules.map(rule => [rule, { enabled: false }]));
-  axeOptions.resultTypes = ['violations', 'incomplete'];
+  // Axe still returns rule IDs for omitted result types, needed for matrix comparisons.
+  axeOptions.resultTypes = options.includeIncomplete === false ? ['violations'] : ['violations', 'incomplete'];
 
   const context = include.length || exclude.length ? { include: [...include], exclude: [...exclude] } : null;
   const unscannedFrames = await measure('axe.inject', () => injectAxeIntoFrames(page, include, exclude), true);

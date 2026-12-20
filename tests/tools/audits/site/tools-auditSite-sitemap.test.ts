@@ -332,7 +332,7 @@ describe('audit_site sitemaps and representative pages', () => {
     const pageUrl = 'https://example.com/page';
     mockCleanScan();
     const { crawlTab } = await runAudit({ strategy: 'provided', urls: [pageUrl], maxPages: 1, maxDepth: 0 }, endpoint, { [pageUrl]: [] });
-    expect(crawlTab.navigate).toHaveBeenCalledWith(pageUrl);
+    expect(crawlTab.navigate).toHaveBeenCalledWith(pageUrl, { waitUntil: 'load' });
   });
 
   it.each<{

@@ -160,8 +160,8 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
 
     await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 3, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
-    expect(crawlTab.navigate).not.toHaveBeenCalledWith('https://example.com/after');
-    expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after');
+    expect(crawlTab.navigate).not.toHaveBeenCalledWith('https://example.com/after', { waitUntil: 'load' });
+    expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after', { waitUntil: 'load' });
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
     expect(report.pages.map((page: any) => [page.url, page.status])).toEqual([
       ['https://example.com/', 'scanned'],
@@ -191,7 +191,7 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
 
     await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'links', maxPages: 2, maxDepth: 1, waitAfterNavigationMs: 0 }), response);
 
-    expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after');
+    expect(replacement.navigate).toHaveBeenCalledWith('https://example.com/after', { waitUntil: 'load' });
     const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
     expect(report.pages.map((page: { status: string }) => page.status)).toEqual(['scanned', 'scanned']);
     expect(report.crawlTabRestarts).toEqual([{ url: phase === 'setup' ? 'https://example.com/' : 'https://example.com/after' }]);

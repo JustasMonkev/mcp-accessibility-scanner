@@ -88,6 +88,7 @@ export async function resolveLocator(tab: Tab, target: { element: string; ref: s
   return { locator, code: `page.${await generateLocator(locator)}` };
 }
 
+export const navigationWaitUntil = z.enum(['load', 'domcontentloaded']).default('load').describe('Wait for load (default) or proceed at DOMContentLoaded without waiting for images and subframes. The earlier snapshot or audit may miss late content.');
 export const emptySchema = z.object({});
 export const elementSchema = z.object({
   element: z.string().describe('Human-readable element description used to obtain permission to interact with the element'),

@@ -43,7 +43,7 @@ describe('audit_site navigation commits', () => {
 
   async function expectRetry(...args: Parameters<typeof interruptLoad>) {
     const { report, replacement, links, url } = await interruptLoad(...args);
-    expect(replacement.navigate).toHaveBeenCalledWith(url);
+    expect(replacement.navigate).toHaveBeenCalledWith(url, { waitUntil: 'load' });
     expect(report.pages.map((page: { url: string, status: string }) => [page.url, page.status])).toEqual(
         [root, ...links].map(url => [url, 'scanned']));
     expect(report.crawlTabRestarts).toEqual([{ url }]);
@@ -104,7 +104,7 @@ describe('audit_site navigation commits', () => {
       emitPageEvent('framenavigated', mainFrame);
       emitNewDocument();
     });
-    expect(replacement.navigate).not.toHaveBeenCalledWith(old);
+    expect(replacement.navigate).not.toHaveBeenCalledWith(old, { waitUntil: 'load' });
     expect(report.pages.map((page: { url: string, status: string }) => [page.url, page.status])).toEqual([
       [root, 'scanned'], [old, 'error'], [next, 'scanned'],
     ]);
@@ -139,7 +139,7 @@ describe('audit_site navigation commits', () => {
       await tool.handle(context, tool.schema.inputSchema.parse({ strategy: 'provided', urls: [old, next], waitAfterNavigationMs: 0 }), response);
 
       const ownDialog = s.requestedChain && s.terminalResponse && !s.sameDocument && s.matchingUrl;
-      expect(replacement.navigate.mock.calls).toEqual(ownDialog ? [] : [[next]]);
+      expect(replacement.navigate.mock.calls).toEqual(ownDialog ? [] : [[next, { waitUntil: 'load' }]]);
       expect(JSON.parse(String(writeFileSpy.mock.calls[0][1])).pages).toMatchObject([
         { url: old, status: 'scanned' }, { url: next, status: ownDialog ? 'error' : 'scanned' },
       ]);

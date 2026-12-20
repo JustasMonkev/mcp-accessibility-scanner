@@ -16,7 +16,7 @@
 
 import { z } from 'zod';
 import { measure } from '@/utils/telemetry';
-import { defineTabTool, defineTool, emptySchema } from '@/tools/tool';
+import { defineTabTool, defineTool, emptySchema, navigationWaitUntil } from '@/tools/tool';
 import * as javascript from '@/utils/codegen';
 import type { Page } from 'playwright-core';
 
@@ -68,13 +68,15 @@ export default [
   }),
   defineTool({
     capability: 'core',
-    schema: { name: 'browser_navigate', title: 'Navigate to a URL', description: 'Navigate to a URL', inputSchema: z.object({ url: z.string().describe('The URL to navigate to') }), type: 'destructive' },
+    schema: { name: 'browser_navigate', title: 'Navigate to a URL', description: 'Navigate to a URL', inputSchema: z.object({ url: z.string().describe('The URL to navigate to'), waitUntil: navigationWaitUntil }), type: 'destructive' },
     handle: async (context, params, response) => {
       const tab = await context.ensureTab();
-      await measure('page.navigate', () => tab.navigate(params.url, { returnOnDialog: true }));
+      await measure('page.navigate', () => tab.navigate(params.url, { returnOnDialog: true, waitUntil: params.waitUntil }));
       response.setIncludeSnapshot();
-      if (!tab.modalStates().length)
-        response.addCode(`await page.goto(${javascript.quote(params.url)});`);
+      if (!tab.modalStates().length) {
+        const options = params.waitUntil === 'domcontentloaded' ? `, { waitUntil: '${params.waitUntil}' }` : '';
+        response.addCode(`await page.goto(${javascript.quote(params.url)}${options});`);
+      }
     },
   }),
   defineTabTool({

@@ -117,7 +117,7 @@ describe('audit_site crawl scope and strategies', () => {
     expect(response.structuredContent()!.totals).toMatchObject({ scannedPages: 2, erroredPages: 1 });
     expect(scannedUrls).toEqual(['https://example.com/', 'https://example.com/after']);
     expect(crawlTab.page.evaluate).toHaveBeenCalledTimes(2);
-    expect(crawlTab.navigate).not.toHaveBeenCalledWith('https://example.com/should-not-be-discovered');
+    expect(crawlTab.navigate).not.toHaveBeenCalledWith('https://example.com/should-not-be-discovered', { waitUntil: 'load' });
     expect(context.tabs()).toHaveLength(1);
     expect(context.selectTab).toHaveBeenLastCalledWith(0);
   });
@@ -233,7 +233,7 @@ describe('audit_site crawl scope and strategies', () => {
       links: { 'https://example.com/custom-start': [] },
       params: { maxPages: 10, maxDepth: 0 },
       options: { startUrl: 'https://example.com/custom-start' },
-      check: ({ crawlTab }) => expect(crawlTab.navigate).toHaveBeenCalledWith('https://example.com/custom-start'),
+      check: ({ crawlTab }) => expect(crawlTab.navigate).toHaveBeenCalledWith('https://example.com/custom-start', { waitUntil: 'load' }),
     },
     {
       name: 'applies waitAfterNavigationMs before each scan',

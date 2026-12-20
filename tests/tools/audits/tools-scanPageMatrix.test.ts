@@ -431,6 +431,7 @@ describe('scan_page_matrix tool', () => {
     });
 
     expect(runAxeScanSpy.mock.calls[0][1]).toEqual({
+      includeIncomplete: false,
       tags: ['wcag2aa'],
       rules: ['image-alt'],
       disableRules: ['color-contrast'],
