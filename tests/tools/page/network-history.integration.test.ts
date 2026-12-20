@@ -99,7 +99,7 @@ it('retains bounded request history with stable IDs across real MCP navigation, 
   expect(previous).toContain(`### [${firstId}] [GET] ${origin}/api/first`);
   expect(previous).toContain('#### Request headers');
 
-  await call('browser_evaluate', { function: 'async () => { await Promise.all(Array.from({ length: 201 }, (_, i) => fetch(`/api/bulk-${i}`))); await fetch("/abort").catch(() => {}); }' });
+  await call('browser_evaluate', { function: 'async () => { await Promise.all(Array.from({ length: 201 }, (_, i) => fetch(`/api/bulk-${i}`).then(r => r.text()))); await fetch("/abort").catch(() => {}); }' });
   const checkpoint = requestId(await call('browser_network_requests'), `${origin}/abort`);
   await Promise.all([
     existingPage.waitForRequest(`${origin}/app.css`),
@@ -117,7 +117,7 @@ it('retains bounded request history with stable IDs across real MCP navigation, 
   cssResponse.writeHead(200, { 'content-type': 'text/css' }).end('body {}');
   await expect.poll(() => call('browser_network_request', { index: cssId })).toContain('[200] OK');
   expect(await call('browser_network_requests', { afterId: cssId })).toBe('');
-  await call('browser_evaluate', { function: 'async () => { await fetch("/api/new"); }' });
+  await call('browser_evaluate', { function: 'async () => { await fetch("/api/new").then(r => r.text()); }' });
   const full = await call('browser_network_requests');
   const delta = await call('browser_network_requests', { afterId: checkpoint, limit: 2 });
   expect(rows(full)).toHaveLength(200);

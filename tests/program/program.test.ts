@@ -15,8 +15,8 @@
  */
 
 import fc from 'fast-check';
-import { beforeAll, describe, it, expect, onTestFinished, vi } from 'vitest';
-import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { beforeAll, describe, it, expect, vi, type TestContext } from 'vitest';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +24,6 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createConnection } from '../../src/index.js';
-import { makeTempDirSync } from '../helpers/fixtures.js';
 import { descendants } from '../helpers/processes.js';
 import { importGuard, startupFlags } from '../helpers/runtime.js';
 
@@ -35,12 +34,49 @@ beforeAll(() => {
   execFileSync(process.execPath, [path.join(rootDir, 'node_modules/typescript/bin/tsc'), '--project', path.join(rootDir, 'tsconfig.json')]);
 });
 
-function runCLI(args: string | string[], env?: NodeJS.ProcessEnv): string {
+function makeTempDir(ctx: TestContext, prefix = 'mcp-test-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  ctx.onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; timeout?: number }): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      cwd: options?.cwd,
+      env: options?.env ? { ...process.env, ...options.env } : undefined,
+      stdio: 'pipe',
+      timeout: options?.timeout ?? 15_000,
+      killSignal: 'SIGKILL',
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+    child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
+    child.once('error', reject);
+    child.once('close', code => resolve({ status: code, stdout, stderr }));
+    if (options?.input !== undefined)
+      child.stdin.end(options.input);
+    else
+      child.stdin.end();
+  });
+}
+
+function runCLI(args: string | string[], env?: NodeJS.ProcessEnv): Promise<string> {
   const argv = Array.isArray(args) ? args : args.split(' ').filter(Boolean);
-  return execFileSync(process.execPath, [...cliArgs, ...argv], {
-    encoding: 'utf-8',
-    timeout: 15_000,
-    env: env ? { ...process.env, ...env } : undefined,
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [...cliArgs, ...argv], {
+      encoding: 'utf-8',
+      timeout: 15_000,
+      killSignal: 'SIGKILL',
+      env: env ? { ...process.env, ...env } : undefined,
+    }, (error, stdout, stderr) => {
+      if (error) {
+        reject(new Error(`CLI exited with ${error.code ?? error.message}\n${stderr}`, { cause: error }));
+        return;
+      }
+      resolve(stdout);
+    });
   });
 }
 
@@ -82,9 +118,9 @@ function collectOutput(args: string[], timeoutMs = 3000, options?: { env: NodeJS
   });
 }
 
-async function connectStdioClient(args: string[], env?: Record<string, string>) {
+async function connectStdioClient(ctx: TestContext, args: string[], env?: Record<string, string>) {
   const client = new Client({ name: 'cli-test-client', version: '1' });
-  onTestFinished(() => client.close().catch(() => {}));
+  ctx.onTestFinished(() => client.close().catch(() => {}));
   const options: ConstructorParameters<typeof StdioClientTransport>[0] = { command: process.execPath, args: [...cliArgs, ...args], stderr: 'pipe' };
   if (env)
     options.env = env;
@@ -92,7 +128,7 @@ async function connectStdioClient(args: string[], env?: Record<string, string>) 
   return client;
 }
 
-describe('CLI startup validation', () => {
+describe.concurrent('CLI startup validation', () => {
   it.each<{ label: string; args: string[]; env?: NodeJS.ProcessEnv; error: string; notListening?: boolean }>([
     { label: 'origin restrictions with --extension', args: ['--blocked-origins', 'example.com', '--extension'], error: 'Origin restrictions require a locally launched Chromium browser' },
     { label: 'origin restrictions with firefox', args: ['--blocked-origins', 'example.com', '--browser', 'firefox'], error: 'Origin restrictions require a locally launched Chromium browser' },
@@ -128,8 +164,8 @@ describe('CLI startup validation', () => {
       expect(stderr).not.toContain('Listening on');
   });
 
-  it('rejects conflicting storage-state, profile-dir and config-file combinations at startup', async () => {
-    const dir = makeTempDirSync('mcp-startup-files-');
+  it('rejects conflicting storage-state, profile-dir and config-file combinations at startup', async ctx => {
+    const dir = makeTempDir(ctx, 'mcp-startup-files-');
     const stateFile = path.join(dir, 'auth.json');
     const profileDir = path.join(dir, 'profile');
     const closeTabsFile = path.join(dir, 'close-tabs.json');
@@ -144,11 +180,15 @@ describe('CLI startup validation', () => {
       [['--connect-tool', '--storage-state', stateFile, '--close-tabs-on-disconnect'], undefined, '--close-tabs-on-disconnect cannot reach the extension provider with a storage state'],
       [['--config', closeTabsFile], undefined, '--close-tabs-on-disconnect is only supported in extension mode'],
     ];
-    for (const [args, env, message] of cases)
-      expect((await collectFailure(args, env)).stderr).toContain(message);
-
-    // Overriding the config file via env to false allows non-extension mode.
-    expect(runCLI(['--config', closeTabsFile, 'list-tools'], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' })).toContain('browser_navigate');
+    await Promise.all([
+      ...cases.map(async ([args, env, message]) => {
+        expect((await collectFailure(args, env)).stderr).toContain(message);
+      }),
+      // Overriding the config file via env to false allows non-extension mode.
+      runCLI(['--config', closeTabsFile, 'list-tools'], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' }).then(output => {
+        expect(output).toContain('browser_navigate');
+      }),
+    ]);
   });
 
   it('rejects partially numeric CLI values in list-tools rather than truncating them', async () => {
@@ -160,8 +200,8 @@ describe('CLI startup validation', () => {
     }), { numRuns: 6, examples: [['--cdp-launch-startup-timeout', 30, 's']] });
   });
 
-  it('waits for invalid VS Code configuration to exit after startup exceeds three seconds', async () => {
-    const startupDir = makeTempDirSync('mcp-slow-startup-');
+  it('waits for invalid VS Code configuration to exit after startup exceeds three seconds', async ctx => {
+    const startupDir = makeTempDir(ctx, 'mcp-slow-startup-');
     const preload = path.join(startupDir, 'delay.mjs');
     fs.writeFileSync(preload, 'await new Promise(resolve => setTimeout(resolve, 3100));');
     const result = await collectFailure(['--vscode', '--port', '0', '--redact-url-params', 'token,,code'],
@@ -180,16 +220,21 @@ describe('CLI startup validation', () => {
   });
 });
 
-describe('CLI help, version and list-tools contracts', () => {
-  it.each(['--help', '--version'])('prints %s without loading the scanner runtime', flag => {
-    const output = execFileSync(process.execPath, [
+describe.concurrent('CLI help, version and list-tools contracts', () => {
+  it.each(['--help', '--version'])('prints %s without loading the scanner runtime', async flag => {
+    const { status, stdout, stderr } = await runProcess([
       importGuard(/^(playwright(-core)?|axe-core|@modelcontextprotocol)(\/|$)/), ...cliArgs, flag,
-    ], { encoding: 'utf8' });
-    expect(output).toMatch(flag === '--help' ? /^Usage:/ : /^Version /);
+    ]);
+    expect(status, stderr).toBe(0);
+    expect(stdout).toMatch(flag === '--help' ? /^Usage:/ : /^Version /);
   });
 
-  it('advertises expected commands, global options and subcommand help', () => {
-    const help = runCLI('--help');
+  it('advertises expected commands, global options and subcommand help', async () => {
+    const [help, listHelp, interactiveHelp] = await Promise.all([
+      runCLI('--help'),
+      runCLI('list-tools --help'),
+      runCLI('interactive --help'),
+    ]);
     for (const token of [
       'list-tools', 'interactive', '--browser', '--config', '--headless', '--mobile',
       '--no-tab-group', '--close-tabs-on-disconnect', '--snapshot-boxes', '--timeout-settle', '--timeout-idle',
@@ -198,8 +243,8 @@ describe('CLI help, version and list-tools contracts', () => {
     ])
       expect(help).toContain(token);
     expect(help).not.toMatch(/\bserve\b/);
-    expect(runCLI('list-tools --help')).toContain('List available MCP tools');
-    expect(runCLI('interactive --help')).toContain('Start an interactive REPL');
+    expect(listHelp).toContain('List available MCP tools');
+    expect(interactiveHelp).toContain('Start an interactive REPL');
   });
 
   it.each<{ label: string; args: string[]; env?: NodeJS.ProcessEnv; expected: string[] }>([
@@ -213,14 +258,14 @@ describe('CLI help, version and list-tools contracts', () => {
     { label: 'blank EXTENSION_PROTOCOL_VERSION treated as unset', args: ['list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '   ' }, expected: ['browser_navigate'] },
     { label: '--close-tabs-on-disconnect with --extension', args: ['--extension', '--close-tabs-on-disconnect', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--close-tabs-on-disconnect with --connect-tool', args: ['--connect-tool', '--close-tabs-on-disconnect', 'list-tools'], expected: ['browser_navigate'] },
-  ])('accepts $label', ({ args, env, expected }) => {
-    const output = runCLI(args, env);
+  ])('accepts $label', async ({ args, env, expected }) => {
+    const output = await runCLI(args, env);
     for (const token of expected)
       expect(output).toContain(token);
   });
 
-  it('applies additive allow / block precedence in list-tools', () => {
-    const output = runCLI('--allowed-tools browser_pdf_save,browser_install --blocked-tools browser_navigate,browser_install list-tools');
+  it('applies additive allow / block precedence in list-tools', async () => {
+    const output = await runCLI('--allowed-tools browser_pdf_save,browser_install --blocked-tools browser_navigate,browser_install list-tools');
     expect(output).toMatch(/^browser_pdf_save  /m);
     expect(output).toMatch(/^browser_snapshot  /m);
     expect(output).not.toMatch(/^browser_navigate  /m);
@@ -228,14 +273,14 @@ describe('CLI help, version and list-tools contracts', () => {
   });
 });
 
-describe('CLI server startup, stdio clients and process lifecycle', () => {
-  it('serves default stdio without loading the MCP client or unminified axe', async () => {
-    const client = await connectStdioClient([], startupFlags(importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/)));
+describe.concurrent('CLI server startup, stdio clients and process lifecycle', () => {
+  it('serves default stdio without loading the MCP client or unminified axe', async ctx => {
+    const client = await connectStdioClient(ctx, [], startupFlags(importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/)));
     expect((await client.listTools()).tools.map(tool => tool.name)).toContain('scan_page');
   });
 
-  it.each(['--connect-tool', '--vscode'])('rejects %s provider switches under origin restrictions', async mode => {
-    const client = await connectStdioClient([mode, '--blocked-origins', 'example.com']);
+  it.for(['--connect-tool', '--vscode'])('rejects %s provider switches under origin restrictions', async (mode, ctx) => {
+    const client = await connectStdioClient(ctx, [mode, '--blocked-origins', 'example.com']);
     const before = await client.listTools();
     const result = await client.callTool({
       name: 'browser_connect',
@@ -246,11 +291,11 @@ describe('CLI server startup, stdio clients and process lifecycle', () => {
     expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(before.tools.map(tool => tool.name));
   });
 
-  it.each([
+  it.for([
     ['an automatically allocated port', []],
     ['a pinned port', ['--cdp-launch-port', '9']],
-  ])('fails tool call and stays alive on missing CDP launch application (%s)', async (_label, portArgs) => {
-    const client = await connectStdioClient([
+  ] as const)('fails tool call and stays alive on missing CDP launch application (%s)', async ([_label, portArgs], ctx) => {
+    const client = await connectStdioClient(ctx, [
       '--cdp-launch-command', path.join(os.tmpdir(), 'mcp-a11y-missing-app-does-not-exist'),
       '--cdp-launch-startup-timeout', '60000', ...portArgs,
     ]);
@@ -260,11 +305,12 @@ describe('CLI server startup, stdio clients and process lifecycle', () => {
     expect((await client.listTools()).tools.map(tool => tool.name)).toContain('browser_navigate');
   });
 
-  it.each(['environment', 'flag'])('loads the config file selected by %s for MCP calls', async source => {
-    const dir = makeTempDirSync('mcp-config-selection-');
+  it.for(['environment', 'flag'])('loads the config file selected by %s for MCP calls', async (source, ctx) => {
+    const dir = makeTempDir(ctx, 'mcp-config-selection-');
     const configFile = path.join(dir, 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({ capabilities: ['pdf'] }));
     const client = await connectStdioClient(
+        ctx,
         source === 'flag' ? ['--config', configFile] : [],
         { PLAYWRIGHT_MCP_CONFIG: source === 'flag' ? path.join(dir, 'missing.json') : configFile },
     );
@@ -324,35 +370,33 @@ describe('CLI server startup, stdio clients and process lifecycle', () => {
     expect(await exitCode, stderr).toBe(0);
   });
 
-  it.each([{ optional: false, install: false }, { optional: true, install: true }])(
-      'direct MCP harness matches exposed tools with optional=$optional and install=$install', ({ optional, install }) => {
+  it.for([{ optional: false, install: false }, { optional: true, install: true }])(
+      'direct MCP harness matches exposed tools with optional=$optional and install=$install', async ({ optional, install }, ctx) => {
     const tool = install ? 'browser_session_close' : 'browser_install';
     const args = [...(optional ? ['--include-optional'] : []), ...(install ? ['--include-install'] : []), '--only', tool];
-    const resultsDir = makeTempDirSync('mcp-install-harness-');
-    const output = execFileSync(process.execPath, [path.join(rootDir, '.codex/run-mcp-direct-harness.mjs'), ...args], {
+    const resultsDir = makeTempDir(ctx, 'mcp-install-harness-');
+    const { status, stdout, stderr } = await runProcess([path.join(rootDir, '.codex/run-mcp-direct-harness.mjs'), ...args], {
       cwd: rootDir,
-      env: { ...process.env, MCP_HARNESS_RESULTS_DIR: resultsDir },
-      encoding: 'utf-8',
+      env: { MCP_HARNESS_RESULTS_DIR: resultsDir },
       timeout: 15_000,
     });
-    expect(output).toContain(install ? 'Passed: 1' : 'Skipped: 1');
-    expect(output).toContain('Failed: 0');
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain(install ? 'Passed: 1' : 'Skipped: 1');
+    expect(stdout).toContain('Failed: 0');
   });
 });
 
-describe('interactive session recording', () => {
-  it('starts the text REPL exactly when the effective output policy permits text', () => {
-    const configDir = makeTempDirSync('mcp-image-only-');
+describe.concurrent('interactive session recording', () => {
+  it('starts the text REPL exactly when the effective output policy permits text', async ctx => {
+    const configDir = makeTempDir(ctx, 'mcp-image-only-');
     const configFile = path.join(configDir, 'config.json');
     const policy = fc.option(fc.constantFrom('allow', 'auto', 'omit', 'only'), { nil: undefined });
-    fc.assert(fc.property(policy, policy, policy, (file, env, cli) => {
+    await fc.assert(fc.asyncProperty(policy, policy, policy, async (file, env, cli) => {
       fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
       const args = [...cliArgs, '--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'];
-      const run = spawnSync(process.execPath, args, { encoding: 'utf8', input: '', timeout: 10_000,
-        env: { ...process.env, PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' },
-      });
+      const run = await runProcess(args, { input: '', timeout: 10_000, env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
       const rejected = (cli ?? env ?? file) === 'only';
-      expect(run.status, run.error?.message ?? run.stderr).toBe(rejected ? 1 : 0);
+      expect(run.status, run.stderr).toBe(rejected ? 1 : 0);
       expect(run.stdout.includes('Interactive mode. Type')).toBe(!rejected);
       if (rejected) {
         expect(run.stderr).toContain('Interactive mode prints text only');
@@ -361,9 +405,9 @@ describe('interactive session recording', () => {
     }), { numRuns: 4, examples: [['only', undefined, undefined], [undefined, 'only', undefined], ['omit', 'auto', 'only'], ['only', 'only', 'allow']] });
   }, 30_000);
 
-  it('flushes every completed session open to the log before exiting on piped EOF', async () => {
+  it('flushes every completed session open to the log before exiting on piped EOF', async ctx => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (count, trailingNewline) => {
-      const outputDir = makeTempDirSync('mcp-repl-eof-');
+      const outputDir = makeTempDir(ctx, 'mcp-repl-eof-');
       const child = execFile(process.execPath, [...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { timeout: 15_000 });
       const exit = new Promise<void>((resolve, reject) => {
         child.on('error', reject);
@@ -379,12 +423,12 @@ describe('interactive session recording', () => {
   });
 
   // Starts the REPL, navigates, and resolves once the navigation printed.
-  async function startNavigatedRepl(outputDir: string, env: NodeJS.ProcessEnv = {}) {
+  async function startNavigatedRepl(ctx: TestContext, outputDir: string, env: NodeJS.ProcessEnv = {}) {
     const child = spawn(process.execPath, [...cliArgs, '--browser', 'chromium', '--headless', '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...env },
     });
-    onTestFinished(() => { child.kill('SIGKILL'); });
+    ctx.onTestFinished(() => { child.kill('SIGKILL'); });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += String(chunk); });
@@ -417,18 +461,18 @@ describe('interactive session recording', () => {
     return fs.readFileSync(path.join(outputDir, sessionFolder, 'session.md'), 'utf-8');
   };
 
-  it('finishes a call longer than the shutdown watchdog when stdin ends', async () => {
-    const outputDir = makeTempDirSync('mcp-interactive-eof-');
-    const repl = await startNavigatedRepl(outputDir, { PWMCP_EXIT_WATCHDOG_MS_FOR_TEST: '1000' });
+  it('finishes a call longer than the shutdown watchdog when stdin ends', async ctx => {
+    const outputDir = makeTempDir(ctx, 'mcp-interactive-eof-');
+    const repl = await startNavigatedRepl(ctx, outputDir, { PWMCP_EXIT_WATCHDOG_MS_FOR_TEST: '1000' });
     repl.child.stdin.end('browser_wait_for {"time":3}\n');
     await repl.exited;
     expect(repl.stdout()).toContain('Waited for 3 seconds');
     expect(sessionText(outputDir)).toContain('### Tool call: browser_wait_for');
   }, 40_000);
 
-  it('delivers a large result to a slow stdout reader before exiting at end of input', async () => {
-    const outputDir = makeTempDirSync('mcp-interactive-backpressure-');
-    const repl = await startNavigatedRepl(outputDir);
+  it('delivers a large result to a slow stdout reader before exiting at end of input', async ctx => {
+    const outputDir = makeTempDir(ctx, 'mcp-interactive-backpressure-');
+    const repl = await startNavigatedRepl(ctx, outputDir);
     const closed = new Promise(resolve => repl.child.on('close', resolve));
     repl.child.stdout.pause();
     const evaluate = { function: '() => "x".repeat(1_500_000) + ["TAIL", "MARKER"].join("-")' };
@@ -445,8 +489,8 @@ describe('interactive session recording', () => {
     expect(repl.child.exitCode).toBe(0);
   }, 40_000);
 
-  it('strips page-controlled terminal escape sequences from printed results and errors', async () => {
-    const repl = await startNavigatedRepl(makeTempDirSync('mcp-interactive-escapes-'));
+  it('strips page-controlled terminal escape sequences from printed results and errors', async ctx => {
+    const repl = await startNavigatedRepl(ctx, makeTempDir(ctx, 'mcp-interactive-escapes-'));
     const page = '<script>document.title = "ti\\u009b1Atle"; console.log("safe\\u001b]52;c;cHduZWQ=\\u0007\\u001b[2Jentry")</script>';
     repl.child.stdin.write(`browser_navigate ${JSON.stringify({ url: `data:text/html,${page}` })}\n`);
     await vi.waitFor(() => expect(repl.stdout()).toMatch(/\[LOG\] safe.*entry/), { timeout: 20_000, interval: 50 });
@@ -459,9 +503,9 @@ describe('interactive session recording', () => {
     expect(repl.stdout() + repl.stderr()).not.toMatch(/[\x1b\x07\x9b]/);
   }, 40_000);
 
-  it('records an interrupted call on SIGTERM without waiting for its tool timeout', async () => {
-    const outputDir = makeTempDirSync('mcp-interactive-sigterm-');
-    const repl = await startNavigatedRepl(outputDir, { PLAYWRIGHT_MCP_OTEL: '1', OTEL_SDK_DISABLED: 'true' });
+  it('records an interrupted call on SIGTERM without waiting for its tool timeout', async ctx => {
+    const outputDir = makeTempDir(ctx, 'mcp-interactive-sigterm-');
+    const repl = await startNavigatedRepl(ctx, outputDir, { PLAYWRIGHT_MCP_OTEL: '1', OTEL_SDK_DISABLED: 'true' });
     repl.child.stdin.write('browser_wait_for {"time":20}\nbrowser_wait_for {not json}\n');
     await vi.waitFor(() => expect(repl.stderr()).toContain('Invalid JSON: {not json}'));
     repl.child.kill('SIGTERM');
@@ -479,12 +523,12 @@ describe('interactive session recording', () => {
   }, 40_000);
 });
 
-describe('browser session handles across handshake-free requests in proxy modes', () => {
-  async function startServer(args: string[]) {
+describe.concurrent('browser session handles across handshake-free requests in proxy modes', () => {
+  async function startServer(ctx: TestContext, args: string[]) {
     const child = spawn(process.execPath, [...cliArgs, ...args, '--host', '127.0.0.1', '--port', '0'], { stdio: 'pipe' });
     let stderr = '';
     let started = false;
-    onTestFinished(() => { child.kill(started ? 'SIGTERM' : 'SIGKILL'); });
+    ctx.onTestFinished(() => { child.kill(started ? 'SIGTERM' : 'SIGKILL'); });
     const url = await new Promise<string>((resolve, reject) => {
       child.stderr.on('data', (data: Buffer) => {
         stderr += data.toString();
@@ -523,8 +567,8 @@ describe('browser session handles across handshake-free requests in proxy modes'
     return message.result;
   }
 
-  it.each([{ mode: [] }, { mode: ['--connect-tool'] }, { mode: ['--extension'] }, { mode: ['--vscode'] }])('enforces tool policy on separate handshake-free requests in $mode', async ({ mode }) => {
-    const { url } = await startServer([...mode, '--allowed-tools', 'browser_pdf_save', '--blocked-tools', 'browser_connect,browser_navigate,browser_session_open']);
+  it.for([{ mode: [] }, { mode: ['--connect-tool'] }, { mode: ['--extension'] }, { mode: ['--vscode'] }])('enforces tool policy on separate handshake-free requests in $mode', async ({ mode }, ctx) => {
+    const { url } = await startServer(ctx, [...mode, '--allowed-tools', 'browser_pdf_save', '--blocked-tools', 'browser_connect,browser_navigate,browser_session_open']);
     const listed = await rpc(url, 1, 'tools/list', {});
     expect(listed.error).toBeUndefined();
     const names = listed.result.tools.map((tool: { name: string }) => tool.name);
@@ -537,8 +581,8 @@ describe('browser session handles across handshake-free requests in proxy modes'
     }
   });
 
-  it('--connect-tool keeps a browser_connect switch in force for later handshake-free POSTs', async () => {
-    const { url } = await startServer(['--connect-tool']);
+  it('--connect-tool keeps a browser_connect switch in force for later handshake-free POSTs', async ctx => {
+    const { url } = await startServer(ctx, ['--connect-tool']);
     expect((await callTool(url, 1, 'browser_connect', { name: 'extension' })).isError).not.toBe(true);
     const vetoed = await callTool(url, 2, 'browser_session_open', {});
     expect(vetoed.isError).toBe(true);
@@ -552,8 +596,8 @@ describe('browser session handles across handshake-free requests in proxy modes'
     await callTool(url, 5, 'browser_session_close', { browserSessionId });
   });
 
-  it('--vscode keeps a browser_connect switch in force for later handshake-free POSTs', async () => {
-    const { url } = await startServer(['--vscode']);
+  it('--vscode keeps a browser_connect switch in force for later handshake-free POSTs', async ctx => {
+    const { url } = await startServer(ctx, ['--vscode']);
     expect((await callTool(url, 1, 'browser_connect', { connectionString: 'ws://127.0.0.1:9/never-connected', lib: 'playwright' })).isError).not.toBe(true);
     const navigated = await callTool(url, 2, 'browser_navigate', { url: 'data:text/html,<p>hi</p>' });
     expect(navigated.isError).toBe(true);

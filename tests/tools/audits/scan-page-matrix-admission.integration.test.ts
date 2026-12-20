@@ -32,6 +32,7 @@ let nextDarkReload: ((proceed: () => void) => void) | undefined;
 const resizeWaiters: (() => void)[] = [];
 const darkWaiters: (() => void)[] = [];
 const evaluateWaiters: (() => void)[] = [];
+const evaluateReleasers: (() => void)[] = [];
 // The image without alt text is only rendered at narrow widths, so a variant
 // scanned at the wrong viewport changes the finding.
 const server = http.createServer((request, response) => {
@@ -54,6 +55,13 @@ const server = http.createServer((request, response) => {
       wake();
     response.writeHead(204);
     response.end();
+    return;
+  }
+  if (request.url === '/wait-evaluate-release') {
+    evaluateReleasers.push(() => {
+      response.writeHead(204);
+      response.end();
+    });
     return;
   }
   // The page alerts the first time anything in its own world reads a media
@@ -171,7 +179,7 @@ afterAll(async () => {
 it('rejects an overlapping matrix scan so neither call measures or restores the other\'s variant', async () => {
   const mobileApplied = new Promise<void>(resolve => resizeWaiters.push(resolve));
   const first = client.callTool({ name: 'scan_page_matrix', arguments: {
-    reportFile: 'first.json', waitAfterApplyMs: 1500, withRules: ['image-alt'],
+    reportFile: 'first.json', waitAfterApplyMs: 300, withRules: ['image-alt'],
     variants: [{ name: 'baseline' }, { name: 'mobile', viewport: { width: 375, height: 812 } }],
   } });
   await mobileApplied;
@@ -180,7 +188,7 @@ it('rejects an overlapping matrix scan so neither call measures or restores the 
   // capture 375px as the original, switch the first call's mobile scan to
   // 1280px, and restore 375px after the first call finished.
   const overlapping = await client.callTool({ name: 'scan_page_matrix', arguments: {
-    reportFile: 'overlapping.json', waitAfterApplyMs: 3000, withRules: ['image-alt'],
+    reportFile: 'overlapping.json', waitAfterApplyMs: 300, withRules: ['image-alt'],
     variants: [{ name: 'desktop', viewport: { width: 1280, height: 720 } }],
   } });
   expect(overlapping.isError).toBe(true);
@@ -301,30 +309,35 @@ it('refuses a matrix scan while another client\'s call is still running on the s
     await second.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
 
     // Running while the scan applies dark mode, this hides the image the dark
-    // variant should report; unanswered it gives up after a few seconds.
+    // variant should report; unanswered it waits until the test releases it.
     const evaluateStarted = new Promise<void>(resolve => evaluateWaiters.push(resolve));
     const waiting = second.callTool({ name: 'browser_evaluate', arguments: { function: `() => new Promise(resolve => {
       const query = matchMedia('(prefers-color-scheme: dark)');
       const finish = outcome => { query.removeEventListener('change', onChange); resolve(outcome); };
       const onChange = () => { if (query.matches) { document.querySelector('img').style.display = 'none'; finish('hid'); } };
       query.addEventListener('change', onChange);
-      setTimeout(() => finish('gave up'), 3000);
       fetch('/evaluate-started');
+      fetch('/wait-evaluate-release').then(() => finish('gave up'));
     })` } });
     await evaluateStarted;
 
-    const overlapping = await first.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile: 'shared-overlapping.json', waitAfterApplyMs: 500, withRules: ['image-alt'],
-      variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
-    } });
-    expect(overlapping.isError, text(overlapping)).toBe(true);
-    expect(text(overlapping)).toContain('busy because "browser_evaluate", started by another client sharing this browser, is still running on this page');
-    await expect(fs.access(path.join(directory, 'shared-overlapping.json'))).rejects.toThrow();
+    try {
+      const overlapping = await first.callTool({ name: 'scan_page_matrix', arguments: {
+        reportFile: 'shared-overlapping.json', waitAfterApplyMs: 200, withRules: ['image-alt'],
+        variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
+      } });
+      expect(overlapping.isError, text(overlapping)).toBe(true);
+      expect(text(overlapping)).toContain('busy because "browser_evaluate", started by another client sharing this browser, is still running on this page');
+      await expect(fs.access(path.join(directory, 'shared-overlapping.json'))).rejects.toThrow();
+    } finally {
+      for (const release of evaluateReleasers.splice(0))
+        release();
+    }
     expect(text(await waiting)).toContain('gave up');
 
     // Once the other call finished, the same scan reports the dark-only image.
     const control = await first.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile: 'shared-control.json', waitAfterApplyMs: 500, withRules: ['image-alt'],
+      reportFile: 'shared-control.json', waitAfterApplyMs: 0, withRules: ['image-alt'],
       variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
     } });
     expect(control.isError, text(control)).not.toBe(true);
@@ -338,7 +351,7 @@ it('checks the claim on the page a cold client\'s first navigation and an indexe
     const navigated = await first.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dark-mode` } });
     expect(navigated.isError, text(navigated)).not.toBe(true);
     const scanDark = (reportFile: string) => first.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile, waitAfterApplyMs: 2000, withRules: ['image-alt'],
+      reportFile, waitAfterApplyMs: 300, withRules: ['image-alt'],
       variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
     } });
 

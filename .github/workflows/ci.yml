@@ -72,11 +72,11 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { chromium, firefox, webkit } from 'playwright-core';
-          for (const browserType of [chromium, firefox, webkit]) {
+          await Promise.all([chromium, firefox, webkit].map(async browserType => {
             const browser = await browserType.launch({ headless: true });
             console.log(`${browserType.name()}: ${browser.version()}`);
             await browser.close();
-          }
+          }));
           NODE
 
       - name: Run checks (lint, types, knip, pinned and runtime dependencies, DEPS.list)
@@ -88,29 +88,47 @@ jobs:
       - name: Run tests
         run: bun run test
 
-      - name: Run native WebMCP integration
-        run: bun run test tests/webmcp/webmcp-browser.test.ts
-        env:
-          WEBMCP_BROWSER_TEST: '1'
-          WEBMCP_BROWSER_NO_SANDBOX: '1'
-
-      - name: Build
+      - id: build
+        name: Build
         run: bun run build
 
-      - name: Verify client-certificate proxy routing
-        run: node tests/browser/launch/client-certificate-proxy-probe.mjs
-
       - if: ${{ !cancelled() }}
-        name: Strict shared-worker browser survival gate
-        run: bun x vitest run tests/browser/cdp/cdp-worker.integration.test.ts
+        name: Run targeted browser, proxy, and WebMCP gates
         env:
-          MCP_TEST_SHARED_WORKER: '1'
-
-      - if: ${{ !cancelled() }}
-        name: Verify Firefox mobile screen configuration contracts
-        run: bun x vitest run tests/tools/playwright-165-accessibility.integration.test.ts
-        env:
-          MCP_TEST_BROWSER_NAME: firefox
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          set -uo pipefail
+          log_dir="$RUNNER_TEMP/targeted-gates"
+          mkdir -p "$log_dir"
+          declare -a names=()
+          declare -a pids=()
+          launch() {
+            local name="$1"
+            shift
+            names+=("$name")
+            "$@" >"$log_dir/$name.log" 2>&1 &
+            pids+=("$!")
+          }
+          if [ "$BUILD_OUTCOME" = "success" ]; then
+            launch "webmcp" env WEBMCP_BROWSER_TEST=1 WEBMCP_BROWSER_NO_SANDBOX=1 bun run test tests/webmcp/webmcp-browser.test.ts
+            launch "client-cert-proxy" node tests/browser/launch/client-certificate-proxy-probe.mjs
+          fi
+          launch "cdp-worker" env MCP_TEST_SHARED_WORKER=1 bun x vitest run tests/browser/cdp/cdp-worker.integration.test.ts
+          launch "firefox-mobile" env MCP_TEST_BROWSER_NAME=firefox bun x vitest run tests/tools/playwright-165-accessibility.integration.test.ts
+          failed=0
+          for i in "${!pids[@]}"; do
+            name="${names[$i]}"
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::$name (exit $status)"
+            cat "$log_dir/$name.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::Targeted gate '$name' failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   # Running the server on Bun is opt-in (`bunx --bun`). This job runs the same suite on
   # the Bun version the setup-bun action pins, then starts the packed CLI the way the
@@ -305,7 +323,41 @@ jobs:
         env:
           MCP_TEST_HEADED_DISCARD: '0'
       - id: browser_install
-        run: bun x playwright-core install --with-deps ${{ matrix.channel }}
+        name: Provision browser (${{ matrix.channel }})
+        shell: bash
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            bun x playwright-core install --with-deps "$CHANNEL"
+            exit 0
+          fi
+          if [ "$CHANNEL" = "chrome" ] || [ "$CHANNEL" = "msedge" ]; then
+            preinstalled="$(node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const suffixes = {
+                chrome: "Google\\Chrome\\Application\\chrome.exe",
+                msedge: "Microsoft\\Edge\\Application\\msedge.exe",
+              };
+              const roots = [
+                process.env.LOCALAPPDATA,
+                process.env.PROGRAMFILES,
+                process.env["PROGRAMFILES(X86)"],
+                ...(process.env.HOMEDRIVE ? [process.env.HOMEDRIVE + "\\Program Files", process.env.HOMEDRIVE + "\\Program Files (x86)"] : []),
+              ].filter(Boolean);
+              const found = roots.map(root => path.join(root, suffixes[process.env.CHANNEL])).find(file => fs.existsSync(file));
+              if (found) console.log(found);
+            ')"
+            if [ -n "$preinstalled" ]; then
+              echo "Using preinstalled $CHANNEL at $preinstalled"
+              exit 0
+            fi
+          fi
+          # On Windows, --with-deps only runs Install-WindowsFeature Server-Media-Foundation (~145s),
+          # which Chromium does not require or validate.
+          bun x playwright-core install "$CHANNEL"
       - run: bun x vitest run tests/browser/history-downloads.integration.test.ts
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}

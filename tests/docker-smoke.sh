@@ -59,17 +59,17 @@ health_cmd="$(docker compose -f docker-compose.yaml config --format json | node 
 
 echo "[docker-smoke] Starting MCP server container on localhost:${PORT}"
 docker run -d --name "${CONTAINER_NAME}" -p "127.0.0.1:${PORT}:8931" \
-  --health-cmd "$health_cmd" --health-interval 2s --health-timeout 5s --health-retries 3 --health-start-period 10s \
+  --health-cmd "$health_cmd" --health-interval 1s --health-timeout 5s --health-retries 3 --health-start-period 10s \
   "${IMAGE_TAG}" --host 0.0.0.0 --port 8931 --browser chromium --no-sandbox --isolated --output-dir /app/output >/dev/null
 
 ready=0
-for _ in $(seq 1 20); do
+for _ in $(seq 1 80); do
   http_code="$(curl -sS -o /tmp/mcp-docker-smoke-response.txt -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/mcp" -H 'content-type: application/json' -d '{}' 2>/dev/null || true)"
   if [[ "${http_code}" == "400" ]] && grep -Fq 'Bad Request: the request body is not a valid JSON-RPC message' /tmp/mcp-docker-smoke-response.txt; then
     ready=1
     break
   fi
-  sleep 1
+  sleep 0.25
 done
 
 if [[ "${ready}" != "1" ]]; then
@@ -81,10 +81,10 @@ fi
 
 echo "[docker-smoke] Waiting for Docker to report the HTTP container healthy"
 health_status=''
-for _ in $(seq 1 30); do
+for _ in $(seq 1 120); do
   health_status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$CONTAINER_NAME")"
   [[ "$health_status" == healthy || "$health_status" == unhealthy ]] && break
-  sleep 2
+  sleep 0.5
 done
 if [[ "$health_status" != healthy ]]; then
   echo "[docker-smoke] Expected Docker health 'healthy', got '${health_status:-none}'"

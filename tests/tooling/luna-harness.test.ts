@@ -120,10 +120,12 @@ afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
 let runs = 0;
 
 async function run(mode: string, args: string[] = [], cancel = false, extraEnv: Record<string, string> = {}) {
-  const pidFile = path.join(fixtureDir, `${mode}-${++runs}.pid`);
+  const runId = ++runs;
+  const runResultsRoot = fs.mkdtempSync(path.join(fixtureDir, `run-${runId}-`));
+  const pidFile = path.join(runResultsRoot, `${mode}.pid`);
   const defaultOnly = args.includes('--only') ? [] : ['--only', 'browser_navigate'];
   const child = spawn(process.execPath, [runner, ...defaultOnly, ...args], {
-    env: { ...process.env, CODEX_BIN: binary, MCP_HARNESS_RESULTS_DIR: fixtureDir, LUNA_CASE: mode, LUNA_PID_FILE: pidFile, ...extraEnv },
+    env: { ...process.env, CODEX_BIN: binary, MCP_HARNESS_RESULTS_DIR: runResultsRoot, LUNA_CASE: mode, LUNA_PID_FILE: pidFile, ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 10_000,
     killSignal: 'SIGKILL',
@@ -149,13 +151,11 @@ async function run(mode: string, args: string[] = [], cancel = false, extraEnv: 
   } finally {
     if (child.exitCode === null && child.signalCode === null)
       child.kill('SIGKILL');
-    const results = output.match(/Results directory: (.+)/)?.[1];
-    if (results && path.dirname(results) === path.join(fixtureDir, 'mcp-tool-loop-results'))
-      fs.rmSync(results, { recursive: true, force: true });
+    fs.rmSync(runResultsRoot, { recursive: true, force: true });
   }
 }
 
-describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
+describe.skipIf(process.platform === 'win32').concurrent('Luna harness CLI', () => {
   it('covers every core tool and the optional install tool exactly once', () => {
     const prompts = fs.readFileSync(path.resolve('.codex/mcp-tool-prompts.tsv'), 'utf8')
         .split(/\r?\n/).filter(line => line.trim() && !line.startsWith('#'));
@@ -221,7 +221,7 @@ describe.skipIf(process.platform === 'win32')('Luna harness CLI', () => {
     expect(single.pid).toBeDefined();
     expect(() => process.kill(single.pid!, 0)).toThrow();
 
-    const promptsPath = path.join(fixtureDir, 'parallel-timeout.tsv');
+    const promptsPath = path.join(fixtureDir, `parallel-timeout-${cancel}.tsv`);
     const childrenPath = path.join(fixtureDir, `parallel-pids-${cancel}.txt`);
     fs.writeFileSync(promptsPath, 'browser_navigate\trequired\tNavigate.\nbrowser_navigate\trequired\tNavigate.\n');
     const parallel = await run('hang', ['--prompts', promptsPath, '--concurrency', '2', '--timeout', cancel ? '60' : '1'], cancel, { LUNA_CHILDREN_FILE: childrenPath });

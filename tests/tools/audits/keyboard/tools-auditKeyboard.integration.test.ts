@@ -21,15 +21,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { chromium } from 'playwright-core';
+import { chromium, firefox, webkit, type Browser } from 'playwright-core';
 import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
 import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
 import { resolveCLIConfig } from '../../../../src/config.js';
 import type { KeyboardAuditOptions } from '../../../../src/tools/audits/auditKeyboard.js';
 import { wrapInProcess } from '../../../../src/mcp/server.js';
 
-const browser = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
-if (!['chromium', 'firefox', 'webkit'].includes(browser))
+const browserTypes = { chromium, firefox, webkit };
+const browser = (process.env.MCP_TEST_BROWSER_NAME || 'chromium') as keyof typeof browserTypes;
+if (!(browser in browserTypes))
   throw new Error(`Unsupported MCP_TEST_BROWSER_NAME: ${browser}`);
 const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
 const server = http.createServer((request, response) => {
@@ -127,6 +128,7 @@ const server = http.createServer((request, response) => {
     <main id="main" tabindex="2"><button id="audited-action" tabindex="3">Audited action</button></main>${script}`);
 });
 let origin: string;
+let sharedBrowser: Browser | undefined;
 let directory: string | undefined;
 let client: Client | undefined;
 
@@ -136,6 +138,8 @@ beforeAll(async () => {
   if (!address || typeof address === 'string')
     throw new Error('Expected a TCP fixture server');
   origin = `http://127.0.0.1:${address.port}`;
+  if (canRun)
+    sharedBrowser = await browserTypes[browser].launch({ headless: true });
 });
 
 afterEach(async () => {
@@ -151,13 +155,25 @@ afterEach(async () => {
   }
 });
 
-afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+afterAll(async () => {
+  await sharedBrowser?.close();
+  sharedBrowser = undefined;
+  await new Promise<void>(resolve => server.close(() => resolve()));
+});
 
 async function startKeyboardClient(label: string, timeoutSettle?: number) {
   directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), `audit-keyboard-${label}-`));
   const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle });
+  const factory = sharedBrowser
+    ? {
+      createContext: async () => {
+        const browserContext = await sharedBrowser!.newContext(config.browser.contextOptions);
+        return { browserContext, close: () => browserContext.close() };
+      },
+    }
+    : contextFactory(config);
   client = new Client({ name: `keyboard-${label}-test`, version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  await client.connect(await wrapInProcess(new BrowserServerBackend(config, factory)));
 }
 
 async function audit(options: Partial<KeyboardAuditOptions> & { settleAfterKeyMs?: number }, reportFile = 'keyboard.json') {

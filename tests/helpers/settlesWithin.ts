@@ -16,12 +16,12 @@
 
 import { expect } from 'vitest';
 
-export async function settlesWithin<T>(timeout: number, operation: Promise<T>): Promise<T> {
+export async function settlesWithin<T>(timeout: number, operation: Promise<T>, assert: typeof expect = expect): Promise<T> {
   let settled = false;
   const tracked = operation.finally(() => {
     settled = true;
   });
   tracked.catch(() => {});
-  await expect.poll(() => settled, { timeout, message: `Expected the operation to settle within ${timeout}ms` }).toBe(true);
+  await assert.poll(() => settled, { timeout, message: `Expected the operation to settle within ${timeout}ms` }).toBe(true);
   return tracked;
 }

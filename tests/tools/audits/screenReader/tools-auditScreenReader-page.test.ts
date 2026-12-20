@@ -1,5 +1,6 @@
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { Page } from 'playwright-core';
 import { parseAriaSnapshot } from '../../../../src/tools/audits/auditScreenReader.js';
 import { injectAxeForNames } from '../../../../src/tools/audits/axe.js';
 import { measureScreenReaderElements, readElementFacts } from '../../../../src/tools/audits/screenReaderMeasurement.js';
@@ -8,16 +9,18 @@ import { analyze, baseFacts, node } from './auditScreenReaderHarness.js';
 
 describe('collectElementFacts in a real page', () => {
   const browser = useChromiumBrowser();
+  let sharedPage: Page | undefined;
+
+  afterAll(async () => {
+    await sharedPage?.close();
+    sharedPage = undefined;
+  });
 
   async function readFacts(html: string, selectors: string[]) {
-    const page = await browser.get().newPage();
-    try {
-      await page.setContent(html);
-      const handles = await Promise.all(selectors.map(selector => page.$(selector)));
-      return await readElementFacts(page, handles as any);
-    } finally {
-      await page.close();
-    }
+    sharedPage ??= await browser.get().newPage();
+    await sharedPage.setContent(html);
+    const handles = await Promise.all(selectors.map(selector => sharedPage!.$(selector)));
+    return await readElementFacts(sharedPage, handles as any);
   }
 
   async function measureVisibleText(html: string, selectors: string[]) {

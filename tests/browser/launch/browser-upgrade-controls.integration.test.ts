@@ -190,39 +190,46 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
       process.stdout.write(JSON.stringify({ route, error: result.isError === true }) + '\n');
     }
     if (browserName === 'webkit') {
+      const totalRounds = 350;
+      const concurrency = 6;
+      let nextRound = 0;
       let lostAborts = 0;
       let deliveredAborts = 0;
-      for (let round = 0; round < 350; round++) {
-        const fresh = await page.context().newPage();
-        const target = `/ok?round=${round}`;
-        try {
+      const runWorker = async () => {
+        while (nextRound < totalRounds) {
+          const round = nextRound++;
+          const fresh = await page.context().newPage();
+          const target = `/ok?round=${round}`;
           try {
-            await fresh.goto(origin + target, { waitUntil: 'domcontentloaded', timeout: 3000 });
-          } catch (error) {
-            // #42957's abort-before-request order was protocol-confirmed on
-            // Linux WebKit with 1.63.0 and still reproduces with 1.65.0. Only its
-            // served-but-uncommitted signature may time out; a containing fix
-            // must deliver cancellation promptly.
-            const knownTimeout = knownOn('1.65.0') && process.platform === 'linux' && error instanceof playwright.errors.TimeoutError;
-            const deliveredAbort = error instanceof Error && error.message.startsWith('page.goto: Load request cancelled');
-            if (!knownTimeout && !deliveredAbort)
-              throw error;
-            expect(served.has(target)).toBe(true);
-            expect(fresh.url()).toBe('about:blank');
-            if (knownTimeout)
-              lostAborts++;
-            else
-              deliveredAborts++;
-            process.stdout.write(JSON.stringify({ round, navigation: knownTimeout ? 'known-lost-abort-timeout' : 'delivered-abort', error: String(error) }) + '\n');
-            // Recovery is strict and uses the same affected page, not a new one.
-            await fresh.goto(`${origin}/ok?recovery=${round}`, { waitUntil: 'domcontentloaded', timeout: 3000 });
+            try {
+              await fresh.goto(origin + target, { waitUntil: 'domcontentloaded', timeout: 3000 });
+            } catch (error) {
+              // #42957's abort-before-request order was protocol-confirmed on
+              // Linux WebKit with 1.63.0 and still reproduces with 1.65.0. Only its
+              // served-but-uncommitted signature may time out; a containing fix
+              // must deliver cancellation promptly.
+              const knownTimeout = knownOn('1.65.0') && process.platform === 'linux' && error instanceof playwright.errors.TimeoutError;
+              const deliveredAbort = error instanceof Error && error.message.startsWith('page.goto: Load request cancelled');
+              if (!knownTimeout && !deliveredAbort)
+                throw error;
+              expect(served.has(target)).toBe(true);
+              expect(fresh.url()).toBe('about:blank');
+              if (knownTimeout)
+                lostAborts++;
+              else
+                deliveredAborts++;
+              process.stdout.write(JSON.stringify({ round, navigation: knownTimeout ? 'known-lost-abort-timeout' : 'delivered-abort', error: String(error) }) + '\n');
+              // Recovery is strict and uses the same affected page, not a new one.
+              await fresh.goto(`${origin}/ok?recovery=${round}`, { waitUntil: 'domcontentloaded', timeout: 3000 });
+            }
+            expect(await fresh.locator('h1').textContent()).toBe('Navigation recovered');
+          } finally {
+            await fresh.close();
           }
-          expect(await fresh.locator('h1').textContent()).toBe('Navigation recovered');
-        } finally {
-          await fresh.close();
         }
-      }
-      process.stdout.write(JSON.stringify({ webkitFreshNavigations: 350, successfulFirstNavigations: 350 - lostAborts - deliveredAborts, lostAborts, deliveredAborts }) + '\n');
+      };
+      await Promise.all(Array.from({ length: concurrency }, runWorker));
+      process.stdout.write(JSON.stringify({ webkitFreshNavigations: totalRounds, successfulFirstNavigations: totalRounds - lostAborts - deliveredAborts, lostAborts, deliveredAborts }) + '\n');
     }
   } finally {
     server.closeAllConnections();

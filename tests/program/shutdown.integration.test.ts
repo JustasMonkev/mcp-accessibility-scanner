@@ -19,7 +19,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest';
 import { z } from 'zod';
 import fc from 'fast-check';
 import { descendants } from '../helpers/processes.js';
@@ -63,21 +63,21 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       await fs.rm(buildDir, { recursive: true, force: true });
   });
 
-  it.each([
+  it.concurrent.for([
     ...triggers.map(trigger => ({ trigger, isolated: true })),
     ...triggers.map(trigger => ({ trigger, isolated: false })),
-  ])('cleans owned browser processes on $trigger with isolated=$isolated', async ({ trigger, isolated }) => {
-    await checkShutdown(isolated, trigger);
+  ])('cleans owned browser processes on $trigger with isolated=$isolated', async ({ trigger, isolated }, ctx) => {
+    await checkShutdown(isolated, trigger, ctx);
   });
 
-  it('handles a burst of graceful shutdown signals once without losing caller data or orphaning browsers', async () => {
+  it.concurrent('handles a burst of graceful shutdown signals once without losing caller data or orphaning browsers', async ctx => {
     const signals = fc.array(fc.constantFrom('SIGTERM', 'SIGHUP', 'SIGINT'), { minLength: 2, maxLength: 4 });
-    await fc.assert(fc.asyncProperty(fc.boolean(), signals, checkShutdown), {
+    await fc.assert(fc.asyncProperty(fc.boolean(), signals, (isolated, burst) => checkShutdown(isolated, burst, ctx)), {
       numRuns: 3, examples: [[true, ['SIGTERM', 'SIGINT']], [false, ['SIGTERM', 'SIGINT']]],
     });
   }, 30000);
 
-  async function checkShutdown(isolated: boolean, trigger: typeof triggers[number] | NodeJS.Signals[]) {
+  async function checkShutdown(isolated: boolean, trigger: typeof triggers[number] | NodeJS.Signals[], ctx: TestContext) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-shutdown-'));
     const temporary = path.join(directory, 'temporary');
     const profile = path.join(directory, 'profile');
@@ -109,7 +109,7 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       const requestId = ++id;
       pending.set(requestId, resolve);
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) + '\n');
-    })).catch((error: unknown) => {
+    }), ctx.expect).catch((error: unknown) => {
       throw new Error(`Timed out on ${method}: ${stderr}`, { cause: error });
     });
     let pids: number[] = [];
@@ -134,7 +134,7 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       await exited;
       await fs.rm(directory, { recursive: true, force: true });
     };
-    onTestFinished(cleanup);
+    ctx.onTestFinished(cleanup);
     try {
       const initialized = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'shutdown-test', version: '1' } });
       expect(initialized.error, stderr).toBeUndefined();
@@ -159,9 +159,9 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       } else {
         child.kill(trigger);
       }
-      await expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 5000 }).toBe(0);
+      await ctx.expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 5000 }).toBe(0);
       await expect(exited).resolves.toEqual({ code: 0, signal: null });
-      await expect.poll(() => pids.filter(alive), { timeout: 5000 }).toEqual([]);
+      await ctx.expect.poll(() => pids.filter(alive), { timeout: 5000 }).toEqual([]);
       for (const browserDirectory of browserDirectories)
         await expect(fs.stat(browserDirectory)).rejects.toThrow();
       expect(await fs.readFile(sentinel, 'utf8')).toBe('retain');
