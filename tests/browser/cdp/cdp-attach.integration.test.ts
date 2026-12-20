@@ -19,9 +19,9 @@ import net from 'node:net';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig, type FullConfig } from '../../../src/config.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig, type FullConfig } from '@/config';
 
 const require = createRequire(import.meta.url);
 const playwrightCoreVersion: string = require('playwright-core/package.json').version;

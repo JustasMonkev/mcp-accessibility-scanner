@@ -20,16 +20,16 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import coreBundle from 'playwright-core/lib/coreBundle';
-import { connectOverCDP } from '../../../src/utils/cdpConnection.js';
+import { connectOverCDP } from '@/utils/cdpConnection';
 import http from 'node:http';
 import { promisify } from 'node:util';
 import { WebSocketServer } from 'ws';
 import { chromium, type Browser, type BrowserServer } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../../src/config.js';
-import { settlesWithin } from '../../helpers/settlesWithin.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 it('detaches an orphan worker without terminating the CDP client (#303)', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });

@@ -23,16 +23,15 @@ import path from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig, resolveConfig } from '../../../src/config.js';
-import { wrapInProcess } from '../../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig, resolveConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
 
 let nextDarkReload: ((proceed: () => void) => void) | undefined;
+let nextEvaluateRelease: ((release: () => void) => void) | undefined;
 const resizeWaiters: (() => void)[] = [];
 const darkWaiters: (() => void)[] = [];
-const evaluateWaiters: (() => void)[] = [];
-const evaluateReleasers: (() => void)[] = [];
 // The image without alt text is only rendered at narrow widths, so a variant
 // scanned at the wrong viewport changes the finding.
 const server = http.createServer((request, response) => {
@@ -50,18 +49,17 @@ const server = http.createServer((request, response) => {
     response.end();
     return;
   }
-  if (request.url === '/evaluate-started') {
-    for (const wake of evaluateWaiters.splice(0))
-      wake();
-    response.writeHead(204);
-    response.end();
-    return;
-  }
   if (request.url === '/wait-evaluate-release') {
-    evaluateReleasers.push(() => {
+    const release = () => {
       response.writeHead(204);
       response.end();
-    });
+    };
+    const held = nextEvaluateRelease;
+    nextEvaluateRelease = undefined;
+    if (held)
+      held(release);
+    else
+      release();
     return;
   }
   // The page alerts the first time anything in its own world reads a media
@@ -310,16 +308,20 @@ it('refuses a matrix scan while another client\'s call is still running on the s
 
     // Running while the scan applies dark mode, this hides the image the dark
     // variant should report; unanswered it waits until the test releases it.
-    const evaluateStarted = new Promise<void>(resolve => evaluateWaiters.push(resolve));
+    const held = Promise.withResolvers<() => void>();
+    nextEvaluateRelease = held.resolve;
     const waiting = second.callTool({ name: 'browser_evaluate', arguments: { function: `() => new Promise(resolve => {
       const query = matchMedia('(prefers-color-scheme: dark)');
       const finish = outcome => { query.removeEventListener('change', onChange); resolve(outcome); };
       const onChange = () => { if (query.matches) { document.querySelector('img').style.display = 'none'; finish('hid'); } };
       query.addEventListener('change', onChange);
-      fetch('/evaluate-started');
       fetch('/wait-evaluate-release').then(() => finish('gave up'));
     })` } });
-    await evaluateStarted;
+    const releaseOrResult = await Promise.race([held.promise, waiting]).finally(() => { nextEvaluateRelease = undefined; });
+    if (typeof releaseOrResult !== 'function')
+      void held.promise.then(lateRelease => lateRelease());
+    expect(typeof releaseOrResult, 'browser_evaluate returned before its release request arrived').toBe('function');
+    const release = releaseOrResult as () => void;
 
     try {
       const overlapping = await first.callTool({ name: 'scan_page_matrix', arguments: {
@@ -330,8 +332,7 @@ it('refuses a matrix scan while another client\'s call is still running on the s
       expect(text(overlapping)).toContain('busy because "browser_evaluate", started by another client sharing this browser, is still running on this page');
       await expect(fs.access(path.join(directory, 'shared-overlapping.json'))).rejects.toThrow();
     } finally {
-      for (const release of evaluateReleasers.splice(0))
-        release();
+      release();
     }
     expect(text(await waiting)).toContain('gave up');
 

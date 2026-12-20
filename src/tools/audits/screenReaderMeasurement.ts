@@ -3,8 +3,8 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import { frameConcurrency, frameReadTimeoutMs, injectAxeForNames, withFrameTimeout } from './axe.js';
-import { withConcurrency } from '../../utils/timeout.js';
+import { frameConcurrency, frameReadTimeoutMs, injectAxeForNames, withFrameTimeout } from '@/tools/audits/axe';
+import { withConcurrency } from '@/utils/timeout';
 
 import type { ElementHandle, Frame, Page } from 'playwright-core';
 

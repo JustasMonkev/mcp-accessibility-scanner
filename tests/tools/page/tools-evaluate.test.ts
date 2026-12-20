@@ -16,11 +16,11 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { useChromiumBrowser } from '../../helpers/fixtures.js';
-import evaluateTools, { toFunctionSource } from '../../../src/tools/page/evaluate.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import evaluateTools, { toFunctionSource } from '@/tools/page/evaluate';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 const evaluateTool = evaluateTools.find(t => t.schema.name === 'browser_evaluate')!;
 

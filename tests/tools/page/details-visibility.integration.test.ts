@@ -19,10 +19,10 @@ import { createRequire } from 'node:module';
 import { expect, it, onTestFinished } from 'vitest';
 import fc from 'fast-check';
 import { chromium } from 'playwright-core';
-import { connectInProcessClient, makeTempDir, startHttpServer, textOf } from '../../helpers/fixtures.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../../src/config.js';
+import { connectInProcessClient, makeTempDir, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
 
 const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
 const browser = requestedBrowser || 'chromium';

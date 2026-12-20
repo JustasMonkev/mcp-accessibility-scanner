@@ -16,15 +16,15 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import vm from 'node:vm';
-import { truncateDataUrls } from './utils/dataUrl.js';
-import { errorMessage } from './utils/log.js';
-import { rejectAfterTimeout, withConcurrency } from './utils/timeout.js';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { errorMessage } from '@/utils/log';
+import { rejectAfterTimeout, withConcurrency } from '@/utils/timeout';
 import { fromJsonSchema, specTypeSchemas } from '@modelcontextprotocol/server';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/server/validators/ajv';
 import type { StandardSchemaWithJSON, Tool } from '@modelcontextprotocol/server';
 import type { Frame, Page } from 'playwright-core';
-import type { Response } from './response.js';
-import type { Tab } from './browser/tab.js';
+import type { Response } from '@/response';
+import type { Tab } from '@/browser/tab';
 
 const limits = { frames: 32, tools: 128, schemaBytes: 16 * 1024, resultBytes: 256 * 1024, description: 2048 };
 const registrationChars = limits.schemaBytes + 6 * (limits.description + 512) + 128;

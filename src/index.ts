@@ -14,17 +14,17 @@
  * limitations under the License.
  */
 
-import { assertNetworkPolicySupported } from './networkPolicy.js';
-import { BrowserServerBackend } from './browserServerBackend.js';
-import { resolveConfig } from './config.js';
-import { contextFactory } from './browser/browserContextFactory.js';
-import * as mcpServer from './mcp/server.js';
-import { serverInstructions } from './tools.js';
-import { packageJSON } from './utils/package.js';
+import { assertNetworkPolicySupported } from '@/networkPolicy';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { contextFactory } from '@/browser/browserContextFactory';
+import * as mcpServer from '@/mcp/server';
+import { serverInstructions } from '@/tools';
+import { packageJSON } from '@/utils/package';
 
-import type { Config } from '../config.js';
+import type { Config } from '@root/config';
 import type { BrowserContext } from 'playwright-core';
-import type { BrowserContextFactory } from './browser/browserContextFactory.js';
+import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 import type { Server } from '@modelcontextprotocol/server';
 
 export async function createConnection(userConfig: Config = {}, contextGetter?: () => Promise<BrowserContext>): Promise<Server> {
@@ -42,7 +42,7 @@ export async function createConnection(userConfig: Config = {}, contextGetter?: 
       return { browserContext, close: () => browserContext.close() };
     },
   } : contextFactory(config);
-  const telemetry = config.telemetry?.enabled ? await new (await import('./telemetry.js')).Telemetry(config).initialize(true) : undefined;
+  const telemetry = config.telemetry?.enabled ? await new (await import('@/telemetry')).Telemetry(config).initialize(true) : undefined;
   const backend = new BrowserServerBackend(config, factory);
   const server = mcpServer.createServer('Playwright', packageJSON.version, backend, false, {
     title: 'Accessibility Scanner', instructions: serverInstructions(config), redactUrlParams: config.redactUrlParams,

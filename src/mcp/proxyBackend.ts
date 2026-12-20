@@ -15,11 +15,11 @@
  */
 
 import { z } from 'zod';
-import { ToolRelay } from './toolRelay.js';
-import { assertToolNotBlocked, isToolBlocked } from './server.js';
-import { logUnhandledError } from '../utils/log.js';
-import { ProxyClientOwner, type SharedClientSlot } from './sharedClientSlot.js';
-import type { CallToolRequestContext, ServerBackend, ClientVersion, ServerBackendContext, Tool, CallToolResult, CallToolRequest, ToolPolicy } from './server.js';
+import { ToolRelay } from '@/mcp/toolRelay';
+import { assertToolNotBlocked, isToolBlocked } from '@/mcp/server';
+import { logUnhandledError } from '@/utils/log';
+import { ProxyClientOwner, type SharedClientSlot } from '@/mcp/sharedClientSlot';
+import type { CallToolRequestContext, ServerBackend, ClientVersion, ServerBackendContext, Tool, CallToolResult, CallToolRequest, ToolPolicy } from '@/mcp/server';
 import type { Client, Transport } from '@modelcontextprotocol/client';
 
 export type MCPProvider = { name: string; description: string; validate?(): void; connect(): Promise<Transport> };

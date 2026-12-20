@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { isUrlAllowedByOriginPolicy } from '../../../src/utils/url/originPolicy.js';
+import { isUrlAllowedByOriginPolicy } from '@/utils/url/originPolicy';
 type OriginPolicy = Parameters<typeof isUrlAllowedByOriginPolicy>[0];
 
 describe('isUrlAllowedByOriginPolicy', () => {

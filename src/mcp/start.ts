@@ -15,11 +15,11 @@
  */
 
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { connect } from './server.js';
-import { httpAddressToString, installHttpTransport, startHttpServer } from './http.js';
-import { printToStderr } from '../utils/terminal.js';
+import { connect } from '@/mcp/server';
+import { httpAddressToString, installHttpTransport, startHttpServer } from '@/mcp/http';
+import { printToStderr } from '@/utils/terminal';
 
-import type { ServerBackendFactory } from './server.js';
+import type { ServerBackendFactory } from '@/mcp/server';
 
 export async function start(serverBackendFactory: ServerBackendFactory, options: { host?: string; port?: number; authToken?: string }) {
   if (options.port === undefined)

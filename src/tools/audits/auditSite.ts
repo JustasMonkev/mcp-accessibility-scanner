@@ -2,21 +2,21 @@ import { createHash } from 'node:crypto';
 import RE2 from 'fast-re2';
 import { z } from 'zod';
 import type { Page, Request, Response } from 'playwright-core';
-import type { FullConfig } from '../../config.js';
-import type { Response as ToolResponse } from '../../response.js';
-import type { Context } from '../../browser/context.js';
-import { TabEvents, type Tab } from '../../browser/tab.js';
-import { observations, measure } from '../../utils/telemetry.js';
-import { rejectOnAbort } from '../../utils/timeout.js';
-import { truncateDataUrls } from '../../utils/dataUrl.js';
-import { errorMessage, logUnhandledError } from '../../utils/log.js';
-import { isHttpUrl } from '../../utils/url/httpUrl.js';
-import { isUrlAllowedByOriginPolicy } from '../../utils/url/originPolicy.js';
-import { HtmlPatternGroups } from '../../utils/crawl/htmlPatterns.js';
-import { extractSitemapPages } from '../../utils/crawl/sitemap.js';
-import { selectRepresentativeUrls } from '../../utils/crawl/representativeUrls.js';
-import { defineTabTool } from '../tool.js';
-import { orNone, reserveReportPath, writeJsonReport } from './report.js';
+import type { FullConfig } from '@/config';
+import type { Response as ToolResponse } from '@/response';
+import type { Context } from '@/browser/context';
+import { TabEvents, type Tab } from '@/browser/tab';
+import { observations, measure } from '@/utils/telemetry';
+import { rejectOnAbort } from '@/utils/timeout';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { errorMessage, logUnhandledError } from '@/utils/log';
+import { isHttpUrl } from '@/utils/url/httpUrl';
+import { isUrlAllowedByOriginPolicy } from '@/utils/url/originPolicy';
+import { HtmlPatternGroups } from '@/utils/crawl/htmlPatterns';
+import { extractSitemapPages } from '@/utils/crawl/sitemap';
+import { selectRepresentativeUrls } from '@/utils/crawl/representativeUrls';
+import { defineTabTool } from '@/tools/tool';
+import { orNone, reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 import {
   assertRuleOptionsValid,
   axeReportOptions,
@@ -28,7 +28,7 @@ import {
   unscannedFrameLines,
   type AxeNode,
   type AxeViolation,
-} from './axe.js';
+} from '@/tools/audits/axe';
 
 type CrawlItem = { url: string; depth: number; discoveredFrom: string | null };
 type PageScanStatus = 'scanned' | 'error' | 'skipped';

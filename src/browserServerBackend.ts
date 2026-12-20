@@ -15,23 +15,23 @@
  */
 
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import type { FullConfig } from './config.js';
-import { BrowserSessionRegistry } from './browser/browserSessions.js';
-import { Context } from './browser/context.js';
-import { logUnhandledError } from './utils/log.js';
-import { Response } from './response.js';
-import { SessionLog } from './browser/sessionLog.js';
-import { allTools, filteredTools, type RegisteredTool } from './tools.js';
-import { toMcpTool } from './mcp/tool.js';
-import type * as mcpServer from './mcp/server.js';
-import { assertToolNotBlocked, type CallToolRequestContext, type ServerBackend } from './mcp/server.js';
-import { listWebMCPTools, webMCPSessionId, WebMCPObserver, type WebMCPToolDefinition } from './webmcp.js';
-import { observations, measure } from './utils/telemetry.js';
-import { truncateDataUrls } from './utils/dataUrl.js';
-import { rejectOnAbort } from './utils/timeout.js';
+import type { FullConfig } from '@/config';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { Context } from '@/browser/context';
+import { logUnhandledError } from '@/utils/log';
+import { Response } from '@/response';
+import { SessionLog } from '@/browser/sessionLog';
+import { allTools, filteredTools, type RegisteredTool } from '@/tools';
+import { toMcpTool } from '@/mcp/tool';
+import type * as mcpServer from '@/mcp/server';
+import { assertToolNotBlocked, type CallToolRequestContext, type ServerBackend } from '@/mcp/server';
+import { listWebMCPTools, webMCPSessionId, WebMCPObserver, type WebMCPToolDefinition } from '@/webmcp';
+import { observations, measure } from '@/utils/telemetry';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { rejectOnAbort } from '@/utils/timeout';
 
-import type { Tab } from './browser/tab.js';
-import type { BrowserContextFactory } from './browser/browserContextFactory.js';
+import type { Tab } from '@/browser/tab';
+import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 
 const sessionManagementTools = new Set(['browser_session_open', 'browser_session_close']);
 const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTools]);

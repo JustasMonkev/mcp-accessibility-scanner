@@ -15,8 +15,8 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, elementSchema, fieldTypeSchema, resolveLocator } from '../tool.js';
-import * as javascript from '../../utils/codegen.js';
+import { defineTabTool, elementSchema, fieldTypeSchema, resolveLocator } from '@/tools/tool';
+import * as javascript from '@/utils/codegen';
 
 export default [
   defineTabTool({

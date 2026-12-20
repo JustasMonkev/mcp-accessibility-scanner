@@ -17,12 +17,12 @@
 import fc from 'fast-check';
 import vm from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { InputRecorder } from '../../../src/browser/inputRecorder.js';
-import { toMcpTool } from '../../../src/mcp/tool.js';
-import { Response } from '../../../src/response.js';
-import { SessionLog } from '../../../src/browser/sessionLog.js';
-import { toolByName } from '../../helpers/tool.js';
-import recorderTools from '../../../src/tools/session/common.js';
+import { InputRecorder } from '@/browser/inputRecorder';
+import { toMcpTool } from '@/mcp/tool';
+import { Response } from '@/response';
+import { SessionLog } from '@/browser/sessionLog';
+import { toolByName } from '@tests/helpers/tool';
+import recorderTools from '@/tools/session/common';
 
 describe('Recorder tools', () => {
   const startTool = toolByName(recorderTools, 'browser_start_recording');

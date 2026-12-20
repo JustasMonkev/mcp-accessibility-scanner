@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from 'node:path';
-import { SyntaxKind } from 'typescript/unstable/ast';
+import { SyntaxKind } from 'typescript/ast';
 import {
   isCallExpression,
   isExportDeclaration,
@@ -9,18 +9,18 @@ import {
   isNamedImports,
   isNoSubstitutionTemplateLiteral,
   isStringLiteral,
-} from 'typescript/unstable/ast/is';
-import { API } from 'typescript/unstable/sync';
+} from 'typescript/ast/is';
+import { API } from 'typescript/sync';
 
 export function listImports(configPath) {
   const projectDirectory = resolve(configPath, '..');
   const api = new API({ cwd: projectDirectory });
   try {
-    const project = api.updateSnapshot({ openProjects: [configPath] }).getProject(configPath);
+    const project = api.createSnapshot({ openProjects: [configPath] }).getConfiguredProject(configPath);
     const diagnostics = project.program.getConfigFileParsingDiagnostics();
     if (diagnostics.length > 0)
       throw new Error(diagnostics.map(diagnostic => diagnostic.text).join('\n'));
-    const roots = new Set(project.rootFiles.map(file => resolve(file)));
+    const roots = new Set(project.program.getRootFileNames().map(file => resolve(file)));
     const verbatim = project.program.getCompilerOptions().verbatimModuleSyntax === true;
     const imports = [];
     const strayFiles = [];

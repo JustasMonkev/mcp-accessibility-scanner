@@ -16,16 +16,16 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { contextFactory } from '../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
-import { Response } from '../../src/response.js';
-import { allTools } from '../../src/tools.js';
-import { toolByName } from '../helpers/tool.js';
-import type { BrowserContextFactory, ContextHandle } from '../../src/browser/browserContextFactory.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { Response } from '@/response';
+import { allTools } from '@/tools';
+import { toolByName } from '@tests/helpers/tool';
+import type { BrowserContextFactory, ContextHandle } from '@/browser/browserContextFactory';
 import { EventEmitter } from 'events';
-import { createMockBrowserContext, createMockPage, mockContextHandle } from './contextHarness.js';
+import { createMockBrowserContext, createMockPage, mockContextHandle } from '@tests/browser/contextHarness';
 
 describe('closePage', () => {
   type CloseablePage = { url: () => string; close: () => Promise<void>; isClosed: () => boolean };

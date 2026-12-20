@@ -6,8 +6,8 @@ import {
   type Rect,
   type ScreenReaderCheck,
   type ScreenReaderNode,
-} from '../../../../src/tools/audits/auditScreenReader.js';
-import { analyze, node, rect } from './auditScreenReaderHarness.js';
+} from '@/tools/audits/auditScreenReader';
+import { analyze, node, rect } from '@tests/tools/audits/screenReader/auditScreenReaderHarness';
 
 function checks(nodes: ScreenReaderNode[]): ScreenReaderCheck[] {
   return analyze(nodes).findings.map(finding => finding.check);

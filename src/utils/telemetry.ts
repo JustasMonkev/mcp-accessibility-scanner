@@ -15,7 +15,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { printToStderr } from './terminal.js';
+import { printToStderr } from '@/utils/terminal';
 import type { Page } from 'playwright-core';
 
 export type Phase = 'browser.initialize' | 'tool.execute' | 'page.navigate' | 'page.ready' | 'page.scan' | 'variant.scan'

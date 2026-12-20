@@ -21,10 +21,10 @@ import fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { contextFactory } from '../../src/browser/browserContextFactory.js';
-import { resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
 
 it('reopens an idle owned context and reports recovery exactly once under each screenshot output policy', async () => {
   const browser = await chromium.launch();

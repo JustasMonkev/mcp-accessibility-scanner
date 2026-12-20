@@ -22,9 +22,9 @@ import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright-core';
 import type { Browser, Page } from 'playwright-core';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
-import { settlesWithin } from '../../helpers/settlesWithin.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')

@@ -5,7 +5,7 @@
 
 import type { ElementHandle, Page } from 'playwright-core';
 import axe from 'axe-core/axe.min.js';
-import type { Bounded, ScenarioGuard } from './scenarioGuard.js';
+import type { Bounded, ScenarioGuard } from '@/tools/audits/interaction/scenarioGuard';
 
 export type FieldEvidence = { selector: string; ariaInvalid: string | null; nativeInvalid: boolean; invalid: boolean; focused: boolean; nativeValidationPossible: boolean; associatedErrors: string[] };
 export type FeedbackEvidence = { selector: string; kind: 'error' | 'status'; present: boolean; textPresent: boolean; exposed: boolean; focused: boolean; live: string | null; baselineLive: string | null; changed: boolean; textTruncated: boolean };

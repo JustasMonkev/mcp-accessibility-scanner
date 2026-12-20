@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { logUnhandledError } from '../utils/log.js';
+import { logUnhandledError } from '@/utils/log';
 
 export const VERSION = 2;
 export type ProtocolVersion = 2 | 3;

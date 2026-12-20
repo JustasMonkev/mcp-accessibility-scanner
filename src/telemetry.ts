@@ -19,12 +19,12 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, isSpanContextValid, metrics, trace } from '@opentelemetry/api';
-import { resolveOutputDir, type FullConfig } from './config.js';
-import { knownToolNames } from './tools.js';
-import { logUnhandledError } from './utils/log.js';
-import { measure, observations, warnOnce, type Findings, type Observation, type ObservedPage, type Phase } from './utils/telemetry.js';
-import { rejectAfterTimeout, settleWithin, sleep } from './utils/timeout.js';
-import { isHttpUrl } from './utils/url/httpUrl.js';
+import { resolveOutputDir, type FullConfig } from '@/config';
+import { knownToolNames } from '@/tools';
+import { logUnhandledError } from '@/utils/log';
+import { measure, observations, warnOnce, type Findings, type Observation, type ObservedPage, type Phase } from '@/utils/telemetry';
+import { rejectAfterTimeout, settleWithin, sleep } from '@/utils/timeout';
+import { isHttpUrl } from '@/utils/url/httpUrl';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { Attributes, SpanContext, Tracer } from '@opentelemetry/api';
 

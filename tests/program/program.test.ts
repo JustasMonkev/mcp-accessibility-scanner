@@ -16,23 +16,22 @@
 
 import fc from 'fast-check';
 import { beforeAll, describe, it, expect, vi, type TestContext } from 'vitest';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { createConnection } from '../../src/index.js';
-import { descendants } from '../helpers/processes.js';
-import { importGuard, startupFlags } from '../helpers/runtime.js';
+import { createConnection } from '@/index';
+import { buildLib } from '@tests/helpers/build';
+import { descendants } from '@tests/helpers/processes';
+import { importGuard, startupFlags } from '@tests/helpers/runtime';
 
 const rootDir = path.resolve(__dirname, '../..');
 const cliArgs = [path.join(rootDir, 'cli.js')];
 
-beforeAll(() => {
-  execFileSync(process.execPath, [path.join(rootDir, 'node_modules/typescript/bin/tsc'), '--project', path.join(rootDir, 'tsconfig.json')]);
-});
+beforeAll(buildLib);
 
 function makeTempDir(ctx: TestContext, prefix = 'mcp-test-'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));

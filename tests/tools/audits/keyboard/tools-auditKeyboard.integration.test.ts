@@ -22,11 +22,11 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium, firefox, webkit, type Browser } from 'playwright-core';
-import { BrowserServerBackend } from '../../../../src/browserServerBackend.js';
-import { contextFactory } from '../../../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../../../src/config.js';
-import type { KeyboardAuditOptions } from '../../../../src/tools/audits/auditKeyboard.js';
-import { wrapInProcess } from '../../../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
+import type { KeyboardAuditOptions } from '@/tools/audits/auditKeyboard';
+import { wrapInProcess } from '@/mcp/server';
 
 const browserTypes = { chromium, firefox, webkit };
 const browser = (process.env.MCP_TEST_BROWSER_NAME || 'chromium') as keyof typeof browserTypes;
@@ -138,8 +138,10 @@ beforeAll(async () => {
   if (!address || typeof address === 'string')
     throw new Error('Expected a TCP fixture server');
   origin = `http://127.0.0.1:${address.port}`;
-  if (canRun)
-    sharedBrowser = await browserTypes[browser].launch({ headless: true });
+  if (canRun) {
+    const baseConfig = await resolveCLIConfig({ browser, headless: true, isolated: true });
+    sharedBrowser = await browserTypes[browser].launch(baseConfig.browser.launchOptions);
+  }
 });
 
 afterEach(async () => {
@@ -166,6 +168,8 @@ async function startKeyboardClient(label: string, timeoutSettle?: number) {
   const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle });
   const factory = sharedBrowser
     ? {
+      ownsBrowser: true,
+      createsEmptyContext: true,
       createContext: async () => {
         const browserContext = await sharedBrowser!.newContext(config.browser.contextOptions);
         return { browserContext, close: () => browserContext.close() };
@@ -238,7 +242,7 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
           expect(await ok('browser_evaluate', { function: '() => location.href' })).toContain(expectedUrl);
         }
         if (kind === 'document') {
-          await ok('browser_evaluate', { function: '() => history.forward()' });
+          await ok('browser_evaluate', { function: '() => { setTimeout(() => history.forward(), 0); }' });
           await expect.poll(() => ok('browser_evaluate', { function: '() => location.pathname === "/target"' }), { timeout: 5000 }).toContain('true');
         }
       } finally {

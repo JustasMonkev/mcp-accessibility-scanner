@@ -30,7 +30,13 @@
       "error",
       "ignorePackages",
       {
-        "ts": "always"
+        "ts": "always",
+        "pathGroupOverrides": [
+          {
+            "pattern": "@/**",
+            "action": "ignore"
+          }
+        ]
       }
     ],
     "typescript/no-floating-promises": "error",
@@ -361,6 +367,29 @@
           }
         ],
         "anti-slop/no-chained-type-assertions": "error"
+      }
+    },
+    {
+      "files": [
+        "src/**/*.ts",
+        "tests/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^\\.\\.?/.*\\.[jt]s$",
+                "message": "Import a TypeScript module through its alias, without a file extension: '@/' is src/, '@tests/' is tests/, '@root/' is a declaration file in the repository root."
+              },
+              {
+                "regex": "^@(tests|root)?/.*\\.[cm]?[jt]s$",
+                "message": "Write an aliased import without a file extension."
+              }
+            ]
+          }
+        ]
       }
     },
     {

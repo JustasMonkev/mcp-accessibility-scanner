@@ -19,10 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chromium, type BrowserContext } from 'playwright-core';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { BrowserSessionRegistry } from '../../../src/browser/browserSessions.js';
-import { contextFactory, type BrowserContextFactory } from '../../../src/browser/browserContextFactory.js';
-import { resolveConfig, type FullConfig } from '../../../src/config.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
+import { resolveConfig, type FullConfig } from '@/config';
 
 const resultText = (result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) =>
   result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');

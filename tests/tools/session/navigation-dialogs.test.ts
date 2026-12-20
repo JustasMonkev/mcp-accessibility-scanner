@@ -18,10 +18,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { BrowserContext, Route } from 'playwright-core';
-import { makeTempDir, textOf, useChromiumBrowser } from '../../helpers/fixtures.js';
-import { BrowserServerBackend } from '../../../src/browserServerBackend.js';
-import { resolveConfig } from '../../../src/config.js';
-import { Tab } from '../../../src/browser/tab.js';
+import { makeTempDir, textOf, useChromiumBrowser } from '@tests/helpers/fixtures';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { resolveConfig } from '@/config';
+import { Tab } from '@/browser/tab';
 
 const SCRIPTS: Record<string, string> = {
   'late': '<script>addEventListener("load", () => alert("After load"));</script>',

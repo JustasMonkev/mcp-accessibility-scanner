@@ -4,7 +4,7 @@ import {
   type ElementFacts,
   type Rect,
   type ScreenReaderNode,
-} from '../../../../src/tools/audits/auditScreenReader.js';
+} from '@/tools/audits/auditScreenReader';
 
 export function node(overrides: Partial<ScreenReaderNode>): ScreenReaderNode {
   return {

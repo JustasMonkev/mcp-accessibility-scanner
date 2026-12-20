@@ -6,8 +6,8 @@
 import fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Page } from 'playwright-core';
-import { collectFocusPoint, type FocusPoint } from '../../../../src/tools/audits/auditKeyboard.js';
-import { useChromiumBrowser } from '../../../helpers/fixtures.js';
+import { collectFocusPoint, type FocusPoint } from '@/tools/audits/auditKeyboard';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
 
 type Box = { left: number; top: number; width: number; height: number; css?: string; inert?: boolean; html?: string };
 type Tree = { focused?: Box; buttons?: Box[]; shadows?: Tree[]; host?: { css?: string; inert?: boolean }; spans?: number };

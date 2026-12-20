@@ -17,14 +17,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createShortGuid } from '../utils/guid.js';
-import { logUnhandledError } from '../utils/log.js';
-import { outputFile } from '../config.js';
-import { createUrlRedactor } from '../utils/url/urlRedaction.js';
-import { printToStderr } from '../utils/terminal.js';
-import type { FullConfig } from '../config.js';
-import type * as actions from './actions.js';
-import type { Tab, TabOwner, TabSnapshot } from './tab.js';
+import { createShortGuid } from '@/utils/guid';
+import { logUnhandledError } from '@/utils/log';
+import { outputFile } from '@/config';
+import { createUrlRedactor } from '@/utils/url/urlRedaction';
+import { printToStderr } from '@/utils/terminal';
+import type { FullConfig } from '@/config';
+import type * as actions from '@/browser/actions';
+import type { Tab, TabOwner, TabSnapshot } from '@/browser/tab';
 
 export interface IFileStorage {
   readFile(filePath: string): Promise<string>;

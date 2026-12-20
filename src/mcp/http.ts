@@ -21,16 +21,16 @@ import net from 'node:net';
 import http from 'node:http';
 import { domainToASCII } from 'node:url';
 
-import { testDebug } from '../utils/log.js';
-import { timingSafeTokenEqual, validateAuthToken } from '../utils/authToken.js';
-import { isHttpUrl } from '../utils/url/httpUrl.js';
+import { testDebug } from '@/utils/log';
+import { timingSafeTokenEqual, validateAuthToken } from '@/utils/authToken';
+import { isHttpUrl } from '@/utils/url/httpUrl';
 
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
-import * as mcpServer from './server.js';
+import * as mcpServer from '@/mcp/server';
 
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
-import type { ServerBackendFactory } from './server.js';
+import type { ServerBackendFactory } from '@/mcp/server';
 
 const allowedLoopbackHostnamePattern = /^127(?:\.\d{1,3}){3}$/;
 const configuredHostnames = new WeakMap<http.Server, string>();

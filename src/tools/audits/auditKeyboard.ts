@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import type { JSHandle, Page } from 'playwright-core';
-import { measure } from '../../utils/telemetry.js';
-import { safeIsoTimestampForFileName, sanitizeForFilePath } from '../../utils/fileUtils.js';
-import { defineTabTool } from '../tool.js';
-import { fileResource, orNone, reserveReportPath, writeJsonReport } from './report.js';
+import { measure } from '@/utils/telemetry';
+import { safeIsoTimestampForFileName, sanitizeForFilePath } from '@/utils/fileUtils';
+import { defineTabTool } from '@/tools/tool';
+import { fileResource, orNone, reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 
-import type { Response } from '../../response.js';
-import type { Tab } from '../../browser/tab.js';
+import type { Response } from '@/response';
+import type { Tab } from '@/browser/tab';
 
 type PressableKey = 'Tab' | 'Shift+Tab' | 'Enter';
 type TargetRect = { x: number; y: number; width: number; height: number };

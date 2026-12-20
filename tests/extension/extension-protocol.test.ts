@@ -22,14 +22,14 @@ import path from 'node:path';
 import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as playwright from 'playwright-core';
-import { CDPRelayServer, type ExtensionBrowserOptions } from '../../src/extension/cdpRelay.js';
-import { ExtensionContextFactory } from '../../src/extension/extensionContextFactory.js';
-import { ExtensionProtocolV2 } from '../../src/extension/cdpRelayV2.js';
-import { ExtensionProtocolV3 } from '../../src/extension/cdpRelayV3.js';
-import { EXTENSION_ID, parseExtensionProtocolVersion, VERSION } from '../../src/extension/protocol.js';
-import { makeTempDir, startHttpServer } from '../helpers/fixtures.js';
+import { CDPRelayServer, type ExtensionBrowserOptions } from '@/extension/cdpRelay';
+import { ExtensionContextFactory } from '@/extension/extensionContextFactory';
+import { ExtensionProtocolV2 } from '@/extension/cdpRelayV2';
+import { ExtensionProtocolV3 } from '@/extension/cdpRelayV3';
+import { EXTENSION_ID, parseExtensionProtocolVersion, VERSION } from '@/extension/protocol';
+import { makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
 
-import type { CDPMessage, Tab } from '../../src/extension/protocol.js';
+import type { CDPMessage, Tab } from '@/extension/protocol';
 
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events');

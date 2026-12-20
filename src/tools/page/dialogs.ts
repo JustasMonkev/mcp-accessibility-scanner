@@ -15,7 +15,7 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool } from '../tool.js';
+import { defineTabTool } from '@/tools/tool';
 
 const dialogAlreadyClosedMessage = /no dialog is showing|dialog which is already handled/i;
 

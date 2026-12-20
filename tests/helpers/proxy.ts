@@ -15,7 +15,7 @@
  */
 
 import { vi } from 'vitest';
-import { wrapInProcess } from '../../src/mcp/server.js';
+import { wrapInProcess } from '@/mcp/server';
 
 export function makeInnerBackend(toolName: string) {
   const backend = {

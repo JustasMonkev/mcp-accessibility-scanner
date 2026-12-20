@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import { measure } from '../../utils/telemetry.js';
-import { safeIsoTimestampForFileName } from '../../utils/fileUtils.js';
+import { measure } from '@/utils/telemetry';
+import { safeIsoTimestampForFileName } from '@/utils/fileUtils';
 
-import type { TabOwner } from '../../browser/tab.js';
-import type { Response } from '../../response.js';
+import type { TabOwner } from '@/browser/tab';
+import type { Response } from '@/response';
 
 export type JsonReportResource = {
   path: string;

@@ -34,7 +34,7 @@ it.each([
   { setting: undefined, enabled: false },
 ])('matches DEBUG=$setting', async ({ setting, enabled }) => {
   vi.stubEnv('DEBUG', setting);
-  const { debug } = await import('../../src/utils/log.js');
+  const { debug } = await import('@/utils/log');
   vi.stubEnv('DEBUG', enabled ? '' : '*');
   const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);

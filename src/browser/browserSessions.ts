@@ -15,8 +15,8 @@
  */
 
 import crypto from 'node:crypto';
-import { logUnhandledError } from '../utils/log.js';
-import type { Context } from './context.js';
+import { logUnhandledError } from '@/utils/log';
+import type { Context } from '@/browser/context';
 
 const defaultSessionTtlMs = 30 * 60 * 1000;
 

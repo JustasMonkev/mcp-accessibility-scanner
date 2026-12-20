@@ -16,11 +16,11 @@
 
 import { z } from 'zod';
 import type { Locator } from 'playwright-core';
-import type { Context } from '../browser/context.js';
-import type { ToolCapability } from '../../config.js';
-import type { ModalState, Tab } from '../browser/tab.js';
-import type { Response } from '../response.js';
-import type { ToolSchema } from '../mcp/tool.js';
+import type { Context } from '@/browser/context';
+import type { ToolCapability } from '@root/config';
+import type { ModalState, Tab } from '@/browser/tab';
+import type { Response } from '@/response';
+import type { ToolSchema } from '@/mcp/tool';
 
 type ToolInputSchema = z.Schema<Record<string, unknown>>;
 

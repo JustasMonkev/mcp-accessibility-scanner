@@ -18,9 +18,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { z } from 'zod';
-import { defineTabTool } from '../tool.js';
-import { waitForCompletion as waitForCompletionEvenWithModalOpen } from '../../browser/tab.js';
-import type { FullConfig } from '../../config.js';
+import { defineTabTool } from '@/tools/tool';
+import { waitForCompletion as waitForCompletionEvenWithModalOpen } from '@/browser/tab';
+import type { FullConfig } from '@/config';
 
 const maxRestrictedUploadBytes = 50 * 1024 * 1024;
 const darwinNoFollowAnyComponent = 0x20000000;

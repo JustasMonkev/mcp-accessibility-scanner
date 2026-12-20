@@ -19,11 +19,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
-import { createConnection } from '../../src/index.js';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { Context } from '../../src/browser/context.js';
-import { InProcessTransport } from '../../src/mcp/inProcessTransport.js';
-import { makeTempDir, textOf, useChromiumBrowser } from '../helpers/fixtures.js';
+import { createConnection } from '@/index';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { Context } from '@/browser/context';
+import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { makeTempDir, textOf, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 const browser = useChromiumBrowser({ headless: true });
 afterEach(() => vi.restoreAllMocks());

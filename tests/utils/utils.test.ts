@@ -15,13 +15,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { canLaunchBundledChromium } from '../helpers/chromium.js';
-import { useChromiumBrowser } from '../helpers/fixtures.js';
-import { createGuid, createHash, createShortGuid } from '../../src/utils/guid.js';
-import { safeIsoTimestampForFileName, truncateToUtf8Bytes } from '../../src/utils/fileUtils.js';
-import { compressAriaSnapshot } from '../../src/utils/ariaCompression.js';
-import { truncateDataUrls } from '../../src/utils/dataUrl.js';
-import { terminalSafeText } from '../../src/utils/terminal.js';
+import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import { createGuid, createHash, createShortGuid } from '@/utils/guid';
+import { safeIsoTimestampForFileName, truncateToUtf8Bytes } from '@/utils/fileUtils';
+import { compressAriaSnapshot } from '@/utils/ariaCompression';
+import { truncateDataUrls } from '@/utils/dataUrl';
+import { terminalSafeText } from '@/utils/terminal';
 
 const canRunAriaSnapshotIntegration = await canLaunchBundledChromium();
 const repeat = <T>(count: number, fn: (index: number) => T): T[] => Array.from({ length: count }, (_, i) => fn(i));

@@ -15,9 +15,9 @@
  */
 
 import { z } from 'zod';
-import { measure } from '../../utils/telemetry.js';
-import { defineTabTool, defineTool, emptySchema } from '../tool.js';
-import * as javascript from '../../utils/codegen.js';
+import { measure } from '@/utils/telemetry';
+import { defineTabTool, defineTool, emptySchema } from '@/tools/tool';
+import * as javascript from '@/utils/codegen';
 import type { Page } from 'playwright-core';
 
 type EmulateMediaOptions = NonNullable<Parameters<Page['emulateMedia']>[0]>;

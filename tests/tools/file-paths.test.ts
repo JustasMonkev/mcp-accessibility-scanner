@@ -20,15 +20,15 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright-core';
-import type { Config } from '../../config.js';
-import type { Context } from '../../src/browser/context.js';
-import type { ModalState } from '../../src/browser/tab.js';
-import { outputFile, resolveConfig } from '../../src/config.js';
-import { Response } from '../../src/response.js';
-import screenshotTools from '../../src/tools/page/screenshot.js';
-import { toolByName } from '../helpers/tool.js';
-import { quote } from '../../src/utils/codegen.js';
-import { writeJsonReport } from '../../src/tools/audits/report.js';
+import type { Config } from '@root/config';
+import type { Context } from '@/browser/context';
+import type { ModalState } from '@/browser/tab';
+import { outputFile, resolveConfig } from '@/config';
+import { Response } from '@/response';
+import screenshotTools from '@/tools/page/screenshot';
+import { toolByName } from '@tests/helpers/tool';
+import { quote } from '@/utils/codegen';
+import { writeJsonReport } from '@/tools/audits/report';
 
 function outputContext(config: Context['config'], page: Page) {
   const owner: Pick<Context, 'outputFile'> = { outputFile: (name, exclusive) => outputFile(config, name, exclusive) };

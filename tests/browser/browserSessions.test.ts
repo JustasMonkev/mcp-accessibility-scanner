@@ -19,14 +19,14 @@ import { EventEmitter } from 'events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { BrowserSessionRegistry, browserSessionTtlMs } from '../../src/browser/browserSessions.js';
-import { resolveConfig } from '../../src/config.js';
-import { Context } from '../../src/browser/context.js';
-import { SessionLog } from '../../src/browser/sessionLog.js';
-import { allTools } from '../../src/tools.js';
-import { makeTempDirSync, textOf } from '../helpers/fixtures.js';
-import { toolByName } from '../helpers/tool.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { BrowserSessionRegistry, browserSessionTtlMs } from '@/browser/browserSessions';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { SessionLog } from '@/browser/sessionLog';
+import { allTools } from '@/tools';
+import { makeTempDirSync, textOf } from '@tests/helpers/fixtures';
+import { toolByName } from '@tests/helpers/tool';
 
 const TTL_MS = 30 * 60 * 1000;
 

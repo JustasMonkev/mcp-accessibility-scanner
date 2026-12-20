@@ -16,12 +16,12 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { textOf } from '../../helpers/fixtures.js';
-import { toolByName } from '../../helpers/tool.js';
-import tabsTools from '../../../src/tools/session/tabs.js';
-import { Response } from '../../../src/response.js';
-import { Context } from '../../../src/browser/context.js';
-import type { Tab } from '../../../src/browser/tab.js';
+import { textOf } from '@tests/helpers/fixtures';
+import { toolByName } from '@tests/helpers/tool';
+import tabsTools from '@/tools/session/tabs';
+import { Response } from '@/response';
+import { Context } from '@/browser/context';
+import type { Tab } from '@/browser/tab';
 
 describe('Tabs Tools', () => {
   const tabsTool = toolByName(tabsTools, 'browser_tabs');

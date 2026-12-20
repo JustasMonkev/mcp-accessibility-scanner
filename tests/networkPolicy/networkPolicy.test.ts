@@ -17,10 +17,10 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '../../src/networkPolicy.js';
-import { resolveConfig } from '../../src/config.js';
-import { createConnection } from '../../src/index.js';
-import type { FullConfig } from '../../src/config.js';
+import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '@/networkPolicy';
+import { resolveConfig } from '@/config';
+import { createConnection } from '@/index';
+import type { FullConfig } from '@/config';
 import type { BrowserContext } from 'playwright-core';
 
 function createMockContext() {

@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { logUnhandledError } from '../utils/log.js';
+import { logUnhandledError } from '@/utils/log';
 import type { Client } from '@modelcontextprotocol/client';
 
 const disposedError = () => new Error('The client slot was disposed before the replacement could be published.');

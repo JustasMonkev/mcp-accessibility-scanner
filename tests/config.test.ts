@@ -19,11 +19,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
-import { resolveConfig, resolveCLIConfig, outputFile, parseCdpHeaders, resolveOutputDir } from '../src/config.js';
-import { uploadDirectoryList } from '../src/optionLists.js';
-import type { Config } from '../config.js';
-import { contextFactory } from '../src/browser/browserContextFactory.js';
-import { makeTempDir } from './helpers/fixtures.js';
+import { resolveConfig, resolveCLIConfig, outputFile, parseCdpHeaders, resolveOutputDir } from '@/config';
+import { uploadDirectoryList } from '@/optionLists';
+import type { Config } from '@root/config';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { makeTempDir } from '@tests/helpers/fixtures';
 
 async function writeConfigFile(config: Config): Promise<string> {
   const dir = await makeTempDir('mcp-config-test-');

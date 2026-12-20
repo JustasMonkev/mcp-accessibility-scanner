@@ -11,11 +11,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, assert, describe, expect, it, vi } from 'vitest';
 import type { Dialog, Page } from 'playwright-core';
-import tools from '../../../../src/tools/audits/interaction/auditFormValidation.js';
-import { pageListenerCount } from './pageListenerCount.js';
-import { Response } from '../../../../src/response.js';
-import type { Context } from '../../../../src/browser/context.js';
-import { makeTempDir, startHttpServer, useChromiumBrowser } from '../../../helpers/fixtures.js';
+import tools from '@/tools/audits/interaction/auditFormValidation';
+import { pageListenerCount } from '@tests/tools/audits/interaction/pageListenerCount';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
+import { makeTempDir, startHttpServer, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 declare global {
   interface Window {

@@ -29,7 +29,7 @@ const { connectOverCDP, spawnMock, startTraceViewerServerMock } = vi.hoisted(() 
   startTraceViewerServerMock: vi.fn(async () => ({ urlPrefix: () => 'http://127.0.0.1:0' })),
 }));
 
-vi.mock('../../../src/utils/cdpConnection.js', () => ({ connectOverCDP }));
+vi.mock('@/utils/cdpConnection', () => ({ connectOverCDP }));
 
 vi.mock('playwright-core', () => {
   const makeBrowserType = (extra: Record<string, unknown> = {}) => ({
@@ -61,12 +61,12 @@ vi.mock('playwright-core/lib/coreBundle', async () => {
 
 import * as playwright from 'playwright-core';
 import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright-core';
-import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory } from '../../../src/browser/browserContextFactory.js';
-import { ExtensionContextFactory } from '../../../src/extension/extensionContextFactory.js';
-import { VSCodeBrowserContextFactory } from '../../../src/vscode/browserContextFactory.js';
-import { resolveConfig } from '../../../src/config.js';
-import { makeTempDirSync } from '../../helpers/fixtures.js';
-import { settlesWithin } from '../../helpers/settlesWithin.js';
+import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported, contextFactory } from '@/browser/browserContextFactory';
+import { ExtensionContextFactory } from '@/extension/extensionContextFactory';
+import { VSCodeBrowserContextFactory } from '@/vscode/browserContextFactory';
+import { resolveConfig } from '@/config';
+import { makeTempDirSync } from '@tests/helpers/fixtures';
+import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const workspaceHash = (cwd: string) => crypto.createHash('sha256').update(cwd).digest('hex').slice(0, 7);
 const stableProfileName = () => `mcp-chrome-${workspaceHash(process.cwd())}`;

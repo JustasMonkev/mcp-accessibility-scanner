@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { decode, encode } from '@jridgewell/sourcemap-codec';
 import fc from 'fast-check';
 import { installScriptProblems, parseBunLock, trustedDependencyProblems } from './bunLock.mjs';
 
@@ -15,6 +16,7 @@ after(() => fixtures.forEach(directory => rmSync(directory, { recursive: true, f
 const compilerOptions = { module: 'NodeNext', moduleResolution: 'NodeNext', strict: true, verbatimModuleSyntax: true, noEmit: true };
 const tsconfig = JSON.stringify({ compilerOptions, include: ['src'] });
 const tsconfigWithoutVerbatim = JSON.stringify({ compilerOptions: { ...compilerOptions, verbatimModuleSyntax: false }, include: ['src'] });
+const tsconfigWithAlias = JSON.stringify({ compilerOptions: { ...compilerOptions, rootDir: 'src', outDir: 'lib', paths: { '@/*': ['./src/*.ts'] } }, include: ['src'] });
 const manifest = { name: 'fixture', version: '1.0.0', type: 'module', dependencies: { zod: '4.6.7' }, devDependencies: { vitest: '5.0.5' } };
 
 describe('check-deps-list', () => {
@@ -83,6 +85,18 @@ describe('check-deps-list', () => {
     assert.equal(result.status, 1);
     assert.match(result.output, /src\/tools\/DEPS\.list: entry \.\.\/gone\/ matches nothing/);
   });
+
+  test('applies the same rules to an aliased import as to the relative path it stands for', () => {
+    const aliased = { ...layout, 'tsconfig.json': tsconfigWithAlias };
+    const allowed = run('check-deps-list.mjs', project({ ...aliased, 'src/tools/b.ts': "import { log } from '@/utils/log';\nimport { a } from '@/tools/a';\nimport type { Tab } from '@/tab';\nexport const b: Tab | number = log + a;\n" }));
+    assert.equal(allowed.status, 0, allowed.output);
+    const rejected = run('check-deps-list.mjs', project({ ...aliased, 'src/tools/b.ts': "import { log } from '@/utils/log';\nimport { Tab } from '@/tab';\nexport const load = () => import('@/tab');\nexport const b = [log, Tab];\n" }));
+    assert.equal(rejected.status, 1);
+    assert.deepEqual(rejected.output.match(/^ {2}src.*/gm), [
+      '  src/tools/b.ts:2 imports src/tab.ts; src/tools/DEPS.list allows ../utils/',
+      '  src/tools/b.ts:3 imports src/tab.ts; src/tools/DEPS.list allows ../utils/',
+    ]);
+  });
 });
 
 describe('check-runtime-deps', () => {
@@ -121,6 +135,62 @@ describe('check-runtime-deps', () => {
     const result = run('check-runtime-deps.mjs', project({ 'src/a.ts': "import x from 'playwright-core/lib/coreBundle';\nexport const a = x;\n" }));
     assert.equal(result.status, 1);
     assert.match(result.output, /playwright-core\/lib\/coreBundle is not declared/);
+  });
+
+  test('takes a specifier for a source file only when it matches a tsconfig.json paths alias', () => {
+    const files = { 'src/log.ts': 'export const log = 1;\n', 'src/a.ts': "import { log } from '@/log';\nimport scoped from '@scope/pkg';\nexport const a = [log, scoped];\n" };
+    const aliased = run('check-runtime-deps.mjs', project({ ...files, 'tsconfig.json': tsconfigWithAlias }));
+    assert.equal(aliased.status, 1);
+    assert.deepEqual(aliased.output.match(/^ {2}src.*/gm)?.map(line => line.split(' ')[3]), ['@scope/pkg']);
+    // Without the alias, Node.js would look for a package named `@/log`.
+    const plain = run('check-runtime-deps.mjs', project(files));
+    assert.deepEqual(plain.output.match(/^ {2}src.*/gm)?.map(line => line.split(' ')[3]), ['@/log', '@scope/pkg']);
+  });
+});
+
+describe('rewrite-import-aliases', () => {
+  const built = files => project({ 'tsconfig.json': tsconfigWithAlias, 'lib/tab.js': 'export class Tab {}\n', 'lib/utils/log.js': 'export const log = 1;\n', ...files });
+  // A regular expression, a template, a string and a comment hold text that only looks like an aliased import.
+  const lookAlikes = "const text = [/'@\\/tab'/, `import '@/tab' ${1}`, \"import('@/tab')\", '@/tab'];\n// import '@/tab';\n";
+
+  test('rewrites each import form to the relative .js path and nothing else, and a second run changes nothing', () => {
+    const cwd = built({
+      'lib/tools/b.js': 'export const b = 2;\n',
+      'lib/tools/a.js': "/* žodis */ import { log } from '@/utils/log';\nimport '@/tab';\nexport { Tab } from \"@/tab\";\nexport * from '@/tools/b';\nimport scoped from '@scope/pkg';\nexport const load = () => [scoped, log, import('@/tools/page/c'), import(`@/tab`)];\n" + lookAlikes,
+      'lib/tools/page/c.js': "import { b } from '@/tools/b';\nexport const c = b;\n",
+    });
+    const expected = "/* žodis */ import { log } from '../utils/log.js';\nimport '../tab.js';\nexport { Tab } from \"../tab.js\";\nexport * from './b.js';\nimport scoped from '@scope/pkg';\nexport const load = () => [scoped, log, import('./page/c.js'), import(`../tab.js`)];\n" + lookAlikes;
+    for (const output of [/Rewrote 7 aliased imports in 2 files under lib\//, /^$/]) {
+      const result = run('rewrite-import-aliases.mjs', cwd);
+      assert.equal(result.status, 0, result.output);
+      assert.match(result.output, output);
+      assert.equal(readFileSync(join(cwd, 'lib/tools/a.js'), 'utf8'), expected);
+      assert.equal(readFileSync(join(cwd, 'lib/tools/page/c.js'), 'utf8'), "import { b } from '../b.js';\nexport const c = b;\n");
+    }
+  });
+
+  test('keeps source map columns aligned after multiple dynamic imports on one line', () => {
+    const source = "const load = () => [import('@/tab'), import('@/utils/log')];";
+    const columns = text => [text.indexOf('import'), text.lastIndexOf('import'), text.indexOf(']')];
+    const original = columns(source).map(column => [column, 0, 0, column]);
+    const cwd = built({
+      'lib/a.js': source,
+      'lib/a.js.map': JSON.stringify({ version: 3, sources: ['../src/a.ts'], names: [], mappings: encode([original]) }),
+    });
+    const result = run('rewrite-import-aliases.mjs', cwd);
+    assert.equal(result.status, 0, result.output);
+    const rewritten = readFileSync(join(cwd, 'lib/a.js'), 'utf8');
+    const map = JSON.parse(readFileSync(join(cwd, 'lib/a.js.map'), 'utf8'));
+    assert.deepEqual(decode(map.mappings), [columns(rewritten).map((column, index) => [column, ...original[index].slice(1)])]);
+  });
+
+  test('fails and changes no file when an alias names a file the build did not write', () => {
+    const source = "import { log } from '@/utils/log';\nimport { gone } from '@/utils/gone';\nexport const a = [log, gone];\n";
+    const cwd = built({ 'lib/a.js': source });
+    const result = run('rewrite-import-aliases.mjs', cwd);
+    assert.equal(result.status, 1, result.output);
+    assert.match(result.output, /lib\/a\.js:2: @\/utils\/gone names src\/utils\/gone\.ts, which the build does not write to lib\//);
+    assert.equal(readFileSync(join(cwd, 'lib/a.js'), 'utf8'), source);
   });
 });
 

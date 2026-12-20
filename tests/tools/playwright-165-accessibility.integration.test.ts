@@ -23,10 +23,10 @@ import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
 import type { BrowserContextOptions } from 'playwright-core';
-import { BrowserServerBackend } from '../../src/browserServerBackend.js';
-import { contextFactory } from '../../src/browser/browserContextFactory.js';
-import { resolveCLIConfig } from '../../src/config.js';
-import { wrapInProcess } from '../../src/mcp/server.js';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { contextFactory } from '@/browser/browserContextFactory';
+import { resolveCLIConfig } from '@/config';
+import { wrapInProcess } from '@/mcp/server';
 
 const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
 const browser = requestedBrowser || 'chromium';

@@ -19,7 +19,7 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { defineTool, emptySchema } from '../tool.js';
+import { defineTool, emptySchema } from '@/tools/tool';
 
 const execFileAsync = promisify(execFile);
 

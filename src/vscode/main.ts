@@ -15,11 +15,11 @@
  */
 
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import * as mcpServer from '../mcp/server.js';
-import { BrowserServerBackend } from '../browserServerBackend.js';
-import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from './browserContextFactory.js';
-import { printToStderr } from '../utils/terminal.js';
-import type { FullConfig } from '../config.js';
+import * as mcpServer from '@/mcp/server';
+import { BrowserServerBackend } from '@/browserServerBackend';
+import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from '@/vscode/browserContextFactory';
+import { printToStderr } from '@/utils/terminal';
+import type { FullConfig } from '@/config';
 
 const config: FullConfig = JSON.parse(process.argv[2]);
 const connectionString = process.argv[3];

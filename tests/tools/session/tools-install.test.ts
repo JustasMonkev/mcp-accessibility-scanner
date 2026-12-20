@@ -18,9 +18,9 @@ import childProcess, { ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import installTools from '../../../src/tools/session/install.js';
-import { Response } from '../../../src/response.js';
-import type { Context } from '../../../src/browser/context.js';
+import installTools from '@/tools/session/install';
+import { Response } from '@/response';
+import type { Context } from '@/browser/context';
 
 const mocks = vi.hoisted(() => ({ fork: vi.fn(), execFile: vi.fn() }));
 vi.mock('node:child_process', async importOriginal => {

@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/client';
 import { afterAll, beforeAll, onTestFinished } from 'vitest';
 import { chromium, type Browser, type LaunchOptions, type Page } from 'playwright-core';
-import { wrapInProcess, type ServerBackend } from '../../src/mcp/server.js';
+import { wrapInProcess, type ServerBackend } from '@/mcp/server';
 
 export function makeTempDirSync(prefix = 'mcp-test-'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
