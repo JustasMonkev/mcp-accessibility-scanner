@@ -24,6 +24,16 @@ describe('htmlTokens', () => {
 });
 
 describe('withinEditDistance', () => {
+  it.each([
+    ['abcde', 'bcdea', 2],
+    ['abcde', 'bcdexyz', 4],
+  ] as const)('keeps paths on the edge of the edit band: %s to %s', (left, right, distance) => {
+    for (const [source, target] of [[left, right], [right, left]]) {
+      expect(withinEditDistance([...source], [...target], distance)).toBe(true);
+      expect(withinEditDistance([...source], [...target], distance - 1)).toBe(false);
+    }
+  });
+
   it('agrees with the full dynamic program', () => {
     const word = fc.array(fc.constantFrom('a', 'b', 'c'), { maxLength: 12 });
     fc.assert(fc.property(word, word, fc.nat(7), (a, b, limit) => {
@@ -134,6 +144,14 @@ describe('HtmlPatternGroups', () => {
   it('marks the count partial past the pattern cap', () => {
     const result = group(['<p>one</p>', '<span class="x" role="note">two words</span>', '<p>uno</p>', '<table><tr><td>cell</td></tr></table>'], 2);
     expect(result).toMatchObject({ count: 2, capped: true });
+  });
+
+  it('distinguishes reaching the pattern cap from exceeding it and fills remaining samples', () => {
+    const similar = ['<a>one</a>', '<a>two</a>', '<a>zoo</a>'];
+    expect(group(similar, 1)).toEqual({ count: 1, capped: false, samples: similar });
+    expect(group([...similar, '<b>late</b>'], 1)).toEqual({ count: 1, capped: true, samples: similar });
+    const distinct = ['<a>one</a>', '<b>two</b>', '<c>three</c>', '<d>four</d>'];
+    expect(group(distinct, 1)).toEqual({ count: 1, capped: true, samples: distinct.slice(0, 3) });
   });
 
   it('keeps the canonically first nodes past the node cap, whatever the order', () => {
