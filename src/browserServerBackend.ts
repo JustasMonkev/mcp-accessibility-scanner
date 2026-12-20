@@ -214,6 +214,8 @@ export class BrowserServerBackend implements ServerBackend {
         const tabLookup = name === 'browser_tabs' && (parsedArguments.action === 'select' || parsedArguments.action === 'close');
         if (!tool.browserless && !toolsThatSkipIdleResume.has(name) && !tabLookup)
           await this._resumeIdle(context, response);
+        if (tool.needsTab)
+          await context.attachSharedBrowserContext(signal);
         await measure('tool.execute', () => run(context, response, signal));
         if (!tool.browserless)
           await measure('response.finish', () => response.finish(), true);

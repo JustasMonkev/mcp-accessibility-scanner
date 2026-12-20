@@ -169,6 +169,30 @@ it('requires an explicit index to close a tab from a fresh CDP backend', async (
   expect(await listTabs(endpoint)).toEqual([]);
 });
 
+it.each([
+  ['browser_wait_for', { text: 'Still here' }, (): string => 'Waited for Still here'],
+  ['browser_evaluate', { function: '() => document.title' }, (): string => 'Healthy tab'],
+  ['scan_page', {}, (): string => `URL: ${origin}/healthy`],
+] as const)('runs %s on an existing tab from a fresh CDP backend', async (name, args, expected) => {
+  const port = await freePort();
+  browsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
+  const endpoint = `http://127.0.0.1:${port}`;
+  const setup = await chromium.connectOverCDP(endpoint);
+  try {
+    await (await setup.contexts()[0].newPage()).goto(`${origin}/healthy`);
+  } finally {
+    await setup.close();
+  }
+  const config = await resolveConfig({ browser: { cdpEndpoint: endpoint }, timeouts: { settle: 0 } });
+  const backend = new BrowserServerBackend(config, contextFactory(config));
+  backends.push(backend);
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  const result = await backend.callTool(name, args);
+  const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  expect(result.isError, text).not.toBe(true);
+  expect(text).toContain(expected());
+});
+
 describe('CDP attach with a tab without a renderer (#244)', () => {
   it('attaches over CDP and omits crashed tabs', async () => {
     const { endpoint, tabs } = await launchWithCrashedTab();

@@ -126,6 +126,7 @@ function textWaitCode(conditions: TextCondition[], timeout?: number) {
 export default [
   defineTool({
     capability: 'core',
+    needsTab: true,
     schema: {
       name: 'browser_wait_for', title: 'Wait for', type: 'readOnly',
       description: 'Wait for text across all attached frames, including nested iframes, or for time to pass. The first of text and textGone wins.',
