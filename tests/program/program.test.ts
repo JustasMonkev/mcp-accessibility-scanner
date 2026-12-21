@@ -236,7 +236,7 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
     ]);
     for (const token of [
       'list-tools', 'interactive', '--browser', '--config', '--headless', '--mobile',
-      '--no-tab-group', '--close-tabs-on-disconnect', '--snapshot-boxes', '--timeout-settle', '--timeout-idle',
+      '--no-tab-group', '--close-tabs-on-disconnect', '--snapshot-boxes', '--timeout-settle', '--smart-settle', '--timeout-idle',
       '--profile-dir-name <name>', '--allowed-tools <tools>', '--blocked-tools <tools>',
       '--redact-url-params <names>', '--file-paths <relative|absolute>', '"only" omits text',
     ])

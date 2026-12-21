@@ -20,7 +20,7 @@ import path from 'node:path';
 import type { BrowserContextOptions, LaunchOptions } from 'playwright-core';
 import { devices } from 'playwright-core';
 import { assertNetworkPolicySupported } from '@/networkPolicy';
-import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList } from '@/optionLists';
+import { commaSeparatedList, semicolonSeparatedList, toolNameList, uploadDirectoryList, smartSettleUnsupported } from '@/optionLists';
 import { validateAuthToken } from '@/utils/authToken';
 import { safeIsoTimestampForFileName, sanitizeForFilePath } from '@/utils/fileUtils';
 
@@ -32,7 +32,7 @@ type StringCLIKey = 'authToken' | 'browser' | 'cdpLaunchCommand' | 'cdpLaunchCwd
 type ListCLIKey = 'allowedOrigins' | 'allowedUploadDirs' | 'blockedOrigins' | 'caps' | 'allowedTools' | 'blockedTools'
   | 'cdpLaunchArgs' | 'cdpHeader' | 'redactUrlParams';
 type BoolCLIKey = 'blockServiceWorkers' | 'closeTabsOnDisconnect' | 'extension' | 'headless' | 'ignoreHttpsErrors'
-  | 'isolated' | 'mobile' | 'sandbox' | 'tabGroup' | 'otel' | 'saveSession' | 'saveTrace' | 'snapshotBoxes';
+  | 'isolated' | 'mobile' | 'sandbox' | 'tabGroup' | 'otel' | 'saveSession' | 'saveTrace' | 'smartSettle' | 'snapshotBoxes';
 type NumberCLIKey = 'cdpLaunchPort' | 'cdpLaunchStartupTimeout' | 'cdpTimeout' | 'otelMaxScreenshots' | 'otelMaxStorageMb'
   | 'otelMaxTotalStorageMb' | 'otelRetentionDays' | 'port' | 'navigationTimeout' | 'defaultTimeout' | 'timeoutSettle' | 'timeoutIdle';
 
@@ -72,7 +72,7 @@ const defaultConfig: FullConfig = {
   saveTrace: false,
   tabGroup: true,
   closeTabsOnDisconnect: false,
-  timeouts: { navigationTimeout: 60000, defaultTimeout: 5000, settle: 500, idle: 0 },
+  timeouts: { navigationTimeout: 60000, defaultTimeout: 5000, settle: 500, smartSettle: false, idle: 0 },
 };
 
 const maxTimerDelayMs = 2_147_483_647;
@@ -118,6 +118,8 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
     [!Number.isInteger(timeouts.idle) || timeouts.idle < 0 || timeouts.idle > maxTimerDelayMs, `timeouts.idle must be an integer from 0 to ${maxTimerDelayMs} milliseconds. Use 0 to disable idle shutdown.`],
     [config.outputDir !== undefined && config.outputDir !== null && !String(config.outputDir).trim(), 'outputDir must not be blank: provide a directory path, or omit the option to use a temp directory.'],
     [browser.profileDirName !== undefined && (typeof browser.profileDirName !== 'string' || !/^(?:Default|Profile \d+)$/.test(browser.profileDirName)), `Invalid browser profile directory name ${JSON.stringify(browser.profileDirName)}: must be a Chrome profile directory name such as "Default" or "Profile 1" (see "Profile Path" at chrome://version).`],
+    [typeof timeouts.smartSettle !== 'boolean', `timeouts.smartSettle must be a boolean; got ${JSON.stringify(timeouts.smartSettle)}.`],
+    [timeouts.smartSettle && (browser.cdpEndpoint || browser.cdpLaunch || browser.remoteEndpoint), smartSettleUnsupported],
     [typeof config.closeTabsOnDisconnect !== 'boolean', `closeTabsOnDisconnect must be a boolean; got ${JSON.stringify(config.closeTabsOnDisconnect)}.`],
   ];
   if (config.redactUrlParams !== undefined) {
@@ -300,7 +302,7 @@ function configFromCLIOptions(options: CLIOptions, sandboxTrueIsExplicit = false
       maxStorageMb: options.otelMaxStorageMb, maxTotalStorageMb: options.otelMaxTotalStorageMb, retentionDays: options.otelRetentionDays,
     } as Config['telemetry'],
     outputDir: options.outputDir, filePaths: options.filePaths as Config['filePaths'], imageResponses: options.imageResponses,
-    timeouts: { navigationTimeout: options.navigationTimeout, defaultTimeout: options.defaultTimeout, settle: options.timeoutSettle, idle: options.timeoutIdle },
+    timeouts: { navigationTimeout: options.navigationTimeout, defaultTimeout: options.defaultTimeout, settle: options.timeoutSettle, smartSettle: options.smartSettle, idle: options.timeoutIdle },
   };
 }
 
@@ -313,7 +315,7 @@ const envParserGroups: [readonly (keyof CLIOptions)[], (value: string | undefine
     'otelDetail', 'otelScreenshots', 'outputDir', 'filePaths', 'proxyBypass', 'proxyServer', 'storageState',
     'userAgent', 'userDataDir', 'viewportSize'], envToString],
   [['blockServiceWorkers', 'closeTabsOnDisconnect', 'headless', 'ignoreHttpsErrors', 'isolated', 'mobile',
-    'sandbox', 'otel', 'saveTrace', 'snapshotBoxes'], envToBoolean],
+    'sandbox', 'otel', 'saveTrace', 'smartSettle', 'snapshotBoxes'], envToBoolean],
   [['cdpLaunchPort', 'cdpLaunchStartupTimeout', 'cdpTimeout', 'otelMaxScreenshots', 'otelMaxStorageMb',
     'otelMaxTotalStorageMb', 'otelRetentionDays', 'port', 'navigationTimeout', 'defaultTimeout', 'timeoutSettle', 'timeoutIdle'], envToNumber],
   [['allowedOrigins', 'blockedOrigins'], semicolonSeparatedList],
