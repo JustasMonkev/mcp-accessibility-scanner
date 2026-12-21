@@ -508,7 +508,7 @@ Pass `--smart-settle` to make actions and `audit_keyboard` faster without choosi
 
 - It adds a tracking script to every page, which wraps functions such as `setTimeout`, `requestAnimationFrame` and `attachShadow`. Leave it off when a page must run with untouched browser functions.
 - It requires a browser this server launches directly. With a CDP, remote, extension, VS Code or custom-context browser, the server reports an error instead of ignoring the option.
-- Pages it cannot follow keep the full delay. Examples are pages that poll with a short `setInterval`, run an endless animation, play media, or use a worker or WebSocket. Actions that click a link, submit a form or open a file chooser also keep it.
+- Pages it cannot follow keep the full delay. Examples are pages that poll with a short `setInterval`, run an endless animation, play media, use a worker or WebSocket, or still have a request pending. Actions that click a link, submit a form or open a file chooser also keep it.
 - Work the script does not track can still finish late and be missed. If a result looks incomplete, rerun without `--smart-settle`.
 - It does not shorten `waitAfterNavigationMs` in `audit_site` or `waitAfterApplyMs` in `scan_page_matrix`.
 

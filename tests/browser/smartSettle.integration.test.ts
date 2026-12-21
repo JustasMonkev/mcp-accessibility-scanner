@@ -20,7 +20,7 @@ import { canLaunchBundledChromium } from '@tests/helpers/chromium';
 import { createMockBrowserContext } from '@tests/browser/contextHarness';
 import { resolveConfig } from '@/config';
 import { waitForCompletion, type Tab } from '@/browser/tab';
-import { installSettleTracker } from '@/browser/smartSettle';
+import { installSettleTracker, isPageIdle } from '@/browser/smartSettle';
 
 const settleMs = 1500;
 const quietLimitMs = 700;
@@ -36,6 +36,7 @@ const late: { name: string; body?: string; script: string }[] = [
   { name: 'a CSS transition', body: `<style>#go { opacity: 1; transition: opacity 300ms; } #go.on { opacity: .5; }</style>`, script: `go.ontransitionend = done; go.onclick = () => go.classList.add('on');` },
   { name: 'a transition in a shadow root', body: `<div id="host"></div>`, script: `const root = host.attachShadow({ mode: 'closed' }); root.innerHTML = '<style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p>'; const p = root.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
   { name: 'a transition in a declarative shadow root', body: `<div id="host"><template shadowrootmode="open"><style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p></template></div>`, script: `const p = host.shadowRoot.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
+  { name: 'a transition in a nested declarative shadow root', body: `<div id="host"><template shadowrootmode="open"><div><template shadowrootmode="open"><style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p></template></div></template></div>`, script: `const p = host.shadowRoot.querySelector('div').shadowRoot.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
   { name: 'an idle callback', script: `go.onclick = () => requestIdleCallback(() => setTimeout(done, 200));` },
   { name: 'a worker', script: `const worker = new Worker(URL.createObjectURL(new Blob(['onmessage = () => setTimeout(() => postMessage(1), 300)']))); worker.onmessage = done; go.onclick = () => worker.postMessage(1);` },
   { name: 'a prioritized task', script: `go.onclick = () => scheduler.postTask(done, { delay: 300 });` },
@@ -107,6 +108,32 @@ describe.skipIf(!canRun)('smart settle', () => {
   it('waits for a navigation the action starts', async () => {
     const page = await open('', `if (location.pathname === '/next') document.title = 'arrived'; go.onclick = () => { location.href = '/next'; };`);
     expect((await click(page)).title).toBe('arrived');
+  });
+
+  it('waits for a request that was already pending before the action', async () => {
+    const page = await open('', '');
+    const requested = page.waitForRequest('**/slow');
+    await page.evaluate(() => { void fetch('/slow').then(() => { document.title = 'done'; }); });
+    await requested;
+    expect((await click(page)).title).toBe('done');
+  });
+
+  it('leaves no animation callback behind when frames are suspended', async () => {
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      const registered = new Set<number>();
+      let nextId = 0;
+      window.requestAnimationFrame = () => { registered.add(++nextId); return nextId; };
+      window.cancelAnimationFrame = id => { registered.delete(id); };
+      Object.assign(window, { registered });
+    });
+    await installSettleTracker(context);
+    const page = await context.newPage();
+    await page.goto('data:text/html,<title>t</title>');
+    expect(await isPageIdle(page, 250)).toBe(false);
+    // The last check in the page may outlive the budget by one 100 ms fallback.
+    await expect.poll(() => page.evaluate(() => (window as Window & { registered?: Set<number> }).registered!.size)).toBe(0);
+    await context.close();
   });
 
   it('leaves timer behavior intact for the page', async () => {

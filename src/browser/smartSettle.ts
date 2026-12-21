@@ -17,7 +17,7 @@
 import { settleWithin } from '@/utils/timeout';
 import { callOnPageNoTrace } from '@/browser/tab';
 
-import type { BrowserContext, Page } from 'playwright-core';
+import type { BrowserContext, Page, Request } from 'playwright-core';
 
 type SettleTracker = { whenIdle: (budgetMs: number) => Promise<boolean> };
 
@@ -25,21 +25,23 @@ declare global {
   interface Window { __mcpAccessibilityScannerSettle?: SettleTracker }
 }
 
-const trackedContexts = new WeakMap<BrowserContext, Promise<void>>();
+const trackedContexts = new WeakMap<BrowserContext, { installed: Promise<void>; requests: Set<Request> }>();
 
 // Runs before page scripts in every frame. It only observes: work it cannot follow
 // to its end marks the frame as busy, so the caller falls back to the full delay.
 function trackPendingWork() {
   const now = performance.now.bind(performance);
   const nativeSetTimeout = window.setTimeout.bind(window);
+  const nativeClearTimeout = window.clearTimeout.bind(window);
   const nativeRequestFrame = window.requestAnimationFrame.bind(window);
+  const nativeCancelFrame = window.cancelAnimationFrame.bind(window);
   const timers = new Map<number, number>();
   const frames = new Set<number>();
   const idleCallbacks = new Set<number>();
   let openTasks = 0;
   let untrackable = false;
   let heldAt = -Infinity;
-  const shadowRoots = new Set<WeakRef<ShadowRoot>>();
+  const closedRoots = new Set<WeakRef<ShadowRoot>>();
   let lastActivity = now();
 
   const intercept = (target: object | undefined, name: string, handler: ProxyHandler<(...args: any[]) => any>) => {
@@ -146,31 +148,35 @@ function trackPendingWork() {
       hold();
   });
 
-  // document.getAnimations() leaves out shadow trees.
+  // The walk below reaches open roots, including declarative ones, but not closed ones.
   intercept(Element.prototype, 'attachShadow', {
     apply(native, self, args) {
       const root: ShadowRoot = native.apply(self, args);
-      shadowRoots.add(new WeakRef(root));
+      if (root.mode === 'closed')
+        closedRoots.add(new WeakRef(root));
       return root;
     },
   });
-  document.addEventListener('DOMContentLoaded', () => {
-    for (const { shadowRoot } of document.querySelectorAll('*')) {
-      if (shadowRoot)
-        shadowRoots.add(new WeakRef(shadowRoot));
-    }
-  }, { once: true });
 
-  const isMoving = (root: Document | ShadowRoot) => root.getAnimations().some(animation => animation.pending || animation.playState === 'running')
-    || !!root.querySelector('animate, animateTransform, animateMotion, set')
-    || Array.from(root.querySelectorAll<HTMLMediaElement>('video, audio')).some(media => !media.paused);
-  const shadowTreesMove = () => {
-    for (const reference of shadowRoots) {
+  // getAnimations() and querySelectorAll() stop at shadow boundaries, so check each tree.
+  const isMoving = () => {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (const reference of closedRoots) {
       const root = reference.deref();
       if (!root)
-        shadowRoots.delete(reference);
-      else if (root.host.isConnected && isMoving(root))
+        closedRoots.delete(reference);
+      else if (root.host.isConnected)
+        roots.push(root);
+    }
+    for (const root of roots) {
+      if (root.getAnimations().some(animation => animation.pending || animation.playState === 'running')
+        || root.querySelector('animate, animateTransform, animateMotion, set')
+        || Array.from(root.querySelectorAll<HTMLMediaElement>('video, audio')).some(media => !media.paused))
         return true;
+      for (const { shadowRoot } of root.querySelectorAll('*')) {
+        if (shadowRoot)
+          roots.push(shadowRoot);
+      }
     }
     return false;
   };
@@ -178,12 +184,18 @@ function trackPendingWork() {
   const isBusy = (deadline: number, budgetMs: number) => untrackable || openTasks > 0 || frames.size > 0 || idleCallbacks.size > 0 || heldAt + budgetMs + 500 > now()
     || timers.values().some(due => due <= deadline)
     || document.readyState === 'loading'
-    || isMoving(document) || shadowTreesMove();
+    || isMoving();
 
   // The timer keeps a hidden page, which gets no frames, from waiting forever.
   const nextFrame = () => new Promise<boolean>(resolve => {
-    nativeRequestFrame(() => nativeSetTimeout(() => resolve(true), 0));
-    nativeSetTimeout(() => resolve(false), 100);
+    const frame = nativeRequestFrame(() => {
+      nativeClearTimeout(fallback);
+      nativeSetTimeout(() => resolve(true), 0);
+    });
+    const fallback = nativeSetTimeout(() => {
+      nativeCancelFrame(frame);
+      resolve(false);
+    }, 100);
   });
 
   Object.defineProperty(window, '__mcpAccessibilityScannerSettle', { value: Object.freeze({
@@ -206,16 +218,37 @@ function trackPendingWork() {
 
 /** Must finish before the first page loads. Documents that already exist stay untracked and get the full delay. */
 export function installSettleTracker(browserContext: BrowserContext): Promise<void> {
-  let installed = trackedContexts.get(browserContext);
-  if (!installed) {
-    installed = browserContext.addInitScript(trackPendingWork).then(() => {});
-    trackedContexts.set(browserContext, installed);
+  let tracked = trackedContexts.get(browserContext);
+  if (!tracked) {
+    const requests = new Set<Request>();
+    const finish = (request: Request) => { requests.delete(request); };
+    browserContext.on('request', request => { requests.add(request); });
+    browserContext.on('requestfinished', finish);
+    browserContext.on('requestfailed', finish);
+    tracked = { installed: browserContext.addInitScript(trackPendingWork).then(() => {}), requests };
+    trackedContexts.set(browserContext, tracked);
   }
-  return installed;
+  return tracked.installed;
 }
 
-/** Resolves to true only when every frame reports that nothing is due within the budget. */
+function belongsToPage(request: Request, page: Page): boolean {
+  try {
+    return request.frame().page() === page;
+  } catch {
+    // Service worker requests and the first navigation of a new page have no frame yet.
+    return false;
+  }
+}
+
+/**
+ * Resolves to true only when every frame reports that nothing is due within the budget and
+ * no request is pending, including requests that started before the current action.
+ */
 export async function isPageIdle(page: Page, budgetMs: number): Promise<boolean> {
+  const requests = trackedContexts.get(page.context())?.requests;
+  const hasPendingRequest = () => !requests || requests.values().some(request => belongsToPage(request, page));
+  if (hasPendingRequest())
+    return false;
   const deadline = performance.now() + budgetMs;
   const checkFrames = async () => {
     const remaining = deadline - performance.now();
@@ -229,5 +262,5 @@ export async function isPageIdle(page: Page, budgetMs: number): Promise<boolean>
     return idle && page.frames().length === frames.length;
   };
   // A frame can hand work to one that was already checked, so confirm with a second pass.
-  return await checkFrames() && (page.frames().length === 1 || await checkFrames());
+  return await checkFrames() && (page.frames().length === 1 || await checkFrames()) && !hasPendingRequest();
 }
