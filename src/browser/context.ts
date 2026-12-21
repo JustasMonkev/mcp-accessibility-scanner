@@ -24,6 +24,7 @@ import { formatDownloadError, Tab, type ToolInfo } from '@/browser/tab';
 import { outputFile } from '@/config';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '@/networkPolicy';
 import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from '@/browser/inputRecorder';
+import { IdleGroupRegistry, type IdleGroup, type IdleMember } from '@/browser/idleGroup';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '@/utils/timeout';
 import type { BrowserContext, Page } from 'playwright-core';
 import type { FullConfig } from '@/config';
@@ -46,7 +47,6 @@ const liveContexts = new Set<Context>();
 type RunningTool = { name: string; exclusive: boolean; context: Context; held?: boolean; pages: Set<Page> };
 type PageClaim = { name: string; context: Context; canceled: AbortController };
 type TraceHub = { users: number; ready: Promise<unknown> };
-type IdleGroup = { browserContext: BrowserContext; contexts: Set<Context>; timer?: ReturnType<typeof setTimeout>; closing?: Promise<void> };
 type BrowserSessionBroker = { open(): Promise<string>; close(id: string): Promise<void> };
 
 type ContextOptions = {
@@ -65,7 +65,7 @@ const pageClaims = new WeakMap<Page, PageClaim>();
 const pageCalls = new WeakMap<Page, Set<RunningTool>>();
 const activeToolCall = new AsyncLocalStorage<RunningTool>();
 const traceHubs = new WeakMap<BrowserContext, TraceHub>();
-const idleGroups = new WeakMap<BrowserContext, IdleGroup>();
+const idleGroups = new IdleGroupRegistry<BrowserContext>();
 
 function getOrCreate<K extends object, V>(map: WeakMap<K, V>, key: K, create: () => V): V {
   let value = map.get(key);
@@ -189,6 +189,11 @@ export class Context {
   private _idleGroup: IdleGroup | undefined;
   private _lastActivityAt = Date.now();
   private _idleClosePromise: Promise<void> | undefined;
+  private readonly _idleMember: IdleMember = {
+    idleDeadline: () => this._idleDeadline(),
+    closeForIdle: () => this.closeBrowserContext(),
+    onIdleClosing: closing => { this._idleClosePromise = closing; },
+  };
 
   constructor(options: ContextOptions) {
     this.tools = options.tools;
@@ -642,29 +647,15 @@ export class Context {
     this._scheduleIdleTimeout();
   }
 
+  private _idleDeadline(): number | undefined {
+    const idle = this.config.timeouts.idle;
+    if (!idle || this.options.browserSession || this.isRunningTool() || this.hasPendingDownloads() || this._recording || this._recordingStartFinished || this._recordingStops.size)
+      return undefined;
+    return this._lastActivityAt + idle;
+  }
+
   private _scheduleIdleTimeout() {
-    const group = this._idleGroup;
-    if (!group)
-      return;
-    clearTimeout(group.timer);
-    group.timer = undefined;
-    if (group.closing || !group.contexts.size)
-      return;
-    let deadline = 0;
-    for (const ctx of group.contexts) {
-      if (!ctx.config.timeouts.idle || ctx.options.browserSession || ctx.isRunningTool() || ctx.hasPendingDownloads() || ctx._recording || ctx._recordingStartFinished || ctx._recordingStops.size)
-        return;
-      deadline = Math.max(deadline, ctx._lastActivityAt + ctx.config.timeouts.idle);
-    }
-    group.timer = setTimeout(() => {
-      group.timer = undefined;
-      const contexts = [...group.contexts];
-      group.closing = Promise.all(contexts.map(ctx => ctx.closeBrowserContext())).then(() => { idleGroups.delete(group.browserContext); });
-      for (const ctx of contexts)
-        ctx._idleClosePromise = group.closing;
-      void group.closing.catch(logUnhandledError);
-    }, Math.max(0, deadline - Date.now()));
-    group.timer.unref?.();
+    this._idleGroup?.schedule();
   }
 
   private async _closeBrowserContextImpl() {
@@ -713,13 +704,8 @@ export class Context {
         pageClaims.delete(page);
     }
     this._pageClaims.clear();
-    if (this._idleGroup) {
-      this._idleGroup.contexts.delete(this);
-      this._scheduleIdleTimeout();
-      if (!this._idleGroup.contexts.size && !this._idleGroup.closing)
-        idleGroups.delete(this._idleGroup.browserContext);
-      this._idleGroup = undefined;
-    }
+    this._idleGroup?.leave(this._idleMember);
+    this._idleGroup = undefined;
     for (const cleanup of this._contextCleanups.splice(0))
       cleanup();
     this._closeAfterRecording = false;
@@ -742,16 +728,14 @@ export class Context {
       throw new Error('Another browser context is being closed.');
     assertNetworkPolicySupported(this.config, this._browserContextFactory.ownsBrowser === true);
     const result = await measure('browser.initialize', () => this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession }));
-    const closingGroup = idleGroups.get(result.browserContext)?.closing;
+    const closingGroup = idleGroups.closingFor(result.browserContext);
     if (closingGroup) {
       await result.close();
       await closingGroup;
       return this._setupBrowserContext();
     }
-    const group = getOrCreate(idleGroups, result.browserContext, () => ({ browserContext: result.browserContext, contexts: new Set<Context>() }));
-    group.contexts.add(this);
-    this._idleGroup = group;
-    this._markActivity();
+    this._lastActivityAt = Date.now();
+    this._idleGroup = idleGroups.join(result.browserContext, this._idleMember);
     try {
       const { browserContext } = result;
       await ensureNetworkPolicyRoutes(this.config, browserContext);

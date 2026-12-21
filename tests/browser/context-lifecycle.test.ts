@@ -376,5 +376,137 @@ describe('Context', () => {
       expect(close).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
     });
+
+    it('closes a shared context at the longest positive idle timeout across siblings', async () => {
+      const shorter = await createContext(500);
+      const longer = await createContext(2000);
+      await shorter.ensureTab();
+      await longer.ensureTab();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('rearms for the remaining sibling deadline when a sibling with a later deadline closes', async () => {
+      const shorter = await createContext(500);
+      const longer = await createContext(2000);
+      await shorter.ensureTab();
+      await longer.ensureTab();
+      await vi.advanceTimersByTimeAsync(200);
+      await longer.closeBrowserContext();
+      expect(close).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(close).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('rearms the remaining sibling when a sibling holding a session hold detaches', async () => {
+      const survivor = await createContext(500);
+      const holder = await createContext(500);
+      await survivor.ensureTab();
+      await holder.ensureTab();
+      const releaseHold = holder.beginSessionHold();
+      await vi.advanceTimersByTimeAsync(200);
+      await holder.closeBrowserContext();
+      expect(close).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(close).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+      releaseHold();
+    });
+
+    it('closes a duplicate handle and retries after a closing group finishes', async () => {
+      const first = await createContext(1000);
+      await first.ensureTab();
+      const firstClose = Promise.withResolvers<void>();
+      close.mockReturnValueOnce(firstClose.promise);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(close).toHaveBeenCalledOnce();
+
+      const newcomer = await createContext(1000);
+      const duplicateClose = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(mockBrowserContextFactory.createContext)
+          .mockResolvedValueOnce({ browserContext: mockBrowserContext, close: duplicateClose })
+          .mockResolvedValueOnce({ browserContext: mockBrowserContext, close });
+
+      const attached = newcomer.ensureTab();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(duplicateClose).toHaveBeenCalledOnce();
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(2);
+
+      firstClose.resolve();
+      await attached;
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledTimes(3);
+      expect(mockBrowserContext.listenerCount('page')).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('waits for idle cleanup in manageExistingTab, handles abort and missing index, and returns notice once', async () => {
+      const createClosablePage = () => {
+        let closed = false;
+        const page = Object.assign(createMockPage(), {
+          isClosed: () => closed,
+          bringToFront: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn(async () => {
+            closed = true;
+            page.emit('close');
+          }),
+        });
+        return page;
+      };
+      const firstPage = createClosablePage();
+      const secondPage = createClosablePage();
+      mockBrowserContext.pages.mockReturnValue([firstPage, secondPage]);
+
+      const context = await createContext(1000);
+      await context.ensureTab();
+      const cleanup = Promise.withResolvers<void>();
+      close.mockReturnValueOnce(cleanup.promise);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(close).toHaveBeenCalledOnce();
+
+      await expect(context.manageExistingTab('close', undefined))
+          .rejects.toThrow('Tab index is required when this session has no current tab');
+
+      const controller = new AbortController();
+      const abortedLookup = context.manageExistingTab('close', 1, controller.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledOnce();
+      controller.abort(new Error('tab lookup aborted'));
+      await expect(abortedLookup).rejects.toThrow('tab lookup aborted');
+
+      const closingTab = context.manageExistingTab('close', 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledOnce();
+
+      cleanup.resolve();
+      await expect(closingTab).resolves.toContain('released after inactivity');
+      expect(secondPage.close).toHaveBeenCalledOnce();
+      expect(firstPage.isClosed()).toBe(false);
+      await expect(context.manageExistingTab('select', 0)).resolves.toBeUndefined();
+      await expect(context.resumeAfterIdle()).resolves.toBeUndefined();
+    });
+
+    it('preserves the idle resume notice when manageExistingTab fails to find a tab', async () => {
+      const context = await createContext(1000);
+      await context.ensureTab();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(close).toHaveBeenCalledOnce();
+
+      await expect(context.manageExistingTab('select', 99)).rejects.toThrow('Tab 99 not found');
+      await expect(context.resumeAfterIdle()).resolves.toContain('released after inactivity');
+      await expect(context.resumeAfterIdle()).resolves.toBeUndefined();
+    });
   });
 });
