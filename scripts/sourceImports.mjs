@@ -26,7 +26,7 @@ export function listImports(configPath) {
     const strayFiles = [];
     for (const fileName of project.program.getSourceFileNames()) {
       const file = resolve(fileName);
-      if (file.endsWith('.d.ts') || file.endsWith('.json') || isOutside(projectDirectory, file))
+      if (/\.d\.[cm]?ts$/.test(file) || file.endsWith('.json') || isOutside(projectDirectory, file))
         continue;
       // `include` only filters roots: an import can pull an excluded file back into the build.
       if (!roots.has(file))

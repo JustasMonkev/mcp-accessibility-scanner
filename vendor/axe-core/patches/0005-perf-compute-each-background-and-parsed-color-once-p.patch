@@ -1,0 +1,529 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 5/9] perf: compute each background and parsed color once per
+ run
+
+---
+ lib/checks/color/color-contrast-evaluate.js | 65 +++++++-------
+ lib/commons/color/color.js                  | 22 ++---
+ lib/commons/color/flatten-colors.js         |  5 +-
+ lib/commons/color/get-background-color.js   | 77 ++++++++++-------
+ lib/commons/color/get-background-stack.js   | 10 ++-
+ lib/commons/color/stacking-context.js       | 22 ++---
+ lib/rules/color-contrast-matches.js         | 96 ++++++++++++++-------
+ 7 files changed, 178 insertions(+), 119 deletions(-)
+
+diff --git a/lib/checks/color/color-contrast-evaluate.js b/lib/checks/color/color-contrast-evaluate.js
+index 7af5776e..35aecdc3 100644
+--- a/lib/checks/color/color-contrast-evaluate.js
++++ b/lib/checks/color/color-contrast-evaluate.js
+@@ -15,7 +15,6 @@ import {
+   flattenShadowColors
+ } from '../../commons/color';
+ import { isNativeTextbox } from '../../commons/forms';
+-import { memoize } from '../../core/utils';
+ 
+ export default function colorContrastEvaluate(node, options, virtualNode) {
+   const {
+@@ -197,46 +196,44 @@ function findPseudoElement(
+   const rect = vNode.boundingClientRect;
+   const minimumSize = rect.width * rect.height * pseudoSizeThreshold;
+   do {
+-    const beforeSize = getPseudoElementArea(vNode, ':before');
+-    const afterSize = getPseudoElementArea(vNode, ':after');
+-    if (beforeSize + afterSize > minimumSize) {
++    vNode._cache.pseudoElementsArea ??=
++      getPseudoElementArea(vNode, ':before') +
++      getPseudoElementArea(vNode, ':after');
++    if (vNode._cache.pseudoElementsArea > minimumSize) {
+       return vNode; // Combined area of before and after exceeds the minimum size
+     }
+   } while ((vNode = vNode.parent));
+ }
+ 
+-const getPseudoElementArea = memoize(
+-  function getPseudoElementAreaMemoized(vNode, pseudo) {
+-    const style = window.getComputedStyle(vNode.actualNode, pseudo);
+-    const matchPseudoStyle = (prop, value) =>
+-      style.getPropertyValue(prop) === value;
+-    if (
+-      matchPseudoStyle('content', 'none') ||
+-      matchPseudoStyle('display', 'none') ||
+-      matchPseudoStyle('visibility', 'hidden') ||
+-      matchPseudoStyle('position', 'absolute') === false
+-    ) {
+-      return 0; // The pseudo element isn't visible
+-    }
++function getPseudoElementArea(vNode, pseudo) {
++  const style = window.getComputedStyle(vNode.actualNode, pseudo);
++  const matchPseudoStyle = (prop, value) =>
++    style.getPropertyValue(prop) === value;
++  if (
++    matchPseudoStyle('content', 'none') ||
++    matchPseudoStyle('display', 'none') ||
++    matchPseudoStyle('visibility', 'hidden') ||
++    matchPseudoStyle('position', 'absolute') === false
++  ) {
++    return 0; // The pseudo element isn't visible
++  }
+ 
+-    if (
+-      getOwnBackgroundColor(style).alpha === 0 &&
+-      matchPseudoStyle('background-image', 'none')
+-    ) {
+-      return 0; // There is no background
+-    }
++  if (
++    getOwnBackgroundColor(style).alpha === 0 &&
++    matchPseudoStyle('background-image', 'none')
++  ) {
++    return 0; // There is no background
++  }
+ 
+-    // Find the size of the pseudo element;
+-    const pseudoWidth = parseUnit(style.getPropertyValue('width'));
+-    const pseudoHeight = parseUnit(style.getPropertyValue('height'));
+-    if (pseudoWidth.unit !== 'px' || pseudoHeight.unit !== 'px') {
+-      // IE doesn't normalize to px. Infinity gets everything to undefined
+-      return pseudoWidth.value === 0 || pseudoHeight.value === 0 ? 0 : Infinity;
+-    }
+-    return pseudoWidth.value * pseudoHeight.value;
+-  },
+-  { primitive: true }
+-);
++  // Find the size of the pseudo element;
++  const pseudoWidth = parseUnit(style.getPropertyValue('width'));
++  const pseudoHeight = parseUnit(style.getPropertyValue('height'));
++  if (pseudoWidth.unit !== 'px' || pseudoHeight.unit !== 'px') {
++    // IE doesn't normalize to px. Infinity gets everything to undefined
++    return pseudoWidth.value === 0 || pseudoHeight.value === 0 ? 0 : Infinity;
++  }
++  return pseudoWidth.value * pseudoHeight.value;
++}
+ 
+ function textIsEmojis(visibleText) {
+   const options = { nonBmp: true };
+diff --git a/lib/commons/color/color.js b/lib/commons/color/color.js
+index 3a575008..4fe226c3 100644
+--- a/lib/commons/color/color.js
++++ b/lib/commons/color/color.js
+@@ -124,11 +124,11 @@ export default class Color {
+   parseString(colorString) {
+     // parsing is by far the most expensive part of Color, and a page reuses
+     // the same handful of color strings across thousands of elements
+-    const parsedColors = cache.get('parsedColors', () => ({}));
+-    let color = parsedColors[colorString];
++    const parsedColors = cache.get('parsedColors', () => new Map());
++    let channels = parsedColors.get(colorString);
+ 
+-    if (!color) {
+-      const cacheKey = colorString;
++    if (!channels) {
++      let color;
+ 
+       try {
+         // revert prototype.js override of Array.from
+@@ -157,14 +157,16 @@ export default class Color {
+         throw new Error(`Unable to parse color "${colorString}"`);
+       }
+ 
+-      parsedColors[cacheKey] = color;
++      const { r, g, b, alpha } = color;
++      // if "none" is passed as the alpha the color.alpha is `null` instead of a number
++      channels = { r, g, b, alpha: +(alpha ?? 0) };
++      parsedColors.set(colorString, channels);
+     }
+ 
+-    this.r = color.r;
+-    this.g = color.g;
+-    this.b = color.b;
+-    // if "none" is passed as the alpha the color.alpha is `null` instead of a number
+-    this.alpha = +(color.alpha ?? 0);
++    this.r = channels.r;
++    this.g = channels.g;
++    this.b = channels.b;
++    this.alpha = channels.alpha;
+ 
+     return this;
+   }
+diff --git a/lib/commons/color/flatten-colors.js b/lib/commons/color/flatten-colors.js
+index e70ceafd..83076368 100644
+--- a/lib/commons/color/flatten-colors.js
++++ b/lib/commons/color/flatten-colors.js
+@@ -99,7 +99,10 @@ export default function flattenColors(
+   backdrop,
+   blendMode = 'normal'
+ ) {
+-  const blendingResult = blend(backdrop, sourceColor, blendMode);
++  const blendingResult =
++    blendMode === 'normal'
++      ? sourceColor
++      : blend(backdrop, sourceColor, blendMode);
+ 
+   // foreground is the "source" color and background is the "backdrop" color
+   const r = simpleAlphaCompositing(
+diff --git a/lib/commons/color/get-background-color.js b/lib/commons/color/get-background-color.js
+index 8b2f1885..5e6c8e73 100644
+--- a/lib/commons/color/get-background-color.js
++++ b/lib/commons/color/get-background-color.js
+@@ -66,32 +66,43 @@ function _getBackgroundColor(elm, bgElms, shadowOutlineEmMax) {
+   // Search the stack until we have an alpha === 1 background
+   for (let i = 0; i < elmStack.length; i++) {
+     const bgElm = elmStack[i];
+-    const bgElmStyle = window.getComputedStyle(bgElm);
++    const { _cache: bgCache } = getNodeFromTree(bgElm);
+ 
+-    if (elementHasImage(bgElm, bgElmStyle)) {
+-      bgElms.push(bgElm);
++    if (bgCache.backgroundAlpha === undefined) {
++      const bgElmStyle = window.getComputedStyle(bgElm);
+ 
+-      return null;
+-    }
++      if (elementHasImage(bgElm, bgElmStyle)) {
++        bgElms.push(bgElm);
+ 
+-    // Get the background color
+-    let bgColor;
+-    try {
+-      bgColor = getOwnBackgroundColor(bgElmStyle);
+-      if (bgColor.alpha === 0) {
+-        continue;
+-      }
+-    } catch (error) {
+-      if (error && incompleteData.get('colorParse')) {
+         return null;
+       }
+-      throw error;
++
++      // Get the background color
++      try {
++        bgCache.backgroundAlpha = getOwnBackgroundColor(bgElmStyle).alpha;
++      } catch (error) {
++        if (error && incompleteData.get('colorParse')) {
++          return null;
++        }
++        throw error;
++      }
++
++      if (
++        bgCache.backgroundAlpha !== 0 &&
++        bgElmStyle.getPropertyValue('display') !== 'inline'
++      ) {
++        bgCache.backgroundRect = getBackgroundRect(bgElm);
++      }
++    }
++
++    if (bgCache.backgroundAlpha === 0) {
++      continue;
+     }
+ 
+     // abort if a node is partially obscured and obscuring element has a background
+     if (
+-      bgElmStyle.getPropertyValue('display') !== 'inline' &&
+-      !fullyEncompasses(bgElm, textRects)
++      bgCache.backgroundRect &&
++      !fullyEncompasses(bgCache.backgroundRect, textRects)
+     ) {
+       bgElms.push(bgElm);
+       incompleteData.set('bgColor', 'elmPartiallyObscured');
+@@ -103,7 +114,7 @@ function _getBackgroundColor(elm, bgElms, shadowOutlineEmMax) {
+     bgElms.push(bgElm);
+ 
+     // Exit if the background is opaque
+-    if (bgColor.alpha === 1) {
++    if (bgCache.backgroundAlpha === 1) {
+       break;
+     }
+   }
+@@ -142,15 +153,12 @@ function _getBackgroundColor(elm, bgElms, shadowOutlineEmMax) {
+ }
+ 
+ /**
+- * Checks whether a node fully encompasses a set of rects.
++ * Get the area covered by the background of a node, including scrollable overflow.
+  * @private
+  * @param {Element} node
+- * @param {NodeRect[]} rects
+- * @return {Boolean}
++ * @return {Object}
+  */
+-function fullyEncompasses(node, rects) {
+-  rects = Array.isArray(rects) ? rects : [rects];
+-
++function getBackgroundRect(node) {
+   const nodeRect = node.getBoundingClientRect();
+   let { right, bottom } = nodeRect;
+   const style = window.getComputedStyle(node);
+@@ -168,12 +176,23 @@ function fullyEncompasses(node, rects) {
+     bottom = nodeRect.top + node.scrollHeight + paddingTop + paddingBottom;
+   }
+ 
++  return { top: nodeRect.top, left: nodeRect.left, right, bottom };
++}
++
++/**
++ * Checks whether a background rect fully encompasses a set of rects.
++ * @private
++ * @param {Object} bgRect
++ * @param {NodeRect[]} rects
++ * @return {Boolean}
++ */
++function fullyEncompasses(bgRect, rects) {
+   return rects.every(rect => {
+     return (
+-      rect.top >= nodeRect.top &&
+-      rect.bottom <= bottom &&
+-      rect.left >= nodeRect.left &&
+-      rect.right <= right
++      rect.top >= bgRect.top &&
++      rect.bottom <= bgRect.bottom &&
++      rect.left >= bgRect.left &&
++      rect.right <= bgRect.right
+     );
+   });
+ }
+@@ -214,7 +233,7 @@ function getPageBackgroundColors(elm, stackContainsBody) {
+     const bodyBgColor = getOwnBackgroundColor(bodyStyle);
+     const bodyBgColorApplies =
+       bodyBgColor.alpha !== 0 &&
+-      fullyEncompasses(body, elm.getBoundingClientRect());
++      fullyEncompasses(getBackgroundRect(body), [elm.getBoundingClientRect()]);
+     if (
+       (bodyBgColor.alpha !== 0 && htmlBgColor.alpha === 0) ||
+       (bodyBgColorApplies && bodyBgColor.alpha !== 1)
+diff --git a/lib/commons/color/get-background-stack.js b/lib/commons/color/get-background-stack.js
+index 652c1596..e96615dc 100644
+--- a/lib/commons/color/get-background-stack.js
++++ b/lib/commons/color/get-background-stack.js
+@@ -2,6 +2,7 @@ import getTextElementStack from '../dom/get-text-element-stack';
+ import elementHasImage from './element-has-image';
+ import getOwnBackgroundColor from './get-own-background-color';
+ import incompleteData from './incomplete-data';
++import cache from '../../core/base/cache';
+ import reduceToElementsBelowFloating from '../dom/reduce-to-elements-below-floating';
+ 
+ /**
+@@ -56,12 +57,15 @@ function sortPageBackground(elmStack) {
+   // case. it turns out that if html defines a background it treats
+   // body as a normal element, but if it doesn't then body is treated
+   // as the "html" element)
+-  const htmlBgColor = getOwnBackgroundColor(
+-    window.getComputedStyle(document.documentElement)
++  const htmlBgAlpha = cache.get(
++    'color.htmlBgAlpha',
++    () =>
++      getOwnBackgroundColor(window.getComputedStyle(document.documentElement))
++        .alpha
+   );
+   if (
+     bodyIndex > 1 &&
+-    htmlBgColor.alpha === 0 &&
++    htmlBgAlpha === 0 &&
+     !elementHasImage(document.documentElement)
+   ) {
+     // Only remove document.body if it was originally contained within the element stack
+diff --git a/lib/commons/color/stacking-context.js b/lib/commons/color/stacking-context.js
+index db193408..c02023ac 100644
+--- a/lib/commons/color/stacking-context.js
++++ b/lib/commons/color/stacking-context.js
+@@ -69,7 +69,7 @@ export function getStackingContext(elm, elmStack) {
+   const contextMap = new Map();
+   elmStack = elmStack ?? getBackgroundStack(elm);
+ 
+-  elmStack.forEach(bgElm => {
++  for (const bgElm of elmStack) {
+     const bgVNode = getNodeFromTree(bgElm);
+     const bgColor = getOwnBackgroundColor(bgVNode);
+ 
+@@ -82,23 +82,25 @@ export function getStackingContext(elm, elmStack) {
+       root level should be a sibling to root level elements that do not create
+       a stacking context
+      */
+-    const stackingOrder = bgVNode._stackingOrder.filter(({ vNode }) => !!vNode);
++    let ancestorVNode;
+ 
+     // create a stacking context for each node in the stacking order
+-    stackingOrder.forEach(({ vNode }, index) => {
+-      const ancestorVNode = stackingOrder[index - 1]?.vNode;
+-      const context = addToStackingContext(contextMap, vNode, ancestorVNode);
++    for (const { vNode } of bgVNode._stackingOrder) {
++      if (!vNode) {
++        continue;
++      }
+ 
+-      if (index === 0 && !contextMap.get(vNode)) {
++      const context = addToStackingContext(contextMap, vNode, ancestorVNode);
++      if (!ancestorVNode && !contextMap.get(vNode)) {
+         stackingContext.unshift(context);
+       }
+       contextMap.set(vNode, context);
+-    });
++      ancestorVNode = vNode;
++    }
+ 
+     // create a stacking context for the current node
+-    const ancestorVNode = stackingOrder[stackingOrder.length - 1]?.vNode;
+     const context = addToStackingContext(contextMap, bgVNode, ancestorVNode);
+-    if (!stackingOrder.length) {
++    if (!ancestorVNode) {
+       stackingContext.unshift(context);
+     }
+ 
+@@ -106,7 +108,7 @@ export function getStackingContext(elm, elmStack) {
+     // background colors from ancestor nodes that are not part of the element
+     // stack
+     context.bgColor = bgColor;
+-  });
++  }
+ 
+   virtualNode._stackingContext = stackingContext;
+   return stackingContext;
+diff --git a/lib/rules/color-contrast-matches.js b/lib/rules/color-contrast-matches.js
+index 2c7faf78..7e3cc0a7 100644
+--- a/lib/rules/color-contrast-matches.js
++++ b/lib/rules/color-contrast-matches.js
+@@ -15,9 +15,41 @@ import {
+ } from '../commons/text';
+ import { rectsOverlap } from '../commons/math';
+ import { isDisabled } from '../commons/forms';
+-import { getNodeFromTree, querySelectorAll, tokenList } from '../core/utils';
+-
++import {
++  getNodeFromTree,
++  memoize,
++  querySelectorAll,
++  tokenList
++} from '../core/utils';
++
++const formElements = ['input', 'select', 'textarea'];
++const isContrastCandidate = memoize(isContrastCandidateUncached, {
++  primitive: true
++});
++const isTextOnScreen = memoize(isTextOnScreenUncached, { primitive: true });
++
++/**
++ * Runs for every node in both color-contrast and color-contrast-enhanced, so
++ * its parts are memoized. hasRealTextChildren isn't, as icon ligature detection
++ * counts how often it sees each font.
++ */
+ function colorContrastMatches(node, virtualNode) {
++  if (!isContrastCandidate(virtualNode)) {
++    return false;
++  }
++
++  // Match all form fields, regardless of if they have text
++  if (formElements.includes(virtualNode.props.nodeName)) {
++    return true;
++  }
++
++  return hasRealTextChildren(virtualNode) && isTextOnScreen(virtualNode);
++}
++
++export default colorContrastMatches;
++
++function isContrastCandidateUncached(virtualNode) {
++  const node = virtualNode.actualNode;
+   const { nodeName, type: inputType } = virtualNode.props;
+ 
+   // Don't test options, color contrast doesn't work well on these
+@@ -49,7 +81,6 @@ function colorContrastMatches(node, virtualNode) {
+   // form elements that don't have direct child text nodes need to check that
+   // the text indent has not been changed and moved the text away from the
+   // control
+-  const formElements = ['input', 'select', 'textarea'];
+   if (formElements.includes(nodeName)) {
+     const style = window.getComputedStyle(node);
+     const textIndent = parseInt(style.getPropertyValue('text-indent'), 10);
+@@ -70,7 +101,6 @@ function colorContrastMatches(node, virtualNode) {
+         return false;
+       }
+     }
+-    // Match all form fields, regardless of if they have text
+     return true;
+   }
+   const nodeParentLabel = findUpVirtual(virtualNode, 'label');
+@@ -108,35 +138,39 @@ function colorContrastMatches(node, virtualNode) {
+     }
+   }
+ 
+-  const ariaLabelledbyControls = [];
+-  let ancestorNode = virtualNode;
+-  while (ancestorNode) {
+-    // Find any ancestor (including itself) that is used with aria-labelledby
+-    if (ancestorNode.props.id) {
+-      const virtualControls = getAccessibleRefs(ancestorNode)
+-        .filter(control => {
+-          return tokenList(
+-            control.getAttribute('aria-labelledby') || ''
+-          ).includes(ancestorNode.props.id);
+-        })
+-        .map(control => getNodeFromTree(control));
+-
+-      ariaLabelledbyControls.push(...virtualControls);
+-    }
+-    ancestorNode = ancestorNode.parent;
+-  }
+-
+-  if (
++  const ariaLabelledbyControls = getAriaLabelledbyControls(virtualNode);
++  return !(
+     ariaLabelledbyControls.length > 0 &&
+     ariaLabelledbyControls.every(isDisabled)
+-  ) {
+-    return false;
+-  }
++  );
++}
+ 
+-  if (!hasRealTextChildren(virtualNode)) {
+-    return false;
+-  }
++/**
++ * Get the controls labelled by the node or by any of its ancestors
++ */
++const getAriaLabelledbyControls = memoize(
++  function getAriaLabelledbyControlsMemoized(virtualNode) {
++    if (!virtualNode) {
++      return [];
++    }
+ 
++    const ancestorControls = getAriaLabelledbyControls(virtualNode.parent);
++    const { id } = virtualNode.props;
++    if (!id) {
++      return ancestorControls;
++    }
++
++    return getAccessibleRefs(virtualNode)
++      .filter(control =>
++        tokenList(control.getAttribute('aria-labelledby') || '').includes(id)
++      )
++      .map(control => getNodeFromTree(control))
++      .concat(ancestorControls);
++  },
++  { primitive: true }
++);
++
++function isTextOnScreenUncached(virtualNode) {
+   if (!parseFloat(virtualNode.getComputedStylePropertyValue('font-size'))) {
+     return false;
+   }
+@@ -157,7 +191,7 @@ function colorContrastMatches(node, virtualNode) {
+   const clippingAncestors = getOverflowHiddenAncestors(virtualNode);
+   return rects.some(rect => {
+     //check to see if the rectangle impinges
+-    const overlaps = visuallyOverlaps(rect, node);
++    const overlaps = visuallyOverlaps(rect, virtualNode.actualNode);
+ 
+     if (!clippingAncestors.length) {
+       return overlaps;
+@@ -171,8 +205,6 @@ function colorContrastMatches(node, virtualNode) {
+   });
+ }
+ 
+-export default colorContrastMatches;
+-
+ const removeUnicodeOptions = {
+   emoji: true,
+   nonBmp: false,

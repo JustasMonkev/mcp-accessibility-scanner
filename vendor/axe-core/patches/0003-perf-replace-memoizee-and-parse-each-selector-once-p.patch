@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 3/9] perf: replace memoizee and parse each selector once per
+ run
+
+---
+ lib/commons/table/get-scope.js   | 12 ++++-----
+ lib/core/imports/index.js        |  2 +-
+ lib/core/imports/memoize.js      | 43 ++++++++++++++++++++++++++++++++
+ lib/core/utils/matches.js        | 13 ++++++----
+ lib/core/utils/memoize.js        |  2 +-
+ lib/core/utils/selector-cache.js | 29 +++++++++++++++++++--
+ 6 files changed, 86 insertions(+), 15 deletions(-)
+ create mode 100644 lib/core/imports/memoize.js
+
+diff --git a/lib/commons/table/get-scope.js b/lib/commons/table/get-scope.js
+index 76a8aa96..d619f81a 100644
+--- a/lib/commons/table/get-scope.js
++++ b/lib/commons/table/get-scope.js
+@@ -1,7 +1,7 @@
+ import toGrid from './to-grid';
+ import getCellPosition from './get-cell-position';
+ import findUp from '../dom/find-up';
+-import { nodeLookup } from '../../core/utils';
++import { memoize, nodeLookup } from '../../core/utils';
+ import getExplicitRole from '../aria/get-explicit-role';
+ 
+ /**
+@@ -46,12 +46,12 @@ export default function getScope(el) {
+   }
+ 
+   // The element is in a column with all th elements, that makes it a row header
+-  const headerCol = tableGrid
+-    .map(col => col[pos.x])
+-    .every(node => node && node.nodeName.toUpperCase() === 'TH');
+-
+-  if (headerCol) {
++  if (isHeaderColumn(pos.x, tableGrid)) {
+     return 'row';
+   }
+   return 'auto';
+ }
++
++const isHeaderColumn = memoize(function isHeaderColumnMemoized(x, tableGrid) {
++  return tableGrid.every(row => row[x]?.nodeName.toUpperCase() === 'TH');
++});
+diff --git a/lib/core/imports/index.js b/lib/core/imports/index.js
+index 809ffae3..48129970 100644
+--- a/lib/core/imports/index.js
++++ b/lib/core/imports/index.js
+@@ -1,7 +1,7 @@
+ import { CssSelectorParser } from 'css-selector-parser';
+ import doT from '@deque/dot';
+ import emojiRegexText from 'emoji-regex';
+-import memoize from 'memoizee';
++import memoize from './memoize';
+ import Color from 'colorjs.io';
+ import ArrayFrom from './array-from';
+ 
+diff --git a/lib/core/imports/memoize.js b/lib/core/imports/memoize.js
+new file mode 100644
+index 00000000..8516e6dd
+--- /dev/null
++++ b/lib/core/imports/memoize.js
+@@ -0,0 +1,43 @@
++/**
++ * Cache the results of a function by its declared (`fn.length`) arguments.
++ *
++ * Results are kept in nested Maps, outermost for the last argument and
++ * innermost for the first. The first argument is usually one of many nodes and
++ * the others one of a few values, so this order needs the fewest Maps.
++ * @param {Function} fn Function to memoize
++ * @param {Object} [options]
++ * @param {Boolean} [options.primitive=false] Key arguments on their string form, instead of on their identity
++ * @return {Function} Memoized function, with a `clear` method to empty its cache
++ */
++export default function memoize(fn, { primitive = false } = {}) {
++  const { length } = fn;
++  let results = new Map();
++
++  function toKey(arg) {
++    return primitive && arg !== undefined && arg !== null
++      ? arg.toString()
++      : arg;
++  }
++
++  function memoized() {
++    let map = results;
++    for (let i = length - 1; i > 0; i--) {
++      const key = toKey(arguments[i]);
++      if (!map.has(key)) {
++        map.set(key, new Map());
++      }
++      map = map.get(key);
++    }
++
++    const key = length > 0 ? toKey(arguments[0]) : undefined;
++    if (!map.has(key)) {
++      map.set(key, fn.apply(this, arguments));
++    }
++    return map.get(key);
++  }
++
++  memoized.clear = () => {
++    results = new Map();
++  };
++  return memoized;
++}
+diff --git a/lib/core/utils/matches.js b/lib/core/utils/matches.js
+index 7bd28c65..892baf6e 100644
+--- a/lib/core/utils/matches.js
++++ b/lib/core/utils/matches.js
+@@ -1,4 +1,5 @@
+ import cssParser from './css-parser';
++import memoize from './memoize';
+ 
+ /**
+  * matches implementation that operates on a VirtualNode
+@@ -220,11 +221,13 @@ function convertExpressions(expressions) {
+  * @param {String} selector CSS selector to convert
+  * @returns {Object[]} Array of Slick format expressions
+  */
+-export function convertSelector(selector) {
+-  let expressions = cssParser.parse(selector);
+-  expressions = expressions.selectors ? expressions.selectors : [expressions];
+-  return convertExpressions(expressions);
+-}
++export const convertSelector = memoize(
++  function convertSelectorMemoized(selector) {
++    let expressions = cssParser.parse(selector);
++    expressions = expressions.selectors ? expressions.selectors : [expressions];
++    return convertExpressions(expressions);
++  }
++);
+ 
+ /**
+  * Determine if a virtual node matches a Slick format CSS expression.
+diff --git a/lib/core/utils/memoize.js b/lib/core/utils/memoize.js
+index 60ebacfb..8679cc40 100644
+--- a/lib/core/utils/memoize.js
++++ b/lib/core/utils/memoize.js
+@@ -17,7 +17,7 @@ import { memoize } from '../imports';
+  * @method memoize
+  * @memberof axe.utils
+  * @param {Function} fn Function to memoize
+- * @param {Object} [options] Options passed to memoizee, e.g. `{ primitive: true }`
++ * @param {Object} [options] Pass `{ primitive: true }` to key arguments on their string form
+  * @return {Function}
+  */
+ // TODO: es-modules._memoziedFns
+diff --git a/lib/core/utils/selector-cache.js b/lib/core/utils/selector-cache.js
+index 1771c89c..f20e36b1 100644
+--- a/lib/core/utils/selector-cache.js
++++ b/lib/core/utils/selector-cache.js
+@@ -88,7 +88,7 @@ function findMatchingNodes(expression, selectorMap, shadowId) {
+     expression.length > 1 || !!exp.pseudos || !!exp.classes;
+ 
+   if (isGlobalSelector(exp)) {
+-    nodes = selectorMap['*'];
++    nodes = findNodesMatchingIs(exp, selectorMap, shadowId) ?? selectorMap['*'];
+   } else {
+     if (exp.id) {
+       // a selector must match all parts, otherwise we can just exit early
+@@ -108,7 +108,7 @@ function findMatchingNodes(expression, selectorMap, shadowId) {
+     }
+ 
+     if (exp.tag && exp.tag !== '*') {
+-      if (!selectorMap[exp.tag]?.length) {
++      if (!Object.hasOwn(selectorMap, exp.tag)) {
+         return;
+       }
+ 
+@@ -162,6 +162,31 @@ function isGlobalSelector(expression) {
+   );
+ }
+ 
++/**
++ * Narrow down a global selector that starts with `:is()` (e.g. `:is([role=img], [role=image])`) to the nodes that partially match one of the selectors in it. Returns undefined if that can not be done with the selector map, which looks up ids in a single shadow tree, and is case-sensitive where `getAttribute` is not.
++ * @param {Object} expression Selector Expression
++ * @param {Object} selectorMap Selector map cache
++ * @param {String} shadowId ShadowID of the root node
++ * @returns {VirtualNode[]|undefined}
++ */
++function findNodesMatchingIs({ pseudos }, selectorMap, shadowId) {
++  if (pseudos?.[0].name !== 'is') {
++    return;
++  }
++  const { expressions } = pseudos[0];
++  const isInSelectorMap = expressions.every(expression => {
++    const { id, attributes } = expression[expression.length - 1];
++    return !id && !attributes?.some(({ key }) => /[A-Z]/.test(key));
++  });
++  if (!isInSelectorMap) {
++    return;
++  }
++  return expressions.flatMap(
++    expression =>
++      findMatchingNodes(expression, selectorMap, shadowId)?.nodes ?? []
++  );
++}
++
+ /**
+  * Find all nodes in A that are also in B.
+  * @param {Mixed[]} a

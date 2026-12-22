@@ -1,0 +1,825 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 7/9] perf: avoid repeated role, visibility, label and
+ text-block work
+
+---
+ lib/checks/label/explicit-evaluate.js         |   5 +-
+ .../label/hidden-explicit-label-evaluate.js   |   5 +-
+ lib/checks/label/multiple-label-evaluate.js   |   5 +-
+ lib/commons/aria/get-role.js                  |  26 +++-
+ lib/commons/dom/get-explicit-labels.js        |  28 ++++
+ lib/commons/dom/is-focusable.js               |  11 +-
+ lib/commons/dom/is-in-text-block.js           | 132 ++++++++++--------
+ lib/commons/dom/is-natively-focusable.js      |   6 +-
+ lib/commons/dom/is-offscreen.js               |  48 +++++--
+ lib/commons/dom/visibility-methods.js         |  37 +++--
+ lib/commons/text/accessible-text-virtual.js   |  13 +-
+ lib/commons/text/is-icon-ligature.js          |  38 ++---
+ lib/commons/text/visible-virtual.js           |   6 +-
+ lib/rules/aria-hidden-focus-matches.js        |  22 +--
+ lib/rules/avoid-inline-spacing-matches.js     |  24 +++-
+ .../label-content-name-mismatch-matches.js    |  14 +-
+ lib/rules/link-in-text-block-matches.js       |   5 +-
+ .../scrollable-region-focusable-matches.js    |   2 +
+ lib/rules/svg-namespace-matches.js            |  17 +--
+ 19 files changed, 284 insertions(+), 160 deletions(-)
+ create mode 100644 lib/commons/dom/get-explicit-labels.js
+
+diff --git a/lib/checks/label/explicit-evaluate.js b/lib/checks/label/explicit-evaluate.js
+index 59b0c123..9cccd85f 100644
+--- a/lib/checks/label/explicit-evaluate.js
++++ b/lib/checks/label/explicit-evaluate.js
+@@ -1,6 +1,6 @@
+ import { getRootNode, isVisibleOnScreen } from '../../commons/dom';
+ import { accessibleText, sanitize } from '../../commons/text';
+-import { escapeSelector } from '../../core/utils';
++import getExplicitLabels from '../../commons/dom/get-explicit-labels';
+ 
+ function explicitEvaluate(node, options, virtualNode) {
+   if (!virtualNode.attr('id')) {
+@@ -11,8 +11,7 @@ function explicitEvaluate(node, options, virtualNode) {
+   }
+ 
+   const root = getRootNode(virtualNode.actualNode);
+-  const id = escapeSelector(virtualNode.attr('id'));
+-  const labels = Array.from(root.querySelectorAll(`label[for="${id}"]`));
++  const labels = getExplicitLabels(root, virtualNode.attr('id'));
+   this.relatedNodes(labels);
+ 
+   if (!labels.length) {
+diff --git a/lib/checks/label/hidden-explicit-label-evaluate.js b/lib/checks/label/hidden-explicit-label-evaluate.js
+index 79bf3bc8..f0c06229 100644
+--- a/lib/checks/label/hidden-explicit-label-evaluate.js
++++ b/lib/checks/label/hidden-explicit-label-evaluate.js
+@@ -1,6 +1,6 @@
+ import { getRootNode, isVisibleToScreenReaders } from '../../commons/dom';
+ import { accessibleTextVirtual } from '../../commons/text';
+-import { escapeSelector } from '../../core/utils';
++import getExplicitLabels from '../../commons/dom/get-explicit-labels';
+ 
+ function hiddenExplicitLabelEvaluate(node, options, virtualNode) {
+   if (virtualNode.hasAttr('id')) {
+@@ -9,8 +9,7 @@ function hiddenExplicitLabelEvaluate(node, options, virtualNode) {
+     }
+ 
+     const root = getRootNode(node);
+-    const id = escapeSelector(virtualNode.attr('id'));
+-    const label = root.querySelector(`label[for="${id}"]`);
++    const [label] = getExplicitLabels(root, virtualNode.attr('id'));
+ 
+     if (label && !isVisibleToScreenReaders(label)) {
+       let name;
+diff --git a/lib/checks/label/multiple-label-evaluate.js b/lib/checks/label/multiple-label-evaluate.js
+index f0e547a3..0fc54e30 100644
+--- a/lib/checks/label/multiple-label-evaluate.js
++++ b/lib/checks/label/multiple-label-evaluate.js
+@@ -4,14 +4,13 @@ import {
+   isVisibleToScreenReaders,
+   getResolvedRefs
+ } from '../../commons/dom';
+-import { escapeSelector } from '../../core/utils';
++import getExplicitLabels from '../../commons/dom/get-explicit-labels';
+ 
+ function multipleLabelEvaluate(node, options, virtualNode) {
+-  const id = escapeSelector(virtualNode.attr('id'));
+   let parent = node.parentNode;
+   let root = getRootNode(node);
+   root = root.documentElement || root;
+-  let labels = Array.from(root.querySelectorAll(`label[for="${id}"]`));
++  let labels = getExplicitLabels(root, virtualNode.attr('id'));
+ 
+   if (labels.length) {
+     // filter out CSS hidden labels because they're fine
+diff --git a/lib/commons/aria/get-role.js b/lib/commons/aria/get-role.js
+index b174383d..1d7a6968 100644
+--- a/lib/commons/aria/get-role.js
++++ b/lib/commons/aria/get-role.js
+@@ -176,7 +176,7 @@ function resolveRole(node, { noImplicit, ...roleOptions } = {}) {
+  * @deprecated noImplicit option is deprecated. Use aria.getExplicitRole instead.
+  */
+ function getRole(node, { noPresentational, ...options } = {}) {
+-  const role = resolveRole(node, options);
++  const role = getResolvedRole(node, options);
+ 
+   if (noPresentational && ['presentation', 'none'].includes(role)) {
+     return null;
+@@ -185,4 +185,28 @@ function getRole(node, { noPresentational, ...options } = {}) {
+   return role;
+ }
+ 
++/**
++ * Resolve the role once per virtual node for each combination of options
++ */
++function getResolvedRole(node, options) {
++  const { vNode } = nodeLookup(node);
++  if (!vNode) {
++    return resolveRole(node, options);
++  }
++
++  const { noImplicit, fallback, abstracts, dpub, chromium } = options;
++  const key =
++    (noImplicit ? 1 : 0) +
++    (fallback ? 2 : 0) +
++    (abstracts ? 4 : 0) +
++    (dpub ? 8 : 0) +
++    (chromium ? 16 : 0);
++
++  const roles = (vNode._resolvedRoles ??= []);
++  if (roles[key] === undefined) {
++    roles[key] = resolveRole(vNode, options);
++  }
++  return roles[key];
++}
++
+ export default getRole;
+diff --git a/lib/commons/dom/get-explicit-labels.js b/lib/commons/dom/get-explicit-labels.js
+new file mode 100644
+index 00000000..9883345a
+--- /dev/null
++++ b/lib/commons/dom/get-explicit-labels.js
+@@ -0,0 +1,28 @@
++import cache from '../../core/base/cache';
++
++/**
++ * Get all label elements that reference an id with the `for` attribute. Labels
++ * are only queried once per root, instead of once for every labelable element.
++ * @param {Document|DocumentFragment|Element} root
++ * @param {String} id
++ * @return {Element[]}
++ */
++export default function getExplicitLabels(root, id) {
++  const labelsByRoot = cache.get('explicitLabelsByRoot', () => new Map());
++
++  let labelsById = labelsByRoot.get(root);
++  if (!labelsById) {
++    labelsById = new Map();
++    labelsByRoot.set(root, labelsById);
++
++    for (const label of Array.from(root.querySelectorAll('label[for]'))) {
++      const htmlFor = label.getAttribute('for');
++      if (!labelsById.has(htmlFor)) {
++        labelsById.set(htmlFor, []);
++      }
++      labelsById.get(htmlFor).push(label);
++    }
++  }
++
++  return [...(labelsById.get(String(id)) ?? [])];
++}
+diff --git a/lib/commons/dom/is-focusable.js b/lib/commons/dom/is-focusable.js
+index 03be0378..79c921a9 100644
+--- a/lib/commons/dom/is-focusable.js
++++ b/lib/commons/dom/is-focusable.js
+@@ -18,12 +18,9 @@ export default function isFocusable(el) {
+     return false;
+   }
+ 
+-  if (focusDisabled(vNode)) {
+-    return false;
+-  } else if (isNativelyFocusable(vNode)) {
+-    return true;
+-  }
+   // check if the tabindex is specified and a parseable number
+-  const tabindex = parseTabindex(vNode.attr('tabindex'));
+-  return tabindex !== null;
++  if (parseTabindex(vNode.attr('tabindex')) !== null) {
++    return !focusDisabled(vNode);
++  }
++  return isNativelyFocusable(vNode);
+ }
+diff --git a/lib/commons/dom/is-in-text-block.js b/lib/commons/dom/is-in-text-block.js
+index ecf1f6a7..d6f582f3 100644
+--- a/lib/commons/dom/is-in-text-block.js
++++ b/lib/commons/dom/is-in-text-block.js
+@@ -1,5 +1,6 @@
+ import getComposedParent from './get-composed-parent';
+ import sanitize from '../text/sanitize';
++import memoize from '../../core/utils/memoize';
+ import { getNodeFromTree, nodeLookup } from '../../core/utils';
+ import getRoleType from '../aria/get-role-type';
+ 
+@@ -29,76 +30,87 @@ function isInTextBlock(
+   }
+ 
+   // Find all the text part of the parent block not in a link, and all the text in a link
+-  const virtualParent = getBlockParent(domNode);
+-  let parentText = '';
+-  let widgetText = '';
+-  let inBrBlock = 0;
+-
+-  // We want to ignore hidden text, and if br / hr is used, only use the section of the parent
+-  // that has the link we're looking at
+-  walkDomNode(virtualParent, currNode => {
+-    if (currNode === virtualParent.actualNode) {
+-      return true; // Skip the element itself
+-    }
+-
+-    // We're already passed it, skip everything else
+-    if (inBrBlock === 2) {
+-      return false;
+-    }
+-
+-    if (currNode.nodeType === 3) {
+-      // Add the text to the parent
+-      parentText += currNode.nodeValue;
+-    }
+-    // Ignore any node that's not an element (or text as above)
+-    if (currNode.nodeType !== 1) {
+-      return;
+-    }
+-
+-    const nodeName = (currNode.nodeName || '').toUpperCase();
+-    if (currNode === domNode) {
+-      inBrBlock = 1;
+-    }
+-    const nodeIsBlock = isBlock(currNode);
+-    // BR and HR elements break the line
+-    if (nodeIsBlock || ['BR', 'HR'].includes(nodeName)) {
+-      if (inBrBlock === 0) {
+-        parentText = '';
+-        widgetText = '';
+-      } else {
+-        inBrBlock = 2;
+-      }
+-
+-      // Don't walk nodes with content not displayed on screen.
+-    }
+-    if (
+-      nodeIsBlock ||
+-      currNode.style.display === 'none' ||
+-      currNode.style.overflow === 'hidden' ||
+-      !['', null, 'none'].includes(currNode.style.float) ||
+-      !['', null, 'relative'].includes(currNode.style.position)
+-    ) {
+-      return false;
+-
+-      // Don't walk widgets, we're only interested in what's not in them.
+-    } else if (getRoleType(currNode) === 'widget') {
+-      // Grab all the text from this element, but don't walk down it's children
+-      widgetText += currNode.textContent;
+-      return false;
+-    }
+-  });
++  const { lines, lastLine } = getLines(getBlockParent(domNode));
++  const line = lines.get(domNode) ?? lastLine;
++  if (line.error) {
++    throw line.error;
++  }
+ 
+-  parentText = sanitize(parentText);
++  const parentText = sanitize(line.parentText);
+   if (noLengthCompare) {
+     return parentText.length !== 0;
+   }
+ 
+-  widgetText = sanitize(widgetText);
++  const widgetText = sanitize(line.widgetText);
+   return parentText.length > widgetText.length;
+ }
+ 
+ export default isInTextBlock;
+ 
++/**
++ * Collect the text of each line of a block. Blocks, br and hr elements end a
++ * line. The block is walked once, instead of once for every element in it.
++ *
++ * @param  {VirtualNode} blockVNode
++ * @return {Object} lines: Map of visited elements and the line they are on
++ */
++const getLines = memoize(
++  function getLinesMemoized(blockVNode) {
++    const lines = new Map();
++    let line = { parentText: '', widgetText: '' };
++
++    // We want to ignore hidden text, and if br / hr is used, only use the section of the parent
++    // that has the link we're looking at
++    try {
++      walkDomNode(blockVNode, currNode => {
++        if (currNode === blockVNode.actualNode) {
++          return true; // Skip the element itself
++        }
++
++        if (currNode.nodeType === 3) {
++          // Add the text to the parent
++          line.parentText += currNode.nodeValue;
++        }
++        // Ignore any node that's not an element (or text as above)
++        if (currNode.nodeType !== 1) {
++          return;
++        }
++
++        lines.set(currNode, line);
++        const nodeName = (currNode.nodeName || '').toUpperCase();
++        const nodeIsBlock = isBlock(currNode);
++        // BR and HR elements break the line
++        if (nodeIsBlock || ['BR', 'HR'].includes(nodeName)) {
++          line = { parentText: '', widgetText: '' };
++        }
++
++        // Don't walk nodes with content not displayed on screen.
++        if (
++          nodeIsBlock ||
++          currNode.style.display === 'none' ||
++          currNode.style.overflow === 'hidden' ||
++          !['', null, 'none'].includes(currNode.style.float) ||
++          !['', null, 'relative'].includes(currNode.style.position)
++        ) {
++          return false;
++
++          // Don't walk widgets, we're only interested in what's not in them.
++        } else if (getRoleType(currNode) === 'widget') {
++          // Grab all the text from this element, but don't walk down it's children
++          line.widgetText += currNode.textContent;
++          return false;
++        }
++      });
++    } catch (error) {
++      // only elements on the line that could not be read are affected
++      line.error = error;
++    }
++
++    return { lines, lastLine: line };
++  },
++  { primitive: true }
++);
++
+ function isBlock(node) {
+   const { vNode } = nodeLookup(node);
+   const display = vNode.getComputedStylePropertyValue('display');
+diff --git a/lib/commons/dom/is-natively-focusable.js b/lib/commons/dom/is-natively-focusable.js
+index 906ba34e..3be95ddf 100644
+--- a/lib/commons/dom/is-natively-focusable.js
++++ b/lib/commons/dom/is-natively-focusable.js
+@@ -13,10 +13,10 @@ import focusDisabled from './focus-disabled';
+ function isNativelyFocusable(el) {
+   const { vNode } = nodeLookup(el);
+ 
+-  if (!vNode || focusDisabled(vNode)) {
+-    return false;
+-  }
++  return !!vNode && isFocusableElement(vNode) && !focusDisabled(vNode);
++}
+ 
++function isFocusableElement(vNode) {
+   switch (vNode.props.nodeName) {
+     case 'a':
+     case 'area':
+diff --git a/lib/commons/dom/is-offscreen.js b/lib/commons/dom/is-offscreen.js
+index 4883be56..f6f1706b 100644
+--- a/lib/commons/dom/is-offscreen.js
++++ b/lib/commons/dom/is-offscreen.js
+@@ -1,6 +1,7 @@
+ import getComposedParent from './get-composed-parent';
+-import getElementCoordinates from './get-element-coordinates';
++import getScrollOffset from './get-scroll-offset';
+ import getViewportSize from './get-viewport-size';
++import cache from '../../core/base/cache';
+ import { nodeLookup } from '../../core/utils';
+ import isFixedPosition from './is-fixed-position';
+ 
+@@ -18,6 +19,12 @@ function noParentScrolled(element, offset) {
+   return true;
+ }
+ 
++function getDocumentDirection() {
++  return window
++    .getComputedStyle(document.body || document.documentElement)
++    .getPropertyValue('direction');
++}
++
+ /**
+  * Determines if element is off screen
+  * @method isOffscreen
+@@ -38,15 +45,24 @@ function isOffscreen(element, { isAncestor } = {}) {
+     return undefined;
+   }
+ 
+-  const docElement = document.documentElement;
+-  const styl = window.getComputedStyle(domNode);
+-  const dir = window
+-    .getComputedStyle(document.body || docElement)
+-    .getPropertyValue('direction');
+-  const isFixed = isFixedPosition(domNode);
+-  const coords = isFixed
+-    ? domNode.getBoundingClientRect()
+-    : getElementCoordinates(domNode);
++  const isFixed = isFixedPosition(element);
++  // virtual nodes are measured once per run
++  const isVirtual = element !== domNode;
++  const rect = isVirtual
++    ? element.boundingClientRect
++    : domNode.getBoundingClientRect();
++  let offset = { left: 0, top: 0 };
++  if (!isFixed) {
++    offset = isVirtual
++      ? cache.get('documentScrollOffset', () => getScrollOffset(document))
++      : getScrollOffset(document);
++  }
++  const coords = {
++    top: rect.top + offset.top,
++    right: rect.right + offset.left,
++    bottom: rect.bottom + offset.top,
++    left: rect.left + offset.left
++  };
+ 
+   // Consider 0 height/ width elements at origin visible
+   if (coords.top === 0 && coords.bottom === 0) {
+@@ -58,7 +74,8 @@ function isOffscreen(element, { isAncestor } = {}) {
+ 
+   if (
+     coords.bottom <= 0 &&
+-    (noParentScrolled(domNode, coords.bottom) || styl.position === 'absolute')
++    (noParentScrolled(domNode, coords.bottom) ||
++      window.getComputedStyle(domNode).position === 'absolute')
+   ) {
+     return true;
+   }
+@@ -68,12 +85,15 @@ function isOffscreen(element, { isAncestor } = {}) {
+     return true; // Positioned below the viewport
+   }
+ 
+-  const rightEdge = Math.max(docElement.scrollWidth, viewportSize.width);
+-  if ((isFixed || dir === 'rtl') && coords.left >= rightEdge) {
++  if (
++    coords.left >= viewportSize.width &&
++    coords.left >= document.documentElement.scrollWidth &&
++    (isFixed || getDocumentDirection() === 'rtl')
++  ) {
+     return true; // Positioned right of the viewport, preventing right scrolling
+   }
+ 
+-  if ((isFixed || dir === 'ltr') && coords.right <= 0) {
++  if (coords.right <= 0 && (isFixed || getDocumentDirection() === 'ltr')) {
+     return true; // Positioned left of the viewport, preventing left scrolling
+   }
+ 
+diff --git a/lib/commons/dom/visibility-methods.js b/lib/commons/dom/visibility-methods.js
+index 6f7d43f7..6beee077 100644
+--- a/lib/commons/dom/visibility-methods.js
++++ b/lib/commons/dom/visibility-methods.js
+@@ -91,12 +91,28 @@ export function opacityHidden(vNode) {
+   return vNode.getComputedStylePropertyValue('opacity') === '0';
+ }
+ 
++/**
++ * Determine if an element is a scroll container. This is much cheaper than
++ * `getScroll` as it doesn't measure the element.
++ * @param {VirtualNode} vNode
++ * @return {Boolean}
++ */
++export function hasScrollableOverflow(vNode) {
++  // the shorthand contains the value of both axes, e.g. "hidden auto"
++  const overflow = vNode.getComputedStylePropertyValue('overflow');
++  return overflow.includes('auto') || overflow.includes('scroll');
++}
++
+ /**
+  * Determine if an element is hidden by using scroll and dimensions
+  * @param {VirtualNode} vNode
+  * @return {Boolean}
+  */
+ export function scrollHidden(vNode) {
++  if (!hasScrollableOverflow(vNode)) {
++    return false;
++  }
++
+   const scroll = getScroll(vNode.actualNode);
+   const elHeight = parseInt(vNode.getComputedStylePropertyValue('height'));
+   const elWidth = parseInt(vNode.getComputedStylePropertyValue('width'));
+@@ -159,22 +175,23 @@ export function overflowHidden(vNode, { isAncestor } = {}) {
+  * @return {Boolean}
+  */
+ export function clipHidden(vNode) {
+-  const matchesClip = vNode
+-    .getComputedStylePropertyValue('clip')
+-    .match(clipRegex);
+-  const matchesClipPath = vNode
+-    .getComputedStylePropertyValue('clip-path')
+-    .match(clipPathRegex);
+-  if (matchesClip && matchesClip.length === 5) {
+-    const position = vNode.getComputedStylePropertyValue('position');
+-    // clip is only applied to absolutely positioned elements
+-    if (['fixed', 'absolute'].includes(position)) {
++  // clip is only applied to absolutely positioned elements
++  const position = vNode.getComputedStylePropertyValue('position');
++  if (['fixed', 'absolute'].includes(position)) {
++    const matchesClip = vNode
++      .getComputedStylePropertyValue('clip')
++      .match(clipRegex);
++    if (matchesClip) {
+       return (
+         matchesClip[3] - matchesClip[1] <= 0 &&
+         matchesClip[2] - matchesClip[4] <= 0
+       );
+     }
+   }
++
++  const matchesClipPath = vNode
++    .getComputedStylePropertyValue('clip-path')
++    .match(clipPathRegex);
+   if (matchesClipPath) {
+     const type = matchesClipPath[1];
+     const value = parseInt(matchesClipPath[2], 10);
+diff --git a/lib/commons/text/accessible-text-virtual.js b/lib/commons/text/accessible-text-virtual.js
+index 597f07ee..907b8362 100644
+--- a/lib/commons/text/accessible-text-virtual.js
++++ b/lib/commons/text/accessible-text-virtual.js
+@@ -19,7 +19,18 @@ import { nativelyHidden } from '../dom/visibility-methods';
+  * @property {Bool} inLabelledByContext
+  * @return {string}
+  */
+-export default function accessibleTextVirtual(virtualNode, context = {}) {
++export default function accessibleTextVirtual(virtualNode, context) {
++  // without a context the result only depends on the node
++  if (!context && virtualNode) {
++    return (virtualNode._accessibleText ??= computeAccessibleText(
++      virtualNode,
++      {}
++    ));
++  }
++  return computeAccessibleText(virtualNode, context ?? {});
++}
++
++function computeAccessibleText(virtualNode, context) {
+   context = prepareContext(virtualNode, context);
+ 
+   // Step 2A, check visibility
+diff --git a/lib/commons/text/is-icon-ligature.js b/lib/commons/text/is-icon-ligature.js
+index 428117f0..6489802f 100644
+--- a/lib/commons/text/is-icon-ligature.js
++++ b/lib/commons/text/is-icon-ligature.js
+@@ -1,4 +1,3 @@
+-import sanitize from './sanitize';
+ import hasUnicode from './has-unicode';
+ import cache from '../../core/base/cache';
+ 
+@@ -76,26 +75,15 @@ export default function isIconLigature(
+    */
+   const nodeValue = textVNode.actualNode.nodeValue.trim();
+ 
+-  // text with unicode or non-bmp letters cannot be ligature icons
+-  if (
+-    !sanitize(nodeValue) ||
+-    hasUnicode(nodeValue, { emoji: true, nonBmp: true })
+-  ) {
++  if (!nodeValue) {
+     return false;
+   }
+ 
+-  const canvasContext = cache.get('canvasContext', () =>
+-    document
+-      .createElement('canvas')
+-      .getContext('2d', { willReadFrequently: true })
+-  );
+-  const canvas = canvasContext.canvas;
+-
+   // keep track of each font encountered and the number of times it shows up
+   // as a ligature.
+   const fonts = cache.get('fonts', () => ({}));
+-  const style = window.getComputedStyle(textVNode.parent.actualNode);
+-  const fontFamily = style.getPropertyValue('font-family');
++  const fontFamily =
++    textVNode.parent.getComputedStylePropertyValue('font-family');
+ 
+   if (!fonts[fontFamily]) {
+     fonts[fontFamily] = {
+@@ -105,6 +93,16 @@ export default function isIconLigature(
+   }
+   const font = fonts[fontFamily];
+ 
++  // if the font has never been a ligature assume it's not a ligature font
++  if (font.occurrences >= occurrenceThreshold && font.numLigatures === 0) {
++    return false;
++  }
++
++  // text with unicode or non-bmp letters cannot be ligature icons
++  if (hasUnicode(nodeValue, { emoji: true, nonBmp: true })) {
++    return false;
++  }
++
+   // improve the performance by only comparing the image data of a font a certain number of times
+   // NOTE: This MIGHT cause an issue if someone uses an icon font to render actual text.
+   //   We're leaving this as-is, unless someone reports a false positive over it.
+@@ -113,16 +111,18 @@ export default function isIconLigature(
+     if (font.numLigatures / font.occurrences === 1) {
+       return true;
+     }
+-    // inversely, if it's never been a ligature assume it's not a ligature font
+-    else if (font.numLigatures === 0) {
+-      return false;
+-    }
+ 
+     // we could theoretically get into an odd middle ground scenario in which
+     // the font family is being used as normal text sometimes and as icons
+     // other times. in these cases we would need to always check the text
+     // to know if it's an icon or not
+   }
++  const canvasContext = cache.get('canvasContext', () =>
++    document
++      .createElement('canvas')
++      .getContext('2d', { willReadFrequently: true })
++  );
++  const canvas = canvasContext.canvas;
+   font.occurrences++;
+ 
+   // 30px was chosen to account for common ligatures in normal fonts
+diff --git a/lib/commons/text/visible-virtual.js b/lib/commons/text/visible-virtual.js
+index 5348b014..b45da35d 100644
+--- a/lib/commons/text/visible-virtual.js
++++ b/lib/commons/text/visible-virtual.js
+@@ -32,8 +32,8 @@ function visibleVirtual(element, screenReader, noRecursing, options = {}) {
+ 
+   // if the element does not have an actual node treat it as if
+   // it is visible
+-  const visible =
+-    !element.actualNode || (element.actualNode && visibleMethod(element));
++  let visible = element.actualNode ? undefined : true;
++  const isVisible = () => (visible ??= visibleMethod(element));
+ 
+   const {
+     ignoreIconLigature,
+@@ -47,7 +47,7 @@ function visibleVirtual(element, screenReader, noRecursing, options = {}) {
+       const { nodeType, nodeValue, nodeName } = child.props;
+       if (nodeType === 3) {
+         // filter on text nodes
+-        if (!nodeValue || !visible) {
++        if (!nodeValue || !isVisible()) {
+           return '';
+         }
+         if (
+diff --git a/lib/rules/aria-hidden-focus-matches.js b/lib/rules/aria-hidden-focus-matches.js
+index 616913ae..1d9305dd 100644
+--- a/lib/rules/aria-hidden-focus-matches.js
++++ b/lib/rules/aria-hidden-focus-matches.js
+@@ -1,19 +1,21 @@
+ import { getAriaValue } from '../commons/aria';
++import { memoize } from '../core/utils';
+ 
+ /**
+  * Only match the outer-most `aria-hidden=true` element
+  * @return {Boolean}
+  */
+ export default function ariaHiddenFocusMatches(node, virtualNode) {
+-  let vNode = virtualNode.parent;
+-  while (vNode) {
+-    const ariaHidden = getAriaValue(vNode, 'aria-hidden').value;
+-    if (ariaHidden === 'true') {
+-      return false;
+-    }
++  return !virtualNode.parent || !isInAriaHidden(virtualNode.parent);
++}
+ 
+-    vNode = vNode.parent;
+-  }
++const isInAriaHidden = memoize(
++  function isInAriaHiddenMemoized(vNode) {
++    if (getAriaValue(vNode, 'aria-hidden').value === 'true') {
++      return true;
++    }
+ 
+-  return true;
+-}
++    return !!vNode.parent && isInAriaHidden(vNode.parent);
++  },
++  { primitive: true }
++);
+diff --git a/lib/rules/avoid-inline-spacing-matches.js b/lib/rules/avoid-inline-spacing-matches.js
+index b31e18c4..0f3ae8a8 100644
+--- a/lib/rules/avoid-inline-spacing-matches.js
++++ b/lib/rules/avoid-inline-spacing-matches.js
+@@ -1,4 +1,5 @@
+-import { visibleVirtual } from '../commons/text';
++import { isVisibleOnScreen } from '../commons/dom';
++import { memoize } from '../core/utils';
+ 
+ /**
+  * Only test elements that have visible text, of their own or in a descendant.
+@@ -9,5 +10,24 @@ import { visibleVirtual } from '../commons/text';
+  * @return {Boolean}
+  */
+ export default function avoidInlineSpacingMatches(node, virtualNode) {
+-  return visibleVirtual(virtualNode) !== '';
++  return hasVisibleText(virtualNode);
+ }
++
++/**
++ * Same outcome as `visibleVirtual(vNode) !== ''`, without having to build the
++ * text of the whole subtree for every matched ancestor
++ */
++const hasVisibleText = memoize(
++  function hasVisibleTextMemoized(vNode) {
++    return vNode.children.some(child => {
++      const { nodeType, nodeName, nodeValue } = child.props;
++      if (nodeType === 3) {
++        return (
++          !!nodeValue?.trim() && (!vNode.actualNode || isVisibleOnScreen(vNode))
++        );
++      }
++      return nodeName !== 'br' && hasVisibleText(child);
++    });
++  },
++  { primitive: true }
++);
+diff --git a/lib/rules/label-content-name-mismatch-matches.js b/lib/rules/label-content-name-mismatch-matches.js
+index b023808f..5eecb144 100644
+--- a/lib/rules/label-content-name-mismatch-matches.js
++++ b/lib/rules/label-content-name-mismatch-matches.js
+@@ -1,8 +1,10 @@
+-import { getRole, arialabelText, arialabelledbyText } from '../commons/aria';
+ import {
+-  getAriaRolesSupportingNameFromContent,
+-  getAriaRolesByType
+-} from '../commons/standards';
++  getRole,
++  getRoleType,
++  arialabelText,
++  arialabelledbyText
++} from '../commons/aria';
++import { getAriaRolesSupportingNameFromContent } from '../commons/standards';
+ import { sanitize, visibleVirtual } from '../commons/text';
+ 
+ function labelContentNameMismatchMatches(node, virtualNode) {
+@@ -18,9 +20,7 @@ function labelContentNameMismatchMatches(node, virtualNode) {
+     return false;
+   }
+ 
+-  const widgetRoles = getAriaRolesByType('widget');
+-  const isWidgetType = widgetRoles.includes(role);
+-  if (!isWidgetType) {
++  if (getRoleType(role) !== 'widget') {
+     return false;
+   }
+ 
+diff --git a/lib/rules/link-in-text-block-matches.js b/lib/rules/link-in-text-block-matches.js
+index 5d6f608c..f94e49ab 100644
+--- a/lib/rules/link-in-text-block-matches.js
++++ b/lib/rules/link-in-text-block-matches.js
+@@ -3,16 +3,15 @@ import { isVisibleOnScreen, isInTextBlock } from '../commons/dom';
+ import { getExplicitRole } from '../commons/aria';
+ 
+ function linkInTextBlockMatches(node) {
+-  const text = sanitize(node.innerText);
+   const role = getExplicitRole(node);
+ 
+   if (role && role !== 'link') {
+     return false;
+   }
+-  if (!text) {
++  if (!isVisibleOnScreen(node)) {
+     return false;
+   }
+-  if (!isVisibleOnScreen(node)) {
++  if (!sanitize(node.innerText)) {
+     return false;
+   }
+ 
+diff --git a/lib/rules/scrollable-region-focusable-matches.js b/lib/rules/scrollable-region-focusable-matches.js
+index 9f1cad3b..edbad33f 100644
+--- a/lib/rules/scrollable-region-focusable-matches.js
++++ b/lib/rules/scrollable-region-focusable-matches.js
+@@ -1,12 +1,14 @@
+ import hasContentVirtual, {
+   hasChildTextNodes
+ } from '../commons/dom/has-content-virtual';
++import { hasScrollableOverflow } from '../commons/dom/visibility-methods';
+ import isComboboxPopup from '../commons/aria/is-combobox-popup';
+ import { querySelectorAll, getScroll } from '../core/utils';
+ 
+ export default function scrollableRegionFocusableMatches(node, virtualNode) {
+   return (
+     // The element scrolls
++    hasScrollableOverflow(virtualNode) &&
+     getScroll(node, 13) !== undefined &&
+     // It's not a combobox popup, which commonly has keyboard focus added
+     isComboboxPopup(virtualNode) === false &&
+diff --git a/lib/rules/svg-namespace-matches.js b/lib/rules/svg-namespace-matches.js
+index 382073b9..5de2860b 100644
+--- a/lib/rules/svg-namespace-matches.js
++++ b/lib/rules/svg-namespace-matches.js
+@@ -1,18 +1,13 @@
+-import { closest } from '../core/utils';
+-
+ function svgNamespaceMatches(node, virtualNode) {
+-  try {
+-    const nodeName = virtualNode.props.nodeName;
+-
+-    if (nodeName === 'svg') {
++  // element is svg namespace if it or any of its ancestors is an svg element
++  let vNode = virtualNode;
++  while (vNode) {
++    if (vNode.props.nodeName === 'svg') {
+       return true;
+     }
+-
+-    // element is svg namespace if its parent is an svg element
+-    return !!closest(virtualNode, 'svg');
+-  } catch {
+-    return false;
++    vNode = vNode.parent;
+   }
++  return false;
+ }
+ 
+ export default svgNamespaceMatches;

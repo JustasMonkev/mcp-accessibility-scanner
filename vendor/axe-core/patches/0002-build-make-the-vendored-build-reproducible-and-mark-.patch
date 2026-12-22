@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 00:08:44 +0200
+Subject: [PATCH 2/9] build: make the vendored build reproducible and mark it
+ as modified
+
+---
+ build/run-build/full-build.mjs | 2 +-
+ lib/intro.stub                 | 3 +++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/build/run-build/full-build.mjs b/build/run-build/full-build.mjs
+index 9dd33240..92164a82 100644
+--- a/build/run-build/full-build.mjs
++++ b/build/run-build/full-build.mjs
+@@ -31,7 +31,7 @@ export async function runFullBuild(parsed) {
+   const ctx = createBuildContext(root);
+   const langs = deriveLangSuffixes(parsed);
+   const pkg = ctx.readJSON('package.json');
+-  const year = new Date().getFullYear();
++  const year = 2026;
+ 
+   step('cleaning outputs');
+   cleanOutputs(ctx);
+diff --git a/lib/intro.stub b/lib/intro.stub
+index f1d9359e..a4fd8f7e 100644
+--- a/lib/intro.stub
++++ b/lib/intro.stub
+@@ -8,6 +8,9 @@
+  * This entire copyright notice must appear in every copy of this file you
+  * distribute or in any file that contains substantial portions of this source
+  * code.
++ *
++ * Modified by mcp-accessibility-scanner. Source of the changes:
++ * https://github.com/JustasMonkev/mcp-accessibility-scanner/tree/main/vendor/axe-core
+  */
+ (function axeFunction (window) {
+   // A window reference is required to access the axe object in a "global".

@@ -1,0 +1,1227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 8/9] perf: build fewer discarded results and skip needless
+ preload waits
+
+---
+ lib/core/base/audit.js                     |  21 ++-
+ lib/core/base/rule.js                      |  18 +-
+ lib/core/public/run-rules.js               |  32 +++-
+ lib/core/utils/drop-extra-passes.js        |  29 +++
+ lib/core/utils/escape-selector.js          |   6 +
+ lib/core/utils/get-element-source.js       |  36 +++-
+ lib/core/utils/get-selector/attr-format.js |  16 +-
+ lib/core/utils/get-selector/bit-index.js   |  25 ++-
+ lib/core/utils/get-selector/generate.js    | 135 ++++++--------
+ lib/core/utils/get-selector/precompute.js  | 194 +++++++++++++--------
+ lib/core/utils/index.js                    |   1 +
+ lib/core/utils/preload-media.js            |  37 +++-
+ lib/rules/no-autoplay-audio.json           |   2 +-
+ test/core/base/audit.js                    |  27 +++
+ test/core/public/run.js                    |  54 ++++++
+ test/core/utils/get-element-source.js      |  55 ++++++
+ test/core/utils/preload-media.js           |  31 ++++
+ 17 files changed, 538 insertions(+), 181 deletions(-)
+ create mode 100644 lib/core/utils/drop-extra-passes.js
+
+diff --git a/lib/core/base/audit.js b/lib/core/base/audit.js
+index e0d51b4a..402131fb 100644
+--- a/lib/core/base/audit.js
++++ b/lib/core/base/audit.js
+@@ -11,6 +11,7 @@ import {
+   ruleShouldRun,
+   performanceTimer,
+   serializeError,
++  select,
+   normalizeRunOptions
+ } from '../utils';
+ import { doT } from '../imports';
+@@ -296,8 +297,8 @@ export default class Audit {
+         });
+         // init a PRELOADER queue to start preloading assets
+         const preloaderQueue = queue();
+-        // defer preload if preload dependent rules exist
+-        if (runLaterRules.length) {
++        // defer preload if preload dependent rules exist, that have something to test
++        if (runLaterRules.some(rule => hasMatchingNode(rule, context))) {
+           preloaderQueue.defer(res => {
+             // handle both success and fail of preload
+             // and resolve, to allow to run all checks
+@@ -650,6 +651,22 @@ function getRulesToRun(rules, context, options) {
+   return splitRules;
+ }
+ 
++/**
++ * Whether anything in the context matches the selector of the rule
++ * @param {Object} rule
++ * @param {Object} context
++ * @return {Boolean}
++ * @private
++ */
++function hasMatchingNode(rule, context) {
++  try {
++    return select(rule.selector, context).length > 0;
++  } catch {
++    // let the rule report the error when it runs
++    return true;
++  }
++}
++
+ /**
+  * Convenience method, that consturcts a rule `run` function that can be deferred
+  * @param {Object} rule rule to be deferred
+diff --git a/lib/core/base/rule.js b/lib/core/base/rule.js
+index 84ef29cf..3c1c8ef0 100644
+--- a/lib/core/base/rule.js
++++ b/lib/core/base/rule.js
+@@ -1,4 +1,5 @@
+ import { createExecutionContext } from './check';
++import cache from './cache';
+ import RuleResult from './rule-result';
+ import {
+   performanceTimer,
+@@ -10,6 +11,7 @@ import {
+   assert,
+   RuleError
+ } from '../utils';
++import { isPassingNode } from '../utils/drop-extra-passes';
+ import { isVisibleToScreenReaders } from '../../commons/dom';
+ import constants from '../constants';
+ import log from '../log';
+@@ -238,6 +240,12 @@ Rule.prototype.run = function run(context, options = {}, resolve, reject) {
+ 
+   const q = queue();
+   const ruleResult = new RuleResult(this);
++  // `after` checks and page level rules need the results of every node
++  const firstPassOnly =
++    cache.get('firstPassOnly') &&
++    !this.pageLevel &&
++    !findAfterChecks(this).length;
++  let firstPass;
+   let nodes;
+ 
+   try {
+@@ -265,7 +273,11 @@ Rule.prototype.run = function run(context, options = {}, resolve, reject) {
+       checkQueue
+         .then(results => {
+           const result = getResult(results);
+-          if (result) {
++          if (result && firstPassOnly && isPassingNode(result)) {
++            if (!firstPass || node.nodeIndex < firstPass.node.nodeIndex) {
++              firstPass = { node, result };
++            }
++          } else if (result) {
+             result.node = new DqElement(node);
+             ruleResult.nodes.push(result);
+ 
+@@ -293,6 +305,10 @@ Rule.prototype.run = function run(context, options = {}, resolve, reject) {
+   });
+ 
+   q.then(() => {
++    if (firstPass) {
++      firstPass.result.node = new DqElement(firstPass.node);
++      ruleResult.nodes.push(firstPass.result);
++    }
+     if (options.performanceTimer) {
+       this._logRulePerformance();
+     }
+diff --git a/lib/core/public/run-rules.js b/lib/core/public/run-rules.js
+index 388aeff9..dd92b6fa 100644
+--- a/lib/core/public/run-rules.js
++++ b/lib/core/public/run-rules.js
+@@ -1,5 +1,9 @@
+ import Context from '../base/context';
++import cache from '../base/cache';
+ import teardown from './teardown';
++import { getReporter } from './reporter';
++import v1Reporter from '../reporters/v1';
++import v2Reporter from '../reporters/v2';
+ import {
+   getSelectorData,
+   queue,
+@@ -7,7 +11,8 @@ import {
+   collectResultsFromFrames,
+   mergeResults,
+   publishMetaData,
+-  finalizeRuleResult
++  finalizeRuleResult,
++  dropExtraPasses
+ } from '../utils';
+ import log from '../log';
+ 
+@@ -31,6 +36,10 @@ export default function runRules(context, options, resolve, reject) {
+ 
+   const q = queue();
+   const audit = axe._audit;
++  const firstPassOnly = context.initiator
++    ? isPassesTruncated(options)
++    : options.firstPassOnly === true;
++  cache.set('firstPassOnly', firstPassOnly);
+ 
+   if (options.performanceTimer) {
+     performanceTimer.auditStart();
+@@ -38,7 +47,8 @@ export default function runRules(context, options, resolve, reject) {
+ 
+   if (context.frames.length && options.iframes !== false) {
+     q.defer((res, rej) => {
+-      collectResultsFromFrames(context, options, 'rules', null, res, rej);
++      const frameOptions = { ...options, firstPassOnly };
++      collectResultsFromFrames(context, frameOptions, 'rules', null, res, rej);
+     });
+   }
+   q.defer((res, rej) => {
+@@ -72,6 +82,9 @@ export default function runRules(context, options, resolve, reject) {
+           );
+           performanceTimer.logMeasures('audit.after');
+         }
++        if (firstPassOnly) {
++          results.forEach(dropExtraPasses);
++        }
+         results.forEach(publishMetaData);
+         results = results.map(finalizeRuleResult);
+       }
+@@ -90,3 +103,18 @@ export default function runRules(context, options, resolve, reject) {
+     reject(e);
+   });
+ }
++
++/**
++ * Whether the reporter only outputs the first passing node of each rule. Other
++ * reporters may be custom or, like `raw`, ignore `resultTypes`.
++ * @param {Object} options
++ * @return {Boolean}
++ */
++function isPassesTruncated({ reporter, resultTypes }) {
++  return (
++    Array.isArray(resultTypes) &&
++    !resultTypes.includes('passes') &&
++    !!reporter &&
++    [v1Reporter, v2Reporter].includes(getReporter(reporter))
++  );
++}
+diff --git a/lib/core/utils/drop-extra-passes.js b/lib/core/utils/drop-extra-passes.js
+new file mode 100644
+index 00000000..5cfb0fc3
+--- /dev/null
++++ b/lib/core/utils/drop-extra-passes.js
+@@ -0,0 +1,29 @@
++/**
++ * Whether a node result ends up in the `passes` group, @see aggregateChecks
++ * @param {Object} nodeResult with unprocessed `any`, `all` and `none` checks
++ * @return {Boolean}
++ */
++export function isPassingNode({ any, all, none }) {
++  return (
++    all.every(({ result }) => result === true) &&
++    none.every(({ result }) => result === false) &&
++    (!any.length || any.some(({ result }) => result === true))
++  );
++}
++
++/**
++ * Remove all but the first passing node of a rule. Only valid when the reporter
++ * truncates `passes`, @see processAggregate
++ * @param {RuleResult} ruleResult with nodes in their final order
++ */
++export default function dropExtraPasses(ruleResult) {
++  let hasPass = false;
++  ruleResult.nodes = ruleResult.nodes.filter(nodeResult => {
++    if (!isPassingNode(nodeResult)) {
++      return true;
++    }
++    const isFirst = !hasPass;
++    hasPass = true;
++    return isFirst;
++  });
++}
+diff --git a/lib/core/utils/escape-selector.js b/lib/core/utils/escape-selector.js
+index dc4bf0d6..577aa258 100644
+--- a/lib/core/utils/escape-selector.js
++++ b/lib/core/utils/escape-selector.js
+@@ -1,3 +1,6 @@
++// Identifiers in which every character stands for itself
++const safeIdentifier = /^-?[a-z_][\w-]*$/i;
++
+ /**
+  * Escapes a property value of a CSS selector
+  * @see https://github.com/mathiasbynens/CSS.escape/
+@@ -8,6 +11,9 @@
+ function escapeSelector(value) {
+   /*eslint no-bitwise: 0, eqeqeq: 0, one-var: 0 */
+   const string = String(value);
++  if (safeIdentifier.test(string)) {
++    return string;
++  }
+   const length = string.length;
+   let index = -1;
+   let codeUnit;
+diff --git a/lib/core/utils/get-element-source.js b/lib/core/utils/get-element-source.js
+index b30354c3..00511d9b 100644
+--- a/lib/core/utils/get-element-source.js
++++ b/lib/core/utils/get-element-source.js
+@@ -22,14 +22,46 @@ export default function getElementSource(
+     return truncate(value, maxLength);
+   }
+ 
+-  const deepStr = getOuterHtml(node);
+-  if (deepStr.length > maxLength) {
++  // Only serialize elements that may be short enough
++  const deepStr = isLongerThan(node, maxLength) ? null : getOuterHtml(node);
++  if (deepStr === null || deepStr.length > maxLength) {
+     return getTruncatedElementSource(node, { maxLength, attrLimit });
+   }
+ 
+   return deepStr;
+ }
+ 
++// Elements whose child nodes are left out of the HTML of the element
++const hidesChildNodes =
++  /^(template|area|base|basefont|bgsound|br|col|embed|frame|hr|img|input|keygen|link|meta|param|source|track|wbr)$/i;
++
++/**
++ * Whether the HTML of an element is certain to be longer than maxLength. Adds up
++ * the least each node contributes, and stops at the first node that exceeds it.
++ * @param  {Element} element the DOM element
++ * @param  {Number} maxLength
++ * @returns {Boolean} false if not certain
++ */
++function isLongerThan(element, maxLength) {
++  const walker = document.createTreeWalker(element);
++  let length = 0;
++  for (let node = element; node; node = walker.nextNode()) {
++    if (node.nodeType !== 1) {
++      // null for a form that has an input named "nodeType"
++      length += node.nodeValue?.length ?? 0;
++    } else if (hidesChildNodes.test(node.localName) && node.hasChildNodes()) {
++      return false;
++    } else {
++      // 2 = opening "<" + closing ">"
++      length += node.localName.length + 2;
++    }
++    if (length > maxLength) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ /**
+  * Gets the outerHTML of an element, using XMLSerializer as fallback for SVG/MathML
+  * @param  {Element} element the DOM element
+diff --git a/lib/core/utils/get-selector/attr-format.js b/lib/core/utils/get-selector/attr-format.js
+index e7743fc0..f0eddbb4 100644
+--- a/lib/core/utils/get-selector/attr-format.js
++++ b/lib/core/utils/get-selector/attr-format.js
+@@ -63,6 +63,7 @@ const attrCharsRegex = /([\\"])/g;
+ // feed) and U+000D terminate the string, producing an invalid selector that
+ // throws in `Element.matches`. Escape each as a CSS numeric escape (`\<hex> `).
+ const controlCharsRegex = /[\u0000-\u001f\u007f]/g;
++const needsEscapeRegex = /[\\"\u0000-\u001f\u007f]/;
+ 
+ /**
+  * Escape an attribute selector string.
+@@ -70,6 +71,9 @@ const controlCharsRegex = /[\u0000-\u001f\u007f]/g;
+  * @return {String}
+  */
+ function escapeAttribute(str) {
++  if (!needsEscapeRegex.test(str)) {
++    return str;
++  }
+   return (
+     str
+       // @see https://www.py4u.net/discuss/286669
+@@ -105,7 +109,7 @@ export function getAttributeNameValue(node, attr) {
+   // Substring match (not equality) catches related URL-carrying
+   // attributes like `xlink:href`, `data-src`, `srcset`, etc. — they
+   // all deserve suffix-form treatment for the same reason `href` does.
+-  if (name.indexOf('href') !== -1 || name.indexOf('src') !== -1) {
++  if (isUrlAttribute(name)) {
+     const friendly = getFriendlyUriEnd(node.getAttribute(name));
+     if (friendly) {
+       return {
+@@ -128,6 +132,16 @@ export function getAttributeNameValue(node, attr) {
+   };
+ }
+ 
++/**
++ * Whether an attribute with this name may get the suffix form.
++ *
++ * @param {String} name
++ * @return {Boolean}
++ */
++export function isUrlAttribute(name) {
++  return name.indexOf('href') !== -1 || name.indexOf('src') !== -1;
++}
++
+ /**
+  * Whether this attribute is eligible to appear in a selector.
+  *
+diff --git a/lib/core/utils/get-selector/bit-index.js b/lib/core/utils/get-selector/bit-index.js
+index 7312199f..6b6ed13b 100644
+--- a/lib/core/utils/get-selector/bit-index.js
++++ b/lib/core/utils/get-selector/bit-index.js
+@@ -288,7 +288,7 @@ export function bitsForFragment(fragment, selectorData, rootId) {
+   };
+ 
+   if (fragment.tag) {
+-    const tagBits = selectorData._tagBits[fragment.tag];
++    const tagBits = selectorData._tagBits(fragment.tag);
+     if (!tagBits) {
+       cachedMatch.bits = null;
+       return null;
+@@ -298,7 +298,7 @@ export function bitsForFragment(fragment, selectorData, rootId) {
+ 
+   if (fragment.classes) {
+     for (let i = 0; i < fragment.classes.length; i++) {
+-      const classBits = selectorData._classBits[fragment.classes[i]];
++      const classBits = selectorData._classBits(fragment.classes[i]);
+       if (!classBits) {
+         cachedMatch.bits = null;
+         return null;
+@@ -309,7 +309,7 @@ export function bitsForFragment(fragment, selectorData, rootId) {
+ 
+   if (fragment.exactAttrs) {
+     for (let i = 0; i < fragment.exactAttrs.length; i++) {
+-      const attrBits = selectorData._attrBits[fragment.exactAttrs[i]];
++      const attrBits = selectorData._attrBits(fragment.exactAttrs[i]);
+       if (!attrBits) {
+         cachedMatch.bits = null;
+         return null;
+@@ -420,13 +420,8 @@ export function indicesForFragment(fragment, selectorData, rootId) {
+  * matching the chain-so-far, return the parents that match `fragment`.
+  *
+  * For each candidate: look up its parent (via `_parentOf`) and keep that
+- * parent if it is in the fragment's match bitmap.
+- *
+- * Writes into a reused `Int32Array` (`selectorData._candidateBuf`) and
+- * returns a view of the filled prefix. Filtering writes behind the read
+- * cursor, so the same buffer can be the source and the destination.
+- * Callers that stash the result (the chain cache) must copy it — the
+- * next call overwrites the buffer.
++ * parent if it is in the fragment's match bitmap. They are collected in a
++ * reused `Int32Array` (`selectorData._candidateBuf`), and copied out of it.
+  *
+  * @param {ArrayLike<Number>} candidateIdxs   candidates from the previous step
+  * @param {Fragment}          parentFragment
+@@ -447,9 +442,9 @@ export function matchingParents(
+ 
+   const parentOf = selectorData._parentOf;
+   const count = candidateIdxs.length;
+-  let dest = selectorData._candidateBuf;
+-  if (!dest || dest.length < count) {
+-    dest = selectorData._candidateBuf = new Int32Array(count);
++  let buffer = selectorData._candidateBuf;
++  if (!buffer || buffer.length < count) {
++    buffer = selectorData._candidateBuf = new Int32Array(count);
+   }
+ 
+   let write = 0;
+@@ -459,8 +454,8 @@ export function matchingParents(
+       continue;
+     }
+     if (parentBits[parent >>> 5] & (1 << (parent & 31))) {
+-      dest[write++] = parent;
++      buffer[write++] = parent;
+     }
+   }
+-  return dest.subarray(0, write);
++  return buffer.slice(0, write);
+ }
+diff --git a/lib/core/utils/get-selector/generate.js b/lib/core/utils/get-selector/generate.js
+index 0c9f1958..af832f71 100644
+--- a/lib/core/utils/get-selector/generate.js
++++ b/lib/core/utils/get-selector/generate.js
+@@ -45,7 +45,7 @@ import {
+  *      candidates, return `:root > <rest>` — the outermost link becomes
+  *      the document itself, which is guaranteed to be unique.
+  *
+- * The `_chainCache` (owned by `candidatesForChain`) makes this fast on
++ * The `_chains` (owned by `extendChain`) make this fast on
+  * repetitive pages: when two different targets pass through the same
+  * chain suffix (e.g. `body > main > table > tr.row`), the second reuses
+  * the first's filtered candidate list instead of redoing the walk.
+@@ -105,23 +105,18 @@ export default function generateSelector(elm, { toRoot = false } = {}) {
+   }
+ 
+   const rootId = selectorData._nodeRecords[targetIdx].rootId;
+-  let candidates = null;
+-  let selector = '';
++  const fragments = [];
++  let chain = getRootChain(selectorData, rootId);
+   let curElm = elm;
+   do {
+     const fragment = computeFragment(curElm, selectorData);
+-    selector = fragment.selectorString + (selector ? ' > ' + selector : '');
+-    candidates = candidatesForChain(
+-      selector,
+-      fragment,
+-      candidates,
+-      selectorData,
+-      rootId
+-    );
++    fragments.unshift(fragment.selectorString);
++    chain = extendChain(chain, fragment, selectorData, rootId);
+     curElm = curElm.parentElement;
+-  } while ((candidates.length > 1 || toRoot) && curElm);
++  } while ((chain.candidates.length > 1 || toRoot) && curElm);
+ 
+-  if (candidates.length !== 1) {
++  const selector = fragments.join(' > ');
++  if (chain.candidates.length !== 1) {
+     return getRootSelector(selector);
+   }
+   return selector;
+@@ -285,89 +280,63 @@ function withNthChildIfNeeded(elm, fragment, selectorData) {
+ }
+ 
+ /**
+- * Candidate list for one chain string: cache hit, first fragment, or
+- * matching parents of the previous list.
++ * Replace the outermost fragment with `:root`. Used when the chain is
++ * still not unique after walking to the document — the document itself
++ * is always unique.
+  *
+- * `prevCandidates` is `null` on the first step (no chain yet). After
+- * that it is the list from the previous, more-specific chain. The
+- * returned array is stored in `_chainCache` so later targets that reach
+- * the same string skip the work.
++ * @param {String} selector
++ * @returns {String}
++ */
++function getRootSelector(selector) {
++  const childPos = selector.indexOf(' > ');
++  if (childPos !== -1) {
++    return ':root' + selector.substring(childPos);
++  }
++  return ':root';
++}
++
++/**
++ * The nodes that match a chain, and the chains with one more ancestor. Later
++ * targets that have the same fragments in their ancestry share these.
+  *
+- * `matchingParents` returns a view of a reused buffer, so the cache
+- * stores a copy. The view itself is returned to the walk so the next
+- * ancestor step can filter it in place.
++ * @typedef {Object} Chain
++ * @property {ArrayLike<Number>|null} candidates  null if the chain is empty
++ * @property {Map<String, Chain>}     parents     by parent `selectorString`
++ */
++
++/**
++ * Prepend a fragment to a chain: the candidates are the nodes that match the
++ * fragment, or the matching parents of the candidates so far.
+  *
+- * @param {String}        selector
++ * @param {Chain}         chain
+  * @param {Fragment}      fragment
+- * @param {ArrayLike<Number>|null} prevCandidates
+  * @param {SelectorData}  selectorData
+  * @param {Number}        rootId
+- * @returns {ArrayLike<Number>}
++ * @returns {Chain}
+  */
+-function candidatesForChain(
+-  selector,
+-  fragment,
+-  prevCandidates,
+-  selectorData,
+-  rootId
+-) {
+-  const rootChain = getRootChainCache(selectorData, rootId);
+-  const cached = rootChain.get(selector);
+-  if (cached !== undefined) {
+-    return cached;
+-  }
+-
+-  if (!prevCandidates) {
+-    const nextCandidates = indicesForFragment(fragment, selectorData, rootId);
+-    rootChain.set(selector, nextCandidates);
+-    return nextCandidates;
++function extendChain(chain, fragment, selectorData, rootId) {
++  let nextChain = chain.parents.get(fragment.selectorString);
++  if (!nextChain) {
++    nextChain = {
++      candidates: chain.candidates
++        ? matchingParents(chain.candidates, fragment, selectorData, rootId)
++        : indicesForFragment(fragment, selectorData, rootId),
++      parents: new Map()
++    };
++    chain.parents.set(fragment.selectorString, nextChain);
+   }
+-
+-  const nextCandidates = matchingParents(
+-    prevCandidates,
+-    fragment,
+-    selectorData,
+-    rootId
+-  );
+-  // View of a reused buffer — copy for the cache, return the view so
+-  // the next ancestor step can filter it in place.
+-  rootChain.set(selector, nextCandidates.slice());
+-  return nextCandidates;
++  return nextChain;
+ }
+ 
+ /**
+- * Per-rootId cache of "chain string → candidate list". Nested so the
+- * inner Map key is just the selector string — otherwise every lookup
+- * would allocate a `rootId + '|' + selector` string, and this runs a lot.
++ * The empty chain of a root, that all chains in that root extend.
+  *
+  * @param {SelectorData} selectorData
+  * @param {Number}       rootId
+- * @returns {Map<String, ArrayLike<Number>>}
+- */
+-function getRootChainCache(selectorData, rootId) {
+-  let chainCache = selectorData._chainCache;
+-  if (!chainCache) {
+-    chainCache = selectorData._chainCache = [];
+-  }
+-  let rootChain = chainCache[rootId];
+-  if (!rootChain) {
+-    rootChain = chainCache[rootId] = new Map();
+-  }
+-  return rootChain;
+-}
+-
+-/**
+- * Replace the outermost fragment with `:root`. Used when the chain is
+- * still not unique after walking to the document — the document itself
+- * is always unique.
+- *
+- * @param {String} selector
+- * @returns {String}
++ * @returns {Chain}
+  */
+-function getRootSelector(selector) {
+-  const childPos = selector.indexOf(' > ');
+-  if (childPos !== -1) {
+-    return ':root' + selector.substring(childPos);
+-  }
+-  return ':root';
++function getRootChain(selectorData, rootId) {
++  selectorData._chains ??= [];
++  selectorData._chains[rootId] ??= { candidates: null, parents: new Map() };
++  return selectorData._chains[rootId];
+ }
+diff --git a/lib/core/utils/get-selector/precompute.js b/lib/core/utils/get-selector/precompute.js
+index 7d7e4b30..dbf96b32 100644
+--- a/lib/core/utils/get-selector/precompute.js
++++ b/lib/core/utils/get-selector/precompute.js
+@@ -1,6 +1,10 @@
+ import escapeSelector from '../escape-selector';
+ import getNodeAttributes from '../get-node-attributes';
+-import { getAttributeNameValue, filterAttributes } from './attr-format';
++import {
++  getAttributeNameValue,
++  filterAttributes,
++  isUrlAttribute
++} from './attr-format';
+ import { getBaseSelector } from './features';
+ import { listToBits } from './bit-index';
+ 
+@@ -84,12 +88,12 @@ import { listToBits } from './bit-index';
+  *
+  * Per-element records:
+  * @property {NodeRecord[]}            _nodeRecords   keyed by nodeIdx
+- * @property {WeakMap<Element, Number>} _elmToIdx     Element → nodeIdx
++ * @property {Map<Element, Number>}    _elmToIdx     Element → nodeIdx
+  *
+  * Bitmap indexes:
+- * @property {Object<String, Uint32Array>} _tagBits     which nodes have this tag
+- * @property {Object<String, Uint32Array>} _classBits   ... this class
+- * @property {Object<String, Uint32Array>} _attrBits    ... this exact-form atnv
++ * @property {function(String): Uint32Array} _tagBits    which nodes have this tag
++ * @property {function(String): Uint32Array} _classBits  ... this class
++ * @property {function(String): Uint32Array} _attrBits   ... this exact-form atnv
+  * @property {Uint32Array[]}               _rootBits    which nodes live in
+  *                                         root N, so selector queries don't
+  *                                         leak across shadow boundaries
+@@ -158,7 +162,13 @@ import { listToBits } from './bit-index';
+  * @property {Map<String, Number[]>}   classLists    nodeIdxs by class name
+  * @property {Map<String, Number[]>}   attrLists     nodeIdxs by exact atnv
+  * @property {Array<Number[]>}         rootLists     nodeIdxs by rootId
+- * @property {Map<Element, Map<Element, Number>>} nthIndexCache
++ * @property {Map<Element, Number>}    nthIndexes    1-indexed position by element
++ *
++ * Pages repeat the same few values, so these are only worked out once:
++ * @property {Map<String, String>}     tags            tag selector by nodeName
++ * @property {Map<String, String>}     escapedClasses  by class name
++ * @property {Map<String, Map<String, Object|null>>} attrSelectors
++ *                                                   by attribute name and value
+  */
+ 
+ /**
+@@ -191,10 +201,10 @@ function createIndexState() {
+       tags: {},
+       attributes: {},
+       _nodeRecords: [],
+-      _elmToIdx: new WeakMap(),
+-      _tagBits: {},
+-      _classBits: {},
+-      _attrBits: {},
++      _elmToIdx: new Map(),
++      _tagBits: null,
++      _classBits: null,
++      _attrBits: null,
+       _rootMap: new Map(),
+       _rootBits: [],
+       _idCounts: [],
+@@ -206,7 +216,10 @@ function createIndexState() {
+     classLists: new Map(),
+     attrLists: new Map(),
+     rootLists: [],
+-    nthIndexCache: new Map()
++    nthIndexes: new Map(),
++    tags: new Map(),
++    escapedClasses: new Map(),
++    attrSelectors: new Map()
+   };
+ }
+ 
+@@ -218,23 +231,14 @@ function createIndexState() {
+  * @param {IndexState} state
+  */
+ function walkFlatTree(domTree, state) {
+-  const roots = Array.isArray(domTree) ? domTree : [domTree];
+-  let currentLevel = roots.slice();
+-  const stack = [];
+-
+-  while (currentLevel.length) {
+-    const current = currentLevel.pop();
+-    const node = current.actualNode;
+-
+-    if (node.querySelectorAll) {
+-      recordFlatTreeElement(node, state);
++  const stack = Array.isArray(domTree) ? domTree.slice() : [domTree];
++  while (stack.length) {
++    const { actualNode, children } = stack.pop();
++    if (actualNode.querySelectorAll) {
++      recordFlatTreeElement(actualNode, state);
+     }
+-    if (current.children.length) {
+-      stack.push(currentLevel);
+-      currentLevel = current.children.slice();
+-    }
+-    while (!currentLevel.length && stack.length) {
+-      currentLevel = stack.pop();
++    for (let i = 0; i < children.length; i++) {
++      stack.push(children[i]);
+     }
+   }
+ }
+@@ -249,7 +253,11 @@ function recordFlatTreeElement(node, state) {
+   const { selectorData } = state;
+   const nodeIdx = selectorData._nodeRecords.length;
+   const parentIdx = parentIdxOf(node, state);
+-  const rootId = ensureRoot(node, state);
++  // a node always shares its root with its parent
++  const rootId =
++    parentIdx === -1
++      ? ensureRoot(node, state)
++      : selectorData._nodeRecords[parentIdx].rootId;
+ 
+   selectorData._elmToIdx.set(node, nodeIdx);
+   selectorData._nodeRecords.push(
+@@ -352,7 +360,7 @@ function indexElement(
+   { parentIdx, rootId, countFeatures },
+   state
+ ) {
+-  const { selectorData, tagLists, rootLists, nthIndexCache } = state;
++  const { selectorData, tagLists, rootLists, tags } = state;
+   const nodeName = node.nodeName;
+   if (countFeatures) {
+     selectorData.tags[nodeName] = (selectorData.tags[nodeName] || 0) + 1;
+@@ -362,7 +370,11 @@ function indexElement(
+   // (`button`, not `BUTTON`). Store both: `nodeName` keys the frequency
+   // map, `tag` keys the bitmap so match-time comparisons need no
+   // case conversion.
+-  const tag = getBaseSelector(node);
++  let tag = tags.get(nodeName);
++  if (tag === undefined) {
++    tag = getBaseSelector(node);
++    tags.set(nodeName, tag);
++  }
+   pushToList(tagLists, tag, nodeIdx);
+ 
+   const classes = collectNodeClasses(node, nodeIdx, countFeatures, state);
+@@ -387,11 +399,7 @@ function indexElement(
+ 
+   rootLists[rootId].push(nodeIdx);
+ 
+-  let nthChild = 0;
+-  const domParent = node.parentNode;
+-  if (domParent && domParent.children) {
+-    nthChild = nthChildMap(domParent, nthIndexCache).get(node) || 0;
+-  }
++  const nthChild = nthIndexOf(node, state.nthIndexes);
+ 
+   return {
+     elm: node,
+@@ -421,12 +429,18 @@ function indexElement(
+  */
+ function collectNodeClasses(node, nodeIdx, countFeatures, state) {
+   const classesForNode = [];
+-  if (!node.classList) {
++  const { classList } = node;
++  if (!classList) {
+     return classesForNode;
+   }
+-  const { selectorData, classLists } = state;
+-  for (const rawClass of node.classList) {
+-    const className = escapeSelector(rawClass);
++  const { selectorData, classLists, escapedClasses } = state;
++  for (let i = 0; i < classList.length; i++) {
++    const rawClass = classList[i];
++    let className = escapedClasses.get(rawClass);
++    if (className === undefined) {
++      className = escapeSelector(rawClass);
++      escapedClasses.set(rawClass, className);
++    }
+     if (countFeatures) {
+       selectorData.classes[className] =
+         (selectorData.classes[className] || 0) + 1;
+@@ -468,12 +482,12 @@ function collectNodeAttrs(node, nodeIdx, countFeatures, state) {
+   const { selectorData, attrLists } = state;
+   const rawAttrs = getNodeAttributes(node);
+   for (let i = 0; i < rawAttrs.length; i++) {
+-    const attr = rawAttrs[i];
+-    const attrSelector = getAttributeNameValue(node, attr);
++    const { name, value } = rawAttrs[i];
++    const attrSelector = getAttrSelector(node, { name, value }, state);
+     if (!attrSelector) {
+       continue;
+     }
+-    const { atnv, isSuffix, rawName, suffix } = attrSelector;
++    const { atnv, isSuffix, rawName, suffix, isFeature } = attrSelector;
+ 
+     if (isSuffix) {
+       // Href/src attributes are selected in CSS by URL suffix (`[href$="X"]`
+@@ -489,7 +503,7 @@ function collectNodeAttrs(node, nodeIdx, countFeatures, state) {
+       if (!urlAttrs) {
+         urlAttrs = {};
+       }
+-      urlAttrs[rawName] = attr.value;
++      urlAttrs[rawName] = value;
+       if (!selectorData._suffixInfo.has(atnv)) {
+         selectorData._suffixInfo.set(atnv, { rawName, suffix });
+       }
+@@ -504,7 +518,7 @@ function collectNodeAttrs(node, nodeIdx, countFeatures, state) {
+     // queried through `_attrBits`, so indexing it would only bloat memory.
+     // Same atnv implies same name+value, so the filter verdict is the
+     // same for every occurrence.
+-    if (filterAttributes(attr)) {
++    if (isFeature) {
+       if (countFeatures) {
+         selectorData.attributes[atnv] =
+           (selectorData.attributes[atnv] || 0) + 1;
+@@ -519,6 +533,39 @@ function collectNodeAttrs(node, nodeIdx, countFeatures, state) {
+   return { urlAttrs, featureAttrs, exactAttrs };
+ }
+ 
++/**
++ * `getAttributeNameValue`, and whether the attribute `isFeature`
++ *
++ * @param {Element}    node
++ * @param {{name: String, value: String}} attr
++ * @param {IndexState} state
++ * @returns {Object|null} null if nothing ever looks the attribute up: it is
++ *                        neither a feature nor matched by its URL suffix
++ */
++function getAttrSelector(node, attr, { attrSelectors }) {
++  const { name, value } = attr;
++  if (isUrlAttribute(name)) {
++    // read from the node, which may have two attributes with this name
++    return {
++      ...getAttributeNameValue(node, attr),
++      isFeature: filterAttributes(attr)
++    };
++  }
++  let byValue = attrSelectors.get(name);
++  if (!byValue) {
++    byValue = new Map();
++    attrSelectors.set(name, byValue);
++  }
++  let attrSelector = byValue.get(value);
++  if (attrSelector === undefined) {
++    attrSelector = filterAttributes(attr)
++      ? { ...getAttributeNameValue(node, attr), isFeature: true }
++      : null;
++    byValue.set(value, attrSelector);
++  }
++  return attrSelector;
++}
++
+ /**
+  * Append `nodeIdx` to the array stored at `map.get(key)`, creating
+  * the array on first use.
+@@ -537,26 +584,27 @@ function pushToList(map, key, nodeIdx) {
+ }
+ 
+ /**
+- * Look up (or build on first use) the `child element -> 1-indexed position`
+- * map for `domParent`. Building it once per parent keeps the sibling walk
+- * linear across a parent with many children; `indexOf` per element would
+- * be O(N^2).
+- *
+- * @param {Element} domParent
+- * @param {Map}     cache        Map<Element, Map<Element, Number>>
+- * @returns {Map<Element, Number>}
++ * 1-indexed position of the element among its siblings, or 0 if it has no
++ * parent. Recording all siblings at once keeps this linear across a parent
++ * with many children; `indexOf` per element would be O(N^2).
++ *
++ * @param {Element} node
++ * @param {Map<Element, Number>} nthIndexes
++ * @returns {Number}
+  */
+-function nthChildMap(domParent, cache) {
+-  let nthMap = cache.get(domParent);
+-  if (!nthMap) {
+-    nthMap = new Map();
+-    const children = domParent.children;
++function nthIndexOf(node, nthIndexes) {
++  const children = node.parentNode?.children;
++  if (!children) {
++    return 0;
++  }
++  if (!nthIndexes.has(node)) {
++    // an input named "children" can take the place of the children of a form
++    nthIndexes.set(node, 0);
+     for (let i = 0; i < children.length; i++) {
+-      nthMap.set(children[i], i + 1);
++      nthIndexes.set(children[i], i + 1);
+     }
+-    cache.set(domParent, nthMap);
+   }
+-  return nthMap;
++  return nthIndexes.get(node);
+ }
+ 
+ /**
+@@ -707,9 +755,9 @@ function buildIndexes(state) {
+   const nodeCount = selectorData._nodeRecords.length;
+   const wordCount = Math.max(1, Math.ceil(nodeCount / 32));
+   selectorData._wordCount = wordCount;
+-  selectorData._tagBits = bitmapsByKey(tagLists, wordCount);
+-  selectorData._classBits = bitmapsByKey(classLists, wordCount);
+-  selectorData._attrBits = bitmapsByKey(attrLists, wordCount);
++  selectorData._tagBits = lazyBitmaps(tagLists, wordCount);
++  selectorData._classBits = lazyBitmaps(classLists, wordCount);
++  selectorData._attrBits = lazyBitmaps(attrLists, wordCount);
+ 
+   selectorData._rootBits = [];
+   for (let rootId = 0; rootId < rootLists.length; rootId++) {
+@@ -724,16 +772,20 @@ function buildIndexes(state) {
+ }
+ 
+ /**
+- * Turn a `key -> nodeIdx[]` map into a `key -> bitmap` lookup table.
++ * Turn a `key -> nodeIdx[]` map into a `key -> bitmap` lookup function. Most
++ * keys are never looked up, so bitmaps are only built when they are.
+  *
+  * @param {Map<String, Number[]>} nodeIdxsByKey
+  * @param {Number}                wordCount
+- * @returns {Object<String, Uint32Array>}
++ * @returns {function(String): Uint32Array|undefined}
+  */
+-function bitmapsByKey(nodeIdxsByKey, wordCount) {
+-  const bitmaps = {};
+-  for (const [key, nodeIdxs] of nodeIdxsByKey) {
+-    bitmaps[key] = listToBits(nodeIdxs, wordCount);
+-  }
+-  return bitmaps;
++function lazyBitmaps(nodeIdxsByKey, wordCount) {
++  const bitmaps = new Map();
++  return key => {
++    const nodeIdxs = nodeIdxsByKey.get(key);
++    if (nodeIdxs && !bitmaps.has(key)) {
++      bitmaps.set(key, listToBits(nodeIdxs, wordCount));
++    }
++    return bitmaps.get(key);
++  };
+ }
+diff --git a/lib/core/utils/index.js b/lib/core/utils/index.js
+index 9a574fef..89bb01e6 100644
+--- a/lib/core/utils/index.js
++++ b/lib/core/utils/index.js
+@@ -17,6 +17,7 @@ export { default as contains } from './contains';
+ export { default as cssParser } from './css-parser';
+ export { default as deepMerge } from './deep-merge';
+ export { default as DqElement } from './dq-element';
++export { default as dropExtraPasses } from './drop-extra-passes';
+ export { default as matchesSelector } from './element-matches';
+ export { default as escapeSelector } from './escape-selector';
+ export { default as extendMetaData } from './extend-meta-data';
+diff --git a/lib/core/utils/preload-media.js b/lib/core/utils/preload-media.js
+index 65187205..8e8fb39f 100644
+--- a/lib/core/utils/preload-media.js
++++ b/lib/core/utils/preload-media.js
+@@ -74,9 +74,17 @@ function preloadMedia({ treeRoot = axe._tree[0] }) {
+     }
+   );
+ 
+-  return Promise.all(
+-    mediaVirtualNodes.map(({ actualNode }) => isMediaElementReady(actualNode))
+-  );
++  const elms = mediaVirtualNodes.map(({ actualNode }) => actualNode);
++  const allReady = Promise.all(elms.map(isMediaElementReady));
++  if (!elms.length) {
++    return allReady;
++  }
++  // If nothing loads, reject like the timeout of `preload` would. If something
++  // does, that keeps playing until the timeout, which the rule takes into account
++  const allFailed = Promise.all(elms.map(hasMediaElementFailed)).then(() => {
++    throw new Error('No media has a source that loads');
++  });
++  return Promise.race([allReady, allFailed]);
+ }
+ 
+ export default preloadMedia;
+@@ -107,3 +115,26 @@ function isMediaElementReady(elm) {
+     elm.addEventListener('loadedmetadata', onMediaReady);
+   });
+ }
++
++/**
++ * Resolves once the browser has given up on loading a media element
++ * @param {HTMLMediaElement} elm elm
++ * @returns {Promise}
++ */
++function hasMediaElementFailed(elm) {
++  return new Promise(resolve => {
++    // The delay is for the browser to try the next <source>, or to start loading
++    function onError() {
++      setTimeout(() => {
++        if (elm.networkState === elm.NETWORK_NO_SOURCE) {
++          elm.removeEventListener('error', onError, true);
++          resolve();
++        }
++      }, 50);
++    }
++
++    // capture, because the events of <source> elements do not bubble
++    elm.addEventListener('error', onError, true);
++    onError();
++  });
++}
+diff --git a/lib/rules/no-autoplay-audio.json b/lib/rules/no-autoplay-audio.json
+index 72d81473..a82c17b3 100644
+--- a/lib/rules/no-autoplay-audio.json
++++ b/lib/rules/no-autoplay-audio.json
+@@ -2,7 +2,7 @@
+   "id": "no-autoplay-audio",
+   "impact": "moderate",
+   "excludeHidden": false,
+-  "selector": "audio[autoplay], video[autoplay]",
++  "selector": "audio[autoplay]:not([muted], [paused]), video[autoplay]:not([muted], [paused])",
+   "matches": "no-autoplay-audio-matches",
+   "reviewOnFail": true,
+   "tags": [
+diff --git a/test/core/base/audit.js b/test/core/base/audit.js
+index 5983829f..810183d6 100644
+--- a/test/core/base/audit.js
++++ b/test/core/base/audit.js
+@@ -667,6 +667,33 @@ describe('Audit', () => {
+       );
+     });
+ 
++    [
++      { selector: 'audio[autoplay]', times: 0 },
++      { selector: 'input', times: 1 }
++    ].forEach(({ selector, times }) => {
++      it(`should preload ${times} times for a rule that selects ${selector}`, done => {
++        fixture.innerHTML = '<input aria-label="yo" type="text">';
++        const createDocument = sinon.spy(
++          document.implementation,
++          'createHTMLDocument'
++        );
++        audit = new Audit();
++        audit.addRule({ id: 'preload1', selector, preload: true });
++        axe.setup(fixture);
++        audit.run(
++          { include: [axe._tree[0]] },
++          { preload: { assets: ['cssom'] } },
++          results => {
++            createDocument.restore();
++            assert.lengthOf(results, 1);
++            assert.equal(createDocument.callCount, times);
++            done();
++          },
++          done
++        );
++      });
++    });
++
+     it.skip('should run rules (that do not need preload) and preload assets simultaneously', done => {
+       /**
+        * Note:
+diff --git a/test/core/public/run.js b/test/core/public/run.js
+index 7e3c7831..ed8f075d 100644
+--- a/test/core/public/run.js
++++ b/test/core/public/run.js
+@@ -566,4 +566,58 @@ describe('axe.run iframes', () => {
+     frame.src = '../mock/frames/with-echo-axe.html';
+     fixture.appendChild(frame);
+   });
++
++  describe('with resultTypes', () => {
++    const html = axe.testUtils.html;
++    const violations = { resultTypes: ['violations'] };
++
++    beforeEach(() => {
++      const checks = [
++        { id: 'is-ok', evaluate: node => node.className === 'ok' },
++        { id: 'is-bad', evaluate: node => node.className === 'bad' },
++        { id: 'always', evaluate: () => true },
++        {
++          id: 'last-only',
++          evaluate: () => true,
++          after: results => results.slice(-1)
++        }
++      ];
++      const selector = '#fixture p';
++      axe._load({
++        rules: [
++          { id: 'any', selector, any: ['is-bad', 'is-ok'] },
++          { id: 'all', selector, all: ['is-ok'] },
++          { id: 'none', selector, none: ['is-bad'] },
++          { id: 'review', selector, any: ['is-ok'], reviewOnFail: true },
++          { id: 'after', selector, any: ['last-only'] },
++          { id: 'page', selector, any: ['always'], pageLevel: true }
++        ],
++        checks
++      });
++      fixture.innerHTML = html`
++        <p class="bad">1</p>
++        <p class="ok">2</p>
++        <p class="ok">3</p>
++        <p>4</p>
++        <p class="ok">5</p>
++      `;
++    });
++
++    it('returns the same as without, but for one node per omitted type', async () => {
++      const expected = await axe.run();
++      const results = await axe.run(violations);
++      assert.lengthOf(expected.passes, 6);
++      for (const type of ['passes', 'incomplete']) {
++        expected[type].forEach(rule => rule.nodes.splice(1));
++      }
++      for (const type of ['violations', 'passes', 'incomplete']) {
++        assert.deepEqual(results[type], expected[type], type);
++      }
++    });
++
++    it('gives all nodes to reporters that do not truncate', async () => {
++      const results = await axe.run({ ...violations, reporter: 'raw' });
++      assert.lengthOf(results.find(({ id }) => id === 'none').passes, 4);
++    });
++  });
+ });
+diff --git a/test/core/utils/get-element-source.js b/test/core/utils/get-element-source.js
+index 581cef46..be879ee0 100644
+--- a/test/core/utils/get-element-source.js
++++ b/test/core/utils/get-element-source.js
+@@ -243,4 +243,59 @@ describe('axe.utils.getElementSource', () => {
+       assert.equal(result, '<div class="foo" id="target">');
+     });
+   });
++
++  describe('without serializing', () => {
++    function countOuterHtmlReads(element) {
++      const { get } = Object.getOwnPropertyDescriptor(
++        Element.prototype,
++        'outerHTML'
++      );
++      const counter = { reads: 0 };
++      Object.defineProperty(element, 'outerHTML', {
++        get() {
++          counter.reads++;
++          return get.call(this);
++        }
++      });
++      return counter;
++    }
++
++    [
++      ['elements', '<br>'.repeat(100)],
++      ['text', 'x'.repeat(301)],
++      ['comments', `<!--${'x'.repeat(301)}-->`],
++      ['text after an element', `<b></b>${'x'.repeat(301)}`]
++    ].forEach(([name, content]) => {
++      it(`truncates an element with too many ${name}`, () => {
++        const target = queryFixture(
++          `<div id="target">${content}</div>`
++        ).actualNode;
++        const counter = countOuterHtmlReads(target);
++        assert.equal(getElementSource(target), '<div id="target">');
++        assert.equal(counter.reads, 0);
++      });
++    });
++
++    it('does not count child nodes that are not part of the HTML', () => {
++      const target = queryFixture(
++        '<div id="target"><br><template></template></div>'
++      ).actualNode;
++      for (const child of target.children) {
++        child.append('x'.repeat(301));
++      }
++      assert.equal(
++        getElementSource(target),
++        '<div id="target"><br><template></template></div>'
++      );
++    });
++
++    it('works with a form that has inputs named after node properties', () => {
++      const target = queryFixture(
++        html`<div id="target">
++          <form><input name="nodeType" /><input name="localName" /></form>
++        </div>`
++      ).actualNode;
++      assert.equal(getElementSource(target), target.outerHTML);
++    });
++  });
+ });
+diff --git a/test/core/utils/preload-media.js b/test/core/utils/preload-media.js
+index 1db2441e..1f92b7ed 100644
+--- a/test/core/utils/preload-media.js
++++ b/test/core/utils/preload-media.js
+@@ -80,4 +80,35 @@ describe('axe.utils.preloadMedia', () => {
+     assert.isTrue(result[1].readyState > 0);
+     assert.equal(Math.round(result[1].duration), 14);
+   });
++
++  it('rejects when no media node has a source that loads', async () => {
++    fixtureSetup(html`
++      <audio src="/test/assets/missing.mp3" autoplay="true"></audio>
++      <video autoplay="true">
++        <source src="/test/assets/missing.mp4" type="video/mp4" />
++        <source src="/test/assets/missing.webm" type="video/webm" />
++      </video>
++    `);
++
++    let error;
++    try {
++      await axe.utils.preloadMedia({ treeRoot: axe._tree[0] });
++    } catch (e) {
++      error = e;
++    }
++    assert.include(error?.message, 'No media has a source that loads');
++  });
++
++  it('keeps waiting when only some media nodes have a source that loads', async () => {
++    fixtureSetup(html`
++      <audio src="/test/assets/moon-speech.mp3" autoplay="true"></audio>
++      <audio src="/test/assets/missing.mp3" autoplay="true"></audio>
++    `);
++
++    const result = await Promise.race([
++      axe.utils.preloadMedia({ treeRoot: axe._tree[0] }),
++      new Promise(resolve => setTimeout(resolve, 500, 'waiting'))
++    ]);
++    assert.equal(result, 'waiting');
++  });
+ });

@@ -20,6 +20,16 @@ Adapted code has been modified to:
 - Integrate with axe-core accessibility scanning
 - Work with existing Playwright instances rather than spawning new ones
 
+### axe-core
+- Copyright (c) 2015 - 2026 Deque Systems, Inc.
+- Licensed under the Mozilla Public License 2.0
+- Original source: https://github.com/dequelabs/axe-core/tree/v4.14.0
+
+`vendor/axe-core/axe.min.cjs` is a modified build of axe-core. The modifications are in
+`vendor/axe-core/patches`, which this package includes, and are also under the MPL 2.0. See
+`vendor/axe-core/LICENSE` for the license and `vendor/axe-core/LICENSE-3RD-PARTY.txt` for the
+libraries that the build includes.
+
 ### pi
 - Copyright (c) 2025 Mario Zechner
 - Licensed under the MIT License

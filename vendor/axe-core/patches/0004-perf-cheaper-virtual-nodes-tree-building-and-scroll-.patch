@@ -1,0 +1,448 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 4/9] perf: cheaper virtual nodes, tree building and scroll
+ checks
+
+---
+ .../dom/reduce-to-elements-below-floating.js  |   7 +-
+ lib/core/base/virtual-node/virtual-node.js    | 122 +++++++++---------
+ lib/core/utils/get-flattened-tree.js          | 117 +++++------------
+ lib/core/utils/get-node-from-tree.js          |   3 +-
+ lib/core/utils/get-scroll.js                  |  10 ++
+ 5 files changed, 113 insertions(+), 146 deletions(-)
+
+diff --git a/lib/commons/dom/reduce-to-elements-below-floating.js b/lib/commons/dom/reduce-to-elements-below-floating.js
+index 00021ad0..4c143149 100644
+--- a/lib/commons/dom/reduce-to-elements-below-floating.js
++++ b/lib/commons/dom/reduce-to-elements-below-floating.js
+@@ -19,9 +19,10 @@ function reduceToElementsBelowFloating(elements, targetNode) {
+       targetFound = true;
+     }
+ 
+-    const style = window.getComputedStyle(currentNode);
+-
+-    if (!targetFound && floatingPositions.indexOf(style.position) !== -1) {
++    if (
++      !targetFound &&
++      floatingPositions.includes(window.getComputedStyle(currentNode).position)
++    ) {
+       //Target was not found yet, so it must be under this floating thing (and will not always be under it)
+       finalElements = [];
+       continue;
+diff --git a/lib/core/base/virtual-node/virtual-node.js b/lib/core/base/virtual-node/virtual-node.js
+index 089f83c5..97733798 100644
+--- a/lib/core/base/virtual-node/virtual-node.js
++++ b/lib/core/base/virtual-node/virtual-node.js
+@@ -5,6 +5,10 @@ import cache from '../cache';
+ 
+ let nodeIndex = 0;
+ 
++// Style property name -> index into the `_styles` array of every virtual node.
++// One short array per node is much smaller than an object keyed by property.
++const styleSlots = new Map();
++
+ export default class VirtualNode extends AbstractVirtualNode {
+   /**
+    * Wrap the real node and provide list of the flattened children
+@@ -26,7 +30,9 @@ export default class VirtualNode extends AbstractVirtualNode {
+ 
+     this._isHidden = null; // will be populated by axe.utils.isHidden
+     this._cache = {};
+-    this._isXHTML = isXHTML(node.ownerDocument);
++    this._styles = null;
++    this._computedStyle = null;
++    this._isXHTML = parent?._isXHTML ?? isXHTML(node.ownerDocument);
+ 
+     // we will normalize the type prop for inputs by looking strictly
+     // at the attribute and not what the browser resolves the type
+@@ -42,37 +48,13 @@ export default class VirtualNode extends AbstractVirtualNode {
+       this._type = type;
+     }
+ 
+-    if (cache.get('nodeMap')) {
+-      cache.get('nodeMap').set(node, this);
+-    }
++    cache.get('nodeMap')?.set(node, this);
+   }
+ 
+   // abstract Node properties so we can run axe in DOM-less environments.
+   // add to the prototype so memory is shared across all virtual nodes
+   get props() {
+-    if (!this._cache.hasOwnProperty('props')) {
+-      const { nodeType, nodeName, id, nodeValue } = this.actualNode;
+-
+-      this._cache.props = {
+-        nodeType,
+-        nodeName: this._isXHTML ? nodeName : nodeName.toLowerCase(),
+-        id,
+-        type: this._type,
+-        nodeValue
+-      };
+-
+-      // We avoid reading these on node types where they won't be relevant
+-      // to work around issues like #4316.
+-      if (nodeType === 1) {
+-        this._cache.props.multiple = this.actualNode.multiple;
+-        this._cache.props.value = this.actualNode.value;
+-        this._cache.props.selected = this.actualNode.selected;
+-        this._cache.props.checked = this.actualNode.checked;
+-        this._cache.props.indeterminate = this.actualNode.indeterminate;
+-      }
+-    }
+-
+-    return this._cache.props;
++    return this._cache.props ?? (this._cache.props = createProps(this));
+   }
+ 
+   /**
+@@ -106,25 +88,10 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {String[]}
+    */
+   get attrNames() {
+-    if (!this._cache.hasOwnProperty('attrNames')) {
+-      let attrs;
+-
+-      // eslint-disable-next-line no-restricted-syntax
+-      if (this.actualNode.attributes instanceof window.NamedNodeMap) {
+-        // eslint-disable-next-line no-restricted-syntax
+-        attrs = this.actualNode.attributes;
+-      }
+-      // if the attributes property is not of type NamedNodeMap
+-      // then the DOM has been clobbered. E.g. <form><input name="attributes"></form>.
+-      // We can clone the node to isolate it and then return
+-      // the attributes
+-      else {
+-        attrs = this.actualNode.cloneNode(false).attributes;
+-      }
+-
+-      this._cache.attrNames = Array.from(attrs).map(attr => attr.name);
+-    }
+-    return this._cache.attrNames;
++    return (
++      this._cache.attrNames ??
++      (this._cache.attrNames = getAttrNames(this.actualNode))
++    );
+   }
+ 
+   /**
+@@ -133,15 +100,20 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {String}
+    */
+   getComputedStylePropertyValue(property) {
+-    const key = 'computedStyle_' + property;
+-    if (!this._cache.hasOwnProperty(key)) {
+-      if (!this._cache.hasOwnProperty('computedStyle')) {
+-        this._cache.computedStyle = window.getComputedStyle(this.actualNode);
+-      }
++    let slot = styleSlots.get(property);
++    if (slot === undefined) {
++      slot = styleSlots.size;
++      styleSlots.set(property, slot);
++    }
+ 
+-      this._cache[key] = this._cache.computedStyle.getPropertyValue(property);
++    const styles = (this._styles ??= new Array(styleSlots.size));
++    const value = styles[slot];
++    if (value !== undefined || slot in styles) {
++      return value;
+     }
+-    return this._cache[key];
++
++    this._computedStyle ??= window.getComputedStyle(this.actualNode);
++    return (styles[slot] = this._computedStyle.getPropertyValue(property));
+   }
+ 
+   /**
+@@ -149,7 +121,7 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {Boolean} True if the element is focusable, false otherwise.
+    */
+   get isFocusable() {
+-    if (!this._cache.hasOwnProperty('isFocusable')) {
++    if (!('isFocusable' in this._cache)) {
+       this._cache.isFocusable = isFocusable(this.actualNode);
+     }
+     return this._cache.isFocusable;
+@@ -160,7 +132,7 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {VirtualNode[]}
+    */
+   get tabbableElements() {
+-    if (!this._cache.hasOwnProperty('tabbableElements')) {
++    if (!('tabbableElements' in this._cache)) {
+       this._cache.tabbableElements = getTabbableElements(this);
+     }
+     return this._cache.tabbableElements;
+@@ -171,7 +143,7 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {DOMRect[]}
+    */
+   get clientRects() {
+-    if (!this._cache.hasOwnProperty('clientRects')) {
++    if (!('clientRects' in this._cache)) {
+       this._cache.clientRects = Array.from(
+         this.actualNode.getClientRects()
+       ).filter(rect => rect.width > 0);
+@@ -184,7 +156,7 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {DOMRect}
+    */
+   get boundingClientRect() {
+-    if (!this._cache.hasOwnProperty('boundingClientRect')) {
++    if (!('boundingClientRect' in this._cache)) {
+       this._cache.boundingClientRect = this.actualNode.getBoundingClientRect();
+     }
+     return this._cache.boundingClientRect;
+@@ -195,7 +167,7 @@ export default class VirtualNode extends AbstractVirtualNode {
+    * @return {ElementInternals}
+    */
+   get elementInternals() {
+-    if (!this._cache.hasOwnProperty('elementInternals')) {
++    if (!('elementInternals' in this._cache)) {
+       this._cache.elementInternals = getElementInternals(this.actualNode);
+     }
+ 
+@@ -206,3 +178,37 @@ export default class VirtualNode extends AbstractVirtualNode {
+     this._cache.elementInternals = value;
+   }
+ }
++
++function createProps({ actualNode, _isXHTML, _type }) {
++  const { nodeType, nodeName, id, nodeValue } = actualNode;
++  // We avoid reading some properties on node types where they won't be
++  // relevant to work around issues like #4316.
++  const element = nodeType === 1 ? actualNode : {};
++
++  return {
++    nodeType,
++    nodeName: _isXHTML ? nodeName : nodeName.toLowerCase(),
++    id,
++    type: _type,
++    nodeValue,
++    multiple: element.multiple,
++    value: element.value,
++    selected: element.selected,
++    checked: element.checked,
++    indeterminate: element.indeterminate
++  };
++}
++
++function getAttrNames(node) {
++  const { attributes, getAttributeNames } = node;
++  // if the attributes property is not of type NamedNodeMap
++  // then the DOM has been clobbered. E.g. <form><input name="attributes"></form>.
++  // We can clone the node to isolate it and then return
++  // the attributes
++  if (!(attributes instanceof window.NamedNodeMap)) {
++    return Array.from(node.cloneNode(false).attributes, attr => attr.name);
++  }
++  return typeof getAttributeNames === 'function'
++    ? node.getAttributeNames()
++    : Array.from(attributes, attr => attr.name);
++}
+diff --git a/lib/core/utils/get-flattened-tree.js b/lib/core/utils/get-flattened-tree.js
+index 39f0935b..4828d348 100644
+--- a/lib/core/utils/get-flattened-tree.js
++++ b/lib/core/utils/get-flattened-tree.js
+@@ -43,7 +43,8 @@ export default function getFlattenedTree(
+   // specifically pass `null` to the parent to designate the top
+   // node of the tree. if parent === undefined then we know
+   // we are in a disconnected tree
+-  const tree = flattenTree(node, shadowId, null);
++  const tree = [];
++  flattenTree(node, shadowId, null, tree);
+   tree[0]._selectorMap = selectorMap;
+ 
+   // allow rules and checks to know if there is a shadow root attached
+@@ -54,67 +55,44 @@ export default function getFlattenedTree(
+ }
+ 
+ /**
+- * find all the fallback content for a <slot> and return these as an array
+- * this array will also include any #text nodes
+- *
+- * @param node {Node} - the slot Node
+- * @return Array{Nodes}
+- */
+-function getSlotChildren(node) {
+-  const childNodes = [];
+-
+-  node = node.firstChild;
+-  while (node) {
+-    childNodes.push(node);
+-    node = node.nextSibling;
+-  }
+-  return childNodes;
+-}
+-
+-/**
+- * Create a virtual node
++ * Create a virtual node and add it to the list of siblings
+  * @param {Node} node the current node
+  * @param {VirtualNode} parent the parent VirtualNode
+  * @param {String} shadowId, optional ID of the shadow DOM that is the closest shadow ancestor of the node
++ * @param {VirtualNode[]} siblings list to add the virtual node to
+  * @return {VirtualNode}
+  */
+-function createNode(node, parent, shadowId) {
++function addNode(node, parent, shadowId, siblings) {
+   const vNode = new VirtualNode(node, parent, shadowId);
+   cacheNodeSelectors(vNode, cache.get('selectorMap'));
++  siblings.push(vNode);
+ 
+   return vNode;
+ }
+ 
+ /**
+- * Add children to the parent virtual node
++ * Add the virtual nodes of a list of nodes to the list of siblings
+  * @param {Node[]} childNodes the children of the parent
+- * @param {VirtualNode} parent the parent VirtualNode
+  * @param {String} shadowId, optional ID of the shadow DOM that is the closest shadow ancestor of the node
++ * @param {VirtualNode} parent the parent VirtualNode
++ * @param {VirtualNode[]} siblings list to add the virtual nodes to
+  */
+-function createChildren(childNodes, parent, shadowId) {
+-  const children = [];
+-
++function addNodes(childNodes, shadowId, parent, siblings) {
+   childNodes.forEach(childNode => {
+-    const child = flattenTree(childNode, shadowId, parent);
+-    if (child) {
+-      children.push(...child);
+-    }
++    flattenTree(childNode, shadowId, parent, siblings);
+   });
+-
+-  return children;
+ }
+ 
+ /**
+- * Recursively returns an array of the virtual DOM nodes at this level
++ * Recursively adds the virtual DOM nodes at this level to the list of siblings
+  * excluding comment nodes and the shadow DOM nodes <content> and <slot>
+  *
+  * @param {Node} node the current node
+  * @param {String} shadowId, optional ID of the shadow DOM that is the closest shadow ancestor of the node
+  * @param {VirtualNode} parent the parent VirtualNode
++ * @param {VirtualNode[]} siblings list to add the virtual nodes to
+  */
+-function flattenTree(node, shadowId, parent) {
+-  let vNode, childNodes;
+-
++function flattenTree(node, shadowId, parent, siblings) {
+   if (node.documentElement) {
+     // document
+     node = node.documentElement;
+@@ -124,56 +102,27 @@ function flattenTree(node, shadowId, parent) {
+   if (isShadowRoot(node)) {
+     hasShadowRoot = true;
+ 
+-    // generate an ID for this shadow root and overwrite the current
+-    // closure shadowId with this value so that it cascades down the tree
+-    vNode = createNode(node, parent, shadowId);
+-    shadowId = 'a' + Math.random().toString().substring(2);
+-    childNodes = Array.from(node.shadowRoot.childNodes);
+-    vNode.children = createChildren(childNodes, vNode, shadowId);
+-
+-    return [vNode];
+-  }
+-
+-  if (
++    const vNode = addNode(node, parent, shadowId, siblings);
++    // generate an ID for this shadow root so that it cascades down the tree
++    const childShadowId = 'a' + Math.random().toString().substring(2);
++    const childNodes = Array.from(node.shadowRoot.childNodes);
++    addNodes(childNodes, childShadowId, vNode, vNode.children);
++  } else if (
+     nodeName === 'content' &&
+     typeof node.getDistributedNodes === 'function'
+   ) {
+-    childNodes = Array.from(node.getDistributedNodes());
+-    return createChildren(childNodes, parent, shadowId);
+-  }
+-
+-  if (nodeName === 'slot' && typeof node.assignedNodes === 'function') {
+-    childNodes = Array.from(node.assignedNodes());
+-    if (!childNodes.length) {
+-      // fallback content
+-      childNodes = getSlotChildren(node);
+-    }
+-
+-    const styl = window.getComputedStyle(node);
+-
+-    // check the display property. intentionally does not run, see notable information at top of file
+-    if (false && styl.display !== 'contents') {
+-      // has a box
+-      vNode = createNode(node, parent, shadowId);
+-      vNode.children = createChildren(childNodes, vNode, shadowId);
+-
+-      return [vNode];
+-    }
+-
+-    return createChildren(childNodes, parent, shadowId);
++    const childNodes = Array.from(node.getDistributedNodes());
++    addNodes(childNodes, shadowId, parent, siblings);
++  } else if (nodeName === 'slot' && typeof node.assignedNodes === 'function') {
++    // slots do not get a virtual node, even if they have a box. see notable
++    // information at top of file
++    const assignedNodes = node.assignedNodes();
++    const childNodes = assignedNodes.length ? assignedNodes : node.childNodes; // fallback content
++    addNodes(Array.from(childNodes), shadowId, parent, siblings);
++  } else if (node.nodeType === document.ELEMENT_NODE) {
++    const vNode = addNode(node, parent, shadowId, siblings);
++    addNodes(Array.from(node.childNodes), shadowId, vNode, vNode.children);
++  } else if (node.nodeType === document.TEXT_NODE) {
++    addNode(node, parent, undefined, siblings);
+   }
+-
+-  if (node.nodeType === document.ELEMENT_NODE) {
+-    vNode = createNode(node, parent, shadowId);
+-    childNodes = Array.from(node.childNodes);
+-    vNode.children = createChildren(childNodes, vNode, shadowId);
+-
+-    return [vNode];
+-  }
+-
+-  if (node.nodeType === document.TEXT_NODE) {
+-    return [createNode(node, parent)];
+-  }
+-
+-  return undefined;
+ }
+diff --git a/lib/core/utils/get-node-from-tree.js b/lib/core/utils/get-node-from-tree.js
+index 396a61f2..95ca7d5d 100644
+--- a/lib/core/utils/get-node-from-tree.js
++++ b/lib/core/utils/get-node-from-tree.js
+@@ -8,7 +8,8 @@ import cache from '../base/cache';
+  */
+ function getNodeFromTree(vNode, node) {
+   const el = node || vNode;
+-  return cache.get('nodeMap') ? cache.get('nodeMap').get(el) : null;
++  const nodeMap = cache.get('nodeMap');
++  return nodeMap ? nodeMap.get(el) : null;
+ }
+ 
+ export default getNodeFromTree;
+diff --git a/lib/core/utils/get-scroll.js b/lib/core/utils/get-scroll.js
+index 1da39e53..2f85d325 100644
+--- a/lib/core/utils/get-scroll.js
++++ b/lib/core/utils/get-scroll.js
+@@ -1,3 +1,5 @@
++import getNodeFromTree from './get-node-from-tree';
++
+ /**
+  * Get the scroll position of given element
+  * @method getScroll
+@@ -12,6 +14,14 @@ export default function getScroll(elm, buffer) {
+   // many arguments to cache on, so `buffer` would be left out of the key
+   buffer ??= 0;
+ 
++  // reading a cached style is much cheaper than the four layout reads below, and
++  // most elements are not scroll containers
++  const overflow =
++    getNodeFromTree(elm)?.getComputedStylePropertyValue('overflow');
++  if (overflow && !/auto|scroll/.test(overflow)) {
++    return;
++  }
++
+   const overflowX = elm.scrollWidth > elm.clientWidth + buffer;
+   const overflowY = elm.scrollHeight > elm.clientHeight + buffer;
+ 

@@ -1,4 +1,4 @@
-import axe from 'axe-core/axe.min.js';
+import axe from '../../../vendor/axe-core/axe.min.cjs';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 

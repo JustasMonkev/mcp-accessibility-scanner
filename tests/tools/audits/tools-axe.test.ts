@@ -252,7 +252,7 @@ describe('axe helpers', () => {
       import('../../../package.json', { with: { type: 'json' } }),
       import('axe-core/package.json', { with: { type: 'json' } }),
     ]);
-    expect(ownPackage.default.dependencies['axe-core']).toBe(installedAxeCore.default.version);
+    expect(ownPackage.default.devDependencies['axe-core']).toBe(installedAxeCore.default.version);
 
     const playwrightPin = ownPackage.default.dependencies['playwright-core'];
     for (const file of ['../../../README.md', '../../../SKILL.md']) {

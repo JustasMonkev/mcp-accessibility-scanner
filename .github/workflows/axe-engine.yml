@@ -1,0 +1,31 @@
+name: Axe engine
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'vendor/axe-core/**'
+      - 'scripts/build-axe.mjs'
+      - '.github/workflows/axe-engine.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: node:24-bookworm
+    steps:
+      - name: Checkout code
+        env:
+          CHECKOUT_SHA: ${{ github.sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
+          git checkout --detach "$CHECKOUT_SHA"
+
+      - name: Rebuild the Axe engine and compare it with the committed file
+        run: node scripts/build-axe.mjs --check

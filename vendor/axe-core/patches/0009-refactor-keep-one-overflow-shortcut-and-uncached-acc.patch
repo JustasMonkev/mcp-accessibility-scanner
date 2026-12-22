@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 9/9] refactor: keep one overflow shortcut and uncached
+ accessible names
+
+---
+ lib/commons/dom/create-grid.js                  | 17 ++---------------
+ lib/commons/dom/visibility-methods.js           | 17 ++---------------
+ lib/commons/text/accessible-text-virtual.js     | 13 +------------
+ .../scrollable-region-focusable-matches.js      |  2 --
+ 4 files changed, 5 insertions(+), 44 deletions(-)
+
+diff --git a/lib/commons/dom/create-grid.js b/lib/commons/dom/create-grid.js
+index 1ba6b15b..a3e88301 100644
+--- a/lib/commons/dom/create-grid.js
++++ b/lib/commons/dom/create-grid.js
+@@ -96,7 +96,7 @@ export default function createGrid(
+     const scrollRegionParent = findScrollRegionParent(parentVNode);
+     const grid = scrollRegionParent ? scrollRegionParent._subGrid : rootGrid;
+ 
+-    if (isScrollRegion(vNode)) {
++    if (getScroll(vNode.actualNode)) {
+       const subGrid = new Grid(vNode);
+       vNode._subGrid = subGrid;
+     }
+@@ -372,19 +372,6 @@ function getRealZIndex(vNode, parentVNode) {
+   return vNode.getComputedStylePropertyValue('z-index');
+ }
+ 
+-/**
+- * Determine if an element is a scroll region. Only elements with a scrollable
+- * overflow can be, so the scroll dimensions of other elements are not read.
+- * @param {VirtualNode} vNode
+- * @return {Boolean}
+- */
+-function isScrollRegion(vNode) {
+-  return (
+-    /auto|scroll/.test(vNode.getComputedStylePropertyValue('overflow')) &&
+-    !!getScroll(vNode.actualNode)
+-  );
+-}
+-
+ /**
+  * Return the closest ancestor that is a scroll region.
+  * @param {VirtualNode} parentVNode
+@@ -396,7 +383,7 @@ const findScrollRegionParent = memoize(
+       return null;
+     }
+ 
+-    if (isScrollRegion(parentVNode)) {
++    if (getScroll(parentVNode.actualNode)) {
+       return parentVNode;
+     }
+ 
+diff --git a/lib/commons/dom/visibility-methods.js b/lib/commons/dom/visibility-methods.js
+index 6beee077..029c328e 100644
+--- a/lib/commons/dom/visibility-methods.js
++++ b/lib/commons/dom/visibility-methods.js
+@@ -91,33 +91,20 @@ export function opacityHidden(vNode) {
+   return vNode.getComputedStylePropertyValue('opacity') === '0';
+ }
+ 
+-/**
+- * Determine if an element is a scroll container. This is much cheaper than
+- * `getScroll` as it doesn't measure the element.
+- * @param {VirtualNode} vNode
+- * @return {Boolean}
+- */
+-export function hasScrollableOverflow(vNode) {
+-  // the shorthand contains the value of both axes, e.g. "hidden auto"
+-  const overflow = vNode.getComputedStylePropertyValue('overflow');
+-  return overflow.includes('auto') || overflow.includes('scroll');
+-}
+-
+ /**
+  * Determine if an element is hidden by using scroll and dimensions
+  * @param {VirtualNode} vNode
+  * @return {Boolean}
+  */
+ export function scrollHidden(vNode) {
+-  if (!hasScrollableOverflow(vNode)) {
++  if (!getScroll(vNode.actualNode)) {
+     return false;
+   }
+ 
+-  const scroll = getScroll(vNode.actualNode);
+   const elHeight = parseInt(vNode.getComputedStylePropertyValue('height'));
+   const elWidth = parseInt(vNode.getComputedStylePropertyValue('width'));
+ 
+-  return !!scroll && (elHeight === 0 || elWidth === 0);
++  return elHeight === 0 || elWidth === 0;
+ }
+ 
+ /**
+diff --git a/lib/commons/text/accessible-text-virtual.js b/lib/commons/text/accessible-text-virtual.js
+index 907b8362..597f07ee 100644
+--- a/lib/commons/text/accessible-text-virtual.js
++++ b/lib/commons/text/accessible-text-virtual.js
+@@ -19,18 +19,7 @@ import { nativelyHidden } from '../dom/visibility-methods';
+  * @property {Bool} inLabelledByContext
+  * @return {string}
+  */
+-export default function accessibleTextVirtual(virtualNode, context) {
+-  // without a context the result only depends on the node
+-  if (!context && virtualNode) {
+-    return (virtualNode._accessibleText ??= computeAccessibleText(
+-      virtualNode,
+-      {}
+-    ));
+-  }
+-  return computeAccessibleText(virtualNode, context ?? {});
+-}
+-
+-function computeAccessibleText(virtualNode, context) {
++export default function accessibleTextVirtual(virtualNode, context = {}) {
+   context = prepareContext(virtualNode, context);
+ 
+   // Step 2A, check visibility
+diff --git a/lib/rules/scrollable-region-focusable-matches.js b/lib/rules/scrollable-region-focusable-matches.js
+index edbad33f..9f1cad3b 100644
+--- a/lib/rules/scrollable-region-focusable-matches.js
++++ b/lib/rules/scrollable-region-focusable-matches.js
+@@ -1,14 +1,12 @@
+ import hasContentVirtual, {
+   hasChildTextNodes
+ } from '../commons/dom/has-content-virtual';
+-import { hasScrollableOverflow } from '../commons/dom/visibility-methods';
+ import isComboboxPopup from '../commons/aria/is-combobox-popup';
+ import { querySelectorAll, getScroll } from '../core/utils';
+ 
+ export default function scrollableRegionFocusableMatches(node, virtualNode) {
+   return (
+     // The element scrolls
+-    hasScrollableOverflow(virtualNode) &&
+     getScroll(node, 13) !== undefined &&
+     // It's not a combobox popup, which commonly has keyboard focus added
+     isComboboxPopup(virtualNode) === false &&

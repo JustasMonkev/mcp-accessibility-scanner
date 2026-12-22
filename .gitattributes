@@ -1,0 +1,2 @@
+vendor/axe-core/** -text
+vendor/axe-core/axe.min.cjs linguist-generated -diff

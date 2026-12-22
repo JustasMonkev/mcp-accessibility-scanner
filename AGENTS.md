@@ -11,6 +11,7 @@
 - Before editing `README.md`, ask the user for permission and wait for explicit approval unless they already requested or approved that edit.
 - Prefer editing source files in `src/`; do not hand-edit generated files in `lib/`.
 - `src/tools/`: MCP tool implementations: `audits/` (accessibility scans and audits, with `audits/interaction/` for caller-defined scenarios), `page/` (page interaction and inspection), `browser/` (browser, tab, session and install control); `tool.ts` and `utils.ts` are shared by all of them.
+- `vendor/axe-core/`: the Axe engine every scan runs, built from pinned axe-core source plus `patches/`. Never edit `axe.min.cjs` by hand; its `README.md` explains how to change and rebuild it (`bun run build:axe`, `bun run check:axe`).
 - `src/browser/`: browser lifecycle: context factory, browser sessions, context, tabs, session log and input recording.
 - `src/mcp/`: MCP transport/server helpers.
 - `src/extension/` and `src/vscode/`: editor/extension integration code.

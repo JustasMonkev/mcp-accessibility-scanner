@@ -42,6 +42,7 @@ RUN groupadd --system mcp \
 COPY --from=build --chown=mcp:mcp /app/package.json /app/bun.lock ./
 COPY --from=build --chown=mcp:mcp /app/node_modules ./node_modules
 COPY --from=build --chown=mcp:mcp /app/lib ./lib
+COPY --from=build --chown=mcp:mcp /app/vendor ./vendor
 COPY --from=build --chown=mcp:mcp /app/skills ./skills
 COPY --from=build --chown=mcp:mcp /app/cli.js ./cli.js
 COPY --from=build --chown=mcp:mcp /app/index.js ./index.js

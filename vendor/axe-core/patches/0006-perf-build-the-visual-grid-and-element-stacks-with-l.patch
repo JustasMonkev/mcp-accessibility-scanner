@@ -1,0 +1,724 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JustasMonkev <JustasMonkev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:14:03 +0200
+Subject: [PATCH 6/9] perf: build the visual grid and element stacks with less
+ work
+
+---
+ lib/checks/mobile/target-size-evaluate.js |   9 +-
+ lib/commons/dom/create-grid.js            | 109 +++++++++++++-------
+ lib/commons/dom/find-nearby-elms.js       |  38 ++++---
+ lib/commons/dom/get-rect-stack.js         | 118 +++++++++++++++-------
+ lib/commons/dom/visually-overlaps.js      |  20 +++-
+ lib/commons/dom/visually-sort.js          |  50 ++++++---
+ lib/commons/math/get-bounds.js            |  14 +++
+ lib/commons/math/has-visual-overlap.js    |   5 +-
+ 8 files changed, 247 insertions(+), 116 deletions(-)
+ create mode 100644 lib/commons/math/get-bounds.js
+
+diff --git a/lib/checks/mobile/target-size-evaluate.js b/lib/checks/mobile/target-size-evaluate.js
+index bbde096a..3afd2f0b 100644
+--- a/lib/checks/mobile/target-size-evaluate.js
++++ b/lib/checks/mobile/target-size-evaluate.js
+@@ -8,6 +8,7 @@ import {
+   rectHasMinimumSize,
+   hasVisualOverlap
+ } from '../../commons/math';
++import getBounds from '../../commons/math/get-bounds';
+ import { contains } from '../../core/utils';
+ 
+ /**
+@@ -121,9 +122,9 @@ function filterByElmsOverlap(vNode, nearbyElms) {
+   for (const vNeighbor of nearbyElms) {
+     // Determine if the element is obscured
+     if (
+-      !isDescendantNotInTabOrder(vNode, vNeighbor) &&
+       hasVisualOverlap(vNode, vNeighbor) &&
+-      getCssPointerEvents(vNeighbor) !== 'none'
++      getCssPointerEvents(vNeighbor) !== 'none' &&
++      !isDescendantNotInTabOrder(vNode, vNeighbor)
+     ) {
+       // Group by fully or partially obscured
+       if (isEnclosedRect(vNode, vNeighbor)) {
+@@ -174,8 +175,8 @@ function getLargestRect(rects, minSize) {
+ }
+ 
+ function isEnclosedRect(vNodeA, vNodeB) {
+-  const rectA = vNodeA.boundingClientRect;
+-  const rectB = vNodeB.boundingClientRect;
++  const rectA = getBounds(vNodeA);
++  const rectB = getBounds(vNodeB);
+   return (
+     rectA.top >= rectB.top &&
+     rectA.left >= rectB.left &&
+diff --git a/lib/commons/dom/create-grid.js b/lib/commons/dom/create-grid.js
+index ceecacdc..1ba6b15b 100644
+--- a/lib/commons/dom/create-grid.js
++++ b/lib/commons/dom/create-grid.js
+@@ -1,5 +1,6 @@
+ import isVisibleOnScreen from './is-visible-on-screen';
+ import { getBoundingRect } from '../math/get-bounding-rect';
++import getIntersectionRect from '../math/get-intersection-rect';
+ import { isPointInRect } from '../math/is-point-in-rect';
+ import VirtualNode from '../../core/base/virtual-node/virtual-node';
+ import memoize from '../../core/utils/memoize';
+@@ -8,7 +9,6 @@ import constants from '../../core/constants';
+ import cache from '../../core/base/cache';
+ import assert from '../../core/utils/assert';
+ import getOverflowHiddenAncestors from './get-overflow-hidden-ancestors';
+-import { getIntersectionRect } from '../math';
+ 
+ const ROOT_LEVEL = 0;
+ const FLOAT_LEVEL = 0.1;
+@@ -41,8 +41,10 @@ export default function createGrid(
+     }
+ 
+     nodeIndex = 0;
++    vNode._gridRoot = document;
++    vNode._gridIndex = nodeIndex++;
+     vNode._stackingOrder = [
+-      createStackingContext(ROOT_LEVEL, true, nodeIndex++, null)
++      createStackingContext(ROOT_LEVEL, true, vNode._gridIndex, null)
+     ];
+     rootGrid ??= new Grid();
+     addNodeToGrid(rootGrid, vNode);
+@@ -61,6 +63,7 @@ export default function createGrid(
+     null,
+     false
+   );
++  const gridRoot = root.getRootNode();
+   let node = parentVNode ? treeWalker.nextNode() : treeWalker.currentNode;
+   while (node) {
+     let vNode = getNodeFromTree(node);
+@@ -85,12 +88,15 @@ export default function createGrid(
+       vNode = new axe.VirtualNode(node, parentVNode);
+     }
+ 
+-    vNode._stackingOrder = createStackingOrder(vNode, parentVNode, nodeIndex++);
++    vNode._gridRoot = gridRoot;
++    vNode._gridIndex = nodeIndex++;
++    vNode._gridParent = parentVNode;
++    vNode._stackingOrder = undefined;
+ 
+     const scrollRegionParent = findScrollRegionParent(parentVNode);
+     const grid = scrollRegionParent ? scrollRegionParent._subGrid : rootGrid;
+ 
+-    if (getScroll(vNode.actualNode)) {
++    if (isScrollRegion(vNode)) {
+       const subGrid = new Grid(vNode);
+       vNode._subGrid = subGrid;
+     }
+@@ -99,7 +105,8 @@ export default function createGrid(
+     // (we don't do this before so we can calculate stacking context
+     // of parents with 0 width/height)
+     const rect = vNode.boundingClientRect;
+-    if (rect.width !== 0 && rect.height !== 0 && isVisibleOnScreen(node)) {
++    if (rect.width !== 0 && rect.height !== 0 && isVisibleOnScreen(vNode)) {
++      getStackingOrder(vNode);
+       addNodeToGrid(grid, vNode);
+     }
+ 
+@@ -144,10 +151,11 @@ function isStackingContext(vNode, parentVNode) {
+   }
+ 
+   // elements with a transform value other than "none"
++  const style = window.getComputedStyle(vNode.actualNode);
+   const transform =
+-    vNode.getComputedStylePropertyValue('-webkit-transform') ||
+-    vNode.getComputedStylePropertyValue('-ms-transform') ||
+-    vNode.getComputedStylePropertyValue('transform') ||
++    style.getPropertyValue('-webkit-transform') ||
++    style.getPropertyValue('-ms-transform') ||
++    style.getPropertyValue('transform') ||
+     'none';
+ 
+   if (transform !== 'none') {
+@@ -161,13 +169,13 @@ function isStackingContext(vNode, parentVNode) {
+   }
+ 
+   // elements with a filter value other than "none"
+-  const filter = vNode.getComputedStylePropertyValue('filter');
++  const filter = style.getPropertyValue('filter');
+   if (filter && filter !== 'none') {
+     return true;
+   }
+ 
+   // elements with a perspective value other than "none"
+-  const perspective = vNode.getComputedStylePropertyValue('perspective');
++  const perspective = style.getPropertyValue('perspective');
+   if (perspective && perspective !== 'none') {
+     return true;
+   }
+@@ -180,8 +188,8 @@ function isStackingContext(vNode, parentVNode) {
+ 
+   // element with a mask value other than "none"
+   const mask =
+-    vNode.getComputedStylePropertyValue('-webkit-mask') ||
+-    vNode.getComputedStylePropertyValue('mask') ||
++    style.getPropertyValue('-webkit-mask') ||
++    style.getPropertyValue('mask') ||
+     'none';
+   if (mask !== 'none') {
+     return true;
+@@ -189,8 +197,8 @@ function isStackingContext(vNode, parentVNode) {
+ 
+   // element with a mask-image value other than "none"
+   const maskImage =
+-    vNode.getComputedStylePropertyValue('-webkit-mask-image') ||
+-    vNode.getComputedStylePropertyValue('mask-image') ||
++    style.getPropertyValue('-webkit-mask-image') ||
++    style.getPropertyValue('mask-image') ||
+     'none';
+   if (maskImage !== 'none') {
+     return true;
+@@ -198,35 +206,32 @@ function isStackingContext(vNode, parentVNode) {
+ 
+   // element with a mask-border value other than "none"
+   const maskBorder =
+-    vNode.getComputedStylePropertyValue('-webkit-mask-border') ||
+-    vNode.getComputedStylePropertyValue('mask-border') ||
++    style.getPropertyValue('-webkit-mask-border') ||
++    style.getPropertyValue('mask-border') ||
+     'none';
+   if (maskBorder !== 'none') {
+     return true;
+   }
+ 
+   // elements with isolation set to "isolate"
+-  if (vNode.getComputedStylePropertyValue('isolation') === 'isolate') {
++  if (style.getPropertyValue('isolation') === 'isolate') {
+     return true;
+   }
+ 
+   // transform or opacity in will-change even if you don't specify values for these attributes directly
+-  const willChange = vNode.getComputedStylePropertyValue('will-change');
++  const willChange = style.getPropertyValue('will-change');
+   if (willChange === 'transform' || willChange === 'opacity') {
+     return true;
+   }
+ 
+   // elements with -webkit-overflow-scrolling set to "touch"
+-  if (
+-    vNode.getComputedStylePropertyValue('-webkit-overflow-scrolling') ===
+-    'touch'
+-  ) {
++  if (style.getPropertyValue('-webkit-overflow-scrolling') === 'touch') {
+     return true;
+   }
+ 
+   // element with a contain value of "layout" or "paint" or a composite value
+   // that includes either of them (i.e. contain: strict, contain: content).
+-  const contain = vNode.getComputedStylePropertyValue('contain');
++  const contain = style.getPropertyValue('contain');
+   if (['layout', 'paint', 'strict', 'content'].includes(contain)) {
+     return true;
+   }
+@@ -253,6 +258,21 @@ function isFlexOrGridContainer(vNode) {
+   return ['flex', 'inline-flex', 'grid', 'inline-grid'].includes(display);
+ }
+ 
++/**
++ * Get the stacking order of an element that was visited by the grid. Elements
++ * outside of the grid only get one when a descendant or a caller needs it.
++ * @param {VirtualNode} vNode
++ * @return {Object[]}
++ */
++export function getStackingOrder(vNode) {
++  vNode._stackingOrder ??= createStackingOrder(
++    vNode,
++    vNode._gridParent,
++    vNode._gridIndex
++  );
++  return vNode._stackingOrder;
++}
++
+ /**
+  * Determine the stacking order of an element. The stacking order is an array of
+  * stacking contexts in ancestor order.
+@@ -262,7 +282,7 @@ function isFlexOrGridContainer(vNode) {
+  * @return {Number[]}
+  */
+ function createStackingOrder(vNode, parentVNode, treeOrder) {
+-  const stackingOrder = parentVNode._stackingOrder.slice();
++  let stackingOrder = getStackingOrder(parentVNode);
+ 
+   // if an element is positioned or creates a stacking context, find the first
+   // true stack (not a pseudo stack created from positioned or floated elements
+@@ -275,14 +295,18 @@ function createStackingOrder(vNode, parentVNode, treeOrder) {
+   if (isRealStack || isPositioned) {
+     const firstPseudo = stackingOrder.findIndex(({ pseudo }) => !!pseudo);
+     if (firstPseudo !== -1) {
+-      stackingOrder.splice(firstPseudo);
++      stackingOrder = stackingOrder.slice(0, firstPseudo);
+     }
+   }
+ 
+-  const stackLevel = getStackLevel(vNode, parentVNode);
++  const stackLevel = getStackLevel(
++    vNode,
++    parentVNode,
++    isRealStack || isPositioned
++  );
+   if (stackLevel !== null) {
+     // pseudo only if this element does not create a real stacking context
+-    stackingOrder.push(
++    return stackingOrder.concat(
+       createStackingContext(stackLevel, !isRealStack, treeOrder, vNode)
+     );
+   }
+@@ -312,9 +336,10 @@ function createStackingContext(stackLevel, pseudo, treeOrder, vNode) {
+  * Calculate the level of the stacking context.
+  * @param {VirtualNode} vNode - The virtual node container of the stacking context
+  * @param {VirtualNode} parentVNode - The parent virtual node of the vNode
++ * @param {Boolean} isStack - If the vNode creates a real or pseudo stack
+  * @return {Number|null}
+  */
+-function getStackLevel(vNode, parentVNode) {
++function getStackLevel(vNode, parentVNode, isStack) {
+   const zIndex = getRealZIndex(vNode, parentVNode);
+   if (!['auto', '0'].includes(zIndex)) {
+     return parseInt(zIndex);
+@@ -327,15 +352,7 @@ function getStackLevel(vNode, parentVNode) {
+   }
+ 
+   // step #8 both real and pseudo stacks get sorted at the same layer
+-  const isRealStack = isStackingContext(vNode, parentVNode);
+-  const isPseudoStack =
+-    vNode.getComputedStylePropertyValue('position') !== 'static';
+-
+-  if (isRealStack || isPseudoStack) {
+-    return DEFAULT_LEVEL;
+-  }
+-
+-  return null;
++  return isStack ? DEFAULT_LEVEL : null;
+ }
+ 
+ /**
+@@ -355,6 +372,19 @@ function getRealZIndex(vNode, parentVNode) {
+   return vNode.getComputedStylePropertyValue('z-index');
+ }
+ 
++/**
++ * Determine if an element is a scroll region. Only elements with a scrollable
++ * overflow can be, so the scroll dimensions of other elements are not read.
++ * @param {VirtualNode} vNode
++ * @return {Boolean}
++ */
++function isScrollRegion(vNode) {
++  return (
++    /auto|scroll/.test(vNode.getComputedStylePropertyValue('overflow')) &&
++    !!getScroll(vNode.actualNode)
++  );
++}
++
+ /**
+  * Return the closest ancestor that is a scroll region.
+  * @param {VirtualNode} parentVNode
+@@ -366,7 +396,7 @@ const findScrollRegionParent = memoize(
+       return null;
+     }
+ 
+-    if (getScroll(parentVNode.actualNode)) {
++    if (isScrollRegion(parentVNode)) {
+       return parentVNode;
+     }
+ 
+@@ -403,7 +433,8 @@ function addNodeToGrid(grid, vNode) {
+     vNode._grid ??= grid;
+     const gridRect = grid.getGridPositionOfRect(visibleRect);
+     grid.loopGridPosition(gridRect, gridCell => {
+-      if (!gridCell.includes(vNode)) {
++      // nodes are added one at a time, so a repeat is always the last entry
++      if (gridCell[gridCell.length - 1] !== vNode) {
+         gridCell.push(vNode);
+       }
+     });
+diff --git a/lib/commons/dom/find-nearby-elms.js b/lib/commons/dom/find-nearby-elms.js
+index 00886cf5..f6f790f7 100644
+--- a/lib/commons/dom/find-nearby-elms.js
++++ b/lib/commons/dom/find-nearby-elms.js
+@@ -1,6 +1,6 @@
+ import getNodeGrid from './get-node-grid';
+ import isFixedPosition from './is-fixed-position';
+-import getIntersectionRect from '../math/get-intersection-rect';
++import getBounds from '../math/get-bounds';
+ 
+ /**
+  * Find the elements in the grid cells around a node.
+@@ -24,30 +24,38 @@ export default function findNearbyElms(
+   const rect = vNode.boundingClientRect;
+   const selfIsFixed = isFixedPosition(vNode);
+   const gridPosition = grid.getGridPositionOfRect(rect, margin);
+-  const marginRect = withinMargin
+-    ? new window.DOMRect(
+-        rect.left - margin,
+-        rect.top - margin,
+-        rect.width + margin * 2,
+-        rect.height + margin * 2
+-      )
+-    : null;
++  const left = rect.left - margin;
++  const top = rect.top - margin;
++  const marginBounds = {
++    left,
++    top,
++    right: left + (rect.width + margin * 2),
++    bottom: top + (rect.height + margin * 2)
++  };
+ 
+-  const neighbors = [];
++  const neighbors = new Set();
+   grid.loopGridPosition(gridPosition, vNeighbors => {
+     for (const vNeighbor of vNeighbors) {
+       if (
+         vNeighbor &&
+         vNeighbor !== vNode &&
+-        (!marginRect ||
+-          getIntersectionRect(marginRect, vNeighbor.boundingClientRect)) &&
+-        !neighbors.includes(vNeighbor) &&
++        (!withinMargin || intersects(marginBounds, getBounds(vNeighbor))) &&
++        !neighbors.has(vNeighbor) &&
+         selfIsFixed === isFixedPosition(vNeighbor)
+       ) {
+-        neighbors.push(vNeighbor);
++        neighbors.add(vNeighbor);
+       }
+     }
+   });
+ 
+-  return neighbors;
++  return Array.from(neighbors);
++}
++
++function intersects(boundsA, boundsB) {
++  return (
++    Math.max(boundsA.left, boundsB.left) <
++      Math.min(boundsA.right, boundsB.right) &&
++    Math.max(boundsA.top, boundsB.top) <
++      Math.min(boundsA.bottom, boundsB.bottom)
++  );
+ }
+diff --git a/lib/commons/dom/get-rect-stack.js b/lib/commons/dom/get-rect-stack.js
+index 4c51bf3b..169bb06e 100644
+--- a/lib/commons/dom/get-rect-stack.js
++++ b/lib/commons/dom/get-rect-stack.js
+@@ -1,48 +1,88 @@
+-import visuallySort from './visually-sort';
+-import { getRectCenter } from '../math';
++import { compareVisualOrder } from './visually-sort';
+ 
+-export function getRectStack(grid, rect, recursed = false) {
+-  const center = getRectCenter(rect);
+-  const gridCell = grid.getCellFromPoint(center) || [];
++/**
++ * Return all elements at the center of the rect, sorted front to back.
++ * @param {Grid} grid
++ * @param {DOMRect} rect
++ * @return {Element[]}
++ */
++export function getRectStack(grid, rect) {
++  const nodes = getNodesAtCenter(grid, rect);
++  const stack = getContainerNodes(grid)
++    .concat(nodes)
++    .sort(compareVisualOrder)
++    .map(vNode => vNode.actualNode);
+ 
+-  const floorX = Math.floor(center.x);
+-  const floorY = Math.floor(center.y);
+-  let stack = gridCell.filter(gridCellNode => {
+-    return gridCellNode.clientRects.some(clientRect => {
+-      const rectX = clientRect.left;
+-      const rectY = clientRect.top;
++  // always make sure html is the last element
++  if (!stack.includes(document.documentElement)) {
++    stack.push(document.documentElement);
++  }
++  return stack;
++}
+ 
+-      // perform an AABB (axis-aligned bounding box) collision check for the
+-      // point inside the rect
+-      // account for differences in how browsers handle floating point
+-      // precision of bounding rects
+-      return (
+-        floorX < Math.floor(rectX + clientRect.width) &&
+-        floorX >= Math.floor(rectX) &&
+-        floorY < Math.floor(rectY + clientRect.height) &&
+-        floorY >= Math.floor(rectY)
+-      );
+-    });
+-  });
++/**
++ * Return the nodes underneath a scroll region, which are the same for
++ * everything inside of it. An element is only ever part of a single grid.
++ */
++function getContainerNodes(grid) {
++  const { container } = grid;
++  if (!container) {
++    return [];
++  }
+ 
+-  const gridContainer = grid.container;
+-  if (gridContainer) {
+-    stack = getRectStack(
+-      gridContainer._grid,
+-      gridContainer.boundingClientRect,
+-      true
+-    ).concat(stack);
++  if (!grid._containerNodes) {
++    const nodes = getNodesAtCenter(
++      container._grid,
++      container.boundingClientRect
++    );
++    grid._containerNodes = getContainerNodes(container._grid).concat(nodes);
+   }
++  return grid._containerNodes;
++}
+ 
+-  if (!recursed) {
+-    stack = stack
+-      .sort(visuallySort)
+-      .map(vNode => vNode.actualNode)
+-      // always make sure html is the last element
+-      .concat(document.documentElement)
+-      // remove duplicates caused by adding client rects of the same node
+-      .filter((node, index, array) => array.indexOf(node) === index);
++function getNodesAtCenter(grid, { left, top, width, height }) {
++  const center = { x: left + width / 2, y: top + height / 2 };
++  const x = Math.floor(center.x);
++  const y = Math.floor(center.y);
++  return grid
++    .getCellFromPoint(center)
++    .filter(vNode => containsPoint(vNode, x, y));
++}
++
++/**
++ * Perform an AABB (axis-aligned bounding box) collision check for the point
++ * inside of one of the client rects of the node
++ */
++function containsPoint(vNode, x, y) {
++  vNode._flooredRects ??= getFlooredRects(vNode);
++  const rects = vNode._flooredRects;
++  for (let i = 0; i < rects.length; i += 4) {
++    if (
++      x >= rects[i] &&
++      y >= rects[i + 1] &&
++      x < rects[i + 2] &&
++      y < rects[i + 3]
++    ) {
++      return true;
++    }
+   }
++  return false;
++}
+ 
+-  return stack;
++/**
++ * Return a flat list of left, top, right, bottom for each client rect. Account
++ * for differences in how browsers handle floating point precision of bounding
++ * rects
++ */
++function getFlooredRects(vNode) {
++  const rects = [];
++  vNode.clientRects.forEach(({ left, top, width, height }) => {
++    rects.push(
++      Math.floor(left),
++      Math.floor(top),
++      Math.floor(left + width),
++      Math.floor(top + height)
++    );
++  });
++  return rects;
+ }
+diff --git a/lib/commons/dom/visually-overlaps.js b/lib/commons/dom/visually-overlaps.js
+index 887fd679..0b1286ee 100644
+--- a/lib/commons/dom/visually-overlaps.js
++++ b/lib/commons/dom/visually-overlaps.js
+@@ -9,6 +9,16 @@
+  */
+ function visuallyOverlaps(rect, parent) {
+   const parentRect = parent.getBoundingClientRect();
++  const isRightOf = rect.left > parentRect.right;
++  const isBelow = rect.top > parentRect.bottom;
++  const isLeftOf = rect.right < parentRect.left;
++  const isAbove = rect.bottom < parentRect.top;
++
++  // the scroll area only matters when rect is (partly) outside of the parent
++  if (!isRightOf && !isBelow && !isLeftOf && !isAbove) {
++    return true;
++  }
++
+   const parentTop = parentRect.top;
+   const parentLeft = parentRect.left;
+   const parentScrollArea = {
+@@ -21,17 +31,17 @@ function visuallyOverlaps(rect, parent) {
+   //In theory, we should just be able to look at the scroll area as a superset of the parentRect,
+   //but that's not true in Firefox
+   if (
+-    (rect.left > parentScrollArea.right && rect.left > parentRect.right) ||
+-    (rect.top > parentScrollArea.bottom && rect.top > parentRect.bottom) ||
+-    (rect.right < parentScrollArea.left && rect.right < parentRect.left) ||
+-    (rect.bottom < parentScrollArea.top && rect.bottom < parentRect.top)
++    (isRightOf && rect.left > parentScrollArea.right) ||
++    (isBelow && rect.top > parentScrollArea.bottom) ||
++    (isLeftOf && rect.right < parentScrollArea.left) ||
++    (isAbove && rect.bottom < parentScrollArea.top)
+   ) {
+     return false;
+   }
+ 
+   const style = window.getComputedStyle(parent);
+ 
+-  if (rect.left > parentRect.right || rect.top > parentRect.bottom) {
++  if (isRightOf || isBelow) {
+     return (
+       style.overflow === 'scroll' ||
+       style.overflow === 'auto' ||
+diff --git a/lib/commons/dom/visually-sort.js b/lib/commons/dom/visually-sort.js
+index ee5a0c90..0431b66d 100644
+--- a/lib/commons/dom/visually-sort.js
++++ b/lib/commons/dom/visually-sort.js
+@@ -1,4 +1,4 @@
+-import createGrid from './create-grid';
++import createGrid, { getStackingOrder } from './create-grid';
+ 
+ /**
+  * Visually sort nodes based on their stack order
+@@ -9,34 +9,57 @@ import createGrid from './create-grid';
+  * @param {VirtualNode}
+  */
+ export default function visuallySort(a, b) {
+-  /*eslint no-bitwise: 0 */
+   createGrid(); // Because we need ._stackingOrder
+-  const length = Math.max(a._stackingOrder.length, b._stackingOrder.length);
++  return compareVisualOrder(a, b);
++}
++
++/**
++ * Visually sort nodes that are known to be part of the grid
++ * @param {VirtualNode}
++ * @param {VirtualNode}
++ */
++export function compareVisualOrder(a, b) {
++  /*eslint no-bitwise: 0 */
++  const aOrder = getStackingOrder(a);
++  const bOrder = getStackingOrder(b);
++  const length = Math.max(aOrder.length, bOrder.length);
+ 
+   for (let i = 0; i < length; i++) {
+-    if (typeof b._stackingOrder[i] === 'undefined') {
++    const aStack = aOrder[i];
++    const bStack = bOrder[i];
++    if (bStack === undefined) {
+       return -1;
+-    } else if (typeof a._stackingOrder[i] === 'undefined') {
++    } else if (aStack === undefined) {
+       return 1;
+     }
+ 
+     // 7. the child stacking contexts with positive stack levels (least positive first).
+-    if (b._stackingOrder[i].stackLevel > a._stackingOrder[i].stackLevel) {
++    if (bStack.stackLevel > aStack.stackLevel) {
+       return 1;
+     }
+ 
+     // 2. the child stacking contexts with negative stack levels (most negative first).
+-    if (b._stackingOrder[i].stackLevel < a._stackingOrder[i].stackLevel) {
++    if (bStack.stackLevel < aStack.stackLevel) {
+       return -1;
+     }
+ 
+     // stacks share the same stack level so compare document order
+-    if (b._stackingOrder[i].treeOrder !== a._stackingOrder[i].treeOrder) {
+-      return b._stackingOrder[i].treeOrder - a._stackingOrder[i].treeOrder;
++    if (bStack.treeOrder !== aStack.treeOrder) {
++      return bStack.treeOrder - aStack.treeOrder;
+     }
+   }
+ 
+   // nodes are the same stacking order
++  const aPosition = getPositionOrder(a);
++  const bPosition = getPositionOrder(b);
++  const hasSameRoot = a._gridRoot === b._gridRoot;
++
++  // the grid is created in document order, so there is no need to ask the
++  // browser for it
++  if (hasSameRoot && aPosition === bPosition) {
++    return b._gridIndex > a._gridIndex ? 1 : -1;
++  }
++
+   let aNode = a.actualNode;
+   let bNode = b.actualNode;
+ 
+@@ -45,7 +68,7 @@ export default function visuallySort(a, b) {
+   // shared host instead
+ 
+   // elements have different hosts
+-  if (aNode.getRootNode && aNode.getRootNode() !== bNode.getRootNode()) {
++  if (!hasSameRoot) {
+     // keep track of all parent hosts and find the one both nodes share
+     const boundaries = [];
+     while (aNode) {
+@@ -87,8 +110,6 @@ export default function visuallySort(a, b) {
+   const isDescendant =
+     docPosition & DOCUMENT_POSITION_CONTAINS ||
+     docPosition & DOCUMENT_POSITION_CONTAINED_BY;
+-  const aPosition = getPositionOrder(a);
+-  const bPosition = getPositionOrder(b);
+ 
+   // a child of a positioned element should also be on top of the parent
+   if (aPosition === bPosition || isDescendant) {
+@@ -107,6 +128,11 @@ export default function visuallySort(a, b) {
+  * @return {Number}
+  */
+ function getPositionOrder(vNode) {
++  vNode._positionOrder ??= calculatePositionOrder(vNode);
++  return vNode._positionOrder;
++}
++
++function calculatePositionOrder(vNode) {
+   // 5. the in-flow, inline-level, non-positioned descendants, including inline tables and inline blocks.
+   if (vNode.getComputedStylePropertyValue('display').indexOf('inline') !== -1) {
+     return 2;
+diff --git a/lib/commons/math/get-bounds.js b/lib/commons/math/get-bounds.js
+new file mode 100644
+index 00000000..c6680e84
+--- /dev/null
++++ b/lib/commons/math/get-bounds.js
+@@ -0,0 +1,14 @@
++/**
++ * Return the edges of the bounding client rect of a node as a plain object.
++ * Reading them from a DOMRect calls into the browser, which adds up when a node
++ * is compared to everything around it.
++ * @param {VirtualNode} vNode
++ * @returns {{left: number, top: number, right: number, bottom: number}}
++ */
++export default function getBounds(vNode) {
++  if (!vNode._bounds) {
++    const { left, top, right, bottom } = vNode.boundingClientRect;
++    vNode._bounds = { left, top, right, bottom };
++  }
++  return vNode._bounds;
++}
+diff --git a/lib/commons/math/has-visual-overlap.js b/lib/commons/math/has-visual-overlap.js
+index aab0bb1d..4694625f 100644
+--- a/lib/commons/math/has-visual-overlap.js
++++ b/lib/commons/math/has-visual-overlap.js
+@@ -1,4 +1,5 @@
+ import { visuallySort } from '../dom';
++import getBounds from './get-bounds';
+ 
+ /**
+  * Check if node A overlaps B
+@@ -9,8 +10,8 @@ import { visuallySort } from '../dom';
+  * @returns {boolean}
+  */
+ export default function hasVisualOverlap(vNodeA, vNodeB) {
+-  const rectA = vNodeA.boundingClientRect;
+-  const rectB = vNodeB.boundingClientRect;
++  const rectA = getBounds(vNodeA);
++  const rectB = getBounds(vNodeB);
+   if (
+     rectA.left >= rectB.right ||
+     rectA.right <= rectB.left ||
