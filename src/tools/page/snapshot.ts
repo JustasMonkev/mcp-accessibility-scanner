@@ -152,10 +152,30 @@ async function drawAnnotations(page: Page, layerId: string, marks: AnnotationMar
 }
 
 function compileRegex(source: string): { regex: RE2; display: string } {
+  const literal = compileRegexLiteral(source);
+  if (literal)
+    return literal;
+  const regex = new RE2(source);
+  return { regex, display: `/${regex.source}/` };
+}
+
+// Reads `/pattern/flags` only when the flags are distinct, honored by RE2 and the pattern compiles; otherwise the
+// whole input is a plain pattern, so `/api/users` searches for that path. fast-re2 drops unknown flags without throwing.
+function compileRegexLiteral(source: string): { regex: RE2; display: string } | undefined {
   const literal = /^\/(.*)\/([a-z]*)$/.exec(source);
-  const pattern = literal ? literal[1] : source;
-  const flags = literal ? literal[2].replace(/g/g, '') : '';
-  return { regex: new RE2(pattern, flags), display: literal ? `/${pattern}/${flags}` : `/${pattern}/` };
+  if (!literal)
+    return undefined;
+  const [, pattern, requestedFlags] = literal;
+  const flags = requestedFlags.replace('g', '');
+  if (new Set(requestedFlags).size !== requestedFlags.length)
+    return undefined;
+  let regex: RE2;
+  try {
+    regex = new RE2(pattern, flags);
+  } catch {
+    return undefined;
+  }
+  return [...flags].every(flag => regex.flags.includes(flag)) ? { regex, display: `/${pattern}/${flags}` } : undefined;
 }
 
 function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
