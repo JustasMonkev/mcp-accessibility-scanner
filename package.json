@@ -65,7 +65,7 @@
 		"@rubensworks/saxes": "6.0.1",
 		"axe-core": "4.14.0",
 		"commander": "15.0.0",
-		"fast-re2": "1.0.0",
+		"fast-re2": "2.0.0",
 		"playwright-core": "1.66.0",
 		"ws": "8.23.0",
 		"zod": "4.6.7"
