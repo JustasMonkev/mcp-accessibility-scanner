@@ -17,7 +17,7 @@
 import { settleWithin } from '@/utils/timeout';
 import { callOnPageNoTrace } from '@/browser/tab';
 
-import type { BrowserContext, Page, Request } from 'playwright-core';
+import type { BrowserContext, Frame, Page, Request } from 'playwright-core';
 
 type SettleTracker = { whenIdle: (budgetMs: number) => Promise<boolean> };
 
@@ -25,6 +25,7 @@ declare global {
   interface Window { __mcpAccessibilityScannerSettle?: SettleTracker }
 }
 
+const frameChanges = ['frameattached', 'framedetached', 'framenavigated'] as const;
 const trackedContexts = new WeakMap<BrowserContext, { installed: Promise<void>; requests: Set<Request> }>();
 
 // Runs before page scripts in every frame. It only observes: work it cannot follow
@@ -35,6 +36,8 @@ function trackPendingWork() {
   const nativeClearTimeout = window.clearTimeout.bind(window);
   const nativeRequestFrame = window.requestAnimationFrame.bind(window);
   const nativeCancelFrame = window.cancelAnimationFrame.bind(window);
+  // Pages can give a function its own `apply`, which the browser ignores when it calls that function.
+  const invoke: (target: (...args: any[]) => any, self: unknown, args: unknown[]) => any = Function.prototype.call.bind(Function.prototype.apply);
   const timers = new Map<number, number>();
   const frames = new Set<number>();
   const idleCallbacks = new Set<number>();
@@ -54,22 +57,26 @@ function trackPendingWork() {
 
   const trackTimer = (name: string, repeats: boolean) => intercept(window, name, {
     apply(native, self, args) {
-      const [callback, delay] = args;
-      const due = now() + Math.max(0, Number(delay) | 0);
+      const callback = args[0];
+      // Converting can run page code, so do it once, the way the browser does, and pass the result on.
+      const delay = args[1] | 0;
+      if (args.length > 1)
+        args[1] = delay;
+      const due = now() + Math.max(0, delay);
       if (typeof callback !== 'function') {
         if (repeats)
           untrackable = true;
         else
           hold(due);
-        return native.apply(self, args);
+        return invoke(native, self, args);
       }
-      const id: number = native.apply(self, [function(this: unknown, ...values: unknown[]) {
+      const id: number = invoke(native, self, [function(this: unknown, ...values: unknown[]) {
         lastActivity = now();
         if (repeats)
-          timers.set(id, now() + Math.max(0, Number(delay) | 0));
+          timers.set(id, now() + Math.max(0, delay));
         else
           timers.delete(id);
-        return callback.apply(this, values);
+        return invoke(callback, this, values);
       }, ...args.slice(1)]);
       timers.set(id, due);
       return id;
@@ -82,11 +89,11 @@ function trackPendingWork() {
     apply(native, self, args) {
       const [callback, ...rest] = args;
       if (typeof callback !== 'function')
-        return native.apply(self, args);
-      const id: number = native.apply(self, [function(this: unknown, ...values: unknown[]) {
+        return invoke(native, self, args);
+      const id: number = invoke(native, self, [function(this: unknown, ...values: unknown[]) {
         lastActivity = now();
         pending.delete(id);
-        return callback.apply(this, values);
+        return invoke(callback, this, values);
       }, ...rest]);
       pending.add(id);
       return id;
@@ -97,8 +104,10 @@ function trackPendingWork() {
 
   const forget = (name: string, pending: { delete: (id: number) => boolean }) => intercept(window, name, {
     apply(native, self, args) {
-      pending.delete(Number(args[0]));
-      return native.apply(self, args);
+      if (args.length > 0)
+        args[0] |= 0;
+      pending.delete(args[0]);
+      return invoke(native, self, args);
     },
   });
   forget('clearTimeout', timers);
@@ -109,7 +118,7 @@ function trackPendingWork() {
   const { scheduler } = window as Window & { scheduler?: object };
   intercept(scheduler && Object.getPrototypeOf(scheduler), 'postTask', {
     apply(native, self, args) {
-      const task: Promise<unknown> = native.apply(self, args);
+      const task: Promise<unknown> = invoke(native, self, args);
       const finish = () => { openTasks--; lastActivity = now(); };
       openTasks++;
       task.then(finish, finish);
@@ -121,10 +130,10 @@ function trackPendingWork() {
   const markUntrackable = { construct: (native: any, args: unknown[], newTarget: any): object => { untrackable = true; return Reflect.construct(native, args, newTarget); } };
   for (const name of ['Worker', 'SharedWorker', 'WebSocket', 'WebSocketStream', 'WebTransport', 'EventSource', 'BroadcastChannel', 'RTCPeerConnection'])
     intercept(window, name, markUntrackable);
-  const holdOnCall: ProxyHandler<(...args: any[]) => any> = { apply(native, self, args) { hold(); return native.apply(self, args); } };
+  const holdOnCall: ProxyHandler<(...args: any[]) => any> = { apply(native, self, args) { hold(); return invoke(native, self, args); } };
   intercept(window.IDBFactory?.prototype, 'open', holdOnCall);
   intercept(window.IDBDatabase?.prototype, 'transaction', holdOnCall);
-  intercept(window.MessagePort?.prototype, 'postMessage', { apply(native, self, args) { lastActivity = now(); return native.apply(self, args); } });
+  intercept(window.MessagePort?.prototype, 'postMessage', { apply(native, self, args) { lastActivity = now(); return invoke(native, self, args); } });
 
   // Popups, downloads, file choosers and navigations reach the server on their own schedule.
   const leavesPage = (node: unknown) => node instanceof HTMLAnchorElement || node instanceof HTMLAreaElement || (node instanceof HTMLInputElement && node.type === 'file');
@@ -134,7 +143,7 @@ function trackPendingWork() {
     apply(native, self, args) {
       if (leavesPage(self))
         hold();
-      return native.apply(self, args);
+      return invoke(native, self, args);
     },
   });
   window.addEventListener('click', event => {
@@ -151,7 +160,7 @@ function trackPendingWork() {
   // The walk below reaches open roots, including declarative ones, but not closed ones.
   intercept(Element.prototype, 'attachShadow', {
     apply(native, self, args) {
-      const root: ShadowRoot = native.apply(self, args);
+      const root: ShadowRoot = invoke(native, self, args);
       if (root.mode === 'closed')
         closedRoots.add(new WeakRef(root));
       return root;
@@ -255,11 +264,18 @@ export async function isPageIdle(page: Page, budgetMs: number): Promise<boolean>
     if (remaining <= 0)
       return false;
     let idle = false;
+    // Matching frame counts would miss a frame that was swapped or got a new document after it passed.
+    let childFrameChanged = false;
+    const onFrameChange = (frame: Frame) => { childFrameChanged ||= frame !== page.mainFrame(); };
+    for (const event of frameChanges)
+      page.on(event as 'framenavigated', onFrameChange);
     const frames = page.frames();
     const check = callOnPageNoTrace(page, () => Promise.all(frames.map(frame =>
       frame.evaluate(budget => window.__mcpAccessibilityScannerSettle?.whenIdle(budget) ?? false, remaining))));
     await settleWithin(check.then(results => { idle = results.every(Boolean); }), remaining);
-    return idle && page.frames().length === frames.length;
+    for (const event of frameChanges)
+      page.off(event as 'framenavigated', onFrameChange);
+    return idle && !childFrameChanged;
   };
   // A frame can hand work to one that was already checked, so confirm with a second pass.
   return await checkFrames() && (page.frames().length === 1 || await checkFrames()) && !hasPendingRequest();

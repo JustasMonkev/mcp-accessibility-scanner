@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { canLaunchBundledChromium } from '@tests/helpers/chromium';
 import { createMockBrowserContext } from '@tests/browser/contextHarness';
@@ -37,6 +37,7 @@ const late: { name: string; body?: string; script: string }[] = [
   { name: 'a transition in a shadow root', body: `<div id="host"></div>`, script: `const root = host.attachShadow({ mode: 'closed' }); root.innerHTML = '<style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p>'; const p = root.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
   { name: 'a transition in a declarative shadow root', body: `<div id="host"><template shadowrootmode="open"><style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p></template></div>`, script: `const p = host.shadowRoot.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
   { name: 'a transition in a nested declarative shadow root', body: `<div id="host"><template shadowrootmode="open"><div><template shadowrootmode="open"><style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p></template></div></template></div>`, script: `const p = host.shadowRoot.querySelector('div').shadowRoot.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
+  { name: 'a transition in a shadow root parsed after load', body: `<div id="host"></div>`, script: `host.setHTMLUnsafe('<div><template shadowrootmode="open"><style>p { opacity: 1; transition: opacity 300ms; } p.on { opacity: .5; }</style><p>x</p></template></div>'); const p = host.firstChild.shadowRoot.querySelector('p'); p.ontransitionend = done; go.onclick = () => p.classList.add('on');` },
   { name: 'an idle callback', script: `go.onclick = () => requestIdleCallback(() => setTimeout(done, 200));` },
   { name: 'a worker', script: `const worker = new Worker(URL.createObjectURL(new Blob(['onmessage = () => setTimeout(() => postMessage(1), 300)']))); worker.onmessage = done; go.onclick = () => worker.postMessage(1);` },
   { name: 'a prioritized task', script: `go.onclick = () => scheduler.postTask(done, { delay: 300 });` },
@@ -116,6 +117,82 @@ describe.skipIf(!canRun)('smart settle', () => {
     await page.evaluate(() => { void fetch('/slow').then(() => { document.title = 'done'; }); });
     await requested;
     expect((await click(page)).title).toBe('done');
+  });
+
+  it.each([
+    { name: 'stays the same', swap: () => {}, idle: true },
+    { name: 'is replaced by another frame', swap: () => { document.querySelector('iframe')!.replaceWith(document.createElement('iframe')); }, idle: false },
+    { name: 'gets a new document', swap: () => new Promise<void>(resolve => {
+      const frame = document.querySelector('iframe')!;
+      frame.onload = () => resolve();
+      frame.srcdoc = 'new';
+    }), idle: false },
+  ])('checks a child frame that $name after passing the last check', async ({ swap, idle }) => {
+    const page = await open('<iframe srcdoc="old"></iframe>', '');
+    const [main, child] = page.frames();
+    const childEvaluate = vi.spyOn(child, 'evaluate');
+    const evaluate = main.evaluate.bind(main);
+    let checks = 0;
+    vi.spyOn(main, 'evaluate').mockImplementation(async (...args) => {
+      const result = await evaluate(...args);
+      if (++checks === 2) {
+        await childEvaluate.mock.results[1].value;
+        await evaluate(swap);
+      }
+      return result;
+    });
+    const result = await isPageIdle(page, 5000);
+    await page.context().close();
+    expect({ checks, result }).toEqual({ checks: 2, result: idle });
+  });
+
+  it('converts timer delays and ids once, like the native functions', async () => {
+    const page = await open('', '');
+    const result = await page.evaluate(async () => {
+      const counted = (value: number) => {
+        const counter = { reads: 0, valueOf: () => { counter.reads++; return value; } };
+        return counter;
+      };
+      const asNumber = (value: unknown) => value as number;
+      const untyped: { setTimeout: (...args: any[]) => unknown } = window;
+      const throws = (run: () => unknown) => { try { run(); return false; } catch { return true; } };
+      const once = counted(5);
+      await new Promise(resolve => { setTimeout(resolve, asNumber(once)); });
+      const repeating = counted(5);
+      let ticks = 0;
+      const interval = await new Promise<number>(resolve => {
+        const id = window.setInterval(() => {
+          if (++ticks === 3)
+            resolve(id);
+        }, asNumber(repeating));
+      });
+      const intervalId = counted(interval);
+      clearInterval(asNumber(intervalId));
+      const text = counted(5);
+      window.setTimeout('0', asNumber(text));
+      return {
+        reads: [once, repeating, intervalId, text].map(counter => counter.reads),
+        rejectsBigInt: throws(() => setTimeout(() => {}, asNumber(1n))),
+        rejectsNoArguments: throws(() => untyped.setTimeout()),
+      };
+    });
+    await page.context().close();
+    expect(result).toEqual({ reads: [1, 1, 1, 1], rejectsBigInt: true, rejectsNoArguments: true });
+  });
+
+  it('runs callbacks that have their own apply property', async () => {
+    const page = await open('', '');
+    const ran = await page.evaluate(() => {
+      const callback = (resolve: (value: string) => void, name: string) => Object.assign(() => resolve(name), { apply: null });
+      const all = Promise.all([
+        new Promise<string>(resolve => { setTimeout(callback(resolve, 'timeout'), 0); }),
+        new Promise<string>(resolve => { requestAnimationFrame(callback(resolve, 'frame')); }),
+        new Promise<string>(resolve => { requestIdleCallback(callback(resolve, 'idle')); }),
+      ]);
+      return Promise.race([all, new Promise<string[]>(resolve => { setTimeout(() => resolve([]), 1000); })]);
+    });
+    await page.context().close();
+    expect(ran).toEqual(['timeout', 'frame', 'idle']);
   });
 
   it('leaves no animation callback behind when frames are suspended', async () => {
