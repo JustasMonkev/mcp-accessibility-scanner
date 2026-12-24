@@ -254,6 +254,13 @@ export type Config = {
     settle?: number;
 
     /**
+     * End the settle delay early once the page has no pending timers, animations, requests or other tracked work.
+     * Adds a tracking script to every page, and requires a browser this server launches. Pages it cannot
+     * follow keep the full delay. Defaults to false.
+     */
+    smartSettle?: boolean;
+
+    /**
      * Release the default browser context after this many idle milliseconds. Zero (the default) disables it.
      * Explicit browser sessions retain their separate idle TTL.
      */

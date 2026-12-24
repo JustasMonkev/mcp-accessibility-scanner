@@ -23,6 +23,8 @@ import { truncateWithMarker } from '@/utils/fileUtils';
 import { formatDownloadError, Tab, type ToolInfo } from '@/browser/tab';
 import { outputFile } from '@/config';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '@/networkPolicy';
+import { smartSettleUnsupported } from '@/optionLists';
+import { installSettleTracker } from '@/browser/smartSettle';
 import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from '@/browser/inputRecorder';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '@/utils/timeout';
 import type { BrowserContext, Page } from 'playwright-core';
@@ -741,6 +743,8 @@ export class Context {
     if (this._closeBrowserContextPromise)
       throw new Error('Another browser context is being closed.');
     assertNetworkPolicySupported(this.config, this._browserContextFactory.ownsBrowser === true);
+    if (this.config.timeouts.smartSettle && !this._browserContextFactory.ownsBrowser)
+      throw new Error(smartSettleUnsupported);
     const result = await measure('browser.initialize', () => this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession }));
     const closingGroup = idleGroups.get(result.browserContext)?.closing;
     if (closingGroup) {
@@ -755,6 +759,8 @@ export class Context {
     try {
       const { browserContext } = result;
       await ensureNetworkPolicyRoutes(this.config, browserContext);
+      if (this.config.timeouts.smartSettle)
+        await installSettleTracker(browserContext);
       this._contextCleanups.push(InputRecorder.attachContext(this, browserContext));
       await this.resolveSessionLog();
       if (this.sessionLog) {

@@ -166,7 +166,7 @@ describe('Config', () => {
       const defaults = await resolveConfig({});
       expect(defaults).toMatchObject({
         browser: { browserName: 'chromium' },
-        timeouts: { navigationTimeout: 60000, defaultTimeout: 5000, settle: 500, idle: 0 },
+        timeouts: { navigationTimeout: 60000, defaultTimeout: 5000, settle: 500, smartSettle: false, idle: 0 },
         saveTrace: false,
         tabGroup: true,
         closeTabsOnDisconnect: false,
@@ -189,6 +189,20 @@ describe('Config', () => {
       expect((await resolveConfig({ browser: { browserName: 'firefox', launchOptions: { headless: true } } })).browser)
           .toMatchObject({ browserName: 'firefox', launchOptions: { headless: true } });
       expect((await resolveConfig({ redactUrlParams: [] })).redactUrlParams).toEqual([]);
+    });
+  });
+
+  describe('smart settle', () => {
+    it.each<[string, Config['browser']]>([
+      ['a CDP endpoint', { cdpEndpoint: 'http://127.0.0.1:9222' }],
+      ['a CDP launch command', { cdpLaunch: { command: 'app' } }],
+      ['a remote endpoint', { remoteEndpoint: 'ws://127.0.0.1:1' }],
+    ])('is rejected with %s', async (_label, browser) => {
+      await expect(resolveConfig({ browser, timeouts: { smartSettle: true } })).rejects.toThrow('timeouts.smartSettle (--smart-settle) requires a browser launched by this server');
+    });
+
+    it('is rejected when it is not a boolean', async () => {
+      await expect(resolveConfig({ timeouts: { smartSettle: 'false' as unknown as boolean } })).rejects.toThrow('timeouts.smartSettle must be a boolean; got "false".');
     });
   });
 
@@ -260,6 +274,14 @@ describe('Config', () => {
         blankEnvs: ['', '  '],
         pick: c => c.timeouts.idle,
         expected: { file: 1000, env: 2000, cli: 0 },
+      },
+      {
+        label: 'timeouts.smartSettle',
+        fileConfig: { timeouts: { smartSettle: true } },
+        envVar: 'PLAYWRIGHT_MCP_SMART_SETTLE', envValue: '0',
+        cliOverrides: { smartSettle: true },
+        pick: c => c.timeouts.smartSettle,
+        expected: { file: true, env: false, cli: true },
       },
       {
         label: 'snapshot.boxes',

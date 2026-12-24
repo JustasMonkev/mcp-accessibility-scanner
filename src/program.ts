@@ -73,6 +73,7 @@ program
     .option('--redact-url-params <names>', 'comma-separated URL parameter names to mask in response and saved session text (case-insensitive); an empty value clears the list. Does not change browser requests or binary artifacts.', toolNameList)
     .option('--save-session', 'Whether to save the Playwright MCP session into the output directory.')
     .option('--save-trace', 'Whether to save the Playwright Trace of the session into the output directory.')
+    .option('--smart-settle', 'end the settle delay early once the page has no pending work. Adds a tracking script to every page and requires a browser this server launches; pages it cannot follow keep the full delay.')
     .option('--snapshot-boxes', 'include each element\'s bounding box as [box=x,y,width,height] in snapshots. Coordinates are viewport-relative, in CSS pixels.')
     .option('--storage-state <path>', 'path to the storage state file for a fresh context; existing CDP/VS Code contexts and --extension reject imports. Use --isolated with CDP.')
     .option('--user-agent <ua string>', 'specify user agent string')

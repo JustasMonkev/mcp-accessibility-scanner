@@ -26,3 +26,5 @@ export function toolNameList(value: string | undefined): string[] | undefined {
     return undefined;
   return value.trim() ? commaSeparatedList(value) : [];
 }
+
+export const smartSettleUnsupported = 'timeouts.smartSettle (--smart-settle) requires a browser launched by this server. CDP, remote, extension, VS Code and custom-context connections are unsupported.';

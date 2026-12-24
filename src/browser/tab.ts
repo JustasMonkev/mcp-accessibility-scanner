@@ -21,6 +21,7 @@ import { errorMessage, logUnhandledError } from '@/utils/log';
 import { isToolBlocked } from '@/mcp/server';
 import { truncateDataUrls } from '@/utils/dataUrl';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '@/utils/fileUtils';
+import { isPageIdle } from '@/browser/smartSettle';
 import { rejectAfterTimeout, settleWithin, sleep } from '@/utils/timeout';
 import type { FullConfig } from '@/config';
 
@@ -601,7 +602,8 @@ export function renderModalStates(context: Pick<TabOwner, 'config' | 'modalState
 
 const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
 
-export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500): Promise<R> {
+export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, requestedSettleMs?: number): Promise<R> {
+  const settleMs = requestedSettleMs ?? tab.context.config.timeouts.settle ?? 500;
   const inFlight = new Set<Request>();
   let sawRequest = false;
   let mainFrameNavigated = false;
@@ -635,20 +637,34 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     }],
   ]);
   const timeout = setTimeout(() => { dispose(); idle.resolve(); }, 10_000);
+  // A delay the caller asked for is a promise, not a maximum.
+  const smartSettle = requestedSettleMs === undefined && settleMs > 0 && !!tab.context.config.timeouts.smartSettle;
+  let quiet = false;
   try {
     const result = await callback();
     const firstWindowMs = Math.min(100, settleMs);
     if (firstWindowMs <= 0)
       await setImmediate();
-    if (!sawRequest && !mainFrameNavigated)
-      await settleWithin(firstActivity.promise, firstWindowMs <= 0 ? 2 : firstWindowMs);
+    if (!sawRequest && !mainFrameNavigated) {
+      const firstWindow = settleWithin(firstActivity.promise, firstWindowMs <= 0 ? 2 : firstWindowMs);
+      if (smartSettle)
+        quiet = await Promise.race([firstWindow.then(() => false), isPageIdle(tab.page, settleMs)]);
+      if (!quiet)
+        await firstWindow;
+    }
     waitingForIdle = true;
     if (!inFlight.size && !mainFrameNavigated)
       idle.resolve();
     await idle.promise;
-    if (settleMs > 0 && !tab.page.isClosed()) {
+    if (sawRequest || mainFrameNavigated)
+      quiet = false;
+    if (settleMs > 0 && !quiet && !tab.page.isClosed()) {
       try {
-        await tab.waitForTimeout(settleMs);
+        const fullDelay = tab.waitForTimeout(settleMs);
+        if (!smartSettle || !await Promise.race([fullDelay.then(() => false), isPageIdle(tab.page, settleMs)]) || inFlight.size)
+          await fullDelay;
+        else
+          fullDelay.catch(logUnhandledError);
       } catch (error) {
         if (!(tab.page.isClosed() && error instanceof Error && targetClosedMessage.test(error.message)))
           throw error;

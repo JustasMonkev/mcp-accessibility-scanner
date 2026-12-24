@@ -397,6 +397,7 @@ Create a `config.json` file with the following options:
     "navigationTimeout": 60000,
     "defaultTimeout": 5000,
     "settle": 500,
+    "smartSettle": false,
     "idle": 0
   },
   "network": {
@@ -444,6 +445,7 @@ Create a `config.json` file with the following options:
 - `timeouts.navigationTimeout`: Maximum time for page navigation in milliseconds (default: `60000`)
 - `timeouts.defaultTimeout`: Default timeout for Playwright operations in milliseconds (default: `5000`)
 - `timeouts.settle`: How long to wait after every action for triggered work to settle before responding (default: `500`). With a positive settle delay, an action that finishes quietly is first watched for up to 100ms (or the settle delay, whichever is shorter) so scheduled network work can still be awaited before the settle delay.
+- `timeouts.smartSettle`: End the settle delay early once the page has no tracked work left (default: `false`; CLI: `--smart-settle`, env: `PLAYWRIGHT_MCP_SMART_SETTLE=1`). See [Smart settle](#smart-settle).
 - `timeouts.idle`: Release the default browser context after this many idle milliseconds (default: `0`, disabled). Accepts integers from `0` to `2147483647`.
 - `network.allowedOrigins`: List of host patterns to allow (blocks other HTTP(S) requests and page WebSockets when nonempty), for example `example.com` or `*.example.com`. An entry without a port allows only the scheme's default port, so include the port for nondefault ports.
 - `network.blockedOrigins`: List of host patterns to block; blocklist matches take precedence over the allowlist. An entry without a port blocks that host on every port (`ads.example.com` also blocks `ads.example.com:8080`); an entry with a port, such as `ads.example.com:8080`, blocks only that port.
@@ -502,6 +504,16 @@ Caller-supplied screenshot, PDF, find-result, scan-page-matrix, and audit report
 Failed download saves are reported as tool errors in the current or next response, including after the tab closes; failed entries do not advertise a saved file or an ongoing download. Page snapshots list the 200 most recent downloads in each tab and report how many earlier entries were omitted; omitted files stay on disk. The server retains up to 20 bounded error messages between responses and reports any omitted count. Full Chromium-family browsers on Playwright 1.63.0 had native crashes after persistent-profile relaunch. On Playwright 1.65.0, bundled Chromium 158 relaunched and saved downloads on Linux; Chrome for Testing 153.0.8010.12, a build already on that crash list, still crashed. Branded Chrome and Edge are checked by the Windows CI matrix. Error reporting does not fix a native crash. The explicit `--isolated` control passed, but does not preserve a profile between launches; use recorded storage state when needed for authentication. Existing profiles and browser defaults are preserved.
 
 Use `--timeout-settle` or `PLAYWRIGHT_MCP_TIMEOUT_SETTLE` to override the post-action settle delay. CLI values take precedence over environment and file configuration, including `0`. Empty or whitespace-only numeric timeout environment variables are ignored, preserving file configuration or defaults. The default remains `500` ms. Zero skips the settle delay and briefly allows pending browser events to arrive. The server still waits for observed requests and main-frame navigations, but can return before delayed page updates.
+
+#### Smart settle
+
+Pass `--smart-settle` to make actions and `audit_keyboard` faster without choosing a shorter fixed delay. `timeouts.settle` becomes a maximum: the server stops waiting once the page has no timer due within the delay, animation, request or other tracked work left. A zero settle delay is unaffected.
+
+- It adds a tracking script to every page, which wraps functions such as `setTimeout`, `requestAnimationFrame` and `attachShadow`. Leave it off when a page must run with untouched browser functions.
+- It requires a browser this server launches directly. With a CDP, remote, extension, VS Code or custom-context browser, the server reports an error instead of ignoring the option.
+- Pages it cannot follow keep the full delay. Examples are pages that poll with a short `setInterval`, run an endless animation, play media, use a worker or WebSocket, or still have a request pending. Actions that click a link, submit a form or open a file chooser also keep it.
+- Work the script does not track can still finish late and be missed. If a result looks incomplete, rerun without `--smart-settle`.
+- It does not shorten `waitAfterNavigationMs` in `audit_site`, `waitAfterApplyMs` in `scan_page_matrix`, or a `settleAfterKeyMs` you pass to `audit_keyboard`.
 
 Use `--timeout-idle 300000`, `timeouts.idle`, or `PLAYWRIGHT_MCP_TIMEOUT_IDLE` to release the default browser after five idle minutes. Shared contexts stay open while any client is working; the idle window starts after the last tool call or download finishes. Explicit recordings prevent idle release until `browser_stop_recording` finishes; passive `--save-session` capture does not. Cleanup finalizes traces. The next browser tool call reopens the connection and includes a note to navigate again and refresh element references. Attached CDP, extension, and VS Code browsers are disconnected; their external pages remain open. Close and session-management tools and `get_scan_findings` do not relaunch an idle browser. Explicit `browser_session_open` handles keep their separate `PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS` behavior. Zero disables this feature; blank environment values leave the existing configuration unchanged.
 
