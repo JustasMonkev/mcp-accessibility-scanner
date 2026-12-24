@@ -14,23 +14,30 @@
  * limitations under the License.
  */
 
+import { randomUUID } from 'node:crypto';
+
 import { settleWithin } from '@/utils/timeout';
 import { callOnPageNoTrace } from '@/browser/tab';
 
 import type { BrowserContext, Frame, Page, Request } from 'playwright-core';
 
 type SettleTracker = { whenIdle: (budgetMs: number) => Promise<boolean> };
+type SettleTrackerKey = `__mcpAccessibilityScannerSettle_${string}`;
 
 declare global {
-  interface Window { __mcpAccessibilityScannerSettle?: SettleTracker }
+  interface Window { [key: SettleTrackerKey]: SettleTracker | undefined }
 }
 
 const frameChanges = ['frameattached', 'framedetached', 'framenavigated'] as const;
-const trackedContexts = new WeakMap<BrowserContext, { installed: Promise<void>; requests: Set<Request> }>();
+// `key` names the tracker in the page. It is random, so a page the server did not instrument cannot pose as an idle one.
+const trackedContexts = new WeakMap<BrowserContext, { installed: Promise<void>; key: SettleTrackerKey; requests: Set<Request> }>();
+// One action checks a frame at most twice at the same time. More unanswered checks mean the frame is stuck.
+const maxUnansweredChecks = 2;
+const unansweredChecks = new WeakMap<Frame, number>();
 
 // Runs before page scripts in every frame. It only observes: work it cannot follow
 // to its end marks the frame as busy, so the caller falls back to the full delay.
-function trackPendingWork() {
+function trackPendingWork(key: string) {
   const now = performance.now.bind(performance);
   const nativeSetTimeout = window.setTimeout.bind(window);
   const nativeClearTimeout = window.clearTimeout.bind(window);
@@ -58,18 +65,19 @@ function trackPendingWork() {
   const trackTimer = (name: string, repeats: boolean) => intercept(window, name, {
     apply(native, self, args) {
       const callback = args[0];
+      if (typeof callback !== 'function') {
+        // The browser converts the code before the delay, and either can run page code, so only read a plain number.
+        if (repeats || !['number', 'undefined'].includes(typeof args[1]))
+          untrackable = true;
+        else
+          hold(now() + Math.max(0, args[1] | 0));
+        return invoke(native, self, args);
+      }
       // Converting can run page code, so do it once, the way the browser does, and pass the result on.
       const delay = args[1] | 0;
       if (args.length > 1)
         args[1] = delay;
       const due = now() + Math.max(0, delay);
-      if (typeof callback !== 'function') {
-        if (repeats)
-          untrackable = true;
-        else
-          hold(due);
-        return invoke(native, self, args);
-      }
       const id: number = invoke(native, self, [function(this: unknown, ...values: unknown[]) {
         lastActivity = now();
         if (repeats)
@@ -119,10 +127,9 @@ function trackPendingWork() {
   intercept(scheduler && Object.getPrototypeOf(scheduler), 'postTask', {
     apply(native, self, args) {
       const task: Promise<unknown> = invoke(native, self, args);
-      const finish = () => { openTasks--; lastActivity = now(); };
       openTasks++;
-      task.then(finish, finish);
-      return task;
+      // Return the derived promise: handling the original would hide an unhandled rejection from the page.
+      return task.finally(() => { openTasks--; lastActivity = now(); });
     },
   });
 
@@ -207,7 +214,7 @@ function trackPendingWork() {
     }, 100);
   });
 
-  Object.defineProperty(window, '__mcpAccessibilityScannerSettle', { value: Object.freeze({
+  Object.defineProperty(window, key, { value: Object.freeze({
     async whenIdle(budgetMs: number) {
       const deadline = now() + budgetMs;
       for (let quietFrames = 0, checkedAt = now(); now() < deadline;) {
@@ -229,12 +236,13 @@ function trackPendingWork() {
 export function installSettleTracker(browserContext: BrowserContext): Promise<void> {
   let tracked = trackedContexts.get(browserContext);
   if (!tracked) {
+    const key: SettleTrackerKey = `__mcpAccessibilityScannerSettle_${randomUUID()}`;
     const requests = new Set<Request>();
     const finish = (request: Request) => { requests.delete(request); };
     browserContext.on('request', request => { requests.add(request); });
     browserContext.on('requestfinished', finish);
     browserContext.on('requestfailed', finish);
-    tracked = { installed: browserContext.addInitScript(trackPendingWork).then(() => {}), requests };
+    tracked = { installed: browserContext.addInitScript(trackPendingWork, key).then(() => {}), key, requests };
     trackedContexts.set(browserContext, tracked);
   }
   return tracked.installed;
@@ -249,13 +257,25 @@ function belongsToPage(request: Request, page: Page): boolean {
   }
 }
 
+async function checkFrame(frame: Frame, key: SettleTrackerKey, budgetMs: number): Promise<boolean> {
+  unansweredChecks.set(frame, (unansweredChecks.get(frame) ?? 0) + 1);
+  try {
+    return await frame.evaluate(({ name, budget }) => window[name]?.whenIdle(budget) ?? false, { name: key, budget: budgetMs });
+  } finally {
+    unansweredChecks.set(frame, (unansweredChecks.get(frame) ?? 1) - 1);
+  }
+}
+
 /**
  * Resolves to true only when every frame reports that nothing is due within the budget and
  * no request is pending, including requests that started before the current action.
  */
 export async function isPageIdle(page: Page, budgetMs: number): Promise<boolean> {
-  const requests = trackedContexts.get(page.context())?.requests;
-  const hasPendingRequest = () => !requests || requests.values().some(request => belongsToPage(request, page));
+  const tracked = trackedContexts.get(page.context());
+  if (!tracked)
+    return false;
+  const { key, requests } = tracked;
+  const hasPendingRequest = () => requests.values().some(request => belongsToPage(request, page));
   if (hasPendingRequest())
     return false;
   const deadline = performance.now() + budgetMs;
@@ -263,15 +283,16 @@ export async function isPageIdle(page: Page, budgetMs: number): Promise<boolean>
     const remaining = deadline - performance.now();
     if (remaining <= 0)
       return false;
+    const frames = page.frames();
+    if (frames.some(frame => (unansweredChecks.get(frame) ?? 0) >= maxUnansweredChecks))
+      return false;
     let idle = false;
     // Matching frame counts would miss a frame that was swapped or got a new document after it passed.
     let childFrameChanged = false;
     const onFrameChange = (frame: Frame) => { childFrameChanged ||= frame !== page.mainFrame(); };
     for (const event of frameChanges)
       page.on(event as 'framenavigated', onFrameChange);
-    const frames = page.frames();
-    const check = callOnPageNoTrace(page, () => Promise.all(frames.map(frame =>
-      frame.evaluate(budget => window.__mcpAccessibilityScannerSettle?.whenIdle(budget) ?? false, remaining))));
+    const check = callOnPageNoTrace(page, () => Promise.all(frames.map(frame => checkFrame(frame, key, remaining))));
     await settleWithin(check.then(results => { idle = results.every(Boolean); }), remaining);
     for (const event of frameChanges)
       page.off(event as 'framenavigated', onFrameChange);

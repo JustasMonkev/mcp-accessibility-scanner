@@ -71,14 +71,14 @@ describe.skipIf(!canRun)('smart settle', () => {
     return page;
   };
 
-  const click = async (page: Page, smartSettle = true) => {
+  const click = async (page: Page, smartSettle = true, explicitSettleMs?: number) => {
     const tab = {
       context: { config: { timeouts: { settle: settleMs, smartSettle } } }, page,
       waitForLoadState: (state: 'load') => page.waitForLoadState(state),
       waitForTimeout: (time: number) => page.waitForTimeout(time),
     } as unknown as Tab;
     const startedAt = performance.now();
-    await waitForCompletion(tab, () => page.evaluate(() => document.getElementById('go')!.click()));
+    await waitForCompletion(tab, () => page.evaluate(() => document.getElementById('go')!.click()), explicitSettleMs);
     const elapsed = performance.now() - startedAt;
     const title = await page.title();
     await page.context().close();
@@ -104,6 +104,11 @@ describe.skipIf(!canRun)('smart settle', () => {
   ])('keeps the full delay for $name', async ({ script, tracked, smartSettle }) => {
     const { elapsed } = await click(await open('', script, { tracked }), smartSettle);
     expect(elapsed).toBeGreaterThanOrEqual(settleMs - 20);
+  });
+
+  it('keeps a delay the caller asked for in full', async () => {
+    const { elapsed } = await click(await open('', `go.onclick = done;`), true, 800);
+    expect(elapsed).toBeGreaterThanOrEqual(780);
   });
 
   it('waits for a navigation the action starts', async () => {
@@ -180,6 +185,50 @@ describe.skipIf(!canRun)('smart settle', () => {
     expect(result).toEqual({ reads: [1, 1, 1, 1], rejectsBigInt: true, rejectsNoArguments: true });
   });
 
+  it('leaves code handlers and their delays for the browser to convert in order', async () => {
+    const page = await open('', '');
+    const order = await page.evaluate(() => {
+      const read: string[] = [];
+      const part = (name: string, value: string | number) => ({ toString: () => { read.push(name); return `${value}`; }, valueOf: () => { read.push(name); return value; } });
+      const untyped: { setTimeout: (...args: any[]) => unknown } = window;
+      untyped.setTimeout(part('handler', '0'), part('delay', 5));
+      return read;
+    });
+    await page.context().close();
+    expect(order).toEqual(['handler', 'delay']);
+  });
+
+  it('still reports a rejected prioritized task that the page does not handle', async () => {
+    const page = await open('', '');
+    const reported = await page.evaluate(() => new Promise<boolean>(resolve => {
+      const { scheduler } = window as unknown as { scheduler: { postTask: (task: () => void) => Promise<void> } };
+      window.addEventListener('unhandledrejection', event => { event.preventDefault(); resolve(event.promise === task); });
+      setTimeout(() => resolve(false), 1000);
+      const task = scheduler.postTask(() => { throw new Error('unhandled'); });
+    }));
+    await page.context().close();
+    expect(reported).toBe(true);
+  });
+
+  it('does not trust an idle answer from a page it did not instrument', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await installSettleTracker(context);
+    await page.evaluate(() => { Object.assign(window, { __mcpAccessibilityScannerSettle: { whenIdle: () => true } }); });
+    const idle = await isPageIdle(page, 250);
+    await context.close();
+    expect(idle).toBe(false);
+  });
+
+  it('stops asking a page that does not answer', async () => {
+    const page = await open('', '');
+    const evaluate = vi.spyOn(page.mainFrame(), 'evaluate').mockReturnValue(new Promise(() => {}));
+    for (let action = 0; action < 5; action++)
+      expect(await isPageIdle(page, 20)).toBe(false);
+    await page.context().close();
+    expect(evaluate).toHaveBeenCalledTimes(2);
+  });
+
   it('runs callbacks that have their own apply property', async () => {
     const page = await open('', '');
     const ran = await page.evaluate(() => {
@@ -197,13 +246,16 @@ describe.skipIf(!canRun)('smart settle', () => {
 
   it('leaves no animation callback behind when frames are suspended', async () => {
     const context = await browser.newContext();
-    await context.addInitScript(() => {
+    const suspendFrames = () => {
       const registered = new Set<number>();
       let nextId = 0;
       window.requestAnimationFrame = () => { registered.add(++nextId); return nextId; };
       window.cancelAnimationFrame = id => { registered.delete(id); };
       Object.assign(window, { registered });
-    });
+    };
+    // Playwright does not define the order of separate init scripts, so run both from one.
+    const addInitScript = context.addInitScript.bind(context);
+    vi.spyOn(context, 'addInitScript').mockImplementation((script, arg) => addInitScript({ content: `(${suspendFrames})();(${script})(${JSON.stringify(arg)});` }));
     await installSettleTracker(context);
     const page = await context.newPage();
     await page.goto('data:text/html,<title>t</title>');

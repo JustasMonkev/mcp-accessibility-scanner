@@ -602,7 +602,8 @@ export function renderModalStates(context: Pick<TabOwner, 'config' | 'modalState
 
 const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
 
-export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, settleMs = tab.context.config.timeouts.settle ?? 500): Promise<R> {
+export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, requestedSettleMs?: number): Promise<R> {
+  const settleMs = requestedSettleMs ?? tab.context.config.timeouts.settle ?? 500;
   const inFlight = new Set<Request>();
   let sawRequest = false;
   let mainFrameNavigated = false;
@@ -636,7 +637,8 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     }],
   ]);
   const timeout = setTimeout(() => { dispose(); idle.resolve(); }, 10_000);
-  const smartSettle = settleMs > 0 && !!tab.context.config.timeouts.smartSettle;
+  // A delay the caller asked for is a promise, not a maximum.
+  const smartSettle = requestedSettleMs === undefined && settleMs > 0 && !!tab.context.config.timeouts.smartSettle;
   let quiet = false;
   try {
     const result = await callback();
