@@ -20,7 +20,9 @@ import { useChromiumBrowser } from '@tests/helpers/fixtures';
 import { toolByName } from '@tests/helpers/tool';
 import commonTools from '@/tools/session/common';
 import { Response } from '@/response';
-import type { Context } from '@/browser/context';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { ExtensionContextFactory } from '@/extension/extensionContextFactory';
 import type { Tab } from '@/browser/tab';
 
 describe('Common Tools', () => {
@@ -74,16 +76,17 @@ describe('Common Tools', () => {
   });
 
   it.each([
-    [false, '', true],
-    [true, 'Disconnected from the browser. Tabs may remain open.', false],
-  ])('browser_close with disconnectsOnClose=%s reports %j and lists tabs: %s', async (disconnects, result, listsTabs) => {
-    const context = { ...mockContext, disconnectsOnClose: () => disconnects } as Context;
+    ['another factory', { createContext: vi.fn() }, '', 1],
+    ['ExtensionContextFactory', new ExtensionContextFactory({ browserChannel: 'chrome' }), 'Disconnected from the browser. Tabs may remain open.', 0],
+  ])('browser_close with %s', async (_name, browserContextFactory, result, tabListings) => {
+    const context = new Context({ tools: [], config: await resolveConfig({}), browserContextFactory, sessionLog: undefined, clientInfo: {} });
+    const closeBrowserContext = vi.spyOn(context, 'closeBrowserContext');
     const closeResponse = new Response(context, 'browser_close', {});
     const setIncludeTabs = vi.spyOn(closeResponse, 'setIncludeTabs');
     await closeTool.handle(context, {}, closeResponse);
-    expect(context.closeBrowserContext).toHaveBeenCalled();
+    expect(closeBrowserContext).toHaveBeenCalled();
     expect(closeResponse.result()).toBe(result);
-    expect(setIncludeTabs).toHaveBeenCalledTimes(listsTabs ? 1 : 0);
+    expect(setIncludeTabs).toHaveBeenCalledTimes(tabListings);
   });
 
   it('replaying browser_close closes every tab of the owning context but leaves other contexts open', async () => {
