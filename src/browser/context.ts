@@ -229,6 +229,7 @@ export class Context {
   outputFile(name: string, exclusive = false): Promise<string> { return outputFile(this.config, name, exclusive); }
   hasPendingDownloads(): boolean { return this._pendingDownloads.size > 0; }
   hasTool(name: string): boolean { return this.tools.some(tool => tool.schema.name === name); }
+  disconnectsOnClose(): boolean { return !!this._browserContextFactory.disconnectsOnClose; }
   sharesExternalBrowserContext(): boolean { return !!this._browserContextFactory.sharedContext || ('name' in this._browserContextFactory && this._browserContextFactory.name === 'vscode'); }
   private _answersDialog(name: string): boolean { return this.modalStateTools.some(tool => tool.schema.name === name && tool.clearsModalState === 'dialog'); }
 

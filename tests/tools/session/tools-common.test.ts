@@ -41,7 +41,7 @@ describe('Common Tools', () => {
       close: vi.fn().mockResolvedValue(undefined),
     };
     mockTab = { page: mockPage, modalStates: vi.fn().mockReturnValue([]), waitForCompletion: vi.fn(async cb => await cb()) } as any;
-    mockContext = { currentTabOrDie: () => mockTab, currentTab: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), config: {} } as any;
+    mockContext = { currentTabOrDie: () => mockTab, currentTab: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
     response = new Response(mockContext, 'test_tool', {});
   });
 
@@ -71,6 +71,19 @@ describe('Common Tools', () => {
     await emulateMediaTool.handle(mockContext, {}, emptyMediaResp);
     expect(mockPage.emulateMedia).not.toHaveBeenCalled();
     expect(emptyMediaResp.result()).toContain('Specify at least one media feature to emulate.');
+  });
+
+  it.each([
+    [false, '', true],
+    [true, 'Disconnected from the browser. Tabs may remain open.', false],
+  ])('browser_close with disconnectsOnClose=%s reports %j and lists tabs: %s', async (disconnects, result, listsTabs) => {
+    const context = { ...mockContext, disconnectsOnClose: () => disconnects } as Context;
+    const closeResponse = new Response(context, 'browser_close', {});
+    const setIncludeTabs = vi.spyOn(closeResponse, 'setIncludeTabs');
+    await closeTool.handle(context, {}, closeResponse);
+    expect(context.closeBrowserContext).toHaveBeenCalled();
+    expect(closeResponse.result()).toBe(result);
+    expect(setIncludeTabs).toHaveBeenCalledTimes(listsTabs ? 1 : 0);
   });
 
   it('replaying browser_close closes every tab of the owning context but leaves other contexts open', async () => {
