@@ -3,14 +3,13 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import http from 'node:http';
 import { createRequire } from 'node:module';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { canLaunchBundledChromium } from '@tests/helpers/chromium';
-import { connectInProcessClient, makeTempDir } from '@tests/helpers/fixtures';
+import { connectInProcessClient, makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
 
 // Whitespace-only aria-labelledby text must fall back to aria-label (playwright#44787, #451).
 const fixture = `<!doctype html><html lang="en"><title>Label fallback</title><main>
@@ -26,20 +25,10 @@ const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
 const browser = requestedBrowser || 'chromium';
 // 1.66.0 predates the upstream fix, so these tests start running with the next playwright-core upgrade.
 const hasFix = createRequire(import.meta.url)('playwright-core/package.json').version !== '1.66.0';
-const canRun = hasFix && (!!requestedBrowser || await canLaunchBundledChromium());
-const server = http.createServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(fixture));
-let origin: string;
-
-beforeAll(async () => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-});
-afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-});
+const canRun = hasFix && (!!requestedBrowser || await canLaunchBundledChromium('chromium'));
 
 async function open() {
+  const { origin } = await startHttpServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(fixture));
   const config = await resolveCLIConfig({
     browser, headless: true, isolated: true, sandbox: false, caps: ['verify'], outputDir: await makeTempDir('mcp-label-'),
     defaultTimeout: 3000, timeoutSettle: 0,

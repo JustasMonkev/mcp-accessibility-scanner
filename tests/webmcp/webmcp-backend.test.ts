@@ -104,7 +104,6 @@ function contextHarness(label: string) {
     evaluations: () => evaluations, transferredBytes: () => transferredBytes, received: () => received,
     setRead: (value: typeof read) => { read = value; },
     setTools: (value: typeof tools) => { tools = value; },
-    removeTools: () => { tools = []; },
     setExecute: (value: typeof execute) => { execute = value; },
   };
 }
@@ -135,7 +134,7 @@ function backendHarness(shared?: Map<string, ReturnType<typeof contextHarness>['
 }
 
 function request(browserSessionId?: string, signal = new AbortController().signal): CallToolRequestContext {
-  return { signal, requestId: 1, sendNotification: async () => {}, _meta: browserSessionId ? { browserSessionId } : undefined };
+  return { signal, sendNotification: async () => {}, _meta: browserSessionId ? { browserSessionId } : undefined };
 }
 
 const input = { browserSessionId: 42, _meta: 'page metadata, not routing' };
@@ -243,40 +242,34 @@ describe('WebMCP backend scope and argument contracts', () => {
     assert.equal(h.defaultContext.calls(), 1);
   });
 
-  it('records exactly the discovered page or rejects when selection changes during discovery', async () => {
-    await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { maxLength: 8 }), async selections => {
-      const h = backendHarness(undefined, true, false);
-      try {
-        const [tool] = await h.backend.listTools();
-        const discovered = h.defaultContext.tab;
-        const other = { ...discovered, page: Object.assign(new EventEmitter(), { frames: () => [], isClosed: () => false }) };
-        let current: typeof discovered = discovered;
-        const recorded: unknown[] = [];
-        Object.assign(h.defaultContext.context, {
-          currentTab: () => current,
-          currentTabOrDie: () => { recorded.push(current.page); return current; },
-        });
-        // A non-exclusive browser_tabs select lands while the call's discovery is pending.
-        h.defaultContext.setRead(async () => {
-          for (const selectOther of selections)
-            current = selectOther ? other : discovered;
-          return [echoTool('default')];
-        });
-        const result = await h.backend.callTool(tool.name, input, request());
-        if (current === discovered) {
-          assert.notEqual(result.isError, true);
-          assert.equal(h.defaultContext.calls(), 1);
-          assert.deepEqual(recorded, [discovered.page]);
-        } else {
-          assert.equal(result.isError, true);
-          assert.match(textOf(result), /tab changed/);
-          assert.equal(h.defaultContext.calls(), 0);
-          assert.deepEqual(recorded, []);
-        }
-      } finally {
-        h.backend.serverClosed();
-      }
-    }), { numRuns: 12, examples: [[[true]], [[true, false]]] });
+  it.each(['unchanged', 'switched'])('records the discovered page only if selection was unchanged (selection: %s)', async selection => {
+    const h = backendHarness();
+    const [tool] = await h.backend.listTools();
+    const discovered = h.defaultContext.tab;
+    const other = { ...discovered, page: Object.assign(new EventEmitter(), { frames: () => [], isClosed: () => false }) };
+    let current: typeof discovered = discovered;
+    const recorded: unknown[] = [];
+    Object.assign(h.defaultContext.context, {
+      currentTab: () => current,
+      currentTabOrDie: () => { recorded.push(current.page); return current; },
+    });
+    // A non-exclusive browser_tabs select lands while the call's discovery is pending.
+    h.defaultContext.setRead(async () => {
+      if (selection === 'switched')
+        current = other;
+      return [echoTool('default')];
+    });
+    const result = await h.backend.callTool(tool.name, input, request());
+    if (selection === 'unchanged') {
+      assert.notEqual(result.isError, true);
+      assert.equal(h.defaultContext.calls(), 1);
+      assert.deepEqual(recorded, [discovered.page]);
+    } else {
+      assert.equal(result.isError, true);
+      assert.match(textOf(result), /tab changed/);
+      assert.equal(h.defaultContext.calls(), 0);
+      assert.deepEqual(recorded, []);
+    }
   });
 
   it('rejects arguments that do not match the advertised schema before page invocation', async () => {
@@ -365,12 +358,11 @@ describe('WebMCP backend scope and argument contracts', () => {
     for (const stateless of [false, true]) {
       const h = backendHarness(undefined, stateless);
       const builtIn = { name: 'browser_snapshot', inputSchema: { type: 'object' as const } };
-      Object.assign(h.defaultContext.context, {
-        currentTab: () => undefined,
-        ensureTab: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:9222'); },
-      });
+      const ensureTab = vi.fn(async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:9222'); });
+      Object.assign(h.defaultContext.context, { currentTab: () => undefined, ensureTab });
       Object.assign(h.backend, { _mcpTools: [builtIn], _browserContextFactory: { sharedContext: true } });
       assert.deepEqual(await h.backend.listTools(request()), [builtIn]);
+      assert.equal(ensureTab.mock.calls.length, 1);
     }
   });
 
@@ -432,13 +424,17 @@ describe('WebMCP backend scope and argument contracts', () => {
   });
 
   it('keeps the pre-init built-in catalog and declines session-specific discovery without attaching', async () => {
-    const name = fc.stringMatching(/^tool_[a-z]{1,12}$/);
-    await fc.assert(fc.asyncProperty(fc.uniqueArray(name, { maxLength: 8 }), fc.uuid(), async (names, id) => {
-      const staticTools = names.map(name => ({ name, inputSchema: { type: 'object' } }));
-      const backend = Object.assign(Object.create(BrowserServerBackend.prototype), { _mcpTools: staticTools }) as BrowserServerBackend;
-      assert.deepEqual(await backend.listTools(), staticTools);
-      await assert.rejects(backend.listTools({ _meta: { browserSessionId: `bs_${id}` } }), /Initialize the browser backend/);
-    }), { numRuns: 16, examples: [[['tool_snapshot'], 'uninitialized']] });
+    const config = await resolveConfig({ allowedTools: ['browser_pdf_save'], blockedTools: ['browser_click'] });
+    const createContext = vi.fn(async () => { throw new Error('unexpected pre-init attachment'); });
+    const backend = new BrowserServerBackend(config, { sharedContext: true, createContext });
+    const tools = await backend.listTools();
+    const navigate = tools.find(tool => tool.name === 'browser_navigate');
+    assert.ok(navigate?.inputSchema.properties?.url);
+    assert.ok(navigate.inputSchema.properties.browserSessionId);
+    assert.ok(tools.some(tool => tool.name === 'browser_pdf_save'));
+    assert.ok(!tools.some(tool => tool.name === 'browser_click'));
+    await assert.rejects(backend.listTools(request(`bs_${randomUUID()}`)), /Initialize the browser backend/);
+    assert.equal(createContext.mock.calls.length, 0);
   });
 
   it('honors pre-aborted list and call requests without page discovery or execution', async () => {
@@ -500,7 +496,7 @@ describe('WebMCP backend scope and argument contracts', () => {
     stateful.sessions.set('bs_a', a.context);
     const [defaultTool] = await stateful.backend.listTools();
     await stateful.backend.listTools(request('bs_a'));
-    a.removeTools();
+    a.setTools([]);
     await stateful.backend.callTool(defaultTool.name, input, request());
     await vi.waitFor(() => assert.equal(stateful.notifications(), 1));
     assert.deepEqual(await stateful.backend.listTools(request('bs_a')), []);

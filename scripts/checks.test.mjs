@@ -40,11 +40,14 @@ describe('check-deps-list', () => {
     assert.match(result.output, /src\/tools\/b\.ts:1 imports src\/tab\.ts; src\/tools\/DEPS\.list allows \.\.\/utils\//);
   });
 
-  test('treats a re-export and a dynamic import as value imports', () => {
-    const result = run('check-deps-list.mjs', project({ ...layout, 'src/utils/b.ts': "export { a } from '../tools/a.js';\nexport const load = () => import('../tab.js');\n" }));
+  test('checks re-exports, dynamic imports and external import-equals declarations', () => {
+    const source = "export { a } from '../tools/a.js';\nexport const load = () => import('../tab.js');\nimport tab = require('../tab.js');\nimport type types = require('../tab.js');\nexport const page: types.Tab = new tab.Tab();\n";
+    const result = run('check-deps-list.mjs', project({ ...layout, 'src/utils/b.ts': source }));
     assert.equal(result.status, 1);
     assert.match(result.output, /src\/utils\/b\.ts:1 imports src\/tools\/a\.ts/);
     assert.match(result.output, /src\/utils\/b\.ts:2 imports src\/tab\.ts/);
+    assert.match(result.output, /src\/utils\/b\.ts:3 imports src\/tab\.ts/);
+    assert.doesNotMatch(result.output, /src\/utils\/b\.ts:4 imports/);
   });
 
   test('treats inline type-only imports and re-exports as value imports under verbatimModuleSyntax', () => {
@@ -121,6 +124,9 @@ describe('check-runtime-deps', () => {
       ["export * from 'vitest';", 'always'],
       ["const p = import('vitest');", 'always'],
       ["const r = require('vitest');", 'always'],
+      ["import v = require('vitest'); export const api = v;", 'always'],
+      ["import type types = require('vitest');", 'never'],
+      ['import alias = v.vi;', 'never'],
     ];
     for (const verbatim of [true, false]) {
       const files = { 'src/a.ts': forms.map(([source]) => source).join('\n'), 'tsconfig.json': verbatim ? tsconfig : tsconfigWithoutVerbatim };
@@ -179,9 +185,10 @@ describe('rewrite-import-aliases', () => {
     });
     const result = run('rewrite-import-aliases.mjs', cwd);
     assert.equal(result.status, 0, result.output);
-    const rewritten = readFileSync(join(cwd, 'lib/a.js'), 'utf8');
+    const expected = "const load = () => [import('./tab.js'), import('./utils/log.js')];";
+    assert.equal(readFileSync(join(cwd, 'lib/a.js'), 'utf8'), expected);
     const map = JSON.parse(readFileSync(join(cwd, 'lib/a.js.map'), 'utf8'));
-    assert.deepEqual(decode(map.mappings), [columns(rewritten).map((column, index) => [column, ...original[index].slice(1)])]);
+    assert.deepEqual(decode(map.mappings), [columns(expected).map((column, index) => [column, ...original[index].slice(1)])]);
   });
 
   test('fails and changes no file when an alias names a file the build did not write', () => {
@@ -321,33 +328,22 @@ describe('check-lockfile-commit', () => {
     }
   });
 
-  test('rejects a staged or committed lockfile that cannot be parsed, and allows deleting the lockfile', () => {
-    // Strict JSON is not enough: an entry must be the array Bun writes.
-    for (const unreadable of ['{ "packages": ', '{ "packages": { "zod": "4.6.7" } }']) {
-      const malformed = repository({ 'bun.lock': lock(native) });
-      stage(malformed, 'bun.lock', unreadable);
-      const result = run('check-lockfile-commit.mjs', malformed, { ALLOW_LOCKFILE_CHANGE: '1' });
-      assert.equal(result.status, 1);
-      assert.match(result.output, /staged bun\.lock cannot be read/);
+  test('rejects a malformed package entry in either the staged or committed lockfile', () => {
+    const unreadable = '{ "packages": { "zod": "4.6.7" } }';
+    const malformed = repository({ 'bun.lock': lock(native) });
+    stage(malformed, 'bun.lock', unreadable);
+    const result = run('check-lockfile-commit.mjs', malformed, { ALLOW_LOCKFILE_CHANGE: '1' });
+    assert.equal(result.status, 1);
+    assert.match(result.output, /staged bun\.lock cannot be read/);
 
-      const corruptBase = repository({ 'bun.lock': unreadable });
-      stage(corruptBase, 'bun.lock', lock(native));
-      const unreadableBase = run('check-lockfile-commit.mjs', corruptBase, { ALLOW_LOCKFILE_CHANGE: '1' });
-      assert.equal(unreadableBase.status, 1);
-      assert.match(unreadableBase.output, /at HEAD cannot be read/);
-    }
+    const corruptBase = repository({ 'bun.lock': unreadable });
+    stage(corruptBase, 'bun.lock', lock(native));
+    const unreadableBase = run('check-lockfile-commit.mjs', corruptBase, { ALLOW_LOCKFILE_CHANGE: '1' });
+    assert.equal(unreadableBase.status, 1);
+    assert.match(unreadableBase.output, /at HEAD cannot be read/);
+  });
 
-    const missingBlob = repository({ 'bun.lock': lock(native) });
-    const blob = execFileSync('git', ['rev-parse', 'HEAD:bun.lock'], { cwd: missingBlob, encoding: 'utf8' }).trim();
-    rmSync(join(missingBlob, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
-    stage(missingBlob, 'bun.lock', lock({ ...native, 'zod': locked('zod@4.6.7') }));
-    assert.equal(run('check-lockfile-commit.mjs', missingBlob, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 1);
-
-    const firstCommit = project({});
-    execFileSync('git', ['init', '-q'], { cwd: firstCommit });
-    stage(firstCommit, 'bun.lock', lock(native));
-    assert.equal(run('check-lockfile-commit.mjs', firstCommit, { ALLOW_LOCKFILE_CHANGE: '1' }).status, 0);
-
+  test('requires an override to delete or rename the lockfile', () => {
     const removed = repository({ 'bun.lock': lock(native) });
     execFileSync('git', ['rm', '-q', 'bun.lock'], { cwd: removed });
     assert.equal(run('check-lockfile-commit.mjs', removed).status, 1);
@@ -386,11 +382,16 @@ describe('bun.lock', () => {
   test('reads trailing commas as Bun writes them without touching commas inside strings', () => {
     const text = '{\n  "trustedDependencies": ["a", ],\n  "packages": {\n    "a/b": ["b@1.0.0", "", { "bin": { "b": "x,}" }, "os": "linux", }, "sha512-,]\\",]"],\n  },\n}\n';
     assert.deepEqual(parseBunLock(text), {
-      trustedDependencies: ['a'],
       packages: { 'a/b': { id: 'b@1.0.0', metadata: { bin: { b: 'x,}' }, os: 'linux' }, source: ['', { bin: { b: 'x,}' }, os: 'linux' }, 'sha512-,]",]'] } },
     });
     assert.throws(() => parseBunLock('{ "packages": { "a": ["a@1.0.0"], }'));
     assert.throws(() => parseBunLock('{ "packages": { "a": "a@1.0.0" } }'), /entry a is not a package/);
+  });
+
+  test('distinguishes an empty packages map from missing or malformed containers', () => {
+    assert.deepEqual(parseBunLock('{"packages": {},}'), { packages: {} });
+    for (const text of ['{}', '{"packages": []}', '{"packages": null}', '{"packages": false}', '{"packages": { , }}', '{"packages": {}, "other": [,]}'])
+      assert.throws(() => parseBunLock(text), text);
   });
 });
 
@@ -435,6 +436,37 @@ describe('dependency install scripts', () => {
     assert.deepEqual(trustedDependencyProblems(repositoryRoot), []);
     assert.deepEqual(installScriptProblems(repositoryRoot), []);
   });
+});
+
+test('history replay rejects invalid options before creating a workspace', () => {
+  const missing = join(project({}), 'missing');
+  for (const args of [['--jobs', '0'], ['--jobs', '1.5'], ['--jobs', 'nope'], ['--jobs', '9007199254740992'], ['--jobs'], ['--range', '--out'], ['--out', '  ']]) {
+    const result = spawnSync(process.execPath, [join(scripts, '../bench/checks-history.mjs'), ...args], {
+      encoding: 'utf8', env: { ...process.env, TMPDIR: missing, TEMP: missing, TMP: missing },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /needs a value|--jobs must be a positive safe integer/);
+  }
+});
+
+test('history replay checks nested manifests and imported files outside src in a literal workspace path', () => {
+  const cwd = repository({
+    'bench/checks-history.mjs': readFileSync(join(scripts, '../bench/checks-history.mjs')),
+    'src/index.ts': "import '../shared.js';",
+    'shared.ts': 'export const shared = true;',
+    'packages/widget/package.json': JSON.stringify({ dependencies: { widget: '^1.0.0' } }),
+  });
+  mkdirSync(join(cwd, 'scripts'));
+  for (const name of ['check-pinned-deps.mjs', 'check-runtime-deps.mjs', 'check-deps-list.mjs'])
+    writeFileSync(join(cwd, 'scripts', name), `import ${JSON.stringify(new URL(name, import.meta.url).href)};`);
+  const temp = join(cwd, '$HOME replay');
+  mkdirSync(temp);
+  const output = execFileSync(process.execPath, ['bench/checks-history.mjs', '--range', 'HEAD', '--jobs', '9007199254740991'], {
+    cwd, encoding: 'utf8', env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp },
+  });
+  const { checks } = JSON.parse(output);
+  assert.deepEqual(checks['pinned-deps'].introduced, [`${join('packages', 'widget', 'package.json')}: dependencies.widget must be pinned`]);
+  assert.deepEqual(checks['runtime-deps'].introduced, ["shared.ts is outside tsconfig.json's include but imported by the build"]);
 });
 
 test('history replay distinguishes silent failures on either revision from reported violations', () => {

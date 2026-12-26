@@ -97,11 +97,15 @@ function frameIdentity(page: Page, frame: Frame): string {
   return weakUuid(frameIds, frame);
 }
 
-function trackPending<K, V>(map: Map<K, Promise<V>> | WeakMap<K & object, Promise<V>>, key: K, promise: Promise<V>): Promise<V> {
-  map.set(key as never, promise);
+function trackPending<K, V>(map: {
+  get(key: K): Promise<V> | undefined;
+  set(key: K, value: Promise<V>): void;
+  delete(key: K): boolean;
+}, key: K, promise: Promise<V>): Promise<V> {
+  map.set(key, promise);
   const clear = () => {
-    if (map.get(key as never) === promise)
-      map.delete(key as never);
+    if (map.get(key) === promise)
+      map.delete(key);
   };
   void promise.then(clear, clear);
   return promise;
@@ -457,7 +461,7 @@ async function invoke(target: InvocationTarget, params: Record<string, unknown>,
   }
 }
 
-export async function listWebMCPTools(tab: Tab, scope: object = tab.context, reservedNames: ReadonlySet<string> = new Set(), signal?: AbortSignal): Promise<WebMCPToolDefinition[]> {
+export async function listWebMCPTools(tab: Tab, scope: object = tab.context, reservedNames: Iterable<string> = [], signal?: AbortSignal): Promise<WebMCPToolDefinition[]> {
   if (tab.isClosed() || tab.modalStates().length)
     return [];
   const scopeId = weakUuid(scopeIds, scope);
@@ -481,7 +485,7 @@ export async function listWebMCPTools(tab: Tab, scope: object = tab.context, res
       const frameLabel = truncateDataUrls(frame.url()).slice(0, 2048);
       return listing.tools.map((tool): WebMCPToolDefinition => {
         const digest = createHash('sha256').update(JSON.stringify([scopeId, listing.documentId, listing.timeOrigin, tool])).digest('hex').slice(0, 20);
-        const base = tool.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36) || 'tool';
+        const base = tool.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36);
         const title = truncateDataUrls(tool.title);
         const target: InvocationTarget = {
           tab, frame, identity, tool, timeOrigin: listing.timeOrigin,

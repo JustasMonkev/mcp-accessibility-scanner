@@ -28,16 +28,6 @@ function qualifiedTail(node: ESTree.TSQualifiedName): string {
 	return parts.reverse().join(".");
 }
 
-function isInsideTypeQuery(node: ESTree.Node): boolean {
-	let current: ESTree.Node | null | undefined = node.parent;
-	while (current) {
-		if (current.type === "TSTypeQuery") return true;
-		if (current.type !== "TSQualifiedName") return false;
-		current = current.parent;
-	}
-	return false;
-}
-
 /** Ban namespace-qualified Playwright types (e.g. `playwright.Page`) in favor of named type imports. */
 export const noPlaywrightNamespaceTypesRule = defineRule({
 	meta: {
@@ -65,7 +55,7 @@ export const noPlaywrightNamespaceTypesRule = defineRule({
 			},
 			TSQualifiedName(node) {
 				if (node.parent?.type === "TSQualifiedName") return;
-				if (isInsideTypeQuery(node)) return;
+				if (node.parent?.type === "TSTypeQuery") return;
 				const root = leftmostIdentifier(node);
 				if (root === null) return;
 				const binding = resolveVariable(context.sourceCode, root)?.defs[0];
@@ -84,7 +74,7 @@ export const noPlaywrightNamespaceTypesRule = defineRule({
 				});
 			},
 			TSImportType(node) {
-				if (!node.qualifier || isInsideTypeQuery(node)) return;
+				if (!node.qualifier || node.parent?.type === "TSTypeQuery") return;
 				const source = node.source.value;
 				if (!playwrightPackages.has(source)) return;
 				context.report({

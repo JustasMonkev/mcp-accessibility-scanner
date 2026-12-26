@@ -18,18 +18,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import type { BrowserContext } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
 
 import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 
-describe.skipIf(!fs.existsSync(chromium.executablePath()))('trace recovery in a real browser', () => {
+describe('trace recovery in a real browser', () => {
+  const browser = useChromiumBrowser({ skipIfMissing: true });
+
   it('starts another trace after saving the previous trace fails', async () => {
     const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-a11y-trace-'));
-    let browser: Browser | undefined;
     let browserContext: BrowserContext | undefined;
 
     try {
@@ -37,8 +39,7 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('trace recovery in a 
       const recoveredTrace = path.join(outputDir, 'recovered.zip');
       await fs.promises.writeFile(notADirectory, '');
 
-      browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-      browserContext = await browser.newContext();
+      browserContext = await browser.get().newContext();
       // Direct assignment rather than vi.spyOn: the spy's wrapper does not
       // settle Playwright's API-call promise under the vitest worker.
       const stop = browserContext.tracing.stop.bind(browserContext.tracing);
@@ -74,17 +75,12 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('trace recovery in a 
       await second.closeBrowserContext();
 
       const archive = await fs.promises.readFile(recoveredTrace);
-      // Three stops: the first context's failed save, the bare retry that
-      // ends the still-started recording, and the second context's release —
-      // whose export lands on the recovered path.
       expect(stopCount).toBe(3);
       expect(archive.subarray(0, 4)).toEqual(Buffer.from('PK\x03\x04'));
       expect(archive.includes(Buffer.from('trace.trace'))).toBe(true);
     } finally {
-
       await Context.disposeAll();
       await browserContext?.close();
-      await browser?.close();
       await fs.promises.rm(outputDir, { recursive: true, force: true });
     }
   });

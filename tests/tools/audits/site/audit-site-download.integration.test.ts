@@ -24,7 +24,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
-import { textOf } from '@tests/helpers/fixtures';
+import { closeAuditSuite, textOf } from '@tests/helpers/fixtures';
 
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
@@ -59,16 +59,7 @@ beforeAll(async () => {
   expect(navigated.isError, JSON.stringify(navigated.content)).not.toBe(true);
 });
 
-afterAll(async () => {
-  try {
-    await client?.callTool({ name: 'browser_close', arguments: {} });
-  } finally {
-    await client?.close();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    if (directory)
-      await fs.rm(directory, { recursive: true, force: true });
-  }
-});
+afterAll(() => closeAuditSuite(client, server, directory));
 
 async function auditProvided(urls: string[], reportFile: string) {
   const result = await client.callTool({ name: 'audit_site', arguments: {

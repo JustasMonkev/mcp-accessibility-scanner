@@ -14,9 +14,9 @@
  * limitations under the License.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
-import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { describe, expect, it, vi } from 'vitest';
+import type { BrowserContext, Page } from 'playwright-core';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
 import { createMockBrowserContext } from '@tests/browser/contextHarness';
 import { resolveConfig } from '@/config';
 import { waitForCompletion, type Tab } from '@/browser/tab';
@@ -24,7 +24,6 @@ import { installSettleTracker, isPageIdle } from '@/browser/smartSettle';
 
 const settleMs = 1500;
 const quietLimitMs = 700;
-const canRun = await canLaunchBundledChromium();
 
 // Every case clicks #go. `script` decides when the page finishes reacting.
 const late: { name: string; body?: string; script: string }[] = [
@@ -52,13 +51,11 @@ const quiet: { name: string; body?: string; script: string }[] = [
   { name: 'a message channel task', script: `const c = new MessageChannel(); c.port1.onmessage = done; go.onclick = () => c.port2.postMessage(1);` },
 ];
 
-describe.skipIf(!canRun)('smart settle', () => {
-  let browser: Browser;
-  beforeAll(async () => { browser = await chromium.launch({ headless: true }); });
-  afterAll(async () => { await browser?.close(); });
+describe('smart settle', () => {
+  const browser = useChromiumBrowser({ skipIfMissing: true });
 
   const open = async (body: string, script: string, options: { tracked?: boolean } = {}) => {
-    const context: BrowserContext = await browser.newContext();
+    const context: BrowserContext = await browser.get().newContext();
     if (options.tracked ?? true)
       await installSettleTracker(context);
     await context.route('**/*', async route => {
@@ -211,7 +208,7 @@ describe.skipIf(!canRun)('smart settle', () => {
   });
 
   it('does not trust an idle answer from a page it did not instrument', async () => {
-    const context = await browser.newContext();
+    const context = await browser.get().newContext();
     const page = await context.newPage();
     await installSettleTracker(context);
     await page.evaluate(() => { Object.assign(window, { __mcpAccessibilityScannerSettle: { whenIdle: () => true } }); });
@@ -245,13 +242,13 @@ describe.skipIf(!canRun)('smart settle', () => {
   });
 
   it('leaves no animation callback behind when frames are suspended', async () => {
-    const context = await browser.newContext();
+    const context = await browser.get().newContext();
     const suspendFrames = () => {
       const registered = new Set<number>();
       let nextId = 0;
       window.requestAnimationFrame = () => { registered.add(++nextId); return nextId; };
       window.cancelAnimationFrame = id => { registered.delete(id); };
-      Object.assign(window, { registered });
+      Object.assign(window, { frameCounts: () => ({ requested: nextId, registered: registered.size }) });
     };
     // Playwright does not define the order of separate init scripts, so run both from one.
     const addInitScript = context.addInitScript.bind(context);
@@ -259,9 +256,12 @@ describe.skipIf(!canRun)('smart settle', () => {
     await installSettleTracker(context);
     const page = await context.newPage();
     await page.goto('data:text/html,<title>t</title>');
+    const frameCounts = () => page.evaluate(() => (window as typeof window & { frameCounts(): { requested: number; registered: number } }).frameCounts());
+    const before = await frameCounts();
     expect(await isPageIdle(page, 250)).toBe(false);
+    expect((await frameCounts()).requested).toBeGreaterThan(before.requested);
     // The last check in the page may outlive the budget by one 100 ms fallback.
-    await expect.poll(() => page.evaluate(() => (window as Window & { registered?: Set<number> }).registered!.size)).toBe(0);
+    await expect.poll(async () => (await frameCounts()).registered).toBe(0);
     await context.close();
   });
 

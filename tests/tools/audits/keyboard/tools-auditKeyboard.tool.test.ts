@@ -22,33 +22,13 @@ import auditKeyboardTools from '@/tools/audits/auditKeyboard';
 import { Response } from '@/response';
 import { Tab } from '@/browser/tab';
 import type { FocusPoint } from '@/tools/audits/auditKeyboard';
+import { focusPointFactory } from '@tests/tools/audits/keyboard/focusPoint';
 
-function focusPoint(overrides: Partial<FocusPoint>): FocusPoint {
-  return {
-    role: null,
-    name: null,
-    tagName: 'DIV',
-    id: null,
-    href: null,
-    text: null,
-    boundingBox: { x: 0, y: 0, width: 40, height: 20 },
-    inViewport: true,
-    hasVisibleIndicator: true,
-    isPointerTarget: false,
-    inlineTarget: false,
-    neighborTargets: [],
-    targetSpacing: null,
-    obstruction: null,
-    scrollX: 0,
-    scrollY: 0,
-    ...overrides,
-  };
-}
+const focusPoint = focusPointFactory(40);
 
 function createHarness(sequence: FocusPoint[], requestContext?: any) {
   let index = 0;
   const focusState = {
-    evaluate: vi.fn(async () => true),
     dispose: vi.fn(async () => undefined),
   };
   const documentState = {
@@ -67,7 +47,6 @@ function createHarness(sequence: FocusPoint[], requestContext?: any) {
       press: vi.fn(async (_key: string) => undefined),
     },
     url: vi.fn(() => 'https://example.com/'),
-    goBack: vi.fn(async () => undefined),
     screenshot: vi.fn(async (_options: { path: string; fullPage: boolean }) => undefined),
   };
 
@@ -87,7 +66,7 @@ function createHarness(sequence: FocusPoint[], requestContext?: any) {
   };
 
   const response = new Response(context, 'audit_keyboard', {}, requestContext);
-  return { context, tab, page, outputFile, response, documentState };
+  return { context, page, outputFile, response, documentState };
 }
 
 describe('audit_keyboard tool', () => {
@@ -181,7 +160,6 @@ describe('audit_keyboard tool', () => {
       focusPoint({ role: 'document', tagName: 'BODY' }),
       focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false, boundingBox: null, inViewport: false }),
       focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false, boundingBox: null, inViewport: false }),
-      focusPoint({ role: 'button', name: 'Two', tagName: 'BUTTON', id: 'two', hasVisibleIndicator: false, boundingBox: null, inViewport: false }),
     ]);
 
     context.config.filePaths = filePaths;
@@ -246,10 +224,41 @@ describe('audit_keyboard tool', () => {
     const report = JSON.parse(writeFileSpy.mock.calls[0]?.[1] as string);
     expect(report.targetSizeIssues).toHaveLength(1);
     expect(report.focusObscuredIssues).toHaveLength(1);
-    expect((response.structuredContent() as any).summary).toMatchObject({
+    expect(response.structuredContent()?.summary).toMatchObject({
       targetSizeIssueCount: 1,
       focusObscuredIssueCount: 1,
     });
+  });
+
+  it('does not attribute unmeasurable target geometry to budget exhaustion', async () => {
+    const { context, response } = createHarness([
+      focusPoint({ tagName: 'BODY' }),
+      focusPoint({ tagName: 'BUTTON', isPointerTarget: true, targetBox: null, targetSpacing: 'inconclusive' }),
+    ]);
+    await tool.handle(context, tool.schema.inputSchema.parse({ maxTabs: 1 }), response);
+    expect(response.result()).toContain('Target size inconclusive (unmeasurable geometry or spacing search limit');
+    expect(response.structuredContent()).toMatchObject({ summary: { targetSizeInconclusiveCount: 1 } });
+  });
+
+  it('distinguishes disabled checks from negative results', async () => {
+    const { context, response } = createHarness([
+      focusPoint({ tagName: 'BODY' }),
+      focusPoint({ tagName: 'A', name: 'Skip to content', href: '#main' }),
+    ]);
+    await tool.handle(context, tool.schema.inputSchema.parse({
+      maxTabs: 1, checkSkipLink: false, checkFocusVisibility: false, checkFocusJumps: false,
+      checkTargetSize: false, checkFocusObscured: false,
+    }), response);
+    const text = response.result();
+    expect(text).toContain('Skip link: not checked');
+    expect(text).toContain('No visible focus indicator: not checked');
+    expect(text).toContain('Focus jumps: not checked');
+    expect(text).toMatch(/Target size below .*: not checked/);
+    expect(text).toMatch(/Focus entirely obscured .*: not checked/);
+    expect(text).not.toContain('- None');
+    expect(response.structuredContent()).toMatchObject({ summary: {
+      skipLinkFound: false, focusVisibilityIssueCount: 0, focusJumpIssueCount: 0, targetSizeIssueCount: 0, focusObscuredIssueCount: 0,
+    } });
   });
 
   it('emits progress notifications for each keyboard step', async () => {
@@ -258,12 +267,10 @@ describe('audit_keyboard tool', () => {
       focusPoint({ role: 'document', tagName: 'BODY' }),
       focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
       focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
-      focusPoint({ role: 'button', name: 'Two', tagName: 'BUTTON', id: 'two' }),
     ], {
       _meta: { progressToken: 'progress-keyboard' },
       sendNotification,
       signal: new AbortController().signal,
-      requestId: 1,
     });
 
     await tool.handle(context, tool.schema.inputSchema.parse({
@@ -278,24 +285,17 @@ describe('audit_keyboard tool', () => {
     }), response);
 
     expect(sendNotification).toHaveBeenCalledTimes(2);
-    expect(sendNotification).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      method: 'notifications/progress',
-      params: expect.objectContaining({
-        progressToken: 'progress-keyboard',
-        progress: 1,
-        total: 2,
-        message: expect.stringContaining('1/2'),
-      }),
-    }));
-    expect(sendNotification).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      method: 'notifications/progress',
-      params: expect.objectContaining({
-        progressToken: 'progress-keyboard',
-        progress: 2,
-        total: 2,
-        message: expect.stringContaining('2/2'),
-      }),
-    }));
+    for (const step of [1, 2]) {
+      expect(sendNotification).toHaveBeenNthCalledWith(step, expect.objectContaining({
+        method: 'notifications/progress',
+        params: expect.objectContaining({
+          progressToken: 'progress-keyboard',
+          progress: step,
+          total: 2,
+          message: expect.stringContaining(`${step}/2`),
+        }),
+      }));
+    }
   });
 
   it('labels keyboard focus cycles as possible focus traps', async () => {
@@ -311,7 +311,7 @@ describe('audit_keyboard tool', () => {
     const flagged = createHarness([body, button('Trapped', 'trapped'), button('Trapped', 'trapped')]);
     await tool.handle(flagged.context, args(), flagged.response);
     expect(flagged.response.result()).toContain('Possible focus trap (heuristic focus cycle): yes (step 2; verify keyboard escape manually)');
-    expect((flagged.response.structuredContent() as any).summary).toMatchObject({ focusTrapDetected: true, focusTrapStep: 2 });
+    expect(flagged.response.structuredContent()?.summary).toMatchObject({ focusTrapDetected: true, focusTrapStep: 2 });
 
     const unchecked = createHarness([body, button('One', 'one')]);
     await tool.handle(unchecked.context, args({ maxTabs: 1, checkFocusTrap: false }), unchecked.response);

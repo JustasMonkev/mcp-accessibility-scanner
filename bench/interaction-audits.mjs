@@ -29,11 +29,16 @@ const manifest = JSON.parse(manifestBytes);
 const selected = manifest.cases;
 const cases = selected.filter(item => ['included', 'included-incomplete-expected'].includes(item.disposition));
 const skipped = selected.filter(item => !cases.includes(item)).map(({ id, disposition, note }) => ({ id, disposition, note }));
-const pages = new Map();
+const ids = new Set();
 for (const item of cases) {
-  if (!/^[\w-]+$/.test(item.id) || !['audit_keyboard_operation', 'audit_form_validation'].includes(item.tool) || ![0, 1].includes(item.label))
+  if (typeof item.id !== 'string' || !/^[\w-]+$/.test(item.id) || !['audit_keyboard_operation', 'audit_form_validation'].includes(item.tool) || ![0, 1].includes(item.label))
     throw new Error('Invalid benchmark case');
+  if (ids.has(item.id))
+    throw new Error(`Duplicate benchmark case ID: ${item.id}`);
+  ids.add(item.id);
 }
+const pages = new Map();
+const routeFor = item => item.urlPath ?? `/${item.id}`;
 for (const item of [...cases, ...(manifest.assets ?? [])]) {
   const file = path.resolve(values.fixtures, item.page);
   if (!file.startsWith(path.resolve(values.fixtures) + path.sep))
@@ -50,11 +55,16 @@ for (const item of [...cases, ...(manifest.assets ?? [])]) {
   }
   if (createHash('sha256').update(bytes).digest('hex') !== item.sha256)
     throw new Error(`Fixture hash mismatch: ${item.id}`);
+  const route = routeFor(item);
+  const type = item.page.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8';
+  const existing = pages.get(route);
+  if (existing && (existing.type !== type || !existing.bytes.equals(bytes)))
+    throw new Error(`Conflicting benchmark fixtures for route: ${route}`);
+  pages.set(route, { bytes, type });
   if (values.download) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, bytes);
   }
-  pages.set(item.urlPath ?? `/${item.id}`, { bytes, type: item.page.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8' });
 }
 const server = http.createServer((request, response) => {
   const page = pages.get(request.url);
@@ -73,9 +83,10 @@ const results = [];
 try {
   await client.connect(transport);
   for (let repeat = 1; repeat <= repeats; repeat++) {
-    for (const item of cases) {
-      const prefix = `${item.id}-${repeat}`;
-      const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: origin + (item.urlPath ?? `/${item.id}`) } });
+    for (const [index, item] of cases.entries()) {
+      // The server normalizes punctuation in report names, so IDs alone can collide.
+      const prefix = `${index + 1}-${item.id}-${repeat}`;
+      const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: origin + routeFor(item) } });
       const start = performance.now();
       const response = navigation.isError ? navigation : await client.callTool({
         name: item.tool, arguments: { ...item.arguments, reportFile: `${prefix}.report.json` },

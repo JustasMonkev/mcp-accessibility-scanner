@@ -127,10 +127,10 @@ export function compressAriaSnapshot(yaml: string): CompressResult {
     }
     totalRemoved++;
   }
-  return totalRemoved ? {
+  return {
     output: `${output.join('\n')}\n# playwright-compress: ${totalRemoved} repeated ARIA nodes collapsed - use browser_evaluate() to enumerate the full list`,
     removed: totalRemoved,
-  } : unchanged;
+  };
 }
 
 function parseSnapshotLines(yaml: string): SnapshotLine[] {

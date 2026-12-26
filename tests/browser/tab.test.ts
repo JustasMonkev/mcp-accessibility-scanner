@@ -16,14 +16,14 @@
 
 import fc from 'fast-check';
 import path from 'node:path';
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach, onTestFinished } from 'vitest';
-import { chromium, type Browser } from 'playwright-core';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { Tab, renderModalStates } from '@/browser/tab';
 import { Context } from '@/browser/context';
 import { resolveConfig } from '@/config';
 import { EventEmitter } from 'events';
 import navigateTools from '@/tools/session/common';
 import { Response } from '@/response';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
 import { toolByName } from '@tests/helpers/tool';
 
 describe('Tab', () => {
@@ -55,7 +55,6 @@ describe('Tab', () => {
     failure: () => null,
     existingResponse: () => status === undefined ? null : { status: () => status, statusText: () => String(status) },
     redirectedFrom: () => redirectedFrom ?? null,
-    redirectedTo: () => null,
   });
 
   const emitResponse = (request: ReturnType<typeof navigationRequest>) => {
@@ -263,7 +262,6 @@ describe('Tab', () => {
     });
 
     it('rejects an existing modal without clearing collected artifacts or navigating', async () => {
-      mockPage.goto = vi.fn();
       const tab = makeTab();
       mockPage.emit('pageerror', new Error('Previous page error'));
       mockPage.emit('dialog', makeDialog('Already open'));
@@ -460,10 +458,16 @@ describe('Tab', () => {
     it('retains only the 200 most recent downloads and counts the omitted ones', async () => {
       const tab = makeTab();
       try {
+        const tracked = vi.mocked(mockContext.trackPendingDownload);
+        let emitted = 0;
+        const emitThrough = async (count: number) => {
+          while (emitted < count)
+            mockPage.emit('download', makeDownload(`file-${++emitted}.txt`));
+          expect(tracked).toHaveBeenCalledTimes(count);
+          await Promise.all(tracked.mock.calls.map(([promise]) => promise));
+        };
         for (const count of [200, 201, 203]) {
-          while (vi.mocked(mockContext.trackPendingDownload).mock.calls.length < count)
-            mockPage.emit('download', makeDownload(`file-${vi.mocked(mockContext.trackPendingDownload).mock.calls.length + 1}.txt`));
-          await Promise.all(vi.mocked(mockContext.trackPendingDownload).mock.calls.map(([promise]) => promise));
+          await emitThrough(count);
           const snapshot = await tab.captureSnapshot();
           expect(snapshot.downloads).toHaveLength(200);
           expect(snapshot.omittedDownloads).toBe(count - 200);
@@ -472,8 +476,7 @@ describe('Tab', () => {
         }
         // A download after capture must not shift entries out of an already captured snapshot.
         const captured = await tab.captureSnapshot();
-        mockPage.emit('download', makeDownload('file-204.txt'));
-        await Promise.all(vi.mocked(mockContext.trackPendingDownload).mock.calls.map(([promise]) => promise));
+        await emitThrough(204);
         expect(captured.omittedDownloads).toBe(3);
         expect(captured.downloads[0].download.suggestedFilename()).toBe('file-4.txt');
         expect(captured.downloads.at(-1)!.download.suggestedFilename()).toBe('file-203.txt');
@@ -538,6 +541,21 @@ describe('Tab', () => {
       expect(snapshot.ariaSnapshot).toContain(expectedAria);
       if (stalled === 'ariaSnapshot')
         expect(snapshot.ariaSnapshot).toContain('capturing page accessibility snapshot');
+    });
+
+    it('discards resolved ARIA refs when the document changes while reading its title', async () => {
+      const title = Promise.withResolvers<string>();
+      mockPage.title.mockReturnValueOnce(title.promise);
+      const tab = makeTab();
+      const pending = tab.captureSnapshot();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      emitMainNav('https://example.com/next');
+      title.resolve('Previous page');
+      const snapshot = await pending;
+      expect(snapshot.url).toBe('https://example.com/next');
+      expect(snapshot.ariaSnapshot).toContain('Page snapshot unavailable');
+      expect(snapshot.ariaSnapshot).not.toContain('[ref=1]');
+      expect(snapshot.title).not.toBe('Previous page');
     });
 
     it('never publishes or caches an earlier document when snapshot completions race main-frame navigation and timeouts', async () => {
@@ -682,7 +700,6 @@ describe('Tab', () => {
       { label: 'sub-frame navigation keeps cache', action: 'subframe' as const, ref: '1', throws: undefined, captures: 1 },
     ])('$label', async ({ action, ref, throws, captures }) => {
       const tab = makeTab();
-      mockPage.ariaSnapshot = vi.fn().mockResolvedValue('button "Submit" [ref=1]');
       await tab.captureSnapshot();
 
       if (action === 'remove') {
@@ -1218,26 +1235,11 @@ describe('Tab', () => {
   });
 });
 
-const hasBundledChromium = await chromium.launch({ headless: true, chromiumSandbox: false })
-    .then(async browser => {
-      await browser.close();
-      return true;
-    })
-    .catch(() => false);
-
-describe.skipIf(!hasBundledChromium)('Playwright Tab compatibility', () => {
-  let browser: Browser;
-
-  beforeAll(async () => {
-    browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-  });
-
-  afterAll(async () => {
-    await browser?.close();
-  });
+describe('Playwright Tab compatibility', () => {
+  const browser = useChromiumBrowser({ skipIfMissing: true });
 
   async function openTab() {
-    const page = await browser.newPage();
+    const page = await browser.get().newPage();
     const context = new Context({
       config: await resolveConfig({ timeouts: { navigationTimeout: 30000, defaultTimeout: 6000 } }),
       tools: [],

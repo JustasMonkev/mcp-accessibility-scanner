@@ -525,8 +525,9 @@ async function ensureDir(dir: string) {
 
 async function writeArtifact(file: string, data: string | Buffer, replace = false) {
   const target = replace ? path.join(path.dirname(file), `.scanner-summary-${randomUUID()}.tmp`) : file;
+  const handle = await fs.open(target, 'wx', 0o600);
   try {
-    await using created = await fs.open(target, 'wx', 0o600);
+    await using created = handle;
     await fs.writeFile(created, data);
     replace && await fs.rename(target, file);
   } catch (error) {

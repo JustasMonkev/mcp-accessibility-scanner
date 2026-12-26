@@ -19,10 +19,10 @@ import http from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
 import { pipeline } from 'node:stream/promises';
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const scriptDir = import.meta.dirname;
 const projectRoot = path.resolve(scriptDir, '..');
 const serverName = 'mcp-accessibility-scanner';
 const model = 'gpt-6-luna';
@@ -47,9 +47,7 @@ if (!selected.length)
 
 const codex = process.env.CODEX_BIN || 'codex';
 checkCodex(codex);
-const loginStatus = checkCodexLogin(codex);
-if (!loginStatus.ok)
-  fail(loginStatus.message);
+checkCodexLogin(codex);
 
 const runId = `${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
 const resultsDir = path.join(path.resolve(process.env.MCP_HARNESS_RESULTS_DIR || path.join(projectRoot, 'test-results')), 'mcp-tool-loop-results', runId);
@@ -258,19 +256,18 @@ function checkCodexLogin(command) {
     killSignal: 'SIGKILL',
   });
   if (status.error?.code === 'ETIMEDOUT')
-    return { ok: false, message: 'Codex login status did not finish within 5 seconds.' };
+    fail('Codex login status did not finish within 5 seconds.');
   if (status.error)
-    return { ok: false, message: `Codex login status failed: ${status.error.message}` };
+    fail(`Codex login status failed: ${status.error.message}`);
   if (status.signal)
-    return { ok: false, message: `Codex login status did not finish (${status.signal}).` };
+    fail(`Codex login status did not finish (${status.signal}).`);
   if (status.status !== 0) {
     const detail = `${status.stdout}\n${status.stderr}`.trim();
-    return { ok: false, message: `Codex login status failed (exit ${status.status})${detail ? `: ${detail}` : '.'}` };
+    fail(`Codex login status failed (exit ${status.status})${detail ? `: ${detail}` : '.'}`);
   }
-  return { ok: true };
 }
 
-function startFixtureServer() {
+async function startFixtureServer() {
   const body = '<!doctype html><html><head><title>Luna audit fixture</title></head><body><main><h1>Luna audit fixture</h1></main></body></html>';
   const server = http.createServer((request, response) => {
     if (request.url !== '/audit-site') {
@@ -281,24 +278,13 @@ function startFixtureServer() {
     response.writeHead(200, { 'connection': 'close', 'content-type': 'text/html; charset=utf-8' });
     response.end(body);
   });
-  return new Promise((resolve, reject) => {
-    const onError = error => {
-      server.off('listening', onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        reject(new Error('Fixture server did not expose a TCP port.'));
-        return;
-      }
-      resolve({ url: `http://127.0.0.1:${address.port}/audit-site`, close: () => closeFixtureServer(server) });
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(0, '127.0.0.1');
-  });
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Fixture server did not expose a TCP port.');
+  return { url: `http://127.0.0.1:${address.port}/audit-site`, close: () => closeFixtureServer(server) };
 }
 
 function closeFixtureServer(server) {
@@ -486,8 +472,6 @@ function isAllowedStartupWarning(message) {
 }
 
 function isTransientReconnecting(event) {
-  if (event.type !== 'error')
-    return false;
   const message = typeof event.message === 'string' ? event.message :
     typeof event.error?.message === 'string' ? event.error.message : event.error;
   return typeof message === 'string' && /^Reconnecting\.\.\.\s+\d+\/\d+(?:\b|$)/.test(message.trim());

@@ -1,35 +1,6 @@
 import type { ESTree } from "@oxlint/plugins";
 
-type VisitorKeys = Readonly<Record<string, readonly string[]>>;
-
-function isNode(value: unknown): value is ESTree.Node {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		"type" in value &&
-		typeof value.type === "string"
-	);
-}
-
-function collectInferTypeParameterNames(
-	node: ESTree.Node,
-	visitorKeys: VisitorKeys,
-	names: Set<string>,
-): void {
-	if (node.type === "TSInferType") names.add(node.typeParameter.name.name);
-	const record = node as unknown as Readonly<Record<string, unknown>>;
-	for (const key of visitorKeys[node.type] ?? []) {
-		const value = record[key];
-		if (isNode(value)) {
-			collectInferTypeParameterNames(value, visitorKeys, names);
-			continue;
-		}
-		if (!Array.isArray(value)) continue;
-		for (const child of value) {
-			if (isNode(child)) collectInferTypeParameterNames(child, visitorKeys, names);
-		}
-	}
-}
+import { walkNodes, type VisitorKeys } from "./walk-nodes.ts";
 
 /** Collect type binders that are in scope at a node and can shadow module aliases. */
 export function lexicalTypeParameterNames(
@@ -52,7 +23,9 @@ export function lexicalTypeParameterNames(
 			names.add(current.key.name);
 		}
 		if (current.type === "TSConditionalType" && descendant === current.trueType) {
-			collectInferTypeParameterNames(current.extendsType, visitorKeys, names);
+			walkNodes(current.extendsType, visitorKeys, (child) => {
+				if (child.type === "TSInferType") names.add(child.typeParameter.name.name);
+			});
 		}
 		descendant = current;
 		current = current.parent;

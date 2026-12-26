@@ -49,12 +49,9 @@ export function validateBrowserConnectConnectionString(connectionString: unknown
     return 'Invalid `connectionString`: expected a ws: or wss: URL.';
   if (connectionString.includes('\0'))
     return 'Invalid `connectionString`: null bytes are not allowed.';
-  let url: URL;
-  try {
-    url = new URL(connectionString);
-  } catch {
+  const url = URL.parse(connectionString);
+  if (!url)
     return 'Invalid `connectionString`: expected a ws: or wss: URL.';
-  }
   if (url.protocol !== 'ws:' && url.protocol !== 'wss:')
     return `Invalid \`connectionString\`: only ws: and wss: URLs are allowed (got "${url.protocol}").`;
   if (url.username || url.password)
@@ -72,7 +69,6 @@ export function validateBrowserConnectConnectionString(connectionString: unknown
 export const vscodeProfileConflictRemedy = 'Drop --storage-state and sign in in the profile, or use a fresh isolated browser outside the VS Code provider.';
 
 export class VSCodeBrowserContextFactory implements BrowserContextFactory {
-  name = 'vscode';
   readonly sharedContext = true;
   readonly appliesStorageState = true;
   readonly sessionsUnsupportedReason = "the VS Code extension supplies the browser's existing context, which every session would share (same tabs, cookies and storage).";

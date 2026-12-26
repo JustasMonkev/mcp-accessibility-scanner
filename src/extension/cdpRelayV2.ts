@@ -15,9 +15,9 @@
  */
 
 import { errorMessage, logUnhandledError } from '@/utils/log';
-import { ExtensionProtocolBase, type Debuggee, type DebuggerSession, type Tab } from '@/extension/protocol';
+import { ExtensionProtocolBase, type Debuggee, type DebuggerSession, type ExtensionCommandV2, type Tab } from '@/extension/protocol';
 
-type SendCommand = (method: string, params: any) => Promise<any>;
+type SendCommand = <M extends keyof ExtensionCommandV2>(method: M, params: ExtensionCommandV2[M]['params']) => Promise<any>;
 type TabSession = { tabId: number; sessionId: string; targetInfo: any; childSessions: Set<string> };
 class TabDetachedWhileAttachingError extends Error {}
 
@@ -126,12 +126,15 @@ export class ExtensionProtocolV2 extends ExtensionProtocolBase {
       }
       while (this._inFlightAttachAttempts.size || this._pendingUndoDetaches.size)
         await Promise.allSettled([...this._inFlightAttachAttempts, ...this._pendingUndoDetaches]);
-      await Promise.all([...this._tabSessions.keys()].map(async tabId => {
+      const detaches = await Promise.allSettled([...this._tabSessions.keys()].map(async tabId => {
         const outcome = await this._tryDetachDebugger(tabId);
         if (outcome instanceof Error)
           throw outcome;
         this._detachTab(tabId);
       }));
+      const failure = detaches.find(detach => detach.status === 'rejected');
+      if (failure)
+        throw failure.reason;
     });
     this._autoAttachOperation = result.catch(() => {});
     return result;

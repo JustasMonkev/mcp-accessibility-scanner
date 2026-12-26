@@ -35,9 +35,9 @@ const utf8Scratch = new Uint8Array(64 * 1024);
 export function truncateToUtf8Bytes(value: string, maxBytes: number): string {
   if (maxBytes <= 0)
     return '';
-  const prefix = value.length > maxBytes ? value.slice(0, maxBytes) : value;
-  if (prefix.length === value.length && value.length * 3 <= maxBytes)
+  if (value.length * 3 <= maxBytes)
     return value;
+  const prefix = value.length > maxBytes ? value.slice(0, maxBytes) : value;
   const target = maxBytes <= utf8Scratch.length ? utf8Scratch.subarray(0, maxBytes) : new Uint8Array(maxBytes);
   const { read, written } = utf8Encoder.encodeInto(prefix, target);
   if (read === value.length)

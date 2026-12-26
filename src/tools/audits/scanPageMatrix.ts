@@ -13,7 +13,6 @@ import {
   prepareAxeResults,
   runAxeScan,
   summarizeAxeViolations,
-  trimAxeResults,
   unscannedFrameLines,
   type AxeNode,
 } from '@/tools/audits/axe';
@@ -55,7 +54,7 @@ type Variant = z.output<typeof variantSchema>;
 type ScanPageMatrixParams = z.output<typeof scanPageMatrixSchema>;
 type VariantMedia = NonNullable<Variant['media']>;
 type MediaState = { [K in keyof VariantMedia]-?: NonNullable<VariantMedia[K]> | null };
-type PageState = { viewport: { width: number; height: number } | null; zoom: string; media: MediaState };
+type PageState = { viewport: { width: number; height: number } | null; zoom: { value: string; priority: string }; media: MediaState };
 type TargetDifference = { count: number; samples: AxeNode['target'][] };
 type DialogPhase = { variant: string } | 'capture' | 'finishing' | 'restore';
 type VariantScan = Awaited<ReturnType<typeof scanVariant>>;
@@ -67,7 +66,7 @@ async function capturePageState(page: Page): Promise<PageState> {
     const first = <T extends string>(feature: string, values: T[]): T | null =>
       values.find(value => matchMedia(`(${feature}: ${value})`).matches) ?? null;
     return {
-      zoom: document.documentElement.style.zoom || '',
+      zoom: { value: document.documentElement.style.getPropertyValue('zoom'), priority: document.documentElement.style.getPropertyPriority('zoom') },
       media: {
         colorScheme: first('prefers-color-scheme', ['dark', 'light']),
         forcedColors: first('forced-colors', ['active']) ?? 'none',
@@ -107,7 +106,7 @@ async function applyPageState(page: Page, state: PageState, signal: AbortSignal 
     await page.reload({ waitUntil: 'domcontentloaded' });
     signal?.throwIfAborted();
   }
-  await page.evaluate(value => { document.documentElement.style.zoom = value; }, state.zoom);
+  await page.evaluate(({ value, priority }) => { document.documentElement.style.setProperty('zoom', value, priority); }, state.zoom);
 }
 
 const dialogPhaseWhere = { finishing: 'after the last variant was scanned', restore: 'while the original state was being restored' };
@@ -160,10 +159,19 @@ async function scanVariant(tab: Tab, variant: Variant, original: PageState, para
   await applyPageState(tab.page, {
     viewport: variant.viewport ?? original.viewport,
     media,
-    zoom: variant.zoomPercent !== undefined ? `${variant.zoomPercent}%` : original.zoom,
+    zoom: variant.zoomPercent !== undefined ? { value: `${variant.zoomPercent}%`, priority: 'important' } : original.zoom,
   }, signal, params.reloadBetweenVariants);
   await rejectOnAbort(() => measure('page.ready', () => tab.waitForTimeout(params.waitAfterApplyMs), true), signal);
   signal?.throwIfAborted();
+  if (variant.zoomPercent !== undefined) {
+    await tab.page.evaluate(requested => {
+      const zoom = getComputedStyle(document.documentElement).getPropertyValue('zoom');
+      const percent = zoom.endsWith('%') ? Number.parseFloat(zoom) : Number(zoom) * 100;
+      if (!Number.isFinite(percent) || Math.abs(percent - requested) > 0.001)
+        throw new Error(`Could not apply ${requested}% zoom: computed zoom is ${zoom || 'unsupported'}.`);
+    }, variant.zoomPercent);
+    signal?.throwIfAborted();
+  }
   const axeResult = await runAxeScan(tab.page, axeScanOptions(params));
   signal?.throwIfAborted();
   const violations = prepareAxeResults(axeResult.violations, params.maxNodesPerViolation);
@@ -177,9 +185,10 @@ async function scanVariant(tab: Tab, variant: Variant, original: PageState, para
       url: axeResult.url,
       applied: { viewport: variant.viewport ?? null, media, zoomPercent: variant.zoomPercent ?? null },
       summary,
+      ruleWarning: axeResult.ruleWarning,
       unscannedFrames: axeResult.unscannedFrames,
       violations: violations.trimmed,
-      incomplete: params.includeIncomplete ? trimAxeResults(axeResult.incomplete, { maxNodesPerViolation: params.maxNodesPerViolation }) : [],
+      incomplete: params.includeIncomplete ? prepareAxeResults(axeResult.incomplete, params.maxNodesPerViolation).trimmed : [],
       nodeCountByRuleId: summary.byRuleId,
       comparisonIncompleteRuleIds: [] as string[],
       targetChangesFromBaseline: null as Record<string, { added: TargetDifference; removed: TargetDifference }> | null,
@@ -203,7 +212,7 @@ function compareWithBaseline(baseline: VariantScan, variant: VariantScan, sample
   const violatedRuleIds = new Set([...baseline.targetKeysByRule.keys(), ...variant.targetKeysByRule.keys()]);
   result.comparisonIncompleteRuleIds = [...new Set([...baseline.incompleteRuleIds, ...variant.incompleteRuleIds])]
       .filter(id => violatedRuleIds.has(id)).sort();
-  if (result.url !== baseline.result.url || result.unscannedFrames.length || baseline.result.unscannedFrames.length || result.comparisonIncompleteRuleIds.length)
+  if (result.ruleWarning || baseline.result.ruleWarning || result.url !== baseline.result.url || result.unscannedFrames.length || baseline.result.unscannedFrames.length || result.comparisonIncompleteRuleIds.length)
     return;
   result.diffFromBaseline = computeDiffFromBaseline(baseline.result.nodeCountByRuleId, result.nodeCountByRuleId);
   result.targetChangesFromBaseline = {};
@@ -257,8 +266,10 @@ async function scanVariants(
 
 function renderMatrixTable(variantResults: VariantResult[], includeIncomplete: boolean, reportPath: string): string {
   const baselineMissedFrames = !!variantResults[0]?.unscannedFrames.length;
+  const ruleWarning = variantResults.find(result => result.ruleWarning)?.ruleWarning;
   const unscanned = variantResults.flatMap(result => result.unscannedFrames.length ? [`${result.name}: ${result.unscannedFrames.join(', ')}`] : []);
   return [
+    ...(ruleWarning ? [ruleWarning, ''] : []),
     ...unscannedFrameLines(unscanned, {
       unit: 'variant(s)',
       trailingLines: ['Baseline deltas are reported as "n/a" wherever the two scans did not cover the same documents.', ''],
@@ -267,6 +278,7 @@ function renderMatrixTable(variantResults: VariantResult[], includeIncomplete: b
     '--- | --- | --- | --- | --- | ---',
     ...variantResults.map(result => {
       const reasons = [
+        ...(result.ruleWarning || variantResults[0].ruleWarning ? ['no rules ran'] : []),
         ...(result.url !== variantResults[0].url ? ['page URL differs from baseline'] : []),
         ...(result.unscannedFrames.length || baselineMissedFrames ? ['coverage differs'] : []),
         ...(result.comparisonIncompleteRuleIds.length ? [`incomplete checks: ${result.comparisonIncompleteRuleIds.join(', ')}`] : []),
@@ -348,6 +360,7 @@ const scanPageMatrix = defineTabTool({
         totalViolations: variant.summary.totalRules,
         totalNodes: variant.summary.totalNodes,
         totalIncomplete: params.includeIncomplete ? variant.incomplete.length : null,
+        ruleWarning: variant.ruleWarning,
         unscannedFrames: variant.unscannedFrames,
         comparisonIncompleteRuleIds: variant.comparisonIncompleteRuleIds,
         newViolationIds: variant.diffFromBaseline?.newViolationIds ?? null,

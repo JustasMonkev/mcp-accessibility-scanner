@@ -16,13 +16,11 @@
 
 import { expect, it, onTestFinished } from 'vitest';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { connectInProcessClient, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { connectInProcessClient, startHttpServer, testBrowserName } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
 
-const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
-if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')
-  throw new Error(`Unsupported MCP_TEST_BROWSER_NAME: ${browserName}`);
+const browserName = testBrowserName();
 const browserType = { chromium, firefox, webkit }[browserName];
 
 it(`reports consumed response body metadata without replaying requests (${browserName})`, async () => {
@@ -60,16 +58,9 @@ it(`reports consumed response body metadata without replaying requests (${browse
   const context = await browser.newContext();
   const page = await context.newPage();
   const config = await resolveConfig({ timeouts: { navigationTimeout: 5000, defaultTimeout: 5000, settle: 0 } });
-  const { client } = await connectInProcessClient(new BrowserServerBackend(config, {
+  const { callOkText: call } = await connectInProcessClient(new BrowserServerBackend(config, {
     createContext: async () => ({ browserContext: context, close: () => context.close() }),
   }), { name: 'network-body-test', version: '1' });
-
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const result = await client.callTool({ name, arguments: args });
-    const text = textOf(result);
-    expect(result.isError, text).not.toBe(true);
-    return text;
-  };
 
   await call('browser_navigate', { url: origin });
   const cases: [string, string, number][] = [

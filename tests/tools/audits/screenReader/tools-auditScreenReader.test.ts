@@ -137,11 +137,11 @@ describe('analyzeScreenReader accessible names', () => {
 
   it('judges a restored name like any other and leaves a control the page names nothing unnamed', () => {
     const findings = analyze([
-      node({ role: 'link', ref: 'e1', href: '/a', depth: 0, accessibleName: 'Read more' }),
-      node({ role: 'strong', ref: 'e2', parent: 0, depth: 1 }),
-      node({ role: 'button', ref: 'e3', depth: 0 }),
-      node({ role: 'generic', ref: 'e4', parent: 2, depth: 1, ariaHidden: true }),
-      node({ role: 'img', ref: 'e5', depth: 0, accessibleName: 'photo.jpg' }),
+      node({ role: 'link', ref: 'e1', href: '/a', accessibleName: 'Read more' }),
+      node({ role: 'strong', ref: 'e2', parent: 0 }),
+      node({ role: 'button', ref: 'e3' }),
+      node({ role: 'generic', ref: 'e4', parent: 2, ariaHidden: true }),
+      node({ role: 'img', ref: 'e5', accessibleName: 'photo.jpg' }),
     ]).findings;
 
     expect(findings.map(finding => [finding.check, finding.ref, finding.name])).toEqual([
@@ -172,11 +172,11 @@ describe('analyzeScreenReader accessible names', () => {
       node({ role: 'button', ref: 'f1e2', parent: 1 }),
     ], ['missing-accessible-name']],
     ['distilled snapshot name restored from accessibleName', [
-      node({ role: 'link', ref: 'e1', href: '/docs', depth: 0, accessibleName: 'Docs' }),
-      node({ role: 'strong', ref: 'e2', parent: 0, depth: 1 }),
-      node({ role: 'button', ref: 'e3', depth: 0, accessibleName: 'Save' }),
-      node({ role: 'listbox', ref: 'e4', depth: 0, accessibleName: 'Colors' }),
-      node({ role: 'heading', ref: 'e5', parent: 3, depth: 1, name: 'Colors', level: 3 }),
+      node({ role: 'link', ref: 'e1', href: '/docs', accessibleName: 'Docs' }),
+      node({ role: 'strong', ref: 'e2', parent: 0 }),
+      node({ role: 'button', ref: 'e3', accessibleName: 'Save' }),
+      node({ role: 'listbox', ref: 'e4', accessibleName: 'Colors' }),
+      node({ role: 'heading', ref: 'e5', parent: 3, name: 'Colors', level: 3 }),
     ], []],
     ['snapshot name takes precedence over measured name', [
       node({ role: 'link', ref: 'e1', href: '/pricing', name: 'Pricing details', accessibleName: 'click here' }),
@@ -360,13 +360,30 @@ describe('analyzeScreenReader reading order', () => {
       block('e2', 'Figure caption', 756, 347, { role: 'figure', name: 'Figure caption', floating: true }),
       block('e3', 'Body paragraph', 264, 347),
     ], []],
-    ['off-canvas, clipped, fixed and overlapping boxes', [
-      node({ role: 'generic', ref: 'e1' }),
-      block('e2', 'Skip to content', -9999, 10, { role: 'link', name: 'Skip to content' }),
-      block('e3', 'Clipped', 10, 10, { role: 'link', name: 'Clipped', rect: rect(10, 10, 1, 1) }),
-      block('e4', 'Sticky header', 10, 500, { role: 'banner', positionFixed: true }),
-      block('e5', 'First paragraph', 10, 10),
-      block('e6', 'Overlapping paragraph', 15, 15),
+    ['off-canvas box before its preceding sibling', [
+      node({}),
+      block('e2', 'First paragraph', 200, 10),
+      block('e3', 'Skip to content', -9999, 10, { role: 'link', name: 'Skip to content' }),
+    ], []],
+    ['narrow box before its preceding sibling', [
+      node({}),
+      block('e2', 'First paragraph', 200, 10),
+      block('e3', 'Narrow', 10, 10, { rect: rect(10, 10, 1, 20) }),
+    ], []],
+    ['short box before its preceding sibling', [
+      node({}),
+      block('e2', 'First paragraph', 200, 10),
+      block('e3', 'Short', 10, 10, { rect: rect(10, 10, 100, 1) }),
+    ], []],
+    ['fixed box below its following sibling', [
+      node({}),
+      block('e2', 'Sticky header', 10, 500, { role: 'banner', positionFixed: true }),
+      block('e3', 'First paragraph', 10, 10),
+    ], []],
+    ['overlapping boxes', [
+      node({}),
+      block('e2', 'First paragraph', 15, 15),
+      block('e3', 'Overlapping paragraph', 10, 10),
     ], []],
     ['RTL children inside LTR iframe parent', [
       node({ role: 'iframe', ref: 'e1', tagName: 'iframe', direction: 'ltr', rect: rect(0, 0, 300, 80) }),

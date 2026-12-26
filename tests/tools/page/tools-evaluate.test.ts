@@ -104,7 +104,7 @@ describe('browser_evaluate tool', () => {
 
     pageEvaluate.mockClear();
     const locatorEvaluate = vi.fn().mockResolvedValue('hello');
-    mockTab.refLocator.mockResolvedValue({ evaluate: locatorEvaluate, _resolveSelector: async () => ({ resolvedSelector: 'internal:role=button' }) });
+    mockTab.refLocator.mockResolvedValue({ evaluate: locatorEvaluate });
     const locatorResponse = new Response(mockContext, 'browser_evaluate', {});
     await evaluateTool.handle(mockContext, { function: '(el) => el.textContent', element: 'the button', ref: 'e1' }, locatorResponse);
     expect(mockTab.refLocator).toHaveBeenCalledWith({ ref: 'e1', element: 'the button' });
@@ -189,6 +189,7 @@ describe('browser_evaluate tool', () => {
 describe('toFunctionSource', () => {
   it.each([
     '() => 2 + 2', '(a, b) => a + b', 'element => element.textContent', '_ => 1',
+    'async => async.textContent', '(async /* name */ => async.id)',
     'async () => await fetch("/x")', 'async (element) => element.id', 'async(element) => element.id',
     'function () { return 1; }', 'function named() { return 1; }', 'async function () { return 1; }',
     '  \n () => 1', '// pick the title\n() => document.title', '/* pick the title */ () => document.title',

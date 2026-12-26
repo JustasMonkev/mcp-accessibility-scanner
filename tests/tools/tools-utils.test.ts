@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Locator } from 'playwright-core';
 import { canLaunchBundledChromium } from '@tests/helpers/chromium';
 import { generateLocator } from '@/tools/tool';
 import { callOnPageNoTrace, waitForCompletion } from '@/browser/tab';
@@ -31,10 +31,7 @@ describe('Tool Utils', () => {
 
   beforeEach(() => {
     mockPage = new EventEmitter();
-    mockPage.url = () => 'https://example.com';
     mockPage.isClosed = vi.fn().mockReturnValue(false);
-    mockPage.waitForLoadState = vi.fn().mockResolvedValue(undefined);
-    mockPage.evaluate = vi.fn().mockResolvedValue(undefined);
     mockPage._wrapApiCall = vi.fn().mockImplementation(cb => cb());
 
     mockTab = {
@@ -46,9 +43,13 @@ describe('Tool Utils', () => {
   });
 
   describe('waitForCompletion', () => {
-    it('should wait for pending requests to finish', async () => {
+    it.each([
+      { configured: 500, requested: undefined },
+      { configured: 0, requested: 0 },
+    ])('waits for pending requests before settling (configured: $configured, requested: $requested)', async ({ configured, requested }) => {
       vi.useFakeTimers();
       try {
+        mockTab.context.config.timeouts.settle = configured;
         const order: string[] = [];
         const callback = vi.fn().mockImplementation(() => {
           const request = { url: 'https://api.example.com' };
@@ -60,7 +61,7 @@ describe('Tool Utils', () => {
           return Promise.resolve('result');
         });
 
-        const pending = waitForCompletion(mockTab, callback).then(result => {
+        const pending = waitForCompletion(mockTab, callback, requested).then(result => {
           order.push('returned');
           return result;
         });
@@ -68,6 +69,10 @@ describe('Tool Utils', () => {
 
         expect(await pending).toBe('result');
         expect(order).toEqual(['finished', 'returned']);
+        if (requested === 0)
+          expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
+        else
+          expect(mockTab.waitForTimeout).toHaveBeenCalledWith(configured);
       } finally {
         vi.useRealTimers();
       }
@@ -133,18 +138,21 @@ describe('Tool Utils', () => {
       try {
         mockTab.context.config.timeouts.settle = 25;
         const request = { url: 'https://api.example.com' };
-        const callback = vi.fn().mockImplementation(() => {
-          setTimeout(() => {
-            mockPage.emit('request', request);
-            mockPage.emit('requestfinished', request);
-          }, 5);
-          return Promise.resolve('result');
+        let settled = false;
+        const pending = waitForCompletion(mockTab, async () => {
+          setTimeout(() => mockPage.emit('request', request), 5);
+          return 'result';
+        }).then(result => {
+          settled = true;
+          return result;
         });
 
-        const pending = waitForCompletion(mockTab, callback);
-        await vi.advanceTimersByTimeAsync(25);
-        await pending;
+        await vi.advanceTimersByTimeAsync(30);
+        expect(settled).toBe(false);
+        expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
 
+        mockPage.emit('requestfinished', request);
+        await expect(pending).resolves.toBe('result');
         expect(mockTab.waitForTimeout).toHaveBeenCalledWith(25);
       } finally {
         vi.useRealTimers();
@@ -179,35 +187,6 @@ describe('Tool Utils', () => {
       expect(mockTab.waitForTimeout).toHaveBeenCalledWith(25);
       // Still no top-level load state: a sub-frame navigation never produces one.
       expect(mockTab.waitForLoadState).not.toHaveBeenCalled();
-    });
-
-    it('should skip waitForTimeout when settle delay is zero while still awaiting in-flight requests', async () => {
-      vi.useFakeTimers();
-      try {
-        mockTab.context.config.timeouts.settle = 0;
-        const order: string[] = [];
-        const callback = vi.fn().mockImplementation(() => {
-          const request = { url: 'https://api.example.com' };
-          mockPage.emit('request', request);
-          setTimeout(() => {
-            order.push('finished');
-            mockPage.emit('requestfinished', request);
-          }, 10);
-          return Promise.resolve('result');
-        });
-
-        const pending = waitForCompletion(mockTab, callback, 0).then(result => {
-          order.push('returned');
-          return result;
-        });
-        await vi.advanceTimersByTimeAsync(10);
-
-        expect(await pending).toBe('result');
-        expect(order).toEqual(['finished', 'returned']);
-        expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
     });
 
     it.each([false, true])('awaits requests delivered after a zero-settle callback (earlier request already finished: %s)', async earlierRequest => {
@@ -276,27 +255,19 @@ describe('Tool Utils', () => {
       const normalized = { toString: () => `getByRole('button', { name: 'Submit' })` };
       const mockLocator = { normalize: vi.fn().mockResolvedValue(normalized) } as any;
 
-      const result = await generateLocator(mockLocator);
+      const result = await generateLocator(mockLocator, 'e1');
 
       expect(mockLocator.normalize).toHaveBeenCalled();
       expect(result).toBe(`getByRole('button', { name: 'Submit' })`);
     });
 
-    it('should fall back to the locator string when normalize() throws', async () => {
+    it('falls back to the quoted ref rather than a description when normalize() throws', async () => {
       const mockLocator = {
         normalize: vi.fn().mockRejectedValue(new Error('ref not found')),
-        toString: () => `locator('button')`,
+        toString: () => 'Save changes',
       } as any;
 
-      await expect(generateLocator(mockLocator)).resolves.toBe(`locator('button')`);
-    });
-
-    it('should fall back to unresolved locator text when no useful string is available', async () => {
-      const mockLocator = {
-        toString: () => '[object Object]',
-      } as any;
-
-      await expect(generateLocator(mockLocator)).resolves.toBe('locator(\'<unresolved>\')');
+      await expect(generateLocator(mockLocator, "e'1")).resolves.toBe(`getByRef('e\\'1')`);
     });
 
     it.skipIf(!canRunLocatorIntegration)('should resolve aria-ref locators to runnable locator code', async () => {
@@ -315,11 +286,14 @@ describe('Tool Utils', () => {
           throw new Error(`Could not find aria ref in snapshot:\n${snapshot}`);
 
         const locator = page.locator(`aria-ref=${ref}`).describe('Submit button');
-        const locatorSource = await generateLocator(locator);
+        const locatorSource = await generateLocator(locator, ref);
 
         expect(locatorSource).toContain('getByRole');
         expect(locatorSource).toContain('button');
         expect(locatorSource).toContain('Submit');
+        const replayed: Locator = new Function('page', `return page.${locatorSource};`)(page);
+        expect(await replayed.count()).toBe(1);
+        expect(await replayed.evaluate(element => element === document.querySelector('button'))).toBe(true);
       } finally {
         await browser?.close().catch(() => undefined);
       }

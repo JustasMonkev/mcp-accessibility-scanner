@@ -18,5 +18,5 @@ export function createViolation(id: string, html: string, target: string[] = ['#
 }
 
 export function createAxeResult(url: string, violations: AxeViolation[], incomplete: AxeViolation[] = []): AxeScanResult {
-  return { url, violations, incomplete, passes: [], inapplicable: [], unscannedFrames: [] };
+  return { url, violations, incomplete, passes: 0, inapplicable: 0, unscannedFrames: [] };
 }

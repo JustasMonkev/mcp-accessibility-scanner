@@ -14,15 +14,13 @@
  * limitations under the License.
  */
 
-import { existsSync } from 'node:fs';
 import { chromium, type Browser } from 'playwright-core';
 
-export async function canLaunchBundledChromium(): Promise<boolean> {
-  if (!existsSync(chromium.executablePath()))
-    return false;
+// Channel-less headless launches use the shell, installed separately from full Chromium.
+export async function canLaunchBundledChromium(channel?: 'chromium'): Promise<boolean> {
   let browser: Browser | undefined;
   try {
-    browser = await chromium.launch({ headless: true, chromiumSandbox: false });
+    browser = await chromium.launch({ headless: true, chromiumSandbox: false, channel });
     return true;
   } catch {
     return false;

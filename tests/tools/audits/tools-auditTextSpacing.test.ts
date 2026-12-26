@@ -5,8 +5,8 @@
 
 import fc from 'fast-check';
 import fs from 'fs';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { chromium, type Page } from 'playwright-core';
 import auditTextSpacingTools, { buildTextSpacingFindings } from '@/tools/audits/auditTextSpacing';
 import { Response } from '@/response';
 import { Tab } from '@/browser/tab';
@@ -14,15 +14,16 @@ import {
   applyTextSpacing,
   measureTextSpacing,
   removeTextSpacing,
+  textSpacingCss,
   textSpacingLayerPrefix,
   textSpacingOverrides,
   type TextSpacingFrameMeasurement,
 } from '@/tools/audits/textSpacingMeasurement';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
-import { makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
+import { firstTextBlock, makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
 
-const emptyMeasurement: TextSpacingFrameMeasurement = { candidates: 1, measured: 1, truncated: 0, stoppedEarly: null, paragraphsTruncated: 0, stale: 0, overlapLinesTruncated: 0, clipped: [], overlaps: [], blocked: [] };
+const emptyMeasurement: TextSpacingFrameMeasurement = { candidates: 1, measured: 1, truncated: 0, stoppedEarly: null, paragraphsTruncated: 0, stale: 0, overlapLinesTruncated: 0, clipped: [], overlapCount: 0, overlaps: [], blocked: [] };
 const defaultMeasurement: TextSpacingFrameMeasurement = { ...emptyMeasurement, candidates: 2, measured: 2 };
 const spacingTool = auditTextSpacingTools.find(entry => entry.schema.name === 'audit_text_spacing')!;
 
@@ -42,7 +43,7 @@ function createSpacingHarness(options: {
       if (fn === measureTextSpacing)
         return measure();
       if (fn === applyTextSpacing)
-        return options.apply === 'hang' ? new Promise(() => undefined) : 1;
+        return options.apply === 'hang' ? new Promise(() => undefined) : undefined;
       if (fn === removeTextSpacing) {
         removals.count++;
         events.push(isMain ? 'main-remove' : 'child-remove');
@@ -66,7 +67,7 @@ function createSpacingHarness(options: {
   const tab: any = { page, modalStates: () => [], context: { outputFile: async (name: string) => `/tmp/${name}` }, url: Tab.prototype.url, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
   const context: any = { currentTabOrDie: () => tab, config: {} };
   const written: { file: string; data: string }[] = [];
-  vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file: any, data: any) => {
+  vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (file, data) => {
     written.push({ file: String(file), data: String(data) });
   });
   return { context, page, main, child, events, removals, written };
@@ -98,7 +99,7 @@ describe('buildTextSpacingFindings', () => {
 
   it('reports overlaps with both elements and keeps the frame', () => {
     const findings = buildTextSpacingFindings([
-      { frameUrl: 'http://frame.local/', measurement: { ...emptyMeasurement, overlaps: [{ selector: '#a', text: 'Left', otherSelector: '#b', otherText: 'Right', overlap: { x: 1, y: 2, width: 3, height: 4 } }] } },
+      { frameUrl: 'http://frame.local/', measurement: { ...emptyMeasurement, overlapCount: 1, overlaps: [{ selector: '#a', text: 'Left', otherSelector: '#b', otherText: 'Right', overlap: { x: 1, y: 2, width: 3, height: 4 } }] } },
       { frameUrl: 'http://broken.local/', measurement: null },
     ]);
     expect(findings).toEqual([expect.objectContaining({
@@ -124,7 +125,7 @@ describe('audit_text_spacing tool handling, budgets and timeouts', () => {
     expect(text).toContain('WARNING: no screenshot was saved: the screenshot could not be captured (Protocol error: capture failed).');
     expect(text).not.toContain('Screenshot (overrides applied)');
     expect(written.some(entry => entry.file.includes('audit-text-spacing-') && entry.file.endsWith('.json'))).toBe(true);
-    expect((response.structuredContent() as any).screenshot).toBeNull();
+    expect(response.structuredContent()).toHaveProperty('screenshot', null);
     expect(removals.count).toBe(1);
   });
 
@@ -254,6 +255,19 @@ describe('audit_text_spacing tool handling, budgets and timeouts', () => {
         }), { numRuns: 14, examples: [[5001, true, true], [6999, false, true], [6000, false, false], [6000, true, false]] });
   });
 
+  it('targets the same unique layer for screenshot cleanup and failed-frame recovery', async () => {
+    const { context, main, child } = createSpacingHarness({ childMeasure: async () => { throw new Error('frame failed'); } });
+    const response = new Response(context, 'audit_text_spacing', {});
+    await spacingTool.handle(context, spacingTool.schema.inputSchema.parse({ screenshot: true }), response);
+    const layerName = main.evaluate.mock.calls.find(([fn]: [unknown]) => fn === removeTextSpacing)[1];
+    expect(layerName).toMatch(/^mcp-text-spacing-[a-f0-9]{32}$/);
+    const css = textSpacingCss(layerName);
+    expect(main.evaluate).toHaveBeenCalledWith(measureTextSpacing, expect.objectContaining({ css }));
+    expect(main.evaluate).toHaveBeenCalledWith(applyTextSpacing, css);
+    expect(child.evaluate).toHaveBeenCalledWith(removeTextSpacing, layerName);
+    expect(response.result()).toContain('No new overlap or significant increase in clipping was detected in the measured text.');
+  });
+
   it('passes the in-page budgets and surfaces partial coverage', async () => {
     vi.useFakeTimers();
     const setup = createSpacingHarness({
@@ -272,7 +286,7 @@ describe('audit_text_spacing tool handling, budgets and timeouts', () => {
     expect(text).toContain('Text elements measured: 4 (truncated: 5 more visible text elements were not measured)');
     expect(text).toContain('WARNING: measurement stopped early in 1 frame(s), so coverage is partial and findings cover only the elements measured:\n- main frame: in-page time budget reached');
     expect(text).toContain('WARNING: paragraph spacing was not verified on 2 paragraph(s) past maxElements.');
-    expect((response.structuredContent() as any).summary).toMatchObject({ framesPartial: 1, paragraphsTruncated: 2 });
+    expect(response.structuredContent()).toMatchObject({ summary: { framesPartial: 1, paragraphsTruncated: 2 } });
     const report = JSON.parse(setup.written.find(entry => entry.file.endsWith('.json'))!.data);
     expect(report.frames.partial).toEqual([{ frameUrl: 'main frame', stoppedBy: 'time-limit' }]);
   });
@@ -319,7 +333,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
 
   async function measure(
     html: string,
-    options: { maxElements?: number; maxOverlapLines?: number; maxNodes?: number; timeBudgetMs?: number; waitRaf?: boolean; keepPage?: boolean } = {},
+    options: { maxElements?: number; maxOverlapLines?: number; maxOverlaps?: number; maxNodes?: number; timeBudgetMs?: number; waitRaf?: boolean; keepPage?: boolean } = {},
   ) {
     const page = options.keepPage
       ? await browser.get().newPage({ viewport: { width: 800, height: 600 } })
@@ -329,16 +343,15 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       if (options.waitRaf)
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const result = await page.evaluate(measureTextSpacing, {
-        layerName: `${textSpacingLayerPrefix}test`,
+        css: textSpacingCss(`${textSpacingLayerPrefix}test`),
         maxElements: options.maxElements ?? 500,
         maxOverlapLines: options.maxOverlapLines ?? 200,
+        maxOverlaps: options.maxOverlaps,
         maxNodes: options.maxNodes ?? 100_000,
         timeBudgetMs: options.timeBudgetMs ?? 10_000,
         overrides: textSpacingOverrides,
       });
-      if (options.keepPage)
-        return { result, page };
-      return { result, page: undefined as any };
+      return { result, page };
     } catch (error) {
       if (options.keepPage)
         await page.close();
@@ -372,6 +385,19 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
           expect(finding).toMatchObject({ check: 'text-clipped', selector: '#cta' });
           expect(finding.fix.includes('fixed height/max-height')).toBe(kind !== 'auto');
         }), { numRuns: 7, examples: [['auto', 24], ['max-height', 40], ['height', 30]] });
+  });
+
+  it('counts all overlaps but only materializes the requested number of details per frame', async () => {
+    const { result } = await measure('<style>span { position:absolute; top:0; font:20px/1 monospace }</style>' +
+      '<span style="left:0">XXXXXXXXXX</span><span style="left:10ch">XXXXXXXXXX</span><span style="left:20ch">XXXXXXXXXX</span>', { maxOverlaps: 1 });
+    expect(result.overlapCount).toBe(2);
+    expect(result.overlaps).toHaveLength(1);
+    onTestFinished(() => { vi.restoreAllMocks(); });
+    const { context, written } = createSpacingHarness({ mainMeasurement: result, childMeasure: async () => result });
+    await spacingTool.handle(context, spacingTool.schema.inputSchema.parse({ maxFindingsPerCheck: 1 }), new Response(context, 'audit_text_spacing', {}));
+    const report = JSON.parse(written[0].data);
+    expect(report).toMatchObject({ totalFindings: 4, countByCheck: { 'text-overlap': 4 }, truncatedChecks: ['text-overlap'] });
+    expect(report.findings).toHaveLength(1);
   });
 
   it('property: an existing intersection suppresses a spacing overlap only if its line was within the comparison budget', async () => {
@@ -423,6 +449,11 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       },
     },
     {
+      name: 'distinct selectors for identical overlapping siblings at the top of a shadow root',
+      html: '<div id="host"><template shadowrootmode="open"><style>span { position: absolute; top: 0; font: 20px/1 monospace; }</style><span style="left: 0">XXXXXXXXXX</span><span style="left: 10ch">XXXXXXXXXX</span></template></div>',
+      check: r => expect(r.overlaps).toEqual([expect.objectContaining({ selector: '#host >>> span:nth-of-type(1)', otherSelector: '#host >>> span:nth-of-type(2)' })]),
+    },
+    {
       name: 'newly overlapping text vs already overlapping text',
       html: '<div style="position: relative; height: 24px; width: 400px"><span id="left" style="position: absolute; left: 0; white-space: nowrap">Left label text</span><span id="right" style="position: absolute; left: 110px">Right</span></div><div style="position: relative; height: 24px; width: 400px"><span id="under" style="position: absolute; left: 0">Already</span><span id="over" style="position: absolute; left: 10px">overlapping</span></div>',
       check: r => expect(r.overlaps).toEqual([expect.objectContaining({ selector: '#left', otherSelector: '#right', text: 'Left label text', otherText: 'Right' })]),
@@ -460,12 +491,13 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     },
     {
       name: 'clipping checked past the overlap line limit (60 lines)',
+      options: { maxOverlapLines: 20 },
       html: `<div style="height: 1000px; overflow: hidden"><div id="long" style="white-space: pre; font: 16px/1 sans-serif">${Array.from({ length: 60 }, (_, i) => `Line ${i + 1}`).join('\n')}</div></div>`,
       check: r => {
         expect(r.clipped).toEqual([expect.objectContaining({ selector: '#long' })]);
         expect(r.clipped[0].hiddenPercentBefore).toBeLessThan(1);
         expect(r.clipped[0].hiddenPercentAfter).toBeGreaterThan(25);
-        expect(r.overlapLinesTruncated).toBe(0);
+        expect(r.overlapLinesTruncated).toBe(1);
       },
     },
     {
@@ -546,6 +578,16 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     check(result);
   });
 
+  it('restores styles instead of returning partial counts when overlap comparison runs out of time', async () => {
+    const page = await browser.newPage();
+    await page.setContent('<span>First</span><span>Second</span>');
+    await expect(page.evaluate(measureTextSpacing, {
+      css: textSpacingCss(textSpacingLayerPrefix + 'timeout'), maxElements: 10, maxOverlapLines: 200,
+      maxNodes: 100, timeBudgetMs: 10_000, frameTimeoutMs: 0, overrides: textSpacingOverrides,
+    })).rejects.toThrow('timed out comparing overlaps');
+    expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
+  });
+
   it('stops at timeBudgetMs=0 and leaves page styles and non-tool sheets untouched', async () => {
     const { result, page } = await measure('<p id="p">Some text</p>', { timeBudgetMs: 0, keepPage: true });
     try {
@@ -569,16 +611,18 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
 
     const sheetPage = await browser.newPage();
     await sheetPage.setContent('<p>x</p><div id="host"></div>');
-    await sheetPage.evaluate(prefix => {
+    const layerName = `${textSpacingLayerPrefix}test`;
+    await sheetPage.evaluate(layer => {
       const own = new CSSStyleSheet();
       own.replaceSync('p { color: red }');
-      const ours = new CSSStyleSheet();
-      ours.replaceSync(`@layer ${prefix}abc { * { letter-spacing: 1em } }`);
-      document.adoptedStyleSheets = [own, ours];
-      document.getElementById('host')!.attachShadow({ mode: 'open' }).adoptedStyleSheets = [ours];
-    }, textSpacingLayerPrefix);
-    expect(await sheetPage.evaluate(removeTextSpacing, textSpacingLayerPrefix)).toBe(2);
-    expect(await sheetPage.evaluate(() => [document.adoptedStyleSheets.length, document.getElementById('host')!.shadowRoot!.adoptedStyleSheets.length])).toEqual([1, 0]);
+      const theme = new CSSStyleSheet();
+      theme.replaceSync(`@layer ${layer}-theme { * { letter-spacing: 1em } }`);
+      document.adoptedStyleSheets = [own, theme];
+      document.getElementById('host')!.attachShadow({ mode: 'open' }).adoptedStyleSheets = [theme];
+    }, layerName);
+    await sheetPage.evaluate(applyTextSpacing, textSpacingCss(layerName));
+    expect(await sheetPage.evaluate(removeTextSpacing, layerName)).toBe(2);
+    expect(await sheetPage.evaluate(() => [document.adoptedStyleSheets.length, document.getElementById('host')!.shadowRoot!.adoptedStyleSheets.length])).toEqual([2, 1]);
   });
 
   it.each([1, 2, 3])('uses the first %i visible lines in both phases, retaining sweep order and the first largest box', async maxLines => {
@@ -593,7 +637,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       <span class="upper" id="wide">XXXXXXXXXX<br>XXXXXXXXXX<br>XXXXXXXXXX</span>
       <span class="upper" id="moves-in" style="left: calc(1500px - 50lh)">xx<br>yyyy<br>zzzz</span>`, { maxOverlapLines: maxLines, keepPage: true });
     try {
-      await page.evaluate(applyTextSpacing, { layerName: textSpacingLayerPrefix + 'expected', overrides: textSpacingOverrides });
+      await page.evaluate(applyTextSpacing, textSpacingCss(textSpacingLayerPrefix + 'expected'));
       const boxes = await page.evaluate((cap: number) => {
         const rect = (id: string, line: number) => {
           const range = document.createRange();
@@ -623,7 +667,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     try {
       expect(result.overlaps).toEqual([expect.objectContaining({ selector: '#lines', otherSelector: '#peer' })]);
       expect(result.overlapLinesTruncated).toBe(1);
-      const uncapped = await page.evaluate(measureTextSpacing, { layerName: textSpacingLayerPrefix + 'control', maxElements: 500, maxOverlapLines: 201, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
+      const uncapped = await page.evaluate(measureTextSpacing, { css: textSpacingCss(textSpacingLayerPrefix + 'control'), maxElements: 500, maxOverlapLines: 201, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
       expect(uncapped).toMatchObject({ candidates: 2, measured: 2, stoppedEarly: null, overlaps: [], overlapLinesTruncated: 0 });
     } finally {
       await page.close();
@@ -636,7 +680,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     await shadowPage.evaluate(() => {
       document.getElementById('host')!.attachShadow({ mode: 'open' }).innerHTML = '<div class="box" style="height: 18px; width: 300px; overflow: hidden"><span>Shadow text fits on one line</span></div>';
     });
-    const shadowResult = await shadowPage.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
+    const shadowResult = await shadowPage.evaluate(measureTextSpacing, { css: textSpacingCss(`${textSpacingLayerPrefix}test`), maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
     expect(shadowResult.clipped).toEqual([expect.objectContaining({ selector: '#host >>> div > span', clippedBy: expect.objectContaining({ selector: '#host >>> div' }) })]);
 
     const cspPage = await browser.newPage();
@@ -646,7 +690,7 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
       body: '<!doctype html><body><div id="card" style="height: 40px; width: 200px; overflow: hidden"><p style="margin: 0">A card with two lines of text that fits now.</p></div></body>',
     }));
     await cspPage.goto('http://csp.local/');
-    const cspResult = await cspPage.evaluate(measureTextSpacing, { layerName: `${textSpacingLayerPrefix}test`, maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
+    const cspResult = await cspPage.evaluate(measureTextSpacing, { css: textSpacingCss(`${textSpacingLayerPrefix}test`), maxElements: 50, maxOverlapLines: 200, maxNodes: 100_000, timeBudgetMs: 10_000, overrides: textSpacingOverrides });
     expect(cspResult).toMatchObject({ blocked: [], measured: 1 });
   });
 });
@@ -665,12 +709,7 @@ const frameHtml = `<!doctype html><body style="font: 16px/1.2 sans-serif; margin
 </body>`;
 
 describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () => {
-  const cleanups: Array<() => Promise<void>> = [];
-
-  afterEach(async () => {
-    while (cleanups.length)
-      await cleanups.pop()!();
-  });
+  const browser = useChromiumBrowser();
 
   async function startBackend() {
     const outputDir = await makeTempDir('mcp-text-spacing-');
@@ -678,12 +717,9 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
       outputDir,
       browser: { browserName: 'chromium', isolated: true, launchOptions: { headless: true, chromiumSandbox: false }, contextOptions: { viewport: { width: 1000, height: 700 } } },
     });
-    let browser: Browser | undefined;
-    let browserContext: BrowserContext | undefined;
     const backend = new BrowserServerBackend(config, {
       createContext: async () => {
-        browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-        browserContext = await browser.newContext({ viewport: { width: 1000, height: 700 } });
+        const browserContext = await browser.get().newContext(config.browser.contextOptions);
         await browserContext.route('**/*', async route => {
           const url = new URL(route.request().url());
           if (url.origin === fixtureOrigin && url.pathname === '/')
@@ -696,15 +732,14 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
             return route.fulfill({ contentType: 'text/html', body: frameHtml });
           return route.fulfill({ status: 404, body: '' });
         });
-        return { browserContext, close: async () => { await browserContext?.close(); await browser?.close(); } };
+        return { browserContext, close: () => browserContext.close() };
       },
     });
-    cleanups.push(async () => {
+    onTestFinished(async () => {
       backend.serverClosed();
-      await browserContext?.close().catch(() => undefined);
-      await browser?.close().catch(() => undefined);
+      await Promise.all(browser.get().contexts().map(context => context.close()));
     });
-    await backend.initialize({} as any, { name: 'vitest', version: 'text-spacing' });
+    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: 'text-spacing' });
     return backend;
   }
 
@@ -715,7 +750,7 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
 
     const result = await backend.callTool('audit_text_spacing', { screenshot: true });
     expect(result.isError).not.toBe(true);
-    const text = (result.content[0] as any).text as string;
+    const text = firstTextBlock(result);
     expect(text).toContain('Text spacing overrides (WCAG 1.4.12): line-height 1.5, letter-spacing 0.12em, word-spacing 0.16em, paragraph spacing 2em');
     expect(text).toContain('text-clipped | 2');
     expect(text).toContain('[text-clipped] WCAG 1.4.12 — "Buy the plan" (#buy)');
@@ -736,19 +771,20 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
     expect((await fs.promises.readFile(structured.screenshot.path)).subarray(1, 4).toString()).toBe('PNG');
 
     const evaluate = await backend.callTool('browser_evaluate', { function: '() => [document.adoptedStyleSheets.length, getComputedStyle(document.getElementById("buy")).letterSpacing]' });
-    expect((evaluate.content[0] as any).text.replace(/\s+/g, '')).toContain('[0,"normal"]');
+    expect(firstTextBlock(evaluate).replace(/\s+/g, '')).toContain('[0,"normal"]');
 
     // Unmeasurable /blank and /huge pages fail truthfully instead of reporting clean
     await backend.callTool('browser_navigate', { url: `${fixtureOrigin}/blank` });
     const blank = await backend.callTool('audit_text_spacing', {});
     expect(blank.isError).toBe(true);
-    expect((blank.content[0] as any).text).toContain('No visible text was found to measure');
+    expect(firstTextBlock(blank)).toContain('No visible text was found to measure');
 
     await backend.callTool('browser_navigate', { url: `${fixtureOrigin}/huge` });
     const huge = await backend.callTool('audit_text_spacing', {});
     expect(huge.isError).toBe(true);
-    expect((huge.content[0] as any).text).toContain('Text spacing measurement stopped before any text was measured (main frame: more than 100000 elements), so nothing was evaluated');
-    expect((huge.content[0] as any).text).not.toContain('No visible text was found');
+    const hugeText = firstTextBlock(huge);
+    expect(hugeText).toContain('Text spacing measurement stopped before any text was measured (main frame: more than 100000 elements), so nothing was evaluated');
+    expect(hugeText).not.toContain('No visible text was found');
 
     await expect(backend.callTool('audit_text_spacing', { maxElements: 1.5 })).rejects.toThrow('expected int');
     await expect(backend.callTool('audit_text_spacing', { maxElements: 0 })).rejects.toThrow('maxElements');

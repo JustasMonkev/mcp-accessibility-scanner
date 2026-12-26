@@ -65,7 +65,7 @@ class PageAttachLimiter {
     const sessionId = messageSessionId(message);
     if (sessionId && this._suppressedSessions.has(sessionId))
       return false;
-    const entry = this._connecting && sessionId && typeof message.id === 'number' ? this._pendingPages.get(sessionId) : undefined;
+    const entry = this._connecting && sessionId ? this._pendingPages.get(sessionId) : undefined;
     if (entry && typeof message.id === 'number') {
       message.method !== 'Page.createIsolatedWorld' && entry.pendingIds.add(message.id);
       if (message.method === 'Page.getFrameTree')
@@ -95,8 +95,10 @@ class PageAttachLimiter {
       if (this._suppressedSessions.has(sessionId))
         return false;
       const buffered = this._bufferedSessions.get(sessionId);
-      if (buffered)
-        return Boolean(buffered.push(message)) && false;
+      if (buffered) {
+        buffered.push(message);
+        return false;
+      }
       if (this._connecting)
         this._trackPendingSessionMessage(sessionId, message);
       return true;
@@ -113,8 +115,10 @@ class PageAttachLimiter {
       this._suppressedSessions.delete(sid);
       this._suppressedDetachEvents.delete(sid);
       if (this._connecting && isAttachablePageTarget(message.params.targetInfo)) {
-        if (this._budgetExpired)
-          return Boolean(this._bufferedSessions.set(sid, [message])) && false;
+        if (this._budgetExpired) {
+          this._bufferedSessions.set(sid, [message]);
+          return false;
+        }
         this._pendingPages.set(sid, { targetId: message.params.targetInfo.targetId, pendingIds: new Set(), frameTreeResolved: false, runIfWaitingSent: false, navigationCommitted: false });
         this._attachTimer ??= setTimeout(() => { this._attachTimer = undefined; this._deferPendingPages(); }, this._maxPageAttachTime);
       }
@@ -284,14 +288,13 @@ export async function connectOverCDP(endpoint: string, options: ConnectOverCDPOp
     });
     const remote = upstream;
     server.on('connection', peer => {
-      const sendPeer = (message: CdpMessage) => { !disposed && peer.readyState === WebSocket.OPEN && peer.send(JSON.stringify(message)); };
+      const sendPeer = (message: unknown) => { !disposed && peer.readyState === WebSocket.OPEN && peer.send(JSON.stringify(message)); };
       if (maxPageAttachTime > 0)
         pageAttachLimiter = new PageAttachLimiter(maxPageAttachTime, message => { !disposed && remote.send(message); }, sendPeer);
       remote.onmessage = message => {
         if (!pageAttachLimiter || !isCdpMessage(message) || pageAttachLimiter.onUpstreamMessage(message))
-          sendPeer(message as CdpMessage);
+          sendPeer(message);
       };
-      remote.onclose = triggerDispose;
       peer.on('message', data => {
         if (disposed)
           return;

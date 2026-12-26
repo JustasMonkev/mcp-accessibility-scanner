@@ -27,7 +27,7 @@ type SelectorAction = { selector: string; ref?: string } & (
   | { name: 'assertSnapshot'; ariaSnapshot: string }
 );
 
-export type Action = { signals: Signal[]; ariaSnapshot?: string } & (
+export type Action = { signals?: Signal[]; ariaSnapshot?: string } & (
   | SelectorAction
   | { name: 'closePage' }
   | { name: 'openPage' | 'navigate'; url: string }
@@ -35,11 +35,9 @@ export type Action = { signals: Signal[]; ariaSnapshot?: string } & (
 
 export type Signal =
   | { name: 'navigation'; url: string }
-  | { name: 'popup'; popupAlias: string }
+  | { name: 'popup' }
   | { name: 'download'; downloadAlias: string }
   | { name: 'dialog'; dialogAlias: string };
 
-type FrameDescription = { pageGuid: string; pageAlias: string; framePath: string[] };
-
-export type ActionInContext = { frame: FrameDescription; description?: string; action: Action; startTime: number; endTime?: number };
-export type SignalInContext = { frame: FrameDescription; signal: Signal; timestamp: number };
+export type ActionInContext = { action: Action };
+export type SignalInContext = { signal: Signal };

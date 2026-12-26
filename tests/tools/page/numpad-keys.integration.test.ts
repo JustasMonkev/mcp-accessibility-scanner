@@ -14,18 +14,15 @@
  * limitations under the License.
  */
 
-import { createRequire } from 'node:module';
-import { afterEach, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import * as playwright from 'playwright-core';
-import type { Browser } from 'playwright-core';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
+import { testBrowserName } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
 
-const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
-if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')
-  throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit, got ${browserName}`);
-const require = createRequire(import.meta.url);
-const playwrightCoreVersion: string = require('playwright-core/package.json').version;
+const browserName = testBrowserName();
+const playwrightCoreVersion = playwrightCorePackage.version;
 
 // Playwright's US layout: unshifted numpad keys act with NumLock off, Shift
 // yields the digit or decimal point, and every event is at the numpad location.
@@ -41,17 +38,9 @@ const presses = [
 
 type RecordedEvent = { type: string, key: string, code: string, location: number, keyCode: number };
 
-let browser: Browser | undefined;
-let backend: BrowserServerBackend | undefined;
-
-afterEach(async () => {
-  backend?.serverClosed();
-  await browser?.close();
-  browser = backend = undefined;
-});
-
 it(`records numpad key events delivered by browser_press_key (${browserName}, #244)`, async () => {
-  browser = await playwright[browserName].launch();
+  const browser = await playwright[browserName].launch();
+  onTestFinished(() => browser.close());
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.setContent(`<textarea aria-label="Numpad target"></textarea><script>
@@ -63,9 +52,10 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
   </script>`);
   await page.focus('textarea');
   const config = await resolveConfig({ timeouts: { settle: 50 } });
-  backend = new BrowserServerBackend(config, {
+  const backend = new BrowserServerBackend(config, {
     createContext: async () => ({ browserContext: context, close: async () => context.close() }),
   });
+  onTestFinished(() => backend.serverClosed());
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
   // Adopts the prepared page as the current tab, as a client's first look would.
   const snapshot = await backend.callTool('browser_snapshot', {});

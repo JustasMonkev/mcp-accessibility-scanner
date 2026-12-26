@@ -15,16 +15,16 @@
  */
 
 import fc from 'fast-check';
-import { EventEmitter } from 'events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { BrowserSessionRegistry, browserSessionTtlMs } from '@/browser/browserSessions';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
 import { SessionLog } from '@/browser/sessionLog';
 import { allTools } from '@/tools';
+import { createMockPage as makePage, mockContextHandle } from '@tests/browser/contextHarness';
 import { makeTempDirSync, textOf } from '@tests/helpers/fixtures';
 import { toolByName } from '@tests/helpers/tool';
 
@@ -36,28 +36,12 @@ type FakeBrowserContext = {
   newPage: ReturnType<typeof vi.fn>;
 };
 
-const makePage = () => Object.assign(new EventEmitter(), {
-  setDefaultNavigationTimeout: vi.fn(),
-  setDefaultTimeout: vi.fn(),
-  url: () => 'about:blank',
-});
-
 function makeFactory() {
   const created: FakeBrowserContext[] = [];
   const createContext = vi.fn(async (..._args: any[]) => {
-    const browserContext: any = new EventEmitter();
-    const newPage = vi.fn(async () => {
-      const page = makePage();
-      browserContext.emit('page', page);
-      return page;
-    });
-    Object.assign(browserContext, {
-      newPage,
-      pages: vi.fn().mockReturnValue([]),
-      route: vi.fn().mockResolvedValue(undefined),
-      _startRecording: vi.fn().mockResolvedValue(undefined),
-      _stopRecording: vi.fn().mockResolvedValue(undefined),
-    });
+    const browserContext = mockContextHandle();
+    browserContext._startRecording = vi.fn().mockResolvedValue(undefined);
+    const { newPage } = browserContext;
     const close = vi.fn().mockResolvedValue(undefined);
     created.push({ browserContext, close, newPage });
     return { browserContext, close };
@@ -75,17 +59,13 @@ function deferNewPage(fake: FakeBrowserContext) {
   };
 }
 
-async function waitForCalls(fn: ReturnType<typeof vi.fn>, count: number) {
-  for (let i = 0; i < 100 && fn.mock.calls.length < count; i++)
-    await Promise.resolve();
-}
-
 async function makeBackend(
   factory: any,
   opts: { config?: Awaited<ReturnType<typeof resolveConfig>>; registry?: BrowserSessionRegistry; clientName?: string } = {},
 ) {
   const config = opts.config ?? await resolveConfig({});
   const backend = new BrowserServerBackend(config, factory, opts.registry);
+  onTestFinished(() => backend.serverClosed());
   await backend.initialize(
       { notifyToolListChanged: async () => {} },
       { name: opts.clientName ?? 'vitest', version: 'browser-sessions' },
@@ -105,6 +85,7 @@ describe('browser sessions', () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await Context.disposeAll();
   });
 
@@ -162,6 +143,7 @@ describe('browser sessions', () => {
     const { factory, createContext } = makeFactory();
     const config = await resolveConfig({});
     const registry = new BrowserSessionRegistry();
+    onTestFinished(() => registry.disposeAll());
     const backendA = await makeBackend(factory, { config, registry, clientName: 'client-a' });
     const backendB = await makeBackend(factory, { config, registry, clientName: 'client-b' });
 
@@ -205,7 +187,7 @@ describe('browser sessions', () => {
           const routed = await backend.callTool('audit_keyboard_operation', { browserSessionId: id, steps });
           expect(routed.isError).not.toBe(true);
           expect(handle).toHaveBeenCalledTimes(1);
-          expect(handle.mock.calls[0][0]).toBe(backend['_sessionRegistry']!.resolve(id));
+          expect(handle.mock.calls[0][0]).toBe(backend.peekSession(id));
           expect(handle.mock.calls[0][1]).not.toHaveProperty('browserSessionId');
 
           await expect(backend.callTool('audit_keyboard_operation', { browserSessionId: id, steps, [unknown]: true }))
@@ -258,7 +240,7 @@ describe('browser sessions', () => {
       expect((logUserAction.mock.calls[0][1] as any).context.options.browserSessionId).toBe(id);
     });
 
-    it('creates session directories lazily, retries transient failures, and completes close even if closer log fails', async () => {
+    it('creates session directories lazily, retries transient failures, and completes close even if the session log cannot be resolved', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const parent = makeTempDirSync('mcp-a11y-lazy-log-');
       const outputDir = path.join(parent, 'out');
@@ -285,11 +267,10 @@ describe('browser sessions', () => {
       expect((await router.callTool('browser_tabs', { action: 'list', browserSessionId: id })).isError).not.toBe(true);
       expect(sessionDirs()).toHaveLength(1);
 
-      // Closing backend failing SessionLog.create still reports completed close as success.
-      vi.spyOn(SessionLog.prototype, 'logResponse').mockImplementation(() => {});
-      vi.spyOn(SessionLog, 'create').mockRejectedValue(new Error('EACCES: output volume unavailable'));
+      const resolveLog = vi.spyOn(registry.resolve(id), 'resolveSessionLog').mockRejectedValueOnce(new Error('EACCES: output volume unavailable'));
       const closer = await makeBackend(factory, { config, registry });
       const closed = await closer.callTool('browser_session_close', { browserSessionId: id });
+      expect(resolveLog).toHaveBeenCalledOnce();
       expect(closed.isError).not.toBe(true);
       expect(textOf(closed)).toContain(id);
       const again = await closer.callTool('browser_session_close', { browserSessionId: id });
@@ -376,6 +357,7 @@ describe('browser sessions', () => {
 
   it('refreshes TTL on use and reaps idle sessions once TTL elapses', async () => {
     vi.useFakeTimers();
+    vi.stubEnv('PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS', undefined);
     const { factory, created } = makeFactory();
     const backend = await makeBackend(factory);
     const id = await openSession(backend);
@@ -394,21 +376,23 @@ describe('browser sessions', () => {
 
   it('keeps the session alive past TTL across overlapping calls and refuses close while any call runs', async () => {
     vi.useFakeTimers();
+    vi.stubEnv('PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS', undefined);
     const { factory, created } = makeFactory();
     const backend = await makeBackend(factory);
     const id = await openSession(backend);
     await backend.callTool('browser_tabs', { action: 'list', browserSessionId: id });
 
+    created[0].newPage.mockClear();
     const releaseFirst = deferNewPage(created[0]);
     const releaseSecond = deferNewPage(created[0]);
     const first = backend.callTool('browser_tabs', { action: 'new', browserSessionId: id });
-    await waitForCalls(created[0].newPage, 1);
+    await vi.waitFor(() => expect(created[0].newPage).toHaveBeenCalledTimes(1));
     const second = backend.callTool('browser_tabs', { action: 'new', browserSessionId: id });
-    await waitForCalls(created[0].newPage, 2);
+    await vi.waitFor(() => expect(created[0].newPage).toHaveBeenCalledTimes(2));
 
     // First completes; second still runs -> close is refused and TTL does not reap.
     releaseFirst();
-    await first;
+    expect((await first).isError).not.toBe(true);
     const refused = await backend.callTool('browser_session_close', { browserSessionId: id });
     expect(refused.isError).toBe(true);
     expect(textOf(refused)).toContain('still has a tool call running');
@@ -515,20 +499,9 @@ describe('browser sessions', () => {
   });
 
   it('parses the TTL override defensively', () => {
-    const original = process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS;
-    try {
-      for (const [raw, expected] of [[undefined, TTL_MS], ['60000', 60000], ['   ', TTL_MS], ['soon', TTL_MS], ['0', 0]] as const) {
-        if (raw === undefined)
-          delete process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS;
-        else
-          process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS = raw;
-        expect(browserSessionTtlMs()).toBe(expected);
-      }
-    } finally {
-      if (original === undefined)
-        delete process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS;
-      else
-        process.env.PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS = original;
+    for (const [raw, expected] of [[undefined, TTL_MS], ['60000', 60000], ['   ', TTL_MS], ['soon', TTL_MS], ['0', 0]] as const) {
+      vi.stubEnv('PLAYWRIGHT_MCP_BROWSER_SESSION_TTL_MS', raw);
+      expect(browserSessionTtlMs()).toBe(expected);
     }
   });
 });

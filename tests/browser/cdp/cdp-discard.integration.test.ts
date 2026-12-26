@@ -28,6 +28,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
+import { forwarder, freePort } from '@tests/browser/cdp/fixtures';
+import { startHttpServer, textOf } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const stageTimeout = 15000;
@@ -77,14 +79,18 @@ async function stopOwnedProcessTree(child: ChildProcess, platform = process.plat
   stoppedProcessTrees.add(child);
 }
 
-async function freePort() {
-  const probe = net.createServer();
-  await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-  const address = probe.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Expected a TCP address');
-  await new Promise<void>(resolve => probe.close(() => resolve()));
-  return address.port;
+async function connectionRefused(port: number) {
+  const socket = net.connect(port, '127.0.0.1');
+  try {
+    await once(socket, 'connect', { signal: AbortSignal.timeout(500) });
+    return false;
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ECONNREFUSED')
+      return true;
+    throw error;
+  } finally {
+    socket.destroy();
+  }
 }
 
 async function targets(endpoint: string): Promise<Target[]> {
@@ -180,10 +186,6 @@ async function launchWithDiscardedTab() {
   return { endpoint, port, tabs, readNativeState };
 }
 
-function toolText(result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) {
-  return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-}
-
 // Requires a real desktop: explicitly opt in so a headless run is not discard evidence.
 describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a natively discarded headed tab (#244)', () => {
   beforeAll(async () => {
@@ -201,14 +203,8 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
     for (const socket of sockets.splice(0))
       socket.terminate();
     const cleanup = await Promise.allSettled(processes.splice(0).map(child => stopOwnedProcessTree(child)));
-    const stopped = await Promise.allSettled(launchPorts.splice(0).map(port => expect.poll(async () => {
-      try {
-        await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(500) });
-        return true;
-      } catch {
-        return false;
-      }
-    }, { timeout: stageTimeout }).toBe(false)));
+    const stopped = await Promise.allSettled(launchPorts.splice(0).map(port =>
+      expect.poll(() => connectionRefused(port), { timeout: stageTimeout }).toBe(true)));
     for (const result of [...cleanup, ...stopped])
       expect(result.status, result.status === 'rejected' ? String(result.reason) : '').toBe('fulfilled');
     const removed = await Promise.allSettled(profilesToRemove.map(profile => rm(profile, { recursive: true, force: true })));
@@ -224,14 +220,6 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
       const launchPort = mode === 'launch' ? await freePort() : undefined;
       if (launchPort !== undefined)
         launchPorts.push(launchPort);
-      const forwarder = `const net = require('node:net');
-        const [port, target] = process.argv.slice(1).map(Number);
-        net.createServer(socket => {
-          const upstream = net.connect(target, '127.0.0.1');
-          socket.pipe(upstream).pipe(socket);
-          socket.on('error', () => upstream.destroy());
-          upstream.on('error', () => socket.destroy());
-        }).listen(port, '127.0.0.1');`;
       const config = await resolveConfig({
         browser: mode === 'endpoint' ? { cdpEndpoint: endpoint, cdpTimeout } : {
           cdpTimeout,
@@ -243,28 +231,35 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
       backends.push(backend);
       await bounded(backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' }));
       const result = await bounded(backend.callTool('browser_tabs', { action: 'list' }));
-      expect(result.isError, toolText(result)).not.toBe(true);
-      expect(toolText(result)).toContain(`${origin}/healthy`);
-      const healthyLine = toolText(result).split('\n').find(line => line.includes(`${origin}/healthy`));
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      const healthyLine = text.split('\n').find(line => line.includes(`${origin}/healthy`));
       const healthyIndex = healthyLine?.match(/^- (\d+):/);
-      expect(healthyIndex).toBeTruthy();
+      expect(healthyIndex, text).toBeTruthy();
       const selected = await bounded(backend.callTool('browser_tabs', { action: 'select', index: Number(healthyIndex![1]) }));
-      expect(selected.isError, toolText(selected)).not.toBe(true);
+      expect(selected.isError, textOf(selected)).not.toBe(true);
       const followup = await bounded(backend.callTool('browser_evaluate', { function: '() => document.querySelector("p").textContent' }));
-      expect(followup.isError, toolText(followup)).not.toBe(true);
-      expect(toolText(followup)).toContain('Still here');
+      expect(followup.isError, textOf(followup)).not.toBe(true);
+      expect(textOf(followup)).toContain('Still here');
       const native = await readNativeState();
       process.stdout.write(JSON.stringify({ mode, cdpTimeout, afterAttach: native }) + '\n');
       expect(native.state).toEqual({ lifecycle: 'discarded (proactive)', count: '1' });
       expect(native.requests).toBe(1);
       expect(await nativeTabs(endpoint)).toEqual(tabs);
-      expect(toolText(result)).not.toContain(`${origin}/doomed`);
+      expect(text).not.toContain(`${origin}/doomed`);
     });
   }
 });
 
 
 describe('native browser fixture process cleanup', () => {
+  it('distinguishes an unresponsive listener from a stopped one', async () => {
+    const { port, close } = await startHttpServer(() => {});
+    expect(await connectionRefused(port)).toBe(false);
+    await close();
+    expect(await connectionRefused(port)).toBe(true);
+  });
+
   const owned: ChildProcess[] = [];
 
   afterEach(async () => {

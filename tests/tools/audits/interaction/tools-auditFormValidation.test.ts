@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 import type http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, assert, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, assert, describe, expect, it, vi } from 'vitest';
 import type { Dialog, Page } from 'playwright-core';
 import tools from '@/tools/audits/interaction/auditFormValidation';
 import { pageListenerCount } from '@tests/tools/audits/interaction/pageListenerCount';
@@ -26,9 +26,9 @@ declare global {
 const tool = tools[0];
 const browser = useChromiumBrowser();
 let sharedPage: Page | undefined;
-let activeModalStates: { type: string }[] = [];
+let detachModalListeners: (() => void) | undefined;
 let page: Page;
-let tab: EventEmitter & { page: Page; modalStates: () => { type: string }[]; context: { outputFile: (name: string) => Promise<string> } };
+let context: Context;
 const scenario = { interactionMode: 'direct', fields: [{ selector: '#email', value: 'secret-invalid-value' }], submitSelector: '#submit', expectedFeedback: [{ selector: '#error', kind: 'error' }], timeoutMs: 100 };
 const withStatus = { ...scenario, expectedFeedback: [...scenario.expectedFeedback, { selector: '#status', kind: 'status' }] };
 const statusOnly = { ...scenario, expectedFeedback: [{ selector: '#status', kind: 'status' }] };
@@ -38,46 +38,49 @@ afterAll(async () => {
   sharedPage = undefined;
 });
 
+afterEach(() => {
+  detachModalListeners?.();
+  detachModalListeners = undefined;
+});
+
 async function run(args: unknown = scenario, signal?: AbortSignal) {
   const params = tool.schema.inputSchema.parse(args);
-  const context = { currentTabOrDie: () => tab, config: {} } as Context;
-  const response = new Response(context, tool.schema.name, {});
+  const response = new Response(context, tool.schema.name, params);
   await tool.handle(context, params, response, signal);
   const report = JSON.parse(await fs.readFile(fileURLToPath(response.resourceLinks()[0].uri), 'utf8'));
   expect(JSON.stringify(report)).not.toContain('secret-invalid-value');
-  expect(response.code()).not.toContain('secret-invalid-value');
+  expect(JSON.stringify(response.serialize())).not.toContain('secret-invalid-value');
   return { report, response };
 }
 
 async function fixture(body: string, options: { fresh?: boolean } = {}) {
   const directory = await makeTempDir('form audit-');
-  const modalStates: { type: string }[] = [];
+  detachModalListeners?.();
   if (options.fresh) {
     page = await browser.newPage();
-    tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile: async (name: string) => path.join(directory, name) } });
-    const setModalState = (type: string) => {
-      modalStates.push({ type });
-      tab.emit('modalState', modalStates[modalStates.length - 1]);
-    };
-    page.on('dialog', () => setModalState('dialog'));
-    page.on('filechooser', () => setModalState('fileChooser'));
   } else {
-    if (!sharedPage || sharedPage.isClosed()) {
+    if (!sharedPage || sharedPage.isClosed())
       sharedPage = await browser.get().newPage();
-      sharedPage.on('dialog', () => {
-        activeModalStates.push({ type: 'dialog' });
-        tab?.emit('modalState', activeModalStates[activeModalStates.length - 1]);
-      });
-      sharedPage.on('filechooser', () => {
-        activeModalStates.push({ type: 'fileChooser' });
-        tab?.emit('modalState', activeModalStates[activeModalStates.length - 1]);
-      });
-    }
-    activeModalStates = modalStates;
     page = sharedPage;
-    tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile: async (name: string) => path.join(directory, name) } });
   }
-  await page.setContent(body);
+  const modalStates: { type: string }[] = [];
+  const outputFile = async (name: string) => path.join(directory, name);
+  const tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile } });
+  context = { currentTabOrDie: () => tab, takeDownloadErrors: (): string[] => [], config: {} } as Context;
+  const setModalState = (type: string) => {
+    const state = { type };
+    modalStates.push(state);
+    tab.emit('modalState', state);
+  };
+  const onDialog = () => setModalState('dialog');
+  const onFileChooser = () => setModalState('fileChooser');
+  tab.page.on('dialog', onDialog);
+  tab.page.on('filechooser', onFileChooser);
+  detachModalListeners = () => {
+    tab.page.off('dialog', onDialog);
+    tab.page.off('filechooser', onFileChooser);
+  };
+  await tab.page.setContent(body);
 }
 
 describe('audit_form_validation public tool', () => {
@@ -287,7 +290,9 @@ describe('audit_form_validation public tool', () => {
       args: { ...scenario, expectedFeedback: [{ selector: '#host #feedback', kind: 'status' }] },
       check: ({ report }) => {
         expect(report.observed.feedback[0]).toMatchObject({ textPresent: true, exposed: true, changed: true, live: 'polite' });
-        expect(report.findings.map((f: { check: string }) => f.check)).not.toEqual(expect.arrayContaining(['feedback-not-exposed', 'status-not-programmatic']));
+        const checks = report.findings.map((finding: { check: string }) => finding.check);
+        expect(checks).not.toContain('feedback-not-exposed');
+        expect(checks).not.toContain('status-not-programmatic');
       },
     },
     {
@@ -383,7 +388,12 @@ describe('audit_form_validation public tool', () => {
     {
       name: 'caller value reflected into aria-invalid is redacted from report',
       html: `<form novalidate><input id=email><button id=submit>Submit</button><p id=error></p></form><script>document.querySelector('form').onsubmit=e=>{e.preventDefault(); email.setAttribute('aria-invalid', email.value); error.textContent=email.value}</script>`,
-      check: () => {},
+      check: ({ report }) => {
+        expect(report).toMatchObject({
+          outcome: 'completed', submitTriggerCompleted: true,
+          observed: { fields: [{ ariaInvalid: 'other' }], feedback: [{ changed: true }] },
+        });
+      },
     },
     {
       name: 'open-shadow IDREF uses same-root identity, not document duplicate ID',
@@ -467,12 +477,14 @@ describe('audit_form_validation public tool', () => {
   it('rejects fieldset-disabled fields and non-CSS feedback selectors before touching the form', async () => {
     await fixture('<form><input id=email value=original><fieldset disabled><input id=second></fieldset><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p></form>');
     expect(await page.locator('#second').isDisabled()).toBe(true);
-    await expect.soft(run({ ...scenario, fields: [...scenario.fields, { selector: '#second', value: 'must-not-be-filled' }] })).rejects.toThrow();
+    await expect.soft(run({ ...scenario, fields: [...scenario.fields, { selector: '#second', value: 'must-not-be-filled' }] }))
+        .rejects.toThrow('Fields must be enabled, editable text inputs or textareas.');
     expect.soft(await page.locator('#email').inputValue()).toBe('original');
     expect.soft(await page.locator('#second').inputValue()).toBe('');
 
     for (const selector of ['[', '#email >> nth=0']) {
       await expect(run({ ...scenario, expectedFeedback: [{ selector, kind: 'error' }] })).rejects.toThrow('is not a valid selector');
+      expect(await page.locator('#email').inputValue()).toBe('original');
       expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
     }
     expect(tool.schema.inputSchema.safeParse({ ...scenario, fields: [] }).success).toBe(false);
@@ -482,9 +494,14 @@ describe('audit_form_validation public tool', () => {
   it('stops on a submission popup without later observations and releases listeners', async () => {
     await fixture(`<form novalidate><input id=email aria-describedby=error><button id=submit>Submit</button><p id=error>Correct email</p></form><script>
       const feedback=document.getElementById('error');
-      document.documentElement.dataset.feedbackReadsAfterSubmit='0';
-      Object.defineProperty(feedback,'textContent',{get(){if(document.documentElement.dataset.submitted) document.documentElement.dataset.feedbackReadsAfterSubmit=String(Number(document.documentElement.dataset.feedbackReadsAfterSubmit)+1); return 'Correct email';}});
-      document.querySelector('form').onsubmit=e=>{e.preventDefault(); document.documentElement.dataset.submitted='yes'; window.open('about:blank');};
+      const reads = document.documentElement.dataset;
+      reads.before = reads.after = '0';
+      let phase = 'before';
+      Object.defineProperty(feedback, 'childNodes', { get() {
+        reads[phase] = String(Number(reads[phase]) + 1);
+        return Reflect.get(Node.prototype, 'childNodes', this);
+      } });
+      document.querySelector('form').onsubmit=e=>{e.preventDefault(); phase='after'; window.open('about:blank');};
     </script>`);
     const listeners = { navigation: pageListenerCount(page, 'framenavigated'), popup: pageListenerCount(page, 'popup') };
     const popupOpened = page.waitForEvent('popup');
@@ -492,7 +509,9 @@ describe('audit_form_validation public tool', () => {
       const { report } = await run();
       const popup = await popupOpened;
       expect.soft(report).toMatchObject({ outcome: 'incomplete', incomplete: ['popup'], observed: { fields: [], feedback: [] }, findings: [] });
-      expect.soft(await page.evaluate(() => Number(document.documentElement.dataset.feedbackReadsAfterSubmit))).toBe(0);
+      const reads = await page.evaluate(() => ({ ...document.documentElement.dataset }));
+      expect.soft(Number(reads.before)).toBeGreaterThan(0);
+      expect.soft(Number(reads.after)).toBe(0);
       expect.soft(pageListenerCount(page, 'framenavigated')).toBe(listeners.navigation);
       expect.soft(pageListenerCount(page, 'popup')).toBe(listeners.popup);
       await popup.close();
@@ -531,6 +550,31 @@ describe('audit_form_validation public tool', () => {
     expect(report).toMatchObject(expected);
     await after?.();
     expect(pageListenerCount(page, 'framenavigated')).toBe(before);
+  });
+
+  it.each(['fill', 'click'] as const)('cancels a pending direct %s before the control becomes actionable', async operation => {
+    await fixture(`<form onsubmit="this.dataset.submitted='yes'; return false">
+      <input id=email ${operation === 'fill' ? 'hidden' : ''}><button id=submit disabled>Submit</button>
+    </form>`);
+    const controller = new AbortController();
+    const action = vi.spyOn(Object.getPrototypeOf(page.locator('#email')), operation);
+    try {
+      const audit = run(scenario, controller.signal);
+      await vi.waitFor(() => expect(action).toHaveBeenCalledOnce());
+      controller.abort();
+      const { report } = await audit;
+      expect(report).toMatchObject({ outcome: 'incomplete', incomplete: ['aborted'], submitAttempted: operation === 'click', submitTriggerCompleted: false });
+
+      await page.evaluate(() => {
+        document.querySelector('input')!.hidden = false;
+        document.querySelector('button')!.disabled = false;
+      });
+      await expect(action.mock.results[0].value).rejects.toThrow(/abort/i);
+      expect(await page.locator('#email').inputValue()).toBe(operation === 'fill' ? '' : scenario.fields[0].value);
+      expect(await page.locator('form').getAttribute('data-submitted')).toBeNull();
+    } finally {
+      action.mockRestore();
+    }
   });
 
   it('stops on fill modal and keeps modal as first interruption when abort follows submit modal', async () => {
@@ -662,6 +706,20 @@ describe('keyboard form scenarios', () => {
     expect(await page.locator('#email').inputValue()).toBe('original');
     expect(await page.locator('#other').inputValue()).toBe('untouched');
     expect(await page.evaluate(() => document.documentElement.dataset.submitted)).toBeUndefined();
+  });
+
+  it('does not edit or implicitly submit a single-line replacement for a multiline field', async () => {
+    await fixture(`<form onsubmit="this.dataset.submitted='yes'; return false">
+      <input id=email><textarea id=message></textarea><button id=submit>Submit</button>
+    </form><script>
+      email.oninput = () => { message.outerHTML = '<input id=message value=original>'; };
+    </script>`);
+    const { report } = await run({ ...scenario, interactionMode: 'keyboard', fields: [
+      { selector: '#email', value: 'a' }, { selector: '#message', value: 'first\nsecond' },
+    ] });
+    expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false, incomplete: ['focus-changed'] });
+    expect(await page.locator('input#message').inputValue()).toBe('original');
+    expect(await page.locator('form').getAttribute('data-submitted')).toBeNull();
   });
 
   it('stops when keyboard input opens a modal without typing into later fields', async () => {

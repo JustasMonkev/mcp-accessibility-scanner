@@ -37,11 +37,12 @@ describe('ProxyBackend', () => {
     });
     (backend as any)._currentClient = { callTool };
 
-    await backend.callTool('audit_site', { startUrl: 'https://example.com' }, { _meta: { progressToken: 'progress-123' }, sendNotification } as any);
+    const signal = new AbortController().signal;
+    await backend.callTool('audit_site', { startUrl: 'https://example.com' }, { _meta: { progressToken: 'progress-123' }, sendNotification, signal });
 
     expect(callTool).toHaveBeenCalledWith(
         { name: 'audit_site', arguments: { startUrl: 'https://example.com' }, _meta: { progressToken: 'progress-123' } },
-        expect.objectContaining({ onprogress: expect.any(Function) }),
+        expect.objectContaining({ onprogress: expect.any(Function), signal }),
     );
     expect(sendNotification).toHaveBeenCalledWith({
       method: 'notifications/progress',
@@ -73,35 +74,34 @@ describe('ProxyBackend', () => {
   });
 
   it('keeps the current provider connected when a switch fails validation', async () => {
-    const extensionConnect = vi.fn(async () => ({ id: 'extension-transport' }));
+    const defaultInner = makeInnerBackend('scan_page');
+    const extensionConnect = vi.fn(() => wrapInProcess(makeInnerBackend('extension_tool')));
     const backend = new ProxyBackend([
-      { name: 'default', description: 'Default provider', connect: vi.fn(async () => ({ id: 'default-transport' })) },
+      { name: 'default', description: 'Default provider', connect: () => wrapInProcess(defaultInner) },
       {
         name: 'extension', description: 'Extension provider', connect: extensionConnect,
         validate: () => { throw new Error('Storage state cannot be applied in this mode. Stay on the "default" method.'); },
       },
-    ] as any);
-    const currentClient = { callTool: vi.fn(async () => ({ content: [{ type: 'text', text: 'ok' }] })), close: vi.fn(async () => undefined) };
-    (backend as any)._currentClient = currentClient;
+    ]);
+    onTestFinished(() => backend.serverClosed?.());
+    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
 
     const result = await backend.callTool('browser_connect', { name: 'extension' });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('Storage state cannot be applied');
-    expect(currentClient.close).not.toHaveBeenCalled();
+    expect(defaultInner.closed).toBe(0);
     expect(extensionConnect).not.toHaveBeenCalled();
-    await backend.callTool('scan_page', {});
-    expect(currentClient.callTool).toHaveBeenCalled();
+    expect(textOf(await backend.callTool('scan_page', {}))).toBe('scan_page');
+    expect(defaultInner.calls).toEqual(['scan_page']);
   });
 
   describe('switching the per-connection provider', () => {
-    async function makeBackend(alternates: Record<string, () => Promise<any>>, autoClose = true) {
+    async function makeBackend(alternates: Record<string, () => Promise<any>>) {
       const defaultInner = makeInnerBackend('tool_default');
       const backend = new ProxyBackend([
         { name: 'default', description: 'Default provider', connect: async () => wrapInProcess(defaultInner) },
         ...Object.entries(alternates).map(([name, connect]) => ({ name, description: name, connect })),
       ]);
-      if (autoClose)
-        onTestFinished(() => backend.serverClosed?.());
       const context = { notifyToolListChanged: vi.fn(async () => undefined) };
       await backend.initialize(context, { name: 'vitest', version: '1' });
       return { backend, defaultInner, context };
@@ -114,7 +114,7 @@ describe('ProxyBackend', () => {
         const alternates = Object.fromEntries(candidates.map((candidate, i) => [
           `provider_${i}`, async () => succeeds[i] ? wrapInProcess(candidate) : refusingTransport(),
         ]));
-        const { backend, defaultInner } = await makeBackend(alternates, false);
+        const { backend, defaultInner } = await makeBackend(alternates);
         try {
           const results = await Promise.all(succeeds.map((_, i) => backend.callTool('browser_connect', { name: `provider_${i}` })));
           expect(results.map(result => !result.isError)).toEqual(succeeds);
@@ -133,7 +133,7 @@ describe('ProxyBackend', () => {
     });
 
     it('keeps the working client on failed handshake and avoids connecting after close', async () => {
-      const { backend, defaultInner, context } = await makeBackend({ alternate: async () => refusingTransport() }, false);
+      const { backend, defaultInner, context } = await makeBackend({ alternate: async () => refusingTransport() });
       const failed = await backend.callTool('browser_connect', { name: 'alternate' });
       expect(failed.isError).toBe(true);
       expect(textOf(failed)).toContain('handshake refused');
@@ -151,7 +151,7 @@ describe('ProxyBackend', () => {
           alternates.push(inner);
           return wrapInProcess(inner);
         },
-      }, false);
+      });
       const pending = closing.backend.callTool('browser_connect', { name: 'alternate' });
       closing.backend.serverClosed?.();
       const disposed = await pending;
@@ -168,7 +168,7 @@ describe('ProxyBackend', () => {
       const overlap = await makeBackend({
         first: async () => { await firstGate.promise; return wrapInProcess(first); },
         second: async () => wrapInProcess(second),
-      }, false);
+      });
       const switchingFirst = overlap.backend.callTool('browser_connect', { name: 'first' });
       const switchingSecond = overlap.backend.callTool('browser_connect', { name: 'second' });
       expect(textOf(await overlap.backend.callTool('tool_default', {}))).toBe('tool_default');
@@ -226,17 +226,17 @@ describe('ProxyBackend', () => {
     function makeSharedSetup(autoDispose = true) {
       const { instances: defaults, connect: connectDefault } = mockProvider('tool_default');
       const { instances: alternates, connect: connectAlternate, holdNext: holdAlternate } = mockProvider('tool_alternate');
-      const makeProviders = () => [
+      const makeProviders = (connect = connectAlternate) => [
         { name: 'default', description: 'Default provider', connect: connectDefault },
-        { name: 'alternate', description: 'Alternate provider', connect: connectAlternate },
+        { name: 'alternate', description: 'Alternate provider', connect },
       ];
       const shared: SharedProxySelection = { slot: new SharedClientSlot(), providers: makeProviders() };
       if (autoDispose)
         onTestFinished(() => shared.slot.dispose());
       const backendContext = { notifyToolListChanged: vi.fn(async () => undefined) };
       const clientVersion = { name: 'vitest', version: '1.0.0' };
-      const openRequest = async () => {
-        const backend = new ProxyBackend(makeProviders(), shared);
+      const openRequest = async (requestAlternate = connectAlternate) => {
+        const backend = new ProxyBackend(makeProviders(requestAlternate), shared);
         await backend.initialize(backendContext, clientVersion);
         return backend;
       };
@@ -251,7 +251,7 @@ describe('ProxyBackend', () => {
         });
         return resolve;
       };
-      return { shared, defaults, alternates, connectDefault, connectAlternate, holdAlternate, holdDefaultStart, openRequest, backendContext, clientVersion };
+      return { shared, defaults, alternates, connectDefault, connectAlternate, holdAlternate, holdDefaultStart, openRequest };
     }
 
     it('does not discover tools while publishing or adopting a shared provider across stateless requests', async () => {
@@ -436,23 +436,20 @@ describe('ProxyBackend', () => {
     });
 
     it('keeps the previous shared selection when connecting a new alternate fails', async () => {
-      const { alternates, backendContext, clientVersion, shared, openRequest } = makeSharedSetup();
+      const { alternates, connectAlternate, openRequest } = makeSharedSetup();
       const r1 = await openRequest();
-      await r1.callTool('browser_connect', { name: 'alternate' });
+      expect((await r1.callTool('browser_connect', { name: 'alternate' })).isError).not.toBe(true);
       r1.serverClosed?.();
 
-      const failing = new ProxyBackend([
-        { name: 'default', description: 'd', connect: vi.fn(async () => ({ id: 'default-transport' })) },
-        { name: 'alternate', description: 'a', connect: vi.fn(async () => ({ id: 'alternate-transport' })) },
-      ] as any, {
-        slot: shared.slot,
-        providers: [
-          { name: 'default', description: 'd', connect: vi.fn() },
-          { name: 'alternate', description: 'a', connect: vi.fn(async () => { throw new Error('connect exploded'); }) },
-        ],
-      });
-      await failing.initialize(backendContext, clientVersion);
-      expect((await failing.callTool('browser_connect', { name: 'alternate' })).isError).toBe(true);
+      const requestAlternate = mockProvider('request_alternate');
+      const failing = await openRequest(requestAlternate.connect);
+      connectAlternate.mockRejectedValueOnce(new Error('connect exploded'));
+      const failed = await failing.callTool('browser_connect', { name: 'alternate' });
+      expect(failed.isError).toBe(true);
+      expect(textOf(failed)).toContain('connect exploded');
+      expect(connectAlternate).toHaveBeenCalledTimes(2);
+      expect(requestAlternate.connect).not.toHaveBeenCalled();
+      failing.serverClosed?.();
       expect(alternates[0].closed).toBe(0);
       const r2 = await openRequest();
       expect(await toolNames(r2)).toContain('tool_alternate');

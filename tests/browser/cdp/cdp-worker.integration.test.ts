@@ -19,20 +19,34 @@ import os from 'node:os';
 import path from 'node:path';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { connectOverCDP } from '@/utils/cdpConnection';
-import http from 'node:http';
-import { chromium, type Browser, type BrowserServer } from 'playwright-core';
+import { chromium, type Browser, type BrowserServer, type CDPSession } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
+import { startHttpServer } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
+
+async function devToolsPort(inspector: CDPSession) {
+  const commandLine = await inspector.send('Browser.getBrowserCommandLine');
+  const profile = commandLine.arguments.find(argument => argument.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
+  if (!profile)
+    throw new Error('Missing fixture profile');
+  let port = 0;
+  await expect.poll(async () => {
+    const contents = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8');
+    port = Number(contents.match(/^(\d+)\r?\n/)?.[1]);
+    return Number.isInteger(port) && port > 0 && port <= 65535;
+  }, { timeout: 5000 }).toBe(true);
+  return port;
+}
 
 // Strict opt-in: the upstream native Chromium crash is not an expected pass.
 it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
   { name: 'headless shell', channel: undefined },
   { name: 'full Chromium', channel: 'chromium' },
 ])('attaches through MCP after another client inspects a terminated shared worker (#303): $name', async ({ channel }) => {
-  const server = http.createServer((request, response) => {
+  const { origin, close } = await startHttpServer((request, response) => {
     if (request.url === '/worker.js') {
       response.setHeader('content-type', 'application/javascript');
       response.end(`onconnect = event => { const port = event.ports[0]; port.onmessage = event => port.postMessage('echo:' + event.data); };`);
@@ -52,25 +66,12 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
   let stage = 'launch';
   let nativeExit: { code: number | null, signal: string | null } | undefined;
   try {
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected TCP fixture server');
-    const origin = `http://127.0.0.1:${address.port}`;
     browserServer = await chromium.launchServer({ channel, args: ['--remote-debugging-port=0', '--enable-automation'], timeout: 10000 });
     process.stdout.write(JSON.stringify({ case: 'native-worker-browser', executable: browserServer.process().spawnfile, args: browserServer.process().spawnargs.slice(0, 3) }) + '\n');
     browserServer.process().on('exit', (code, signal) => { nativeExit = { code, signal }; });
     browser = await chromium.connect(browserServer.wsEndpoint(), { timeout: 5000 });
     const inspector = await browser.newBrowserCDPSession();
-    const { arguments: browserArguments } = await inspector.send('Browser.getBrowserCommandLine');
-    const profile = browserArguments.find(argument => argument.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
-    expect(profile).toBeDefined();
-    let port = 0;
-    await expect.poll(async () => {
-      const contents = await readFile(`${profile}/DevToolsActivePort`, 'utf8');
-      port = Number(contents.match(/^(\d+)\r?\n/)?.[1]);
-      return Number.isInteger(port) && port > 0 && port <= 65535;
-    }, { timeout: 5000 }).toBe(true);
+    const port = await devToolsPort(inspector);
     const endpoint = `http://127.0.0.1:${port}`;
     const healthy = await browser.newPage();
     await healthy.goto(`${origin}/healthy`);
@@ -131,8 +132,7 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
     try {
       await browserServer?.kill();
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
     }
   }
 }, 30000);
@@ -146,16 +146,7 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1')('preserves remote file-pay
     native = await chromium.launchServer({ args: ['--remote-debugging-port=0', '--enable-automation'] });
     const owner = await chromium.connect(native.wsEndpoint());
     const inspector = await owner.newBrowserCDPSession();
-    const commandLine = await inspector.send('Browser.getBrowserCommandLine');
-    const profile = commandLine.arguments.find(argument => argument.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
-    if (!profile)
-      throw new Error('Missing fixture profile');
-    let port = 0;
-    await expect.poll(async () => {
-      const contents = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8');
-      port = Number(contents.match(/^(\d+)\r?\n/)?.[1]);
-      return Number.isInteger(port) && port > 0 && port <= 65535;
-    }, { timeout: 5000 }).toBe(true);
+    const port = await devToolsPort(inspector);
     const methods: string[] = [];
     const original = coreBundle.server.WebSocketTransport.connect.bind(coreBundle.server.WebSocketTransport);
     vi.spyOn(coreBundle.server.WebSocketTransport, 'connect').mockImplementation(async (...args) => {

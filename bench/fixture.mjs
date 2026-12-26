@@ -143,7 +143,6 @@ export const pages = new Map([
   ['/console-images.html', '<!doctype html><title>Inline image logs</title><input aria-label="Log images" oninput="logImages()"><script>'
     + 'function logImages() { for (let i = 0; i < 4; i++) console.log("image " + i + ": data:image/png;base64," + "AAAA".repeat(262144) + " end") }'
     + 'if (!location.search) logImages();</script>'],
-  ['/', heavyPage()],
   ['/heavy.html', heavyPage()],
   ['/missing-alt.html', '<!doctype html><html lang="en"><title>Missing alternatives</title><body>'
     + Array.from({ length: 3000 }, (_, index) => `<img id="image-${index}">`).join('')

@@ -37,20 +37,23 @@ vi.mock('@modelcontextprotocol/client/stdio', () => ({
   }),
 }));
 
+function switchedTransport(name: string) {
+  return wrapInProcess({
+    listTools: async () => [{ name, inputSchema: { type: 'object' as const } }],
+    callTool: async () => ({ content: [] }),
+  });
+}
+
 describe('host-session discovery recipient survives provider generation changes', () => {
   async function checkRecipient(listDefault: boolean, duringReturn: boolean, events: boolean[]) {
     let notifications = 0;
     let defaults = 0;
     let holdSessionListing = false;
     const contexts: ServerBackendContext[] = [];
-    let listingStarted!: () => void;
-    const started = new Promise<void>(resolve => { listingStarted = resolve; });
-    let releaseListing!: () => void;
-    const released = new Promise<void>(resolve => { releaseListing = resolve; });
-    let reconnectStarted!: () => void;
-    const reconnecting = new Promise<void>(resolve => { reconnectStarted = resolve; });
-    let releaseReconnect!: () => void;
-    const reconnected = new Promise<void>(resolve => { releaseReconnect = resolve; });
+    const { promise: started, resolve: listingStarted } = Promise.withResolvers<void>();
+    const { promise: released, resolve: releaseListing } = Promise.withResolvers<void>();
+    const { promise: reconnecting, resolve: reconnectStarted } = Promise.withResolvers<void>();
+    const { promise: reconnected, resolve: releaseReconnect } = Promise.withResolvers<void>();
     const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => {
       const provider = defaults++;
       return wrapInProcess({
@@ -71,10 +74,7 @@ describe('host-session discovery recipient survives provider generation changes'
         callTool: async () => ({ content: [] }),
       });
     });
-    stdio.transport = await wrapInProcess({
-      listTools: async () => [{ name: 'switched', inputSchema: { type: 'object' as const } }],
-      callTool: async () => ({ content: [] }),
-    });
+    stdio.transport = await switchedTransport('switched');
     let pendingListing: Promise<unknown> | undefined;
     let switched: Promise<unknown> | undefined;
     try {
@@ -155,18 +155,12 @@ describe('host-session discovery recipient survives provider generation changes'
       });
     };
     const backend = new VSCodeProxyBackend(await resolveConfig({}), connectDefault);
-    stdio.transport = await wrapInProcess({
-      listTools: async () => [{ name: 'switched', inputSchema: { type: 'object' as const } }],
-      callTool: async () => ({ content: [] }),
-    });
+    stdio.transport = await switchedTransport('switched');
     try {
       await backend.initialize({ notifyToolListChanged: async () => { ++notifications; } }, { name: 'host-recipient-test', version: '1' });
       await backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
       await backend.listTools();
-      stdio.transport = await wrapInProcess({
-        listTools: async () => [{ name: 'next_switched', inputSchema: { type: 'object' as const } }],
-        callTool: async () => ({ content: [] }),
-      });
+      stdio.transport = await switchedTransport('next_switched');
       notifications = 0;
       switchAfterResponse = true;
       const tools = await backend.listTools({ _meta: { browserSessionId: 'bs_host' } });

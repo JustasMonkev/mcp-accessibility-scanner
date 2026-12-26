@@ -15,12 +15,11 @@
  */
 
 import fs from 'fs';
-import os from 'os';
-import path from 'path';
 import { pathToFileURL } from 'url';
-import { afterEach, describe, expect, it } from 'vitest';
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { BrowserContext } from 'playwright-core';
 import { canLaunchBundledChromium } from '@tests/helpers/chromium';
+import { firstTextBlock, makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
 
@@ -80,37 +79,17 @@ const aboutHtml = `<!doctype html>
 </html>`;
 
 async function installFixtureRoutes(browserContext: BrowserContext): Promise<void> {
+  const pages = new Map([
+    ['/', { contentType: 'text/html; charset=utf-8', body: homeHtml }],
+    ['/about', { contentType: 'text/html; charset=utf-8', body: aboutHtml }],
+    ['/directory', { contentType: 'text/html', body: aboutHtml }],
+    ['/directory/', { contentType: 'text/html', body: aboutHtml.replace('</main>', '<img src="missing.png"></main>') }],
+  ]);
   await browserContext.route(`${fixtureOrigin}/**`, async route => {
-    const requestUrl = new URL(route.request().url());
-    if (requestUrl.pathname === '/') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: homeHtml,
-      });
-      return;
-    }
-    if (requestUrl.pathname === '/directory/' || requestUrl.pathname === '/directory') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/html',
-        body: requestUrl.pathname.endsWith('/') ? aboutHtml.replace('</main>', '<img src="missing.png"></main>') : aboutHtml,
-      });
-      return;
-    }
-    if (requestUrl.pathname === '/about') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: aboutHtml,
-      });
-      return;
-    }
-    await route.fulfill({
-      status: 404,
-      contentType: 'text/plain; charset=utf-8',
-      body: 'Not Found',
-    });
+    const page = pages.get(new URL(route.request().url()).pathname);
+    if (page)
+      return route.fulfill({ status: 200, ...page });
+    return route.fulfill({ status: 404, contentType: 'text/plain; charset=utf-8', body: 'Not Found' });
   });
 }
 
@@ -121,29 +100,19 @@ function extractReportPath(text: string): string {
   return match[1].trim();
 }
 
-function extractResourceLinks(result: { content: Array<{ type: string, uri?: string, name?: string }> }) {
-  return result.content.filter(item => item.type === 'resource_link');
+function expectReportLink(result: Awaited<ReturnType<BrowserServerBackend['callTool']>>, reportPath: string, name: string) {
+  expect(result.content.filter(item => item.type === 'resource_link')).toEqual([
+    expect.objectContaining({ type: 'resource_link', uri: pathToFileURL(reportPath).href, name }),
+  ]);
 }
 
 const canRunE2E = await canLaunchBundledChromium();
 
 describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
-  const launchResources: Array<() => Promise<void>> = [];
-
-  afterEach(async () => {
-    while (launchResources.length) {
-      const close = launchResources.pop();
-      if (close)
-        await close();
-    }
-  });
+  const browser = useChromiumBrowser();
 
   it('runs tool flow end-to-end against a real browser and local pages', async () => {
-    const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-a11y-e2e-'));
-    launchResources.push(async () => {
-      await fs.promises.rm(outputDir, { recursive: true, force: true });
-    });
-
+    const outputDir = await makeTempDir('mcp-a11y-e2e-');
     const config = await resolveConfig({
       outputDir,
       browser: {
@@ -164,35 +133,20 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
       },
     });
 
-    let browser: Browser | undefined;
-    let browserContext: BrowserContext | undefined;
-
     const backend = new BrowserServerBackend(config, {
       createContext: async () => {
-        browser = await chromium.launch({
-          headless: true,
-          chromiumSandbox: false,
-        });
-        browserContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const browserContext = await browser.get().newContext(config.browser.contextOptions);
         await installFixtureRoutes(browserContext);
-        return {
-          browserContext,
-          close: async () => {
-            await browserContext?.close();
-            await browser?.close();
-          },
-        };
+        return { browserContext, close: () => browserContext.close() };
       },
     });
-
-    launchResources.push(async () => {
+    onTestFinished(async () => {
       backend.serverClosed();
-      await browserContext?.close().catch(() => undefined);
-      await browser?.close().catch(() => undefined);
+      await Promise.all(browser.get().contexts().map(context => context.close()));
     });
 
     await backend.initialize(
-      {} as any,
+      { notifyToolListChanged: async () => {} },
       { name: 'vitest', version: 'e2e-smoke' },
     );
 
@@ -221,7 +175,7 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
       cycleWindow: 8,
     });
     expect(keyboardResult.isError).not.toBe(true);
-    const keyboardText = (keyboardResult.content[0] as any).text as string;
+    const keyboardText = firstTextBlock(keyboardResult);
     expect(keyboardText).toContain('Skip link: found');
     const keyboardReportPath = extractReportPath(keyboardText);
     expect(fs.existsSync(keyboardReportPath)).toBe(true);
@@ -234,13 +188,7 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
         skipLinkFound: true,
       }),
     });
-    expect(extractResourceLinks(keyboardResult as any)).toEqual([
-      expect.objectContaining({
-        type: 'resource_link',
-        uri: pathToFileURL(keyboardReportPath).toString(),
-        name: 'audit-keyboard-report',
-      }),
-    ]);
+    expectReportLink(keyboardResult, keyboardReportPath, 'audit-keyboard-report');
 
     const matrixResult = await backend.callTool('scan_page_matrix', {
       variants: [
@@ -253,7 +201,7 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
       reloadBetweenVariants: true,
     });
     expect(matrixResult.isError).not.toBe(true);
-    const matrixText = (matrixResult.content[0] as any).text as string;
+    const matrixText = firstTextBlock(matrixResult);
     const matrixReportPath = extractReportPath(matrixText);
     const matrixReport = JSON.parse(await fs.promises.readFile(matrixReportPath, 'utf-8'));
     expect(matrixReport.variants).toHaveLength(2);
@@ -280,13 +228,7 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
         expect.objectContaining({ name: 'mobile', changedRuleIds: [], changedTargetRuleIds: ['button-name'] }),
       ],
     });
-    expect(extractResourceLinks(matrixResult as any)).toEqual([
-      expect.objectContaining({
-        type: 'resource_link',
-        uri: pathToFileURL(matrixReportPath).toString(),
-        name: 'scan-page-matrix-report',
-      }),
-    ]);
+    expectReportLink(matrixResult, matrixReportPath, 'scan-page-matrix-report');
 
     const siteResult = await backend.callTool('audit_site', {
       startUrl: `${fixtureOrigin}/`,
@@ -302,12 +244,13 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
       waitAfterNavigationMs: 50,
     });
     expect(siteResult.isError).not.toBe(true);
-    const siteText = (siteResult.content[0] as any).text as string;
+    const siteText = firstTextBlock(siteResult);
     const siteReportPath = extractReportPath(siteText);
     const siteReport = JSON.parse(await fs.promises.readFile(siteReportPath, 'utf-8'));
-    expect(siteReport.summary.totals.scannedPages).toBeGreaterThanOrEqual(2);
-    expect(siteReport.pages.some((page: any) => page.url.endsWith('/about'))).toBe(true);
-    expect(siteReport.pages.some((page: { url: string }) => page.url.endsWith('/directory/'))).toBe(true);
+    expect(siteReport.summary.totals.scannedPages).toBe(3);
+    expect(siteReport.pages.map((page: { url: string }) => page.url).toSorted()).toEqual([
+      `${fixtureOrigin}/`, `${fixtureOrigin}/about`, `${fixtureOrigin}/directory/`,
+    ]);
     expect(siteReport.summary.violations.find((violation: { id: string }) => violation.id === 'image-alt').pagesAffected).toEqual([`${fixtureOrigin}/directory/`]);
     expect(siteResult.structuredContent).toMatchObject({
       kind: 'audit_site',
@@ -318,17 +261,11 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
         scannedPages: siteReport.summary.totals.scannedPages,
       }),
     });
-    expect(extractResourceLinks(siteResult as any)).toEqual([
-      expect.objectContaining({
-        type: 'resource_link',
-        uri: pathToFileURL(siteReportPath).toString(),
-        name: 'audit-site-report',
-      }),
-    ]);
+    expectReportLink(siteResult, siteReportPath, 'audit-site-report');
 
     // #84: exercise real-page evaluation after the crawler restores the caller's tab.
     const evaluateResult = await backend.callTool('browser_evaluate', { function: '() => document.title' });
     expect(evaluateResult.isError).not.toBe(true);
-    expect((evaluateResult.content[0] as any).text).toContain('### Result\n"Home"\n');
+    expect(firstTextBlock(evaluateResult)).toContain('### Result\n"Home"\n');
   }, 120000);
 });

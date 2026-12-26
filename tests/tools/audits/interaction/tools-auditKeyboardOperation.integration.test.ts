@@ -19,7 +19,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beforeEach, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
 import auditKeyboardOperationTools from '@/tools/audits/interaction/auditKeyboardOperation';
 import { pageListenerCount } from '@tests/tools/audits/interaction/pageListenerCount';
 import { Response } from '@/response';
@@ -36,9 +36,7 @@ let context: Context;
 
 beforeEach(async () => {
   directory = await makeTempDir('keyboard-operation-');
-  const browserContext = await browser.get().newContext();
-  onTestFinished(() => browserContext.close().catch(() => {}));
-  page = await browserContext.newPage();
+  page = await browser.newPage();
   const modalStates: ModalState[] = [];
   const outputFile = async (name: string) => path.join(directory, name);
   const tab = Object.assign(new EventEmitter(), { page, modalStates: () => modalStates, context: { outputFile } });
@@ -178,6 +176,12 @@ it.each<{ name: string; html: string; args: Record<string, unknown>; check: (res
     },
   },
   {
+    name: 'allows an intentional Enter in text typed into a single-line input',
+    html: `<form onsubmit="document.querySelector('output').textContent='Submitted'; return false"><input id="field"><output></output></form>`,
+    args: { reportFile: 'report.json', timeoutMs: 0, steps: [{ key: 'Tab', expect: [{ selector: '#field', focused: true }] }, { text: 'a\n', expect: [{ selector: 'output', text: 'Submitted' }] }] },
+    check: ({ report }) => expect(report.status).toBe('passed'),
+  },
+  {
     name: 'types into focused contenteditable without selecting another node',
     html: '<div id="field" contenteditable></div>',
     args: { reportFile: 'report.json', timeoutMs: 0, steps: [{ key: 'Tab', expect: [{ selector: '#field', focused: true }] }, { text: 'editable', expect: [{ selector: '#field', text: 'editable' }] }] },
@@ -204,11 +208,12 @@ it.each<{ name: string; html: string; args: Record<string, unknown>; check: (res
   },
   {
     name: 'waits for explicitly expected async DOM insertion without storing observed text',
-    html: `<button id="start">Start</button><script>document.getElementById('start').onclick = () => setTimeout(() => { const r = document.createElement('div'); r.id = 'later'; r.textContent = 'done'; document.body.append(r); }, 40);</script>`,
-    args: { reportFile: 'report.json', timeoutMs: 300, steps: [{ key: 'Tab', expect: [{ selector: '#start', focused: true }] }, { key: 'Enter', expect: [{ selector: '#later', visible: true, text: 'done' }] }] },
+    html: `<button id="start">Start</button><script>document.getElementById('start').onclick = () => setTimeout(() => { const r = document.createElement('div'); r.id = 'later'; r.textContent = 'private async result'; document.body.append(r); }, 40);</script>`,
+    args: { reportFile: 'report.json', timeoutMs: 300, steps: [{ key: 'Tab', expect: [{ selector: '#start', focused: true }] }, { key: 'Enter', expect: [{ selector: '#later', visible: true, text: 'private async result' }] }] },
     check: async ({ report }) => {
       expect(report.status).toBe('passed');
-      expect(await page.locator('#later').textContent()).toBe('done');
+      expect(await page.locator('#later').textContent()).toBe('private async result');
+      expect(JSON.stringify(report)).not.toContain('private async result');
     },
   },
   {
@@ -269,6 +274,12 @@ it('types and edits the focused field through keyboard events without reporting 
   expect(JSON.stringify([report, response.serialize()])).not.toContain('secret');
 });
 
+const interruptedTyping = { reportFile: 'report.json', timeoutMs: 0, steps: [
+  { key: 'Tab', expect: [{ selector: '#field', focused: true }] },
+  { text: 'secret', expect: [{ selector: '#field', value: 'secret' }] },
+  { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
+] };
+
 it.each(['focus-theft', 'replacement', 'readonly', 'disabled'])('stops typing into the original identity on %s', async interruption => {
   const change = {
     'focus-theft': "document.getElementById('other').focus()",
@@ -280,11 +291,7 @@ it.each(['focus-theft', 'replacement', 'readonly', 'disabled'])('stops typing in
     const field = document.getElementById('field');
     field.addEventListener('input', () => { document.body.dataset.typed = field.value; ${change}; }, { once: true });
   </script>`);
-  const { report, response } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#field', focused: true }] },
-    { text: 'secret', expect: [{ selector: '#field', value: 'secret' }] },
-    { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
-  ] });
+  const { report, response } = await audit(interruptedTyping);
   expect(report.status).toBe('incomplete');
   expect(response.isError()).toBe(true);
   expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'incomplete', 'not-run']);
@@ -299,11 +306,7 @@ it.each(['cancel', 'modal'])('stops text input on %s before later characters or 
   const controller = new AbortController();
   await page.exposeFunction('cancelTyping', () => controller.abort());
   await page.evaluate(`document.querySelector('#field').addEventListener('input', () => { ${interruption === 'modal' ? "alert('stop')" : 'void window.cancelTyping()'}; }, { once: true });`);
-  const { report, response } = await audit({ reportFile: 'report.json', timeoutMs: 0, steps: [
-    { key: 'Tab', expect: [{ selector: '#field', focused: true }] },
-    { text: 'secret', expect: [{ selector: '#field', value: 'secret' }] },
-    { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
-  ] }, controller.signal);
+  const { report, response } = await audit(interruptedTyping, controller.signal);
   expect(report).toMatchObject({ status: 'incomplete', reason: interruption === 'modal' ? 'A browser modal interrupted the scenario.' : 'The scenario was cancelled.' });
   expect(response.isError()).toBe(true);
   expect(report.steps[2].status).toBe('not-run');
@@ -385,7 +388,7 @@ it('rejects malformed input, validates selectors up front, and honors pre-action
   const badSelector = await audit({ reportFile: 'bad-selector.json', steps: [{ key: 'Tab', expect: [{ selector: 'button', focused: true }] }, { key: 'Enter', expect: [{ selector: '[', visible: true }] }] });
   expect(badSelector.report.status).toBe('incomplete');
   expect(badSelector.response.isError()).toBe(true);
-  expect(badSelector.report.steps.every((step: { status: string }) => step.status === 'not-run')).toBe(true);
+  expect(badSelector.report.steps.map((step: { status: string }) => step.status)).toEqual(['not-run', 'not-run']);
   expect(await page.locator('button').evaluate(el => el === document.activeElement)).toBe(false);
 
   const listeners = pageListenerCount(page, 'framenavigated');
@@ -415,17 +418,15 @@ it.each([
   { interruption: 'navigation', reason: 'Main-frame navigation invalidated the scenario.', action: "location.hash = 'changed'" },
   { interruption: 'modal', reason: 'A browser modal interrupted the scenario.', action: "alert('stop')" },
   { interruption: 'fileChooser', reason: 'A browser modal interrupted the scenario.', action: "document.getElementById('file').click()" },
-  { interruption: 'cancel', reason: 'The scenario was cancelled.', action: "document.body.dataset.started = 'yes'" },
+  { interruption: 'cancel', reason: 'The scenario was cancelled.', action: 'window.cancelAudit()' },
 ])('stops the scenario on $interruption without issuing later keys', async ({ interruption, reason, action }) => {
   await page.setContent(`<button id="start">Start</button><input id="file" type="file" hidden><button id="next">Next</button><script>
     document.getElementById('start').onclick = () => { ${action}; };
     window.keyCount = 0; document.addEventListener('keydown', () => window.keyCount++);
   </script>`);
   const controller = new AbortController();
-  if (interruption === 'cancel') {
+  if (interruption === 'cancel')
     await page.exposeFunction('cancelAudit', () => controller.abort());
-    await page.evaluate("document.getElementById('start').addEventListener('click', () => window.cancelAudit())");
-  }
   const { report, response } = await audit({ reportFile: 'report.json', timeoutMs: 300, steps: [
     { key: 'Tab', expect: [{ selector: '#start', focused: true }] },
     { key: 'Enter', expect: [{ selector: '#next', focused: true }] },

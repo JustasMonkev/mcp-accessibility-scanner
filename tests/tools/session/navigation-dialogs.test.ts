@@ -19,6 +19,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { BrowserContext, Route } from 'playwright-core';
 import { makeTempDir, textOf, useChromiumBrowser } from '@tests/helpers/fixtures';
+import { settlesWithin } from '@tests/helpers/settlesWithin';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
 import { Tab } from '@/browser/tab';
@@ -79,21 +80,13 @@ describe('navigation interrupted by a load-time dialog', () => {
 
   async function call(name: string, args: Record<string, unknown> = {}, target = backend) {
     const raw = await target.callTool(name, args);
-    return { raw, isError: raw.isError === true, text: textOf(raw) };
+    return { isError: raw.isError === true, text: textOf(raw) };
   }
 
-  async function callOk(name: string, args: Record<string, unknown> = {}, target = backend) {
-    const result = await call(name, args, target);
+  async function callOk(name: string, args: Record<string, unknown> = {}) {
+    const result = await call(name, args);
     expect(result.isError, result.text).toBe(false);
     return result;
-  }
-
-  async function waitForCall(promise: ReturnType<BrowserServerBackend['callTool']>, timeout = 5000) {
-    let returned = false;
-    void promise.then(() => { returned = true; });
-    await vi.waitFor(() => expect(returned).toBe(true), { timeout });
-    const raw = await promise;
-    return { raw, isError: raw.isError === true, text: textOf(raw) };
   }
 
   async function openForm(html: string, patterns: RegExp[]) {
@@ -125,11 +118,8 @@ describe('navigation interrupted by a load-time dialog', () => {
     if (options.concurrency !== undefined)
       auditArgs.concurrency = options.concurrency;
     const audit = backend.callTool('audit_site', auditArgs);
-    let returned = false;
-    void audit.then(() => { returned = true; });
     try {
-      await vi.waitFor(() => expect(returned).toBe(true), { timeout: options.timeout ?? 10000 });
-      const result = await audit;
+      const result = await settlesWithin(options.timeout ?? 10000, audit);
       await check(result, await readReport(outputDir));
     } finally {
       await browserContext.close();
@@ -148,7 +138,7 @@ describe('navigation interrupted by a load-time dialog', () => {
     { type: 'confirm', accept: false, promptText: undefined, value: false },
     { type: 'prompt', accept: true, promptText: 'Provided', value: 'Provided' },
   ])('returns the $type before timeout and allows handling it', async ({ type, accept, promptText, value }) => {
-    const nav = await waitForCall(backend.callTool('browser_navigate', { url: `http://fixture.local/${type}` }));
+    const nav = await settlesWithin(5000, call('browser_navigate', { url: `http://fixture.local/${type}` }));
     expect(nav.isError).toBe(false);
     expect(nav.text).toContain(`"${type}" dialog with message "During load"`);
     expect(nav.text).not.toContain('await page.goto(');
@@ -168,12 +158,12 @@ describe('navigation interrupted by a load-time dialog', () => {
   });
 
   it.each([
-    { type: 'textbox', html: '<input aria-label="First" oninput="alert(\'Form prompt\')">', value: 'filled', role: 'textbox' },
-    { type: 'checkbox', html: '<input type="checkbox" aria-label="First" onchange="alert(\'Form prompt\')">', value: 'true', role: 'checkbox' },
-    { type: 'combobox', html: '<select aria-label="First" onchange="alert(\'Form prompt\')"><option>Old</option><option>New</option></select>', value: 'New', role: 'combobox' },
-  ])('stops a form at a native dialog from $type without filling later fields', async ({ type, html, value, role }) => {
+    { type: 'textbox', html: '<input aria-label="First" oninput="alert(\'Form prompt\')">', value: 'filled' },
+    { type: 'checkbox', html: '<input type="checkbox" aria-label="First" onchange="alert(\'Form prompt\')">', value: 'true' },
+    { type: 'combobox', html: '<select aria-label="First" onchange="alert(\'Form prompt\')"><option>Old</option><option>New</option></select>', value: 'New' },
+  ])('stops a form at a native dialog from $type without filling later fields', async ({ type, html, value }) => {
     const { page, refs: [firstRef, laterRef] } = await openForm(`${html}<input aria-label="Later">`, [
-      new RegExp(`${role} "First" \\[ref=([^\\]]+)\\]`),
+      new RegExp(`${type} "First" \\[ref=([^\\]]+)\\]`),
       /textbox "Later" \[ref=([^\]]+)\]/,
     ]);
     const result = await callOk('browser_fill_form', { fields: [
@@ -220,7 +210,7 @@ describe('navigation interrupted by a load-time dialog', () => {
          <div role="button" aria-label="Target" style="width: 100px; height: 100px">Target</div>`,
         [/button "Source" \[ref=([^\]]+)\]/, /button "Target" \[ref=([^\]]+)\]/],
     );
-    const result = await waitForCall(backend.callTool('browser_drag', { startElement: 'Source', startRef, endElement: 'Target', endRef }));
+    const result = await settlesWithin(5000, call('browser_drag', { startElement: 'Source', startRef, endElement: 'Target', endRef }));
     expect(result.isError).toBe(false);
     expect(result.text).toContain(`await page.getByRole('button', { name: 'Source' }).dragTo(page.getByRole('button', { name: 'Target' }));`);
     expect(result.text).toContain('"alert" dialog with message "Dragging"');
@@ -473,7 +463,7 @@ describe('navigation interrupted by a load-time dialog', () => {
 
     await callOk('browser_navigate', { url: 'http://fixture.local/beforeunload' });
     await page.click('button');
-    const back = await waitForCall(backend.callTool('browser_navigate_back', {}));
+    const back = await settlesWithin(5000, call('browser_navigate_back'));
     expect(back.isError).toBe(false);
     expect(back.text).toContain('"beforeunload" dialog');
     expect(back.text).not.toContain('await page.goBack(');
@@ -524,6 +514,5 @@ describe('navigation interrupted by a load-time dialog', () => {
       selections.push(await replayPage.getByLabel('Upload').evaluate((el: HTMLInputElement) => Array.from(el.files ?? [], f => f.name)));
     });
     expect(selections).toEqual([['fixture.txt'], [], ['fixture.txt']]);
-    expect(await replayPage.getByLabel('Upload').evaluate((el: HTMLInputElement) => Array.from(el.files ?? [], f => f.name))).toEqual(['fixture.txt']);
   });
 });

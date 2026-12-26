@@ -78,7 +78,7 @@ function scanHarness(options: { violations?: any[]; markedNodes?: number; screen
     if (options.screenshotError)
       throw options.screenshotError;
   });
-  const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn() };
+  const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn(), deleteFileOnError: vi.fn() };
   const tab = {
     page: { evaluate, screenshot },
     context: { outputFile: vi.fn(async () => '/out/annotated.png') },
@@ -207,6 +207,11 @@ describe('Snapshot Tools', () => {
         name: 'preserves all matches when maxResults equals match count',
         snapshot: navLines, params: { text: 'Target', maxResults: 3 },
         expected: ['Found 3 matches for "Target":', '', ...navLines.slice(0, 3), ...navLines.slice(4)].join('\n'),
+      },
+      {
+        name: 'restarts sticky matches at each line without matching indented lines',
+        snapshot: ['- main:', '  - link', '- button', '- link'], params: { regex: '/-/y' },
+        expected: 'Found 3 matches for /-/y:\n\n- main:\n  - link\n- button\n- link',
       },
       {
         name: 'keeps singular match message unchanged with limit',
@@ -554,7 +559,24 @@ describe('scan_page annotated screenshots', () => {
     const failed = scanHarness({ markedNodes: 2, screenshotError: new Error('screenshot boom') });
     await expect(scanPageTool.handle(failed.context as any, scanParams(), failed.response as any)).rejects.toThrow('screenshot boom');
     expect(failed.order).toEqual(['draw', 'screenshot', 'cleanup']);
+    expect(failed.response.deleteFileOnError).toHaveBeenCalledWith('/out/annotated.png');
     expect(failed.response.addFileResourceLink).not.toHaveBeenCalled();
+  });
+
+  it('removes the captured image if cleaning up the annotation layer fails', async () => {
+    const harness = scanHarness();
+    const dir = await makeTempDir();
+    const file = path.join(dir, 'annotated.png');
+    harness.context.currentTabOrDie().context.outputFile.mockResolvedValue(file);
+    harness.screenshot.mockImplementation(async () => { await fs.promises.writeFile(file, 'image'); });
+    harness.evaluate.mockResolvedValueOnce(2).mockRejectedValueOnce(new Error('navigation'));
+    const context = harness.context as unknown as Context;
+    const response = new Response(context, 'scan_page', {});
+    await expect(scanPageTool.handle(context, scanParams(), response)).rejects.toThrow('navigation');
+    expect(fs.existsSync(file)).toBe(true);
+    await response.cleanupFilesOnError();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(response.resourceLinks()).toEqual([]);
   });
 
   it.each(['relative', 'absolute'] as const)('renders annotated screenshot paths with policy %s', async filePaths => {
@@ -816,7 +838,7 @@ describe.skipIf(!hasChromium)('Snapshot Tools in a real browser', () => {
           });
           return screenshot(options);
         });
-        const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn() };
+        const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn(), deleteFileOnError: vi.fn() };
         const tab = { page, context: { outputFile: async (name: string) => path.join(outputDir, name) }, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
         const bodyBefore = await page.evaluate(() => document.body.innerHTML);
         await scanPageTool.handle({ currentTabOrDie: () => tab } as any, scanParams(), response as any);

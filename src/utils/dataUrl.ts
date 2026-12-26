@@ -66,6 +66,7 @@ const svgStart = /<svg(?=[\s/>])/iy;
 const svgScanBoundary = /<svg(?=[\s/>])|[>\r\n]/gi;
 const sourceLocationSuffix = /\d+(?=\s|$)/y;
 const queryParamName = /[^\s=&#"'<>)}`]+=/y;
+const queryValueStart = /(?<=[?&][^\s=?&#"'<>)}`]+=)/y;
 
 const testSticky = (pattern: RegExp, text: string, offset: number) => { pattern.lastIndex = offset; return pattern.test(text); };
 
@@ -89,7 +90,7 @@ function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
   let decodedMetadata = metadata;
   if (isEncodedMetadata)
     try { decodedMetadata = decodeURIComponent(metadata); } catch { decodedMetadata = ''; }
-  if (metadata && (!decodedMetadata || /[\r\n]/.test(decodedMetadata) || /[\s"'<>()[\]{}]/.test(metadata)
+  if (metadata && (!decodedMetadata || /[\r\n]/.test(decodedMetadata)
       || (!decodedMetadata.startsWith(';') && !/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;|$)/.test(decodedMetadata))))
     return;
   const parts = decodedMetadata.split(';');
@@ -102,7 +103,8 @@ function parseDataUrl(text: string, start: number): DataUrlMatch | undefined {
   const preceding = text[start - 1];
   const quote = preceding === '"' || preceding === '\'' ? preceding : undefined;
   const close = quote ?? bracketClosers[preceding];
-  return { payloadStart: delimiter.end, displayPrefix, isBase64, isEmbeddedQueryValue: preceding === '=', quote, wrapper: close ? { open: preceding, close } : undefined };
+  const isEmbeddedQueryValue = preceding === '=' && testSticky(queryValueStart, text, start);
+  return { payloadStart: delimiter.end, displayPrefix, isBase64, isEmbeddedQueryValue, quote, wrapper: close ? { open: preceding, close } : undefined };
 }
 
 function findSvgBoundary(text: string, start: number, wrapper: Wrapper | undefined): number | undefined {
@@ -193,7 +195,7 @@ function findDataUrlEnd(text: string, match: DataUrlMatch): number {
       if (char === match.quote && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, pos) || (svgBoundary !== undefined && isQuotedFieldEnd(text, pos))))
         return pos;
     } else if (char === '&') {
-      if (match.isEmbeddedQueryValue && testSticky(queryParamName, text, pos + 1) && isRawPayloadCompleteBefore(text, match.payloadStart, pos))
+      if (match.isEmbeddedQueryValue && testSticky(queryParamName, text, pos + 1) && (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, pos)))
         return pos;
     } else if (/\s/.test(char)) {
       if (!markup || isRawPayloadCompleteBefore(text, match.payloadStart, pos))

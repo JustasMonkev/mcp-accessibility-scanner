@@ -144,16 +144,17 @@ const auditFormValidation = defineTabTool({
       actionsStarted = true;
       for (const field of params.fields) {
         if (!keyboard) {
-          await bounded(timeout => page.locator(`css=${field.selector}`).fill(field.value, { timeout }));
+          await bounded(timeout => page.locator(`css=${field.selector}`).fill(field.value, { timeout, signal: guard.signal }));
           continue;
         }
         const target = await reachWithTabs(page, field.selector, guard);
         try {
-          await assertFocusedEditable(target, bounded);
+          const requireTextarea = /[\r\n]/.test(field.value);
+          await assertFocusedEditable(target, bounded, requireTextarea);
           await bounded(() => page.keyboard.press('ControlOrMeta+A'));
-          await assertFocusedEditable(target, bounded);
+          await assertFocusedEditable(target, bounded, requireTextarea);
           await bounded(() => page.keyboard.press('Backspace'));
-          await typeIntoFocusedElement(page, target, field.value, bounded);
+          await typeIntoFocusedElement(page, target, field.value, bounded, requireTextarea);
           await verifyFieldValue(target, field.value, bounded);
         } finally {
           await guard.release(target);
@@ -176,7 +177,7 @@ const auditFormValidation = defineTabTool({
           throw new Error('focus-changed');
         await bounded(timeout => {
           submitAttempted = true;
-          return submitTarget ? page.keyboard.press('Enter') : page.locator(`css=${params.submitSelector}`).click({ timeout, noWaitAfter: true });
+          return submitTarget ? page.keyboard.press('Enter') : page.locator(`css=${params.submitSelector}`).click({ timeout, signal: guard.signal, noWaitAfter: true });
         });
         submitted = true;
       } finally {

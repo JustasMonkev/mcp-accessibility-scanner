@@ -7,6 +7,19 @@ import { Context } from '@/browser/context';
 import { Response } from '@/response';
 import { createAxeResult } from '@tests/tools/audits/axeFixtures';
 
+type FixtureCookie = { name: string, value?: string, domain?: string, path?: string, expires?: number };
+
+// Model browser path boundaries independently of the crawl logic: /app covers /app/x, not /application.
+export function cookiesInScope(cookies: FixtureCookie[], urls?: string[]) {
+  return cookies.values()
+      .map(cookie => ({ domain: 'example.com', path: '/', expires: -1, ...cookie }))
+      .filter(cookie => !urls || urls.some(url => {
+        const pathname = new URL(url).pathname;
+        return pathname === cookie.path
+          || pathname.startsWith(cookie.path.endsWith('/') ? cookie.path : `${cookie.path}/`);
+      })).toArray();
+}
+
 export function createHarness(
   linkMap: Record<string, string[]>,
   options?: {
@@ -20,9 +33,9 @@ export function createHarness(
     browserProxy?: boolean;
     remoteEndpoint?: string;
     cdpEndpoint?: string;
-    browserContextFactory?: { name?: string; sharedContext?: boolean };
+    sharedContext?: boolean;
     requestContext?: any;
-    cookiesForUrl?: (url: string) => { name: string, domain?: string, path?: string, expires?: number }[];
+    cookiesForUrl?: (url: string) => FixtureCookie[];
     navigationFailsFor?: (url: string) => boolean;
     navigationAbortsFor?: (url: string) => boolean;
   }
@@ -33,19 +46,8 @@ export function createHarness(
   const redirectMap = options?.redirectMap ?? {};
 
   let abortedNavigationClearedCookies = false;
-  // Mirrors context.cookies(urls): only cookies whose path covers one of the
-  // asked-for URLs are returned, so path-scoped session cookies stay invisible
-  // until a URL below their path is part of the query. Path matching is
-  // boundary-aware like the browser's: /app covers /app and /app/x, not
-  // /application.
   const cookiesMock = vi.fn(async (urls?: string[]) =>
-    (abortedNavigationClearedCookies ? [] : options?.cookiesForUrl?.(currentUrl) ?? [])
-        .map(cookie => ({ domain: 'example.com', path: '/', expires: -1, ...cookie }))
-        .filter(cookie => !urls || urls.some(url => {
-          const pathname = new URL(url).pathname;
-          return pathname === cookie.path
-            || pathname.startsWith(cookie.path.endsWith('/') ? cookie.path : `${cookie.path}/`);
-        })));
+    cookiesInScope(abortedNavigationClearedCookies ? [] : options?.cookiesForUrl?.(currentUrl) ?? [], urls));
 
   // A committed navigation reports its response, navigates the main frame and
   // runs init scripts in the newly created document, as a real page does.
@@ -83,9 +85,6 @@ export function createHarness(
     off: vi.fn((event: string, listener: (arg: unknown) => void) => pageListeners.get(event)?.delete(listener)),
     context: vi.fn(() => ({ cookies: cookiesMock })),
     url: vi.fn(() => currentUrl),
-    title: vi.fn(async () => `Title for ${currentUrl}`),
-    // Mirrors readPage(): one evaluate per crawled page returning the title and,
-    // when a link selector is passed, the links that selector would collect.
     evaluate: vi.fn(async (_callback: unknown, selector?: string) => {
       const links = !selector
         ? []
@@ -166,11 +165,8 @@ export function createHarness(
       },
       network: options?.network ?? {},
     },
-    _browserContextFactory: options?.browserContextFactory ?? { name: 'chromium' },
+    _browserContextFactory: { sharedContext: options?.sharedContext },
   };
-
-  originalTab.context = context;
-  crawlTab.context = context;
 
   const response = new Response(context as any, 'audit_site', {}, options?.requestContext);
 
@@ -212,7 +208,8 @@ export const auditSiteTool = auditSiteTools.find(entry => entry.schema.name === 
 
 export const tool = {
   schema: auditSiteTool.schema,
-  handle: (context: any, params: any, response: any) => auditSiteTool.handle(context, { ...params, concurrency: 1 }, response),
+  handle: (context: Context | ReturnType<typeof createHarness>['context'], params: Parameters<typeof auditSiteTool.handle>[1], response: Response) =>
+    auditSiteTool.handle(context as Context, { ...params, concurrency: 1 }, response),
 };
 
 export const parseParams = (overrides: Record<string, unknown> = {}) =>

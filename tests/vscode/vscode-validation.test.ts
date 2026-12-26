@@ -21,7 +21,7 @@ import { VSCodeProxyBackend } from '@/vscode/host';
 
 describe('browser_connect validation', () => {
   afterEach(() => {
-    delete process.env.PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE;
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -100,9 +100,11 @@ describe('browser_connect validation', () => {
     });
 
     it('allows remote hosts only when the operator opts in', () => {
+      vi.stubEnv('PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE', undefined);
       expect(validateBrowserConnectConnectionString('ws://192.168.1.10:1234/')).toBeDefined();
+      expect(validateBrowserConnectConnectionString('wss://192.168.1.10:1234/')).toBeDefined();
       for (const optIn of ['1', 'true', 'yes']) {
-        process.env.PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE = optIn;
+        vi.stubEnv('PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE', optIn);
         expect(validateBrowserConnectConnectionString('ws://192.168.1.10:1234/')).toBeDefined();
         expect(validateBrowserConnectConnectionString('wss://192.168.1.10:1234/')).toBeUndefined();
       }

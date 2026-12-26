@@ -49,19 +49,6 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
-  it('cancels pending dialog initialization without blocking owned-tab cleanup', async () => {
-    const { context, response, crawlTab } = createHarness({ 'https://example.com/': [] });
-    const controller = new AbortController();
-    crawlTab.page.addInitScript.mockImplementation(() => {
-      controller.abort(new Error('cancel initialization'));
-      return new Promise(() => {});
-    });
-    await expect(auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal)).rejects.toThrow('cancel initialization');
-    expect(context.tabs()).toHaveLength(1);
-    expect(crawlTab.navigate).not.toHaveBeenCalled();
-    expect(writeFileSpy).not.toHaveBeenCalled();
-  });
-
   it('cancels pending work at any crawl step without closing caller tabs or publishing a report', async () => {
     const step = fc.constantFrom('init', 'cookie', 'navigate', 'settle', 'read', 'axe');
     await fc.assert(fc.asyncProperty(step, fc.nat(4), async (stage, siblings) => {
@@ -83,10 +70,12 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
       await expect(auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal))
           .rejects.toThrow('cancel crawl');
       expect(scan).toHaveBeenCalledTimes(stage === 'axe' ? 1 : 0);
+      if (stage === 'init')
+        expect(crawlTab.navigate).not.toHaveBeenCalled();
       expect(context.tabs()).toEqual(original);
       expect(context.selectTab).toHaveBeenLastCalledWith(original.indexOf(caller));
       expect(writeFileSpy).not.toHaveBeenCalled();
-    }), { examples: [['navigate', 0], ['cookie', 2], ['read', 1], ['axe', 3]], numRuns: 24 });
+    }), { examples: [['init', 0], ['cookie', 2], ['navigate', 0], ['settle', 0], ['read', 1], ['axe', 3]], numRuns: 24 });
   });
 
   it('reserves an explicit report before opening the crawl tab', async () => {

@@ -186,7 +186,8 @@ const auditKeyboardOperation = defineTabTool({
         const measurement = await measure('focus.read', () => observeStep(page, step.expect, guard), true);
         if (measurement.error) {
           reason = measurement.error;
-          throw new Error(measurement.error);
+          status = 'incomplete';
+          break;
         }
         current.checks = measurement.checks;
         current.status = current.checks.every(check => check.passed) ? 'passed' : 'failed';
@@ -198,7 +199,7 @@ const auditKeyboardOperation = defineTabTool({
     } catch {
       status = 'incomplete';
       const interruption = guard.reason();
-      reason ??= interruption ? interruptionReasons[interruption] : `${phase} failed or could not be completed within its bound.`;
+      reason = interruption ? interruptionReasons[interruption] : `${phase} failed or could not be completed within its bound.`;
     } finally {
       guard.dispose();
     }

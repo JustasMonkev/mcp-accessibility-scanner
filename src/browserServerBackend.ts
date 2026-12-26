@@ -39,7 +39,6 @@ const toolsThatSkipIdleResume = new Set(['browser_close', ...sessionManagementTo
 type ToolArguments = mcpServer.CallToolRequest['params']['arguments'];
 
 export class BrowserServerBackend implements ServerBackend {
-  readonly dynamicToolList = true;
   private _tools: RegisteredTool[];
   private _toolsByName: Map<string, RegisteredTool>;
   private _mcpTools: mcpServer.Tool[] | undefined;
@@ -94,7 +93,7 @@ export class BrowserServerBackend implements ServerBackend {
     return this._sessionLog;
   }
 
-  async listTools(requestContext?: Partial<Pick<mcpServer.CallToolRequestContext, 'signal' | '_meta'>>): Promise<mcpServer.Tool[]> {
+  async listTools(requestContext?: mcpServer.ListToolsRequestContext): Promise<mcpServer.Tool[]> {
     this._mcpTools ??= this._tools.map(tool => {
       const mcpTool = toMcpTool(tool.schema);
       if (!sessionManagementTools.has(mcpTool.name)) {
@@ -147,7 +146,7 @@ export class BrowserServerBackend implements ServerBackend {
     const attach = isDefaultShared && (listing ? !this._browserContextFactory.attachNeedsUser : this._ephemeralDefaultContext);
     const tab = context.currentTab() ?? (attach ? await rejectOnAbort(() => context.ensureTab(signal), signal) : undefined);
     const scope = this._ephemeralDefaultContext && isDefaultShared ? this._browserContextFactory : context;
-    return { tab, tools: tab ? await listWebMCPTools(tab, scope, new Set(this._toolsByName.keys()), signal) : [] };
+    return { tab, tools: tab ? await listWebMCPTools(tab, scope, this._toolsByName.keys(), signal) : [] };
   }
 
   private async _resumeIdle(context: Context, response: Response) {

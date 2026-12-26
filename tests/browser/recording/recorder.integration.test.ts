@@ -23,9 +23,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { BrowserSessionRegistry } from '@/browser/browserSessions';
 import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
-
-const resultText = (result: Awaited<ReturnType<BrowserServerBackend['callTool']>>) =>
-  result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+import { readDevToolsPort, textOf as resultText } from '@tests/helpers/fixtures';
 
 // Real recorder events: no mocked private methods or hand-dispatched sink events.
 describe('recorder compatibility with pinned Playwright (#218)', () => {
@@ -64,6 +62,7 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
   async function call(instance: BrowserServerBackend, name: string, args = {}) {
     const result = await instance.callTool(name, args);
     expect(result.isError, resultText(result)).not.toBe(true);
+    expect(result.content).toBeInstanceOf(Array);
     return result;
   }
 
@@ -73,7 +72,7 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
     ownedContext = await chromium.launchPersistentContext(profile, { args: ['--remote-debugging-port=0'] });
     const page = ownedContext.pages()[0];
     await page.setContent('<button>User action</button><input aria-label="Name"><input aria-label="Other">');
-    const port = (await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+    const port = await readDevToolsPort(profile, expect.poll);
     const config = await resolveConfig({
       browser: { cdpEndpoint: `http://127.0.0.1:${port}` },
       capabilities: ['devtools'], outputDir: directory, saveSession: true, timeouts: { settle: 50 },
@@ -115,7 +114,9 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
     expect(secondRecording.split('~~~js')[1]?.split('~~~')[0]).not.toContain('Sibling tool');
 
     await call(second, 'browser_start_recording');
-    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Restarted');
+    // Keep editing the same field: Playwright coalesces this into an update
+    // of the previous recording's fill while session logging stays armed.
+    await page.getByRole('textbox', { name: 'Other' }).fill('Restarted');
     await expect.poll(async () => (await logs()).some(log => log.includes("fill('Restarted')")), { timeout: 10_000 }).toBe(true);
     const restarted = resultText(await call(second, 'browser_stop_recording'));
     const restartedCode = restarted.split('~~~js')[1]?.split('~~~')[0];

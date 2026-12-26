@@ -30,7 +30,6 @@ export function debug(namespace: string): (...args: unknown[]) => void {
   };
 }
 
-const errorsDebug = debug('pw:mcp:errors');
-export const logUnhandledError = (error: unknown) => { errorsDebug(error); };
+export const logUnhandledError: (error: unknown) => void = debug('pw:mcp:errors');
 export const testDebug = debug('pw:mcp:test');
 export const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);

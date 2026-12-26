@@ -55,7 +55,6 @@ const maxTargetCandidates = 2000;
 const maxSpacingVisits = 50_000;
 
 const buildFingerprint = (point: FocusPoint) => point.focusIdentity ?? [point.role, point.name, point.href, point.tagName, point.id].join('|');
-const isDocumentRoot = (point: FocusPoint) => point.tagName === 'HTML' || point.tagName === 'BODY';
 
 function isLikelySkipLink(point: FocusPoint): boolean {
   const role = (point.role ?? '').toLowerCase();
@@ -78,10 +77,14 @@ function targetSizeVerdict(point: FocusPoint): 'pass' | 'fail' | 'inconclusive' 
   return point.targetSpacing === 'crowded' ? 'fail' : 'inconclusive';
 }
 
-function detectFocusTrap(stops: FocusStop[], before: FocusPoint, stop: FocusStop, cycleWindow: number): string[] | undefined {
-  const recent = stops.slice(Math.max(stops.findLastIndex(prev => prev.key !== stop.key) + 1, stops.length - cycleWindow + 1));
+function detectFocusTrap(stops: FocusStop[], before: FocusPoint, stop: FocusStop, cycleWindow: number, lastDocumentIndex: number): string[] | undefined {
+  const start = Math.max(stops.findLastIndex(prev => prev.key !== stop.key) + 1, stops.length - cycleWindow + 1);
+  // A document stop can indicate wraparound; one iframe can represent many inner focus stops.
+  if (lastDocumentIndex >= start || stop.tagName?.toUpperCase() === 'IFRAME')
+    return undefined;
+  const recent = stops.slice(start);
   const repeated = buildFingerprint(before) === stop.fingerprint || recent.some(prev => prev.fingerprint === stop.fingerprint);
-  return !repeated || recent.some(isDocumentRoot) || isDocumentRoot(stop) ? undefined : [...recent.map(prev => prev.fingerprint), stop.fingerprint];
+  return repeated ? [...recent.map(prev => prev.fingerprint), stop.fingerprint] : undefined;
 }
 
 async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbacks) {
@@ -115,6 +118,7 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
   const skipLink = { found: false, step: null as number | null, activated: false, activation: null as Awaited<ReturnType<typeof activateSkipLink>>['activation'] | null };
   const focusTrap = { detected: false, step: null as number | null, cycleFingerprint: null as string | null, recentFingerprints: [] as string[] };
   let lastKnownPoint: FocusPoint | null = null;
+  let lastDocumentIndex = -1;
 
   const recordIssue = async (stop: FocusStop, name: string, label: string) => {
     stop.issues.push(name);
@@ -152,7 +156,9 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
       }
     }
 
-    const trapCycle = options.checkFocusTrap ? detectFocusTrap(stops, before, stop, options.cycleWindow) : undefined;
+    if (documentFallback || stop.tagName === 'HTML' || stop.tagName === 'BODY')
+      lastDocumentIndex = stops.length;
+    const trapCycle = options.checkFocusTrap ? detectFocusTrap(stops, before, stop, options.cycleWindow, lastDocumentIndex) : undefined;
     if (trapCycle) {
       Object.assign(focusTrap, { detected: true, step, cycleFingerprint: stop.fingerprint, recentFingerprints: trapCycle });
       await recordIssue(stop, 'possible-focus-trap', 'focus-trap');
@@ -181,8 +187,7 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
 
 type FocusIdentityState = { identities: WeakMap<Element, number>; nextId: number };
 
-/** @public */
-export type CollectFocusPointArgs = {
+type CollectFocusPointArgs = {
   checkTargetSize: boolean;
   checkFocusObscured: boolean;
   minTargetSize: number;
@@ -199,13 +204,12 @@ export type CollectFocusPointArgs = {
  */
 export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTargetSize, maxTargetCandidates, maxSpacingVisits, maxTextLength, focusState, documentId }: CollectFocusPointArgs): FocusObservation {
   const pointerTargetSelector = 'a[href], button, input:not([type="hidden"]), select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex^="-"]), [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"]';
-  type Rect = { x: number; y: number; width: number; height: number };
   type Edges = { left: number; top: number; right: number; bottom: number };
   type Clip = Edges | 'unmeasurable';
   type Clips = { flow: Clip; absolute: Clip; fixed: Clip };
   type ChildReader = () => Node | null | 'inconclusive';
 
-  const toRect = ({ x, y, width, height }: DOMRect): Rect => ({ x, y, width, height });
+  const toRect = ({ x, y, width, height }: DOMRect): TargetRect => ({ x, y, width, height });
   const takesHits = (style: CSSStyleDeclaration) => style.visibility === 'visible' && style.pointerEvents !== 'none';
   const composedParent = (el: Element): Element | null => {
     const root = el.getRootNode();
@@ -371,10 +375,11 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     return Math.hypot(center.x - (neighbor.left + neighbor.width / 2), center.y - (neighbor.top + neighbor.height / 2)) < minTargetSize;
   };
 
-  const measureSpacing = (el: Element, rect: DOMRect): { spacing: TargetSpacing; neighbors: Rect[] } => {
+  const measureSpacing = (el: Element, rect: DOMRect): { spacing: TargetSpacing; neighbors: TargetRect[] } => {
     const center = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     const inconclusive = { spacing: 'inconclusive' as const, neighbors: [] };
     let examined = 0;
+    let unknownGeometry = false;
     const roots: (Document | ShadowRoot)[] = [document];
     for (let root = roots.pop(); root; root = roots.pop()) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
@@ -395,13 +400,17 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
         if (!crowds(center, box) && !candidate.firstElementChild && !candidate.shadowRoot)
           continue;
         const other = pointerRegion(candidate, box);
-        if (other === 'inconclusive')
-          return inconclusive;
+        if (other === 'inconclusive') {
+          if (visited > maxSpacingVisits)
+            return inconclusive;
+          unknownGeometry = true;
+          continue;
+        }
         if (other && crowds(center, other))
           return { spacing: 'crowded', neighbors: [toRect(other)] };
       }
     }
-    return { spacing: 'clear', neighbors: [] };
+    return unknownGeometry ? inconclusive : { spacing: 'clear', neighbors: [] };
   };
 
   const paintsOver = (el: Element, focused: Element): boolean => {
@@ -418,13 +427,14 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     return paints;
   };
 
-  const measureObstruction = (focused: Element, rect: DOMRect): FocusPoint['obstruction'] => {
-    const [clipL, clipT, clipR, clipB] = [Math.max(rect.left, 0), Math.max(rect.top, 0), Math.min(rect.right, window.innerWidth - 1), Math.min(rect.bottom, window.innerHeight - 1)];
-    if (rect.width <= 0 || rect.height <= 0 || clipR < clipL || clipB < clipT)
-      return null;
-    const clamp = (low: number, high: number, value: number) => Math.min(Math.max(value, low), high);
-    const [left, right, top, bottom] = [clamp(clipL, clipR, clipL + 1), clamp(clipL, clipR, clipR - 1), clamp(clipT, clipB, clipT + 1), clamp(clipT, clipB, clipB - 1)];
-    const samples: [number, number][] = [[left, top], [right, top], [left, bottom], [right, bottom], [(clipL + clipR) / 2, (clipT + clipB) / 2]];
+  const measureObstruction = (focused: Element, clip: Edges): FocusPoint['obstruction'] => {
+    const insetX = Math.min(1, (clip.right - clip.left) / 2);
+    const insetY = Math.min(1, (clip.bottom - clip.top) / 2);
+    const left = clip.left + insetX;
+    const right = clip.right - insetX;
+    const top = clip.top + insetY;
+    const bottom = clip.bottom - insetY;
+    const samples: [number, number][] = [[left, top], [right, top], [left, bottom], [right, bottom], [(left + right) / 2, (top + bottom) / 2]];
     const labels = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement || focused instanceof HTMLSelectElement ? Array.from(focused.labels ?? []) : [];
     let blocked = 0;
     let blockedBy: string | null = null;
@@ -463,6 +473,11 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   if (identity === undefined)
     focusState.identities.set(focused, identity = focusState.nextId++);
   const rect = focused.getBoundingClientRect();
+  const clip = {
+    left: Math.max(rect.left, 0), top: Math.max(rect.top, 0),
+    right: Math.min(rect.right, window.innerWidth), bottom: Math.min(rect.bottom, window.innerHeight),
+  };
+  const inViewport = clip.right > clip.left && clip.bottom > clip.top;
   const style = window.getComputedStyle(focused);
   const text = focused.textContent?.trim().slice(0, maxTextLength) || null;
   const idRoot = focused.getRootNode() as Document | ShadowRoot;
@@ -488,14 +503,14 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     href: focused instanceof HTMLAnchorElement ? focused.href : null,
     text,
     boundingBox: rect.width > 0 || rect.height > 0 ? toRect(rect) : null,
-    inViewport: rect.width > 0 && rect.height > 0 && rect.bottom >= 0 && rect.right >= 0 && rect.top <= window.innerHeight && rect.left <= window.innerWidth,
+    inViewport,
     hasVisibleIndicator: (Number.parseFloat(style.outlineWidth || '0') > 0 && style.outlineStyle !== 'none') || style.boxShadow !== 'none',
     documentFallback: focused === fallbackElement && !focused.matches(':focus'),
     isPointerTarget: pointerTarget,
     inlineTarget: pointerTarget && style.display.startsWith('inline') && sitsInsideSentence(focused),
     neighborTargets: spacing?.neighbors ?? [],
     targetSpacing: spacing?.spacing ?? null,
-    obstruction: checkFocusObscured ? measureObstruction(focused, rect) : null,
+    obstruction: checkFocusObscured && inViewport ? measureObstruction(focused, clip) : null,
     scrollX,
     scrollY,
   };
@@ -583,42 +598,49 @@ const auditKeyboardSchema = z.object({
   activateSkipLink: z.boolean().default(false).describe('Press Enter when skip link is found.'),
   checkFocusTrap: z.boolean().default(true).describe('Flag repeated focus cycles as possible focus traps.'),
   checkFocusVisibility: z.boolean().default(true).describe('Check focus ring visibility heuristic.'),
-  checkFocusJumps: z.boolean().default(true).describe('Detect large scroll jumps and invisible focus.'),
+  checkFocusJumps: z.boolean().default(true).describe('Detect large vertical scroll jumps and invisible focus.'),
   checkTargetSize: z.boolean().default(true).describe('Check target size against WCAG 2.2 SC 2.5.8 (24x24 CSS px, spacing/inline exceptions applied).'),
   checkFocusObscured: z.boolean().default(true).describe('Check that the focused element is not entirely hidden behind other content (WCAG 2.2 SC 2.4.11).'),
-  jumpScrollThresholdPx: z.number().int().min(1).default(800).describe('Scroll delta threshold for jump detection.'),
+  jumpScrollThresholdPx: z.number().int().min(1).default(800).describe('Vertical scroll distance in pixels above which a focus change is flagged.'),
   screenshotOnIssue: z.boolean().default(false).describe('Capture screenshots for detected issues.'),
   maxIssueScreenshots: z.number().int().min(1).max(20).default(3).describe('Maximum screenshots saved when screenshotOnIssue=true.'),
   reportFile: z.string().optional().describe('Output JSON report file name.'),
 });
 
-function renderKeyboardSummary(result: Awaited<ReturnType<typeof runKeyboardFocusAudit>>, checkFocusTrap: boolean, response: Response, reportPath: string): string {
+function renderKeyboardSummary(result: Awaited<ReturnType<typeof runKeyboardFocusAudit>>, options: KeyboardAuditOptions, response: Response, reportPath: string): string {
   const describeEl = (stop: FocusStop) => `${stop.role ?? 'unknown-role'} ${stop.name ?? ''}`;
-  const preview = (stops: FocusStop[], fmt: (stop: FocusStop) => string) => orNone(stops.slice(0, 10).map(stop => fmt(stop).replace(/\s+/g, ' ').trim()));
+  const issues = (label: string, enabled: boolean, stops: FocusStop[], format: (stop: FocusStop) => string) => {
+    if (!enabled)
+      return [`${label}: not checked`];
+    const preview = stops.slice(0, 10).map(stop => format(stop).replace(/\s+/g, ' ').trim());
+    return [`${label}: ${stops.length}`, ...orNone(preview)];
+  };
+  let skipStatus = 'not found';
+  if (!options.checkSkipLink)
+    skipStatus = 'not checked';
+  else if (result.skipLink.found)
+    skipStatus = `found at step ${result.skipLink.step}${result.skipLink.activated ? ', activated' : ''}`;
   let trapStatus = 'no (within tested stops)';
-  if (!checkFocusTrap)
+  if (!options.checkFocusTrap)
     trapStatus = 'not checked';
   else if (result.focusTrap.detected)
     trapStatus = `yes (step ${result.focusTrap.step}; verify keyboard escape manually)`;
   return [
     `Unique focus stops: ${result.uniqueFingerprints}`,
-    `Skip link: ${result.skipLink.found ? `found at step ${result.skipLink.step}${result.skipLink.activated ? ', activated' : ''}` : 'not found'}`,
-    `No visible focus indicator: ${result.focusVisibilityIssues.length}`,
-    ...preview(result.focusVisibilityIssues, stop => `- Step ${stop.step} (${stop.key}): ${describeEl(stop)}`),
+    `Skip link: ${skipStatus}`,
+    ...issues('No visible focus indicator', options.checkFocusVisibility, result.focusVisibilityIssues, stop => `- Step ${stop.step} (${stop.key}): ${describeEl(stop)}`),
     '',
     `Possible focus trap (heuristic focus cycle): ${trapStatus}`,
-    `Focus jumps: ${result.focusJumpIssues.length}`,
-    ...preview(result.focusJumpIssues, stop => `- Step ${stop.step}: deltaY=${stop.scrollDeltaY}, inViewport=${stop.inViewport}`),
+    ...issues('Focus jumps', options.checkFocusJumps, result.focusJumpIssues, stop => `- Step ${stop.step}: deltaY=${stop.scrollDeltaY}, inViewport=${stop.inViewport}`),
     '',
-    `Target size below 24x24 CSS px (WCAG 2.2 SC 2.5.8, spacing and inline exceptions applied): ${result.targetSizeIssues.length}`,
-    ...preview(result.targetSizeIssues, stop => `- Step ${stop.step}: ${describeEl(stop)} is ${Math.round((stop.targetBox ?? stop.boundingBox)?.width ?? 0)}x${Math.round((stop.targetBox ?? stop.boundingBox)?.height ?? 0)} CSS px`),
-    ...(result.targetSizeInconclusive.length ? [
-      `Target size inconclusive (spacing search hit its limit of ${maxTargetCandidates} candidates or ${maxSpacingVisits} elements): ${result.targetSizeInconclusive.length}`,
-      ...preview(result.targetSizeInconclusive, stop => `- Step ${stop.step}: ${describeEl(stop)}`),
-    ] : []),
+    ...issues('Target size below 24x24 CSS px (WCAG 2.2 SC 2.5.8, spacing and inline exceptions applied)', options.checkTargetSize, result.targetSizeIssues,
+        stop => `- Step ${stop.step}: ${describeEl(stop)} is ${Math.round((stop.targetBox ?? stop.boundingBox)?.width ?? 0)}x${Math.round((stop.targetBox ?? stop.boundingBox)?.height ?? 0)} CSS px`),
+    ...(result.targetSizeInconclusive.length ? issues(
+        `Target size inconclusive (unmeasurable geometry or spacing search limit of ${maxTargetCandidates} candidates or ${maxSpacingVisits} elements)`,
+        options.checkTargetSize, result.targetSizeInconclusive, stop => `- Step ${stop.step}: ${describeEl(stop)}`) : []),
     '',
-    `Focus entirely obscured (WCAG 2.2 SC 2.4.11): ${result.focusObscuredIssues.length}`,
-    ...preview(result.focusObscuredIssues, stop => `- Step ${stop.step}: ${describeEl(stop)} hidden behind ${stop.obstruction?.blockedBy ?? 'other content'}`),
+    ...issues('Focus entirely obscured (WCAG 2.2 SC 2.4.11)', options.checkFocusObscured, result.focusObscuredIssues,
+        stop => `- Step ${stop.step}: ${describeEl(stop)} hidden behind ${stop.obstruction?.blockedBy ?? 'other content'}`),
     ...(result.screenshots.length ? ['', 'Issue screenshots:', ...result.screenshots.map(filePath => `- ${response.formatFilePath(filePath)}`)] : []),
     '',
     'Browser evidence only: heuristic Tab-order checks cover only the reached focus stops; keyboard operability, escape paths, and assistive-technology behavior require manual verification.',
@@ -669,7 +691,7 @@ const auditKeyboard = defineTabTool({
       mimeType: 'image/png',
     }));
     response.addCode('// Pressed Tab/Shift+Tab and audited focus behavior heuristics.');
-    response.addResult(renderKeyboardSummary(result, auditOptions.checkFocusTrap, response, reportResource.path), {
+    response.addResult(renderKeyboardSummary(result, auditOptions, response, reportResource.path), {
       kind: 'audit_keyboard',
       report: reportResource,
       page: { url: tab.url() },

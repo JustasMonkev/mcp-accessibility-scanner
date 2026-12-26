@@ -21,10 +21,10 @@ import { createConnection } from '@/index';
 
 const mobileOptions = { isMobile: true, viewport: { width: 393, height: 659 }, screen: { width: 393, height: 852 }, deviceScaleFactor: 3 };
 
-it.each([
-  { isolated: true, screen: { width: 393, height: 852 } },
-  { isolated: true, screen: { width: 394, height: 659 } },
-])('rejects differing local Firefox mobile screen dimensions before launch (%j)', async ({ isolated, screen }) => {
+it.each([true, false].flatMap(isolated => [
+  { isolated, screen: mobileOptions.screen },
+  { isolated, screen: { width: 394, height: 659 } },
+]))('rejects differing local Firefox mobile screen dimensions before launch (%j)', async ({ isolated, screen }) => {
   const config = await resolveConfig({ browser: { browserName: 'firefox', isolated, contextOptions: { ...mobileOptions, screen } } });
   expect(() => contextFactory(config)).toThrow(/Firefox 162.*mobile.*screen.*viewport.*Chromium.*WebKit.*No browser was started/);
   expect(config.browser.contextOptions).toMatchObject({ ...mobileOptions, screen });

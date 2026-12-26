@@ -40,7 +40,7 @@ const contextSwitchOptions = z.object({
   lib: z.string().optional().describe('The library to use for the connection'),
 });
 
-const contextSwitchTool: Tool = {
+export const contextSwitchTool: Tool = {
   name: 'browser_connect',
   description: 'Do not call, this tool is used in the integration with the Playwright VS Code Extension and meant for programmatic usage only.',
   inputSchema: z.toJSONSchema(contextSwitchOptions) as Tool['inputSchema'],
@@ -54,7 +54,6 @@ function resultText(message: string, isError?: boolean): CallToolResult {
 
 /** @public */
 export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBackend {
-  readonly dynamicToolList = true;
   private _sessionClient: Promise<Client> | undefined;
   private _clientVersion?: ClientVersion;
   private _backendContext: ServerBackendContext | undefined;
@@ -76,7 +75,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       await this._setCurrentClient(() => this._connectDefaultClient(), false, true);
   }
 
-  async listTools(requestContext?: Partial<Pick<mcpServer.CallToolRequestContext, 'signal' | '_meta'>>): Promise<Tool[]> {
+  async listTools(requestContext?: mcpServer.ListToolsRequestContext): Promise<Tool[]> {
     const providerClient = this._currentClient;
     const generation = this._providerGeneration;
     const tools = await this._withToolClient('webmcp_', undefined, requestContext, async client => {
@@ -193,7 +192,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
       },
     });
     if (notifyOnChange)
-      await this._backendContext?.notifyToolListChanged();
+      await this._backendContext?.notifyToolListChanged().catch(logUnhandledError);
   }
 
   private async _connectDefaultClient(): Promise<Client> { return await this._connectClient(await this._defaultTransportFactory()); }

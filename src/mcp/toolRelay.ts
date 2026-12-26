@@ -15,7 +15,7 @@
  */
 
 import { Client, type Transport } from '@modelcontextprotocol/client';
-import type { CallToolRequestContext, CallToolRequest, CallToolResult, ClientVersion, Tool } from '@/mcp/server';
+import type { CallToolRequestContext, ListToolsRequestContext, CallToolRequest, CallToolResult, ClientVersion, Tool } from '@/mcp/server';
 
 type Discovery = { pending: number; changed: boolean; notification?: ReturnType<typeof setImmediate> };
 
@@ -30,7 +30,6 @@ export class ToolRelay {
 
   async connectClient(clientVersion: ClientVersion, transport: Transport): Promise<Client> {
     const client = new Client(clientVersion);
-    client.setRequestHandler('ping', () => ({}));
     this.observe(client);
     await client.connect(transport);
     return client;
@@ -48,7 +47,7 @@ export class ToolRelay {
     });
   }
 
-  async listTools(client: Client, requestContext?: Partial<Pick<CallToolRequestContext, 'signal' | '_meta'>>): Promise<Tool[]> {
+  async listTools(client: Client, requestContext?: ListToolsRequestContext): Promise<Tool[]> {
     let discovery = this._discovery.get(client);
     if (!discovery)
       this._discovery.set(client, discovery = { pending: 0, changed: false });

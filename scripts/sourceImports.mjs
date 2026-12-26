@@ -3,8 +3,10 @@ import { SyntaxKind } from 'typescript/ast';
 import {
   isCallExpression,
   isExportDeclaration,
+  isExternalModuleReference,
   isIdentifier,
   isImportDeclaration,
+  isImportEqualsDeclaration,
   isNamedExports,
   isNamedImports,
   isNoSubstitutionTemplateLiteral,
@@ -55,6 +57,8 @@ function importsOf(source, file, verbatim) {
   const visit = node => {
     if (isImportDeclaration(node))
       add(node.moduleSpecifier, isTypeOnlyImport(node.importClause, verbatim));
+    else if (isImportEqualsDeclaration(node) && isExternalModuleReference(node.moduleReference))
+      add(node.moduleReference.expression, node.isTypeOnly);
     else if (isExportDeclaration(node) && node.moduleSpecifier)
       add(node.moduleSpecifier, isTypeOnlyExport(node, verbatim));
     else if (isCallExpression(node) && (node.expression.kind === SyntaxKind.ImportKeyword || (isIdentifier(node.expression) && node.expression.text === 'require')))

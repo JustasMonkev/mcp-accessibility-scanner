@@ -17,10 +17,9 @@
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
+import { isJSONRPCResponse, type JSONRPCResponse } from '@modelcontextprotocol/server';
 import { createServer, type ServerBackend } from '@/mcp/server';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
-
-import type { JSONRPCResultResponse } from '@modelcontextprotocol/server';
 
 function createBackend() {
   return {
@@ -35,17 +34,21 @@ function createBackend() {
 async function startRawClient(backend: ServerBackend) {
   const server = createServer('Test', '1.0.0', backend, false);
   const transport = new InProcessTransport(server);
-  const pending = new Map<number, (response: JSONRPCResultResponse) => void>();
+  const pending = new Map<number, (response: JSONRPCResponse) => void>();
   transport.onmessage = message => {
-    const response = message as JSONRPCResultResponse;
-    if (response.id !== undefined)
-      pending.get(response.id as number)?.(response);
+    if (isJSONRPCResponse(message) && typeof message.id === 'number')
+      pending.get(message.id)?.(message);
   };
   await transport.start();
-  const sendRequest = (id: number, method: string, params?: Record<string, unknown>) => {
-    const response = new Promise<JSONRPCResultResponse>(resolve => pending.set(id, resolve));
-    void transport.send({ jsonrpc: '2.0', id, method, params });
-    return response;
+  const sendRequest = async (id: number, method: string, params?: Record<string, unknown>) => {
+    const { promise, resolve } = Promise.withResolvers<JSONRPCResponse>();
+    pending.set(id, resolve);
+    try {
+      await transport.send({ jsonrpc: '2.0', id, method, params });
+      return await promise;
+    } finally {
+      pending.delete(id);
+    }
   };
   return { transport, sendRequest };
 }
@@ -53,7 +56,7 @@ async function startRawClient(backend: ServerBackend) {
 describe('in-process MCP transport', () => {
   it('rejects requests outside the connection lifetime and closes the server once', async () => {
     const serverClosed = vi.fn();
-    const backend = { ...createBackend(), callTool: async () => ({ content: [] }), serverClosed };
+    const backend = { ...createBackend(), serverClosed };
     const transport = new InProcessTransport(createServer('Test', '1.0.0', backend, false));
     const request = { jsonrpc: '2.0', id: 1, method: 'tools/list' } as const;
 
@@ -78,7 +81,7 @@ describe('mcp server lazy initialization', () => {
     const { transport, sendRequest } = await startRawClient(backend);
     try {
       const response = await sendRequest(1, 'tools/call', { name: 'some_tool', arguments: {} });
-      expect(response.result).toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
+      expect(response).toMatchObject({ result: { content: [{ type: 'text', text: 'ok' }] } });
       expect(backend.initialize).toHaveBeenCalledTimes(1);
       // No handshake means no client info.
       expect(backend.initialize.mock.calls[0][1]).toEqual({ name: 'unknown', version: 'unknown' });
@@ -125,14 +128,14 @@ describe('mcp server lazy initialization', () => {
           const results = await Promise.all(responses);
           for (const [index, result] of results.entries()) {
             if (attempt < failures) {
-              expect(result.result).toBeUndefined();
+              expect(result).not.toHaveProperty('result');
               expect(result).toMatchObject({ error: { message: expect.stringContaining('backend offline') } });
             } else {
-              expect(result.result).toEqual(methods[index] === 'tools/list' ? { tools: [] } : { content: [{ type: 'text', text: 'ok' }] });
+              expect(result).toHaveProperty('result', methods[index] === 'tools/list' ? { tools: [] } : { content: [{ type: 'text', text: 'ok' }] });
             }
           }
         }
-        expect((await sendRequest(++id, 'tools/list')).result).toEqual({ tools: [] });
+        expect(await sendRequest(++id, 'tools/list')).toHaveProperty('result', { tools: [] });
         expect(backend.initialize).toHaveBeenCalledTimes(failures + 1);
         expect(backend.callTool).toHaveBeenCalledTimes(methods.filter(method => method === 'tools/call').length);
       } finally {

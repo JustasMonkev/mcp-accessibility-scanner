@@ -22,9 +22,8 @@ describe('audit_site sitemaps and representative pages', () => {
   async function runAudit(
     params: Record<string, unknown>,
     options: Parameters<typeof createHarness>[1] = {},
-    linksByUrl: Record<string, string[]> = {},
   ) {
-    const harness = createHarness(linksByUrl, options);
+    const harness = createHarness({}, options);
     await tool.handle(harness.response.context, tool.schema.inputSchema.parse({ waitAfterNavigationMs: 0, ...params }), harness.response);
     const report = writeFileSpy.mock.lastCall ? JSON.parse(String(writeFileSpy.mock.lastCall[1])) : null;
     return { ...harness, report };
@@ -285,7 +284,6 @@ describe('audit_site sitemaps and representative pages', () => {
           <url><loc>https://example.com/amp/&amp;amp;</loc></url>
           <url><loc>https://example.com/quotes?x=&lt;&gt;&quot;&apos;</loc></url>
           <url><loc><![CDATA[https://example.com/cdata/&amp;]]></loc></url><url><loc>https://example.com/numeric/&#50;</loc></url></urlset>` } },
-        Object.fromEntries(urls.map(url => [url, []])),
     );
     expect(report.pages.map((page: { url: string }) => page.url)).toEqual(urls);
   });
@@ -306,13 +304,13 @@ describe('audit_site sitemaps and representative pages', () => {
   });
 
   it('refuses host-side sitemap fetching whenever any incompatible browser setting is present', async () => {
-    const settings = ['proxy', 'remote', 'cdp', 'shared', 'switched'] as const;
+    const settings = ['proxy', 'remote', 'cdp', 'shared'] as const;
     await fc.assert(fc.asyncProperty(fc.subarray([...settings], { minLength: 1 }), fc.boolean(), async (enabled, sameOriginOnly) => {
       const { context, response, fetchMock } = createHarness({}, {
         browserProxy: enabled.includes('proxy'),
         remoteEndpoint: enabled.includes('remote') ? 'wss://browser.example.test' : undefined,
         cdpEndpoint: enabled.includes('cdp') ? 'http://127.0.0.1:9222' : undefined,
-        browserContextFactory: { sharedContext: enabled.includes('shared'), name: enabled.includes('switched') ? 'vscode' : undefined },
+        sharedContext: enabled.includes('shared'),
       });
       const params = tool.schema.inputSchema.parse({ strategy: 'sitemap', sameOriginOnly, sitemapUrl: 'https://example.com/sitemap.xml' });
       const message = enabled.every(setting => setting === 'proxy')
@@ -331,7 +329,7 @@ describe('audit_site sitemaps and representative pages', () => {
   ])('keeps provided URL strategy available with an attached browser: %j', async endpoint => {
     const pageUrl = 'https://example.com/page';
     mockCleanScan();
-    const { crawlTab } = await runAudit({ strategy: 'provided', urls: [pageUrl], maxPages: 1, maxDepth: 0 }, endpoint, { [pageUrl]: [] });
+    const { crawlTab } = await runAudit({ strategy: 'provided', urls: [pageUrl], maxPages: 1, maxDepth: 0 }, endpoint);
     expect(crawlTab.navigate).toHaveBeenCalledWith(pageUrl, { waitUntil: 'load' });
   });
 
@@ -341,7 +339,6 @@ describe('audit_site sitemaps and representative pages', () => {
     options: Parameters<typeof createHarness>[1];
     error: RegExp;
     fetchCalls: number;
-    noNewTab?: boolean;
   }>([
     {
       name: 'URL outside allowed crawl scope',
@@ -349,7 +346,6 @@ describe('audit_site sitemaps and representative pages', () => {
       options: { sitemapXmlByUrl: { 'https://169.254.169.254/latest/sitemap.xml': urlset('https://example.com/one') } },
       error: /outside the allowed crawl scope/,
       fetchCalls: 0,
-      noNewTab: true,
     },
     {
       name: 'non-http scheme',
@@ -364,7 +360,6 @@ describe('audit_site sitemaps and representative pages', () => {
       options: { sitemapXmlByUrl: { 'https://blocked.example/sitemap.xml': '<urlset />' }, network: { blockedOrigins: ['blocked.example'] } },
       error: /blocked|network|policy|origin/i,
       fetchCalls: 0,
-      noNewTab: true,
     },
     {
       name: 'redirect to private/blocked origin',
@@ -388,26 +383,23 @@ describe('audit_site sitemaps and representative pages', () => {
       error: /10 MiB/,
       fetchCalls: 1,
     },
-  ])('rejects disallowed or oversized sitemap: $name', async ({ params, options, error, fetchCalls, noNewTab }) => {
+  ])('rejects disallowed or oversized sitemap: $name', async ({ params, options, error, fetchCalls }) => {
     const { context, response, fetchMock } = createHarness({}, options);
     await expect(tool.handle(context, parseParams({ strategy: 'sitemap', maxPages: 10, maxDepth: 0, ...params }), response)).rejects.toThrow(error);
     expect(fetchMock).toHaveBeenCalledTimes(fetchCalls);
-    if (noNewTab)
-      expect(context.newTab).not.toHaveBeenCalled();
+    expect(context.newTab).not.toHaveBeenCalled();
   });
 
   it.each<{
     name: string;
     params: Record<string, unknown>;
     options: Parameters<typeof createHarness>[1];
-    links?: Record<string, string[]>;
     expectedUrls: string[];
   }>([
     {
       name: 'subdomain sitemap when includeSubdomains is set',
       params: { sitemapUrl: 'https://blog.example.com/sitemap.xml', includeSubdomains: true },
       options: { sitemapXmlByUrl: { 'https://blog.example.com/sitemap.xml': urlset('https://example.com/one') } },
-      links: { 'https://example.com/one': [] },
       expectedUrls: ['https://blog.example.com/sitemap.xml'],
     },
     {
@@ -425,31 +417,32 @@ describe('audit_site sitemaps and representative pages', () => {
       },
       expectedUrls: ['https://example.com/sitemap.xml', 'https://example.com/sitemap-redirected.xml'],
     },
-  ])('permits valid sitemap fetch: $name', async ({ params, options, links, expectedUrls }) => {
+  ])('permits valid sitemap fetch: $name', async ({ params, options, expectedUrls }) => {
     mockCleanScan();
-    const { fetchMock } = await runAudit({ strategy: 'sitemap', maxPages: 10, maxDepth: 0, ...params }, options, links);
+    const { fetchMock } = await runAudit({ strategy: 'sitemap', maxPages: 10, maxDepth: 0, ...params }, options);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expectedUrls);
     expect(fetchMock).toHaveBeenCalledWith(expectedUrls[0], expect.objectContaining({ redirect: 'manual', credentials: 'omit' }));
   });
 
   it('keeps browser cookies out of an HTTP sitemap request', async () => {
-    let receivedCookie: string | undefined;
+    const requests: { url?: string, cookie?: string }[] = [];
     let sitemapBody = '<urlset />';
     const { origin } = await startHttpServer((request, response) => {
-      receivedCookie = request.headers.cookie;
+      requests.push({ url: request.url, cookie: request.headers.cookie });
       response.setHeader('content-type', 'application/xml');
       response.end(sitemapBody);
     });
     const pageUrl = `${origin}/page`;
     const sitemapUrl = `${origin}/sitemap.xml`;
     sitemapBody = urlset(pageUrl);
-    const { fetchMock } = await runAudit(
+    mockCleanScan();
+    const { fetchMock, report } = await runAudit(
         { startUrl: `${origin}/`, strategy: 'sitemap', sitemapUrl, maxPages: 10, maxDepth: 0, excludePathPatterns: [], ignoreQueryParams: [] },
-        { startUrl: `${origin}/`, sitemapFetch: globalThis.fetch, cookiesForUrl: () => [{ name: 'sid' }] },
-        { [pageUrl]: [] },
+        { startUrl: `${origin}/`, sitemapFetch: globalThis.fetch, cookiesForUrl: () => [{ name: 'sid', value: 'test-session', domain: '127.0.0.1' }] },
     );
 
     expect(fetchMock).toHaveBeenCalledWith(sitemapUrl, expect.objectContaining({ credentials: 'omit' }));
-    expect(receivedCookie).toBeUndefined();
+    expect(requests).toStrictEqual([{ url: '/sitemap.xml', cookie: undefined }]);
+    expect(report.pages).toMatchObject([{ url: pageUrl, status: 'scanned' }]);
   });
 });

@@ -31,15 +31,17 @@ const fs = require('node:fs');
 const http = require('node:http');
 const args = process.argv.slice(2);
 const mode = process.env.LUNA_CASE;
+// Outlive the 10s runner watchdog, but don't leave detached fixtures behind if it fires.
+const hang = () => setTimeout(() => process.exit(1), 15_000);
 const invocationFile = process.env.LUNA_INVOCATION_FILE;
 if (invocationFile)
   fs.appendFileSync(invocationFile, JSON.stringify(args) + '\n');
 if (args[0] === 'login' && args[1] === 'status') {
-  if (mode === 'auth-hang') setInterval(() => {}, 1000);
+  if (mode === 'auth-hang') hang();
   else if (mode === 'auth-logged-out') { console.error('Not logged in'); process.exitCode = 1; }
   else console.log('Logged in using test credentials');
 } else if (args.includes('--help')) {
-  if (mode === 'preflight-hang') setInterval(() => {}, 1000);
+  if (mode === 'preflight-hang') hang();
   else console.log('--ignore-user-config --ephemeral --json --model --sandbox --output-schema --output-last-message');
 } else {
   if (args[args.indexOf('--model') + 1] !== 'gpt-6-luna' || args[args.indexOf('--sandbox') + 1] !== 'read-only' || !args.includes('model_reasoning_effort="xhigh"')) process.exit(9);
@@ -56,7 +58,7 @@ if (args[0] === 'login' && args[1] === 'status') {
     process.on('SIGTERM', () => {});
     process.on('SIGINT', () => {});
     console.error('test log');
-    setInterval(() => {}, 1000);
+    hang();
   } else {
     const targetTool = mode === 'fixture-audit' ? 'audit_site' : mode === 'install' ? 'browser_install' : 'browser_navigate';
     const finish = () => {
@@ -117,11 +119,8 @@ beforeAll(() => {
 });
 afterAll(() => fs.rmSync(fixtureDir, { recursive: true, force: true }));
 
-let runs = 0;
-
 async function run(mode: string, args: string[] = [], cancel = false, extraEnv: Record<string, string> = {}) {
-  const runId = ++runs;
-  const runResultsRoot = fs.mkdtempSync(path.join(fixtureDir, `run-${runId}-`));
+  const runResultsRoot = fs.mkdtempSync(path.join(fixtureDir, 'run-'));
   const pidFile = path.join(runResultsRoot, `${mode}.pid`);
   const defaultOnly = args.includes('--only') ? [] : ['--only', 'browser_navigate'];
   const child = spawn(process.execPath, [runner, ...defaultOnly, ...args], {

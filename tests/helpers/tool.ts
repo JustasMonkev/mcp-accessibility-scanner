@@ -4,6 +4,7 @@
  */
 
 import type { Client } from '@modelcontextprotocol/client';
+import { expect } from 'vitest';
 import { z } from 'zod';
 
 type NamedTool = { schema: { name: string } };
@@ -16,7 +17,11 @@ export function toolByName<T extends NamedTool, Name extends T['schema']['name']
   return match;
 }
 
+export function openedSessionId(result: { isError?: boolean; content: unknown; structuredContent?: unknown }) {
+  expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  return z.object({ browserSessionId: z.string() }).parse(result.structuredContent).browserSessionId;
+}
+
 export async function openBrowserSession(client: Client) {
-  const { structuredContent } = await client.callTool({ name: 'browser_session_open', arguments: {} });
-  return z.object({ browserSessionId: z.string() }).parse(structuredContent).browserSessionId;
+  return openedSessionId(await client.callTool({ name: 'browser_session_open', arguments: {} }));
 }

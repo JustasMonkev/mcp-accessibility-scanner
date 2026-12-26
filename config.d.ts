@@ -75,7 +75,8 @@ export type Config = {
 
     /**
      * Path to a user data directory for browser profile persistence.
-     * Temporary directory is created by default.
+     * By default, ordinary local launches reuse a profile per browser and
+     * working directory. Set isolated to true for a fresh in-memory profile.
      */
     userDataDir?: string;
 

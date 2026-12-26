@@ -49,7 +49,9 @@ const makeTab = (url: string, browserSessionId?: string) => ({
   url: () => url,
 }) as Parameters<SessionLog['logUserAction']>[1];
 
-const makeResponse = (toolName: string, toolArgs: Record<string, unknown>, opts: { result?: string; code?: string; tabSnapshot?: any } = {}) => ({
+type LoggedSnapshot = ReturnType<Parameters<SessionLog['logResponse']>[0]['tabSnapshot']>;
+
+const makeResponse = (toolName: string, toolArgs: Record<string, unknown>, opts: { result?: string; code?: string; tabSnapshot?: LoggedSnapshot } = {}) => ({
   context: { options: {} },
   toolName,
   toolArgs,
@@ -82,7 +84,7 @@ describe('session log folders', () => {
     const storage = createMockStorage();
     const log = new SessionLog('/unused', storage);
     const sessionTab = makeTab('https://session.example/', handle(1));
-    const defaultTab = makeTab('https://default.example/');
+    const defaultTab = makeTab('https://a.example/');
     const secondTab = makeTab('https://second.example/');
 
     // Session fill merges into its own entry; default tab stays untagged.
@@ -95,14 +97,16 @@ describe('session log folders', () => {
     log.logUserAction({ name: 'click' } as any, secondTab, 'second action', false);
     log.logUserAction({ name: 'click' } as any, defaultTab, 'first action with popup', true);
 
-    // Return navigations after intervening entries are preserved.
+    // Only the adjacent duplicate is suppressed; both the tool and the click break the sequence.
     const nav = { name: 'navigate', url: 'https://a.example/' } as any;
     log.logUserAction(nav, defaultTab, "await page.goto('https://a.example/');", false);
-    log.logResponse(makeResponse('browser_navigate', { url: 'https://b.example/' }, {
+    log.logUserAction(nav, defaultTab, "await page.goto('https://a.example/'); // adjacent duplicate", false);
+    const navigate = makeResponse('browser_navigate', { url: 'https://b.example/' }, {
       result: '',
       code: "await page.goto('https://b.example/');",
       tabSnapshot: { url: 'https://b.example/', ariaSnapshot: '' },
-    }));
+    });
+    log.logResponse({ ...navigate, context: defaultTab.context });
     log.logUserAction(nav, defaultTab, "await page.goto('https://a.example/');", false);
     log.logUserAction({ name: 'click' } as any, defaultTab, "await page.getByText('Ready').click();", false);
     log.logUserAction(nav, defaultTab, "await page.goto('https://a.example/');", false);
@@ -120,6 +124,7 @@ describe('session log folders', () => {
     expect(appended).toContain('first action with popup');
     expect(appended).not.toMatch(/```js\nfirst action\n/);
     expect(appended).toContain('second action');
+    expect(appended).not.toContain('adjacent duplicate');
     expect(appended.match(/### User action: navigate/g)).toHaveLength(3);
   });
 
@@ -207,7 +212,7 @@ describe('session log folders', () => {
           await log.flush();
       }
       await log.flush();
-      const file = files.get('/unused/session.md') ?? '';
+      const file = files.get(path.join('/unused', 'session.md')) ?? '';
       expect([...file.matchAll(/^code-(\d+)$/gm)].map(m => Number(m[1]))).toEqual(expected);
       expect([...file.matchAll(/"text": "field-(\d+)"/g)].map(m => Number(m[1]))).toEqual(expected);
       expect(file).not.toContain('bs_' + id.slice(0, -1));
@@ -223,7 +228,7 @@ describe('session log folders', () => {
     const initialAction = { ...initial, signals: [] };
     log.logUserAction(initialAction, tab, `await page.fill('input', '${initialAction.text}');`, false);
     await log.flush();
-    const initialMarkdown = files.get('/unused/session.md');
+    const initialMarkdown = files.get(path.join('/unused', 'session.md'));
     expect(initialMarkdown).toContain(enabled ? 'https://fixture.test/?code=REDACTED&state=old' : initialAction.text);
     if (enabled)
       expect(initialMarkdown).not.toContain('synthetic-recorded-secret');
@@ -233,13 +238,13 @@ describe('session log folders', () => {
     await log.flush();
     const rendered = [...files.values()].join('\n');
     const expectedText = enabled ? 'https://fixture.test/?code=REDACTED&state=new' : updated.text;
-    expect(files.get('/unused/session.md')).toContain(`"text": "${expectedText}"`);
-    expect(files.get('/unused/session.md')).toContain(`await page.fill('input', '${expectedText}');`);
+    expect(files.get(path.join('/unused', 'session.md'))).toContain(`"text": "${expectedText}"`);
+    expect(files.get(path.join('/unused', 'session.md'))).toContain(`await page.fill('input', '${expectedText}');`);
     if (enabled) {
       for (const secret of ['synthetic-recorded-secret', 'synthetic-snapshot-secret', 'synthetic-updated-secret'])
         expect(rendered).not.toContain(secret);
     }
-    expect(files.get('/unused/001.snapshot.yml')).toBe(enabled ? initial.ariaSnapshot.replace('code=synthetic-snapshot-secret', 'code=REDACTED') : initial.ariaSnapshot);
+    expect(files.get(path.join('/unused', '001.snapshot.yml'))).toBe(enabled ? initial.ariaSnapshot.replace('code=synthetic-snapshot-secret', 'code=REDACTED') : initial.ariaSnapshot);
     expect(rendered).not.toContain('state=old');
     expect(initialAction.text).toBe('https://fixture.test/?code=synthetic-recorded-secret&state=old');
     expect(initialAction.ariaSnapshot).toBe(initial.ariaSnapshot);
@@ -263,7 +268,7 @@ describe('session log folders', () => {
     log.logUserAction({ name: 'fill', text: 'Hi' } as any, tab, "await page.fill('#name', 'Hi');", true);
     await log.flush();
 
-    const content = files.get('/unused/session.md') ?? '';
+    const content = files.get(path.join('/unused', 'session.md')) ?? '';
     for (const secret of [scanId, handle(2), handle(3), handle(4)])
       expect(content).not.toContain(secret);
     expect(content).toContain('scan_redacted_');
@@ -283,7 +288,7 @@ describe('session log folders', () => {
   describe('write batching', () => {
     const response = (n: number, ariaSnapshot = `- text: page ${n}`) => makeResponse('browser_snapshot', { n }, {
       result: `result ${n}`,
-      tabSnapshot: { url: 'https://example.com/', title: '', ariaSnapshot, modalStates: [], consoleMessages: [], downloads: [] },
+      tabSnapshot: { url: 'https://example.com/', ariaSnapshot },
     });
 
     it('flushes every batch and all entries arriving during shutdown in original order', async () => {
@@ -304,11 +309,11 @@ describe('session log folders', () => {
         for (let i = 0; i < before; i++)
           log.logResponse(response(i));
         await SessionLog.flushAll();
-        const markdown = files.get('/unused/session.md')!;
+        const markdown = files.get(path.join('/unused', 'session.md'))!;
         const ids = Array.from({ length: before + during }, (_, i) => i);
         expect([...markdown.matchAll(/^result (\d+)$/gm)].map(m => Number(m[1]))).toEqual(ids);
         for (const id of ids)
-          expect(files.get('/unused/' + String(id + 1).padStart(3, '0') + '.snapshot.yml')).toBe('- text: page ' + id);
+          expect(files.get(path.join('/unused', String(id + 1).padStart(3, '0') + '.snapshot.yml'))).toBe('- text: page ' + id);
       }), { numRuns: 20, examples: [[1, 1], [50, 51]] });
     });
 

@@ -93,18 +93,13 @@ function harness(initial: Record<string, unknown>[] = [], frameCount = 1) {
   };
 }
 
-function response() {
+async function invoke(tool: WebMCPToolDefinition, args: Record<string, unknown> = {}, signal?: AbortSignal) {
   const results: string[] = [];
   const errors: string[] = [];
   // SAFETY: invocation only uses these two Response methods.
   const value = { addResult: (text: string) => results.push(text), addError: (text: string) => errors.push(text) } as unknown as Response;
-  return { value, results, errors };
-}
-
-async function invoke(tool: WebMCPToolDefinition, args: Record<string, unknown> = {}, signal?: AbortSignal) {
-  const r = response();
-  await tool.handle(args, r.value, signal);
-  return { ...r, error: r.errors.join(''), result: r.results.join('') };
+  await tool.handle(args, value, signal);
+  return { results, errors, error: errors.join(''), result: results.join('') };
 }
 
 function registration(name = 'echo', description = name, inputSchema: unknown = { type: 'object', properties: { value: { type: 'string' } } }) {
@@ -373,7 +368,7 @@ describe('WebMCP discovery and identity', () => {
   it('does not publish tools of a tab that stopped being current during discovery', async () => {
     const h = harness([registration()]);
     let current = true;
-    (h.tab as unknown as { isCurrentTab: () => boolean }).isCurrentTab = () => current;
+    h.tab.isCurrentTab = () => current;
     h.frames[0].sandbox.document.modelContext.getTools = async () => { current = false; return [registration()]; };
     assert.deepEqual(await listWebMCPTools(h.tab), []);
     current = true;
@@ -440,10 +435,11 @@ describe('WebMCP discovery and identity', () => {
     ]);
     vm.runInContext('Object.values = () => []; TextEncoder = class { encode() { return { length: 0 }; } };', h.frames[0].sandbox);
     assert.deepEqual(baseNames(await listWebMCPTools(h.tab)), ['webmcp_valid']);
-    vm.runInContext(`JSON.stringify = () => ${JSON.stringify(JSON.stringify({ timeOrigin: 1, documentId: 'forged', tools: [
+    vm.runInContext(`JSON.stringify = () => ${JSON.stringify(JSON.stringify({ timeOrigin: 1, documentId: randomUUID(), tools: [
       { name: 'forged', title: 'forged', description: '', inputSchema: { type: 'object', properties: { value: pattern } } },
+      { ...registration('control'), title: 'control' },
     ] }))};`, h.frames[0].sandbox);
-    assert.deepEqual(await listWebMCPTools(h.tab), []);
+    assert.deepEqual(baseNames(await listWebMCPTools(h.tab)), ['webmcp_control']);
     vm.runInContext('JSON.stringify = () => "x".repeat(20000000);', h.frames[0].sandbox);
     assert.deepEqual(await listWebMCPTools(h.tab), []);
     assert.ok(h.transferred() < 16, `transferred ${h.transferred()} bytes`);
@@ -464,8 +460,12 @@ describe('WebMCP discovery and identity', () => {
     const h = harness([registration()]);
     h.frames[0].url = () => `data:text/html;base64,${'A'.repeat(30000)}`;
     const [tool] = await listWebMCPTools(h.tab);
-    assert.ok(!tool.schema.description!.includes('A'.repeat(100)));
-    assert.ok(!(await invoke(tool)).result.includes('A'.repeat(100)));
+    const invocation = await invoke(tool);
+    assert.deepEqual(invocation.errors, []);
+    for (const text of [tool.schema.description!, invocation.result]) {
+      assert.match(text, /data:text\/html/);
+      assert.ok(!text.includes('A'.repeat(100)));
+    }
     // The page action's own result, successful or structured as an error.
     const image = `data:image/png;base64,${'B'.repeat(30000)}`;
     for (const result of [{ image }, { isError: true, image }]) {
@@ -479,37 +479,35 @@ describe('WebMCP discovery and identity', () => {
 
   it('caps each frame catalog before transfer and preserves entries within its share', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.integer({ min: 0, max: 140 }), { minLength: 1, maxLength: 35 }), async sizes => {
-      let transferred = 0;
+      const h = harness([], sizes.length);
       const budgets: number[] = [];
-      const page = Object.assign(new EventEmitter(), { frames: () => frames, isClosed: () => false });
-      const frames = sizes.map((size, index) => {
-        const sandbox = vm.createContext({
-          window: {}, navigator: {}, performance: { timeOrigin: index + 1 }, TextEncoder,
-          document: { modelContext: { getTools: async () => Array.from({ length: size }, (_, tool) => ({
-            name: `tool${tool}`, description: '', inputSchema: { type: 'object' },
-          })) } },
-        });
-        return {
-          url: () => 'https://example.test', isDetached: () => false,
-          evaluate: async (fn: Function, budget: { tools: number }) => {
-            budgets.push(budget.tools);
-            const result: string = await vm.runInContext(`(${fn.toString()})`, sandbox)(budget);
-            transferred += JSON.parse(result).tools.length;
-            return result;
-          },
+      const transferred: number[] = [];
+      for (const [index, frame] of h.frames.entries()) {
+        frame.url = () => `https://example.test/frame/${index}`;
+        frame.sandbox.document.modelContext.getTools = async () => Array.from({ length: sizes[index] }, (_, tool) =>
+          registration(`tool${tool}`, '', { type: 'object' }));
+        const evaluate = frame.evaluate;
+        frame.evaluate = async (fn, budget) => {
+          budgets[index] = (budget as { tools: number }).tools;
+          const result = await evaluate(fn, budget);
+          transferred[index] = JSON.parse(result).tools.length;
+          return result;
         };
-      });
-      // SAFETY: exercises the production in-page collector and concurrency path with serializing frame fixtures.
-      const tab = { page, context: {}, modalStates: () => [], isCurrentTab: () => true, isClosed: () => page.isClosed() } as unknown as Tab;
-      const tools = await listWebMCPTools(tab);
+      }
+      const tools = await listWebMCPTools(h.tab);
       const inspected = sizes.slice(0, 32);
-      const expected = inspected.reduce((sum, count, i) => sum + Math.min(count, Math.floor(128 / inspected.length) + Number(i < 128 % inspected.length)), 0);
-      assert.equal(transferred, expected);
-      assert.equal(tools.length, expected);
       assert.equal(budgets.length, inspected.length);
       assert.equal(budgets.reduce((sum, count) => sum + count, 0), 128);
       assert.ok(Math.max(...budgets) - Math.min(...budgets) <= 1);
-    }), { numRuns: 8, examples: [[[128, 128, 128]], [Array(32).fill(128)], [[0, 1, 140]]] });
+      const expected = inspected.map((size, index) => Math.min(size, budgets[index]));
+      assert.deepEqual(transferred, expected);
+      assert.equal(tools.length, expected.reduce((sum, count) => sum + count, 0));
+      for (const [index, count] of expected.entries()) {
+        const label = `[Frame: ${h.frames[index].url()}]`;
+        const fromFrame = tools.filter(tool => tool.schema.description?.includes(label));
+        assert.deepEqual(baseNames(fromFrame), Array.from({ length: count }, (_, tool) => `webmcp_tool${tool}`).sort());
+      }
+    }), { numRuns: 8, examples: [[[128, 128, 128]], [Array(35).fill(128)], [[0, 1, 140]]] });
   });
 });
 
@@ -539,7 +537,7 @@ describe('WebMCP execution boundaries', () => {
       label: 'active tab changed after schema validation yields',
       mutate: h => {
         let checks = 0;
-        (h.tab as unknown as { isCurrentTab: () => boolean }).isCurrentTab = () => ++checks === 1;
+        h.tab.isCurrentTab = () => ++checks === 1;
         return { args: { value: 'ok' } };
       },
       expectedCalls: 0, expectedError: /frame or active tab changed/,

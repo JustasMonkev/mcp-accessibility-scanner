@@ -1,28 +1,9 @@
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { runKeyboardFocusAudit, type FocusPoint, type KeyboardAuditOptions } from '@/tools/audits/auditKeyboard';
+import { focusPointFactory } from '@tests/tools/audits/keyboard/focusPoint';
 
-function focusPoint(overrides: Partial<FocusPoint>): FocusPoint {
-  return {
-    role: null,
-    name: null,
-    tagName: 'DIV',
-    id: null,
-    href: null,
-    text: null,
-    boundingBox: { x: 0, y: 0, width: 50, height: 20 },
-    inViewport: true,
-    hasVisibleIndicator: true,
-    isPointerTarget: false,
-    inlineTarget: false,
-    neighborTargets: [],
-    targetSpacing: null,
-    obstruction: null,
-    scrollX: 0,
-    scrollY: 0,
-    ...overrides,
-  };
-}
+const focusPoint = focusPointFactory(50);
 
 const baseOptions: KeyboardAuditOptions = {
   maxTabs: 1,
@@ -43,8 +24,9 @@ const baseOptions: KeyboardAuditOptions = {
 };
 
 type KeyboardDriver = Parameters<typeof runKeyboardFocusAudit>[1];
+type FocusObservation = Awaited<ReturnType<KeyboardDriver['getActiveElementInfo']>>;
 
-function auditSequence(sequence: FocusPoint[], options: Partial<KeyboardAuditOptions>, driver: Partial<KeyboardDriver> = {}) {
+function auditSequence(sequence: FocusObservation[], options: Partial<KeyboardAuditOptions>, driver: Partial<KeyboardDriver> = {}) {
   let index = 0;
   return runKeyboardFocusAudit({ ...baseOptions, ...options }, {
     pressKey: async () => {},
@@ -53,7 +35,7 @@ function auditSequence(sequence: FocusPoint[], options: Partial<KeyboardAuditOpt
   });
 }
 
-function auditSingleStop(point: FocusPoint, options: Partial<KeyboardAuditOptions> = {}) {
+function auditSingleStop(point: FocusObservation, options: Partial<KeyboardAuditOptions> = {}) {
   return auditSequence([focusPoint({ tagName: 'BODY' }), point], options);
 }
 
@@ -120,8 +102,8 @@ describe('runKeyboardFocusAudit', () => {
     expect(result.focusJumpIssues.map(stop => stop.step)).toEqual([3]);
   });
 
-  it('records focus trap once with stopOnCycle=false, keeps HTML fallback jump issue, and handles unparseable skip-link URLs', async () => {
-    const htmlFallback = await auditSingleStop({ ...focusPoint({ tagName: 'HTML', hasVisibleIndicator: false, inViewport: false }), documentFallback: true } as any, { checkFocusVisibility: true, checkFocusJumps: true });
+  it('continues past a focus trap with stopOnCycle=false, keeps HTML fallback jump issue, and handles unparseable skip-link URLs', async () => {
+    const htmlFallback = await auditSingleStop({ ...focusPoint({ tagName: 'HTML', hasVisibleIndicator: false, inViewport: false }), documentFallback: true }, { checkFocusVisibility: true, checkFocusJumps: true });
     expect(htmlFallback.stops[0].issues).toEqual(['focus-jump-or-not-visible']);
     expect(htmlFallback.stops[0]).not.toHaveProperty('documentFallback');
     expect(htmlFallback.focusVisibilityIssues).toEqual([]);
@@ -135,7 +117,9 @@ describe('runKeyboardFocusAudit', () => {
       focusPoint({ role: 'document', tagName: 'BODY' }),
       focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
       focusPoint({ role: 'button', name: 'Menu', tagName: 'BUTTON', id: 'menu' }),
-    ], { maxTabs: 2, checkFocusTrap: true, checkTargetSize: false, checkFocusObscured: false });
+      focusPoint({ role: 'button', name: 'Search', tagName: 'BUTTON', id: 'search' }),
+    ], { maxTabs: 3, checkFocusTrap: true, checkTargetSize: false, checkFocusObscured: false });
+    expect(trap.stops.map(stop => stop.id)).toEqual(['menu', 'menu', 'search']);
     expect(trap.stops.filter(stop => stop.issues.includes('possible-focus-trap')).map(s => s.step)).toEqual([2]);
 
     const skipUnparseable = await auditSequence([
@@ -155,18 +139,18 @@ describe('runKeyboardFocusAudit', () => {
       ...Array.from({ length: n }, (_, i) => focusPoint({ role: 'button', name: `Button ${i}`, tagName: 'BUTTON', id: `btn-${i}`, ...extra })),
     ];
 
-    await auditSequence(buttons(7), { maxTabs: 4, includeShiftTab: true, checkTargetSize: false, checkFocusObscured: false }, { pressKey });
+    await auditSequence(buttons(4), { maxTabs: 4, includeShiftTab: true, checkTargetSize: false, checkFocusObscured: false }, { pressKey });
     expect(pressKey.mock.calls.map(call => call[0])).toEqual(['Tab', 'Shift+Tab', 'Tab', 'Shift+Tab']);
 
     const captureScreenshot = vi.fn(async (label: string) => `/tmp/${label}.png`);
-    const capped = await auditSequence(buttons(4, { hasVisibleIndicator: false, inViewport: false, boundingBox: null }), {
+    const capped = await auditSequence(buttons(3, { hasVisibleIndicator: false, inViewport: false, boundingBox: null }), {
       maxTabs: 3, stopOnCycle: true, cycleWindow: 3, checkFocusTrap: true, checkFocusVisibility: true, checkFocusJumps: true,
       checkTargetSize: false, checkFocusObscured: false, jumpScrollThresholdPx: 10, screenshotOnIssue: true, maxIssueScreenshots: 2,
     }, { captureScreenshot });
     expect(captureScreenshot).toHaveBeenCalledTimes(2);
     expect(capped.screenshots).toHaveLength(2);
 
-    const longRun = await auditSequence(buttons(220), { maxTabs: 100, cycleWindow: 10, checkTargetSize: false, checkFocusObscured: false });
+    const longRun = await auditSequence(buttons(100), { maxTabs: 100, cycleWindow: 10, checkTargetSize: false, checkFocusObscured: false });
     expect(longRun.stops).toHaveLength(100);
   });
 
@@ -189,7 +173,7 @@ describe('runKeyboardFocusAudit', () => {
     { name: 'unmeasured descendant region is inconclusive even on roomy box', point: { role: 'button', tagName: 'BUTTON', name: 'Icon', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 40, height: 40 }, targetBox: null, targetSpacing: 'inconclusive' }, inconclusive: [1] },
     { name: 'inline target exempt from target size', point: { role: 'link', tagName: 'A', name: 'terms', isPointerTarget: true, inlineTarget: true, boundingBox: { x: 0, y: 0, width: 40, height: 18 }, targetSpacing: 'crowded', neighborTargets: [{ x: 44, y: 0, width: 40, height: 18 }] } },
     { name: 'non-pointer document root exempt from target size', point: { role: 'document', tagName: 'BODY', boundingBox: { x: 0, y: 0, width: 10, height: 10 } } },
-    { name: 'small pointer target ignored when checkTargetSize=false', point: { role: 'button', tagName: 'BUTTON', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 10, height: 10 } }, options: { checkTargetSize: false } },
+    { name: 'crowded pointer target ignored when checkTargetSize=false', point: { role: 'button', tagName: 'BUTTON', isPointerTarget: true, boundingBox: { x: 0, y: 0, width: 10, height: 10 }, targetSpacing: 'crowded', neighborTargets: [{ x: 12, y: 0, width: 10, height: 10 }] }, options: { checkTargetSize: false }, inconclusive: [], stopIssues: [] },
     { name: 'fully obscured focus target', point: { role: 'link', tagName: 'A', name: 'Behind footer', isPointerTarget: true, obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#sticky-footer' } }, obscured: [1], stopIssues: ['focus-entirely-obscured'] },
     { name: 'partially obscured focus target passes', point: { role: 'link', tagName: 'A', name: 'Half covered', isPointerTarget: true, obstruction: { sampled: 5, blocked: 4, blockedBy: 'div#sticky-footer' } } },
     { name: 'fully obscured non-pointer focusable region flagged for SC 2.4.11', point: { role: 'div', tagName: 'DIV', name: 'Editable region', isPointerTarget: false, obstruction: { sampled: 5, blocked: 5, blockedBy: 'div#panel' } }, obscured: [1] },

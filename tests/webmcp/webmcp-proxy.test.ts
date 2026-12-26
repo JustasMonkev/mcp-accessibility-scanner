@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveConfig } from '@/config';
-import { type CallToolRequestContext, type ServerBackend, type ServerBackendContext, wrapInProcess } from '@/mcp/server';
+import { type CallToolRequestContext, type ServerBackendContext, wrapInProcess } from '@/mcp/server';
 import { SharedClientSlot } from '@/mcp/sharedClientSlot';
 import { ToolRelay } from '@/mcp/toolRelay';
 import { ProxyBackend } from '@/mcp/proxyBackend';
@@ -37,7 +37,7 @@ function makeRequest(
   signal = new AbortController().signal,
   sendNotification: CallToolRequestContext['sendNotification'] = async () => {},
 ): CallToolRequestContext {
-  return { signal, requestId: 1, sendNotification, _meta };
+  return { signal, sendNotification, _meta };
 }
 
 async function createProxyBackend(kind: ProxyKind, connect: TransportFactory, options?: { replacement?: boolean; slot?: SharedClientSlot }) {
@@ -49,12 +49,6 @@ async function createProxyBackend(kind: ProxyKind, connect: TransportFactory, op
     : new VSCodeProxyBackend(await resolveConfig({}), connect, options?.slot);
   onTestFinished(() => backend.serverClosed?.());
   return backend;
-}
-
-async function connectClient(backend: ServerBackend) {
-  const handle = await connectInProcessClient(backend);
-  handle.client.setRequestHandler('ping', () => ({}));
-  return handle.client;
 }
 
 async function routingHarness(kind: ProxyKind, switched = false) {
@@ -74,7 +68,6 @@ async function routingHarness(kind: ProxyKind, switched = false) {
     onTestFinished(() => slot.dispose());
     await slot.replace(async () => {
       const client = new Client({ name: 'switched-provider', version: '1' });
-      client.setRequestHandler('ping', () => ({}));
       await client.connect(await connect('switched'));
       return client;
     });
@@ -129,7 +122,11 @@ describe.each<ProxyKind>(['direct', 'VS Code'])('WebMCP %s proxy', kind => {
     await backend.initialize({ notifyToolListChanged: async () => { events.push('list changed'); } }, { name: 'test', version: '1' });
     if (replacement) {
       await backend.listTools();
-      await backend.callTool('browser_connect', kind === 'direct' ? { name: 'replacement' } : {});
+      const previous = innerContext;
+      assert.ok(previous);
+      const switched = await backend.callTool('browser_connect', kind === 'direct' ? { name: 'replacement' } : {});
+      assert.notEqual(switched.isError, true);
+      assert.notEqual(innerContext, previous);
       events.length = 0;
     }
     const spy = vi.spyOn(Client.prototype, 'listTools').mockImplementation(function(this: Client, ...args) {
@@ -239,7 +236,7 @@ describe.each<ProxyKind>(['direct', 'VS Code'])('WebMCP %s proxy', kind => {
       },
       callTool: async () => ({ content: [] }),
     }));
-    const client = await connectClient(backend);
+    const { client } = await connectInProcessClient(backend);
     await client.listTools();
     const events: string[] = [];
     client.setNotificationHandler('notifications/tools/list_changed', () => { events.push('list changed'); });
@@ -288,7 +285,7 @@ describe.each<ProxyKind>(['direct', 'VS Code'])('WebMCP %s proxy', kind => {
       },
       callTool: async () => ({ content: [] }),
     }));
-    const client = await connectClient(backend);
+    const { client } = await connectInProcessClient(backend);
     await client.listTools();
     holdList = true;
     const rejected = assert.rejects(client.listTools(undefined, { signal: controller.signal }), /cancelled discovery/);
@@ -304,7 +301,7 @@ describe.each<ProxyKind>(['direct', 'VS Code'])('WebMCP %s proxy', kind => {
   });
 
   it('cancels downstream invocation without retrying the page action', async () => {
-    const started = Promise.withResolvers<AbortSignal>();
+    const started = Promise.withResolvers<{ received: unknown; request?: CallToolRequestContext }>();
     const finished = Promise.withResolvers<void>();
     let invocations = 0;
     const args = { browserSessionId: 42, _meta: 'page-owned' };
@@ -314,23 +311,24 @@ describe.each<ProxyKind>(['direct', 'VS Code'])('WebMCP %s proxy', kind => {
       listTools: async () => [],
       callTool: async (_name, received, request) => {
         ++invocations;
-        assert.deepEqual(received, args);
-        assert.equal(request?._meta?.browserSessionId, 'bs_host');
         const stop = () => finished.resolve();
-        request.signal.addEventListener('abort', stop, { once: true });
-        started.resolve(request.signal);
+        started.resolve({ received, request });
+        request?.signal?.addEventListener('abort', stop, { once: true });
         await finished.promise;
-        request.signal.removeEventListener('abort', stop);
+        request?.signal?.removeEventListener('abort', stop);
         return { content: [] };
       },
     }));
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'test', version: '1' });
     const outcome = backend.callTool('webmcp_page_tool', args, makeRequest({ browserSessionId: 'bs_host' }, controller.signal))
         .then(() => 'completed without cancellation', String);
-    const signal = await started.promise;
+    const { received, request } = await started.promise;
+    assert.deepEqual(received, args);
+    assert.equal(request?._meta?.browserSessionId, 'bs_host');
+    assert.ok(request?.signal);
     controller.abort(new Error('cancelled action'));
     await flush();
-    assert.equal(signal.aborted, true);
+    assert.equal(request.signal.aborted, true);
     assert.match(await outcome, /cancelled action/);
     assert.equal(invocations, 1, 'an uncertain page action is never retried');
   });
@@ -452,7 +450,6 @@ describe('downstream tool relay lifetime', () => {
     });
     for (let index = 0; index < 2; ++index) {
       const client = new Client({ name: 'relay-client', version: '1' });
-      client.setRequestHandler('ping', () => ({}));
       relay.observe(client);
       await client.connect(await wrapInProcess({
         initialize: async context => { contexts[index] = context; },

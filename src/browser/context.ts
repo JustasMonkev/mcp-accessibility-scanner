@@ -25,7 +25,7 @@ import { outputFile } from '@/config';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '@/networkPolicy';
 import { smartSettleUnsupported } from '@/optionLists';
 import { installSettleTracker } from '@/browser/smartSettle';
-import { InputRecorder, recorderBufferMs, type RecordedAction, type Recording, type RecordingTarget } from '@/browser/inputRecorder';
+import { InputRecorder, recorderBufferMs, type Recording, type RecordingTarget } from '@/browser/inputRecorder';
 import { rejectAfterTimeout, rejectOnAbort, settleWithin } from '@/utils/timeout';
 import type { BrowserContext, Page } from 'playwright-core';
 import type { FullConfig } from '@/config';
@@ -131,12 +131,7 @@ async function acquireTrace(browserContext: BrowserContext): Promise<void> {
     return created;
   });
   hub.users++;
-  try {
-    await hub.ready;
-  } catch (error) {
-    hub.users--;
-    throw error;
-  }
+  await hub.ready;
 }
 
 async function releaseTrace(browserContext: BrowserContext): Promise<void> {
@@ -230,7 +225,7 @@ export class Context {
   hasPendingDownloads(): boolean { return this._pendingDownloads.size > 0; }
   hasTool(name: string): boolean { return this.tools.some(tool => tool.schema.name === name); }
   disconnectsOnClose(): boolean { return !!this._browserContextFactory.disconnectsOnClose; }
-  sharesExternalBrowserContext(): boolean { return !!this._browserContextFactory.sharedContext || ('name' in this._browserContextFactory && this._browserContextFactory.name === 'vscode'); }
+  sharesExternalBrowserContext(): boolean { return !!this._browserContextFactory.sharedContext; }
   private _answersDialog(name: string): boolean { return this.modalStateTools.some(tool => tool.schema.name === name && tool.clearsModalState === 'dialog'); }
 
   async resolveSessionLog(): Promise<SessionLog | undefined> {
@@ -377,25 +372,21 @@ export class Context {
     try {
       const tab = await this.ensureTab();
       await tab.page.bringToFront();
-      const target: RecordingTarget = { actions: [] as RecordedAction[], pageIndexes: new Map(), state: { stopping: false } };
+      const target: RecordingTarget = { actions: [], pageIndexes: new Map(), stopping: false };
       const ready = this._ensureBrowserContext().then(async ({ browserContext }) => {
         await InputRecorder.startRecording(this, browserContext, target);
         return browserContext;
       });
-      const recording: Recording = { target, ready, lastActivityAt: Date.now() };
-      this._recording = recording;
+      this._recording = { target, ready, lastActivityAt: Date.now() };
       try {
         await ready;
       } catch (error) {
-        if (this._recording === recording)
-          this._recording = undefined;
-        this._scheduleIdleTimeout();
+        this._recording = undefined;
         this._closeBrowserContextAfterRecording();
         throw error;
       }
     } finally {
-      if (this._recordingStartFinished === startFinished)
-        this._recordingStartFinished = undefined;
+      this._recordingStartFinished = undefined;
       finishStart();
       this._scheduleIdleTimeout();
     }
@@ -409,7 +400,7 @@ export class Context {
     if (!recording)
       return undefined;
     this._recording = undefined;
-    recording.target.state.stopping = true;
+    recording.target.stopping = true;
     const { promise: stopFinished, resolve: finishStop } = Promise.withResolvers<void>();
     this._recordingStops.add(stopFinished);
     try {
@@ -730,6 +721,7 @@ export class Context {
       tab.dispose();
     this._tabs = [];
     this._currentTab = undefined;
+    this._promotedCurrentTab = undefined;
   }
 
   private _ensureBrowserContext() {

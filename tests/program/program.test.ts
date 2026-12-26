@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import { beforeAll, describe, it, expect, vi, type TestContext } from 'vitest';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,14 +38,19 @@ function makeTempDir(ctx: TestContext, prefix = 'mcp-test-'): string {
   return dir;
 }
 
-function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string }): Promise<{ status: number | null; stdout: string; stderr: string }> {
+function cliEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith('PLAYWRIGHT_MCP_'));
+  return { ...Object.fromEntries(inherited), ...overrides };
+}
+
+function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; timeout?: number; killSignal?: NodeJS.Signals }): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: options?.cwd,
-      env: options?.env ? { ...process.env, ...options.env } : undefined,
+      env: cliEnv(options?.env),
       stdio: 'pipe',
-      timeout: 15_000,
-      killSignal: 'SIGKILL',
+      timeout: options?.timeout ?? 15_000,
+      killSignal: options?.killSignal ?? 'SIGKILL',
     });
     let stdout = '';
     let stderr = '';
@@ -53,12 +58,12 @@ function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: s
     child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
     child.once('error', reject);
     child.once('close', code => resolve({ status: code, stdout, stderr }));
-    child.stdin.end();
+    child.stdin.end(options?.input);
   });
 }
 
 async function runCLI(args: string | string[], env?: NodeJS.ProcessEnv) {
-  const argv = Array.isArray(args) ? args : args.split(' ');
+  const argv = Array.isArray(args) ? args : args.split(' ').filter(Boolean);
   const { status, stdout, stderr } = await runProcess([...cliArgs, ...argv], { env });
   expect(status, stderr).toBe(0);
   return stdout;
@@ -74,7 +79,7 @@ function authStartupOutput(token: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [...cliArgs, '--port', '0'], {
       stdio: 'pipe',
-      env: { ...process.env, PLAYWRIGHT_MCP_AUTH_TOKEN: token },
+      env: cliEnv({ PLAYWRIGHT_MCP_AUTH_TOKEN: token }),
       timeout: 25_000,
       killSignal: 'SIGKILL',
     });
@@ -223,7 +228,7 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
   ])('accepts $label', async ({ args, env, expected }) => {
     const output = await runCLI(args, env);
     for (const token of expected)
-      expect(output).toContain(token);
+      expect(output).toMatch(new RegExp(`^${token}  `, 'm'));
   });
 
   it('applies additive allow / block precedence in list-tools', async () => {
@@ -303,7 +308,7 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
 
   it('survives a telemetry warning when the stderr reader is already gone', async () => {
     const child = spawn(process.execPath, [...cliArgs, '--otel', 'interactive'], {
-      env: { ...process.env, OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid', OTEL_SDK_DISABLED: 'false' },
+      env: cliEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: 'invalid', OTEL_SDK_DISABLED: 'false' }),
       timeout: 15_000,
     });
     child.stderr.destroy();
@@ -313,7 +318,7 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
 
   it('exits cleanly on SIGTERM when the stdout reader is already gone', async () => {
     // Flushing stdout at exit must not turn a closed pipe (EPIPE) into a crash.
-    const child = spawn(process.execPath, [...cliArgs, '--host', '127.0.0.1', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...cliArgs, '--host', '127.0.0.1', '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'], env: cliEnv() });
     child.stdout.destroy();
     let stderr = '';
     const exitCode = new Promise<number | null>(resolve => child.on('exit', resolve));
@@ -345,35 +350,32 @@ describe.concurrent('interactive session recording', () => {
   it('starts the text REPL exactly when the effective output policy permits text', async ctx => {
     const configDir = makeTempDir(ctx, 'mcp-image-only-');
     const configFile = path.join(configDir, 'config.json');
-    const policy = fc.option(fc.constantFrom('allow', 'auto', 'omit', 'only'), { nil: undefined });
-    await fc.assert(fc.asyncProperty(policy, policy, policy, async (file, env, cli) => {
+    const policies = [
+      { file: 'only', rejected: true },
+      { env: 'only', rejected: true },
+      { file: 'omit', env: 'auto', cli: 'only', rejected: true },
+      { file: 'only', env: 'only', cli: 'allow', rejected: false },
+    ];
+    for (const { file, env, cli, rejected } of policies) {
       fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
       const args = [...cliArgs, '--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'];
-      const run = await runProcess(args, { env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
-      const rejected = (cli ?? env ?? file) === 'only';
+      const run = await runProcess(args, { input: '', timeout: 10_000, env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
       expect(run.status, run.stderr).toBe(rejected ? 1 : 0);
       expect(run.stdout.includes('Interactive mode. Type')).toBe(!rejected);
       if (rejected) {
         expect(run.stderr).toContain('Interactive mode prints text only');
         expect(run.stderr).toContain('--image-responses allow or omit');
       }
-    }), { numRuns: 4, examples: [['only', undefined, undefined], [undefined, 'only', undefined], ['omit', 'auto', 'only'], ['only', 'only', 'allow']] });
+    }
   }, 30_000);
 
   it('flushes every completed session open to the log before exiting on piped EOF', async ctx => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (count, trailingNewline) => {
       const outputDir = makeTempDir(ctx, 'mcp-repl-eof-');
-      const child = execFile(process.execPath, [...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { timeout: 15_000 });
-      const exit = new Promise<void>((resolve, reject) => {
-        child.on('error', reject);
-        child.on('close', code => code === 0 ? resolve() : reject(new Error(`interactive CLI exited with ${code}`)));
-      });
-      child.stdin!.end(Array.from({ length: count }, () => 'browser_session_open {}').join('\n') + (trailingNewline ? '\n' : ''));
-      await exit;
-      const dirs = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
-      expect(dirs).toHaveLength(1);
-      const log = fs.readFileSync(path.join(outputDir, dirs[0], 'session.md'), 'utf8');
-      expect(log.match(/### Tool call: browser_session_open/g)).toHaveLength(count);
+      const input = Array<string>(count).fill('browser_session_open {}').join('\n') + (trailingNewline ? '\n' : '');
+      const run = await runProcess([...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { input, killSignal: 'SIGTERM' });
+      expect(run.status, run.stderr).toBe(0);
+      expect(sessionText(outputDir).match(/### Tool call: browser_session_open/g)).toHaveLength(count);
     }), { numRuns: 4, examples: [[1, true], [3, false]] });
   });
 
@@ -381,7 +383,7 @@ describe.concurrent('interactive session recording', () => {
   async function startNavigatedRepl(ctx: TestContext, outputDir: string, env: NodeJS.ProcessEnv = {}) {
     const child = spawn(process.execPath, [...cliArgs, '--browser', 'chromium', '--headless', '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...env },
+      env: cliEnv(env),
     });
     ctx.onTestFinished(() => { child.kill('SIGKILL'); });
     let stdout = '';
@@ -390,7 +392,7 @@ describe.concurrent('interactive session recording', () => {
     child.stderr.on('data', chunk => { stderr += String(chunk); });
     const exited = new Promise<void>((resolve, reject) => {
       child.on('error', reject);
-      child.on('exit', () => resolve());
+      child.on('close', () => resolve());
     });
     child.stdin.write('browser_navigate {"url":"data:text/html,<p>ready</p>"}\n');
     await new Promise<void>((resolve, reject) => {
@@ -412,8 +414,9 @@ describe.concurrent('interactive session recording', () => {
   }
 
   const sessionText = (outputDir: string) => {
-    const [sessionFolder] = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
-    return fs.readFileSync(path.join(outputDir, sessionFolder, 'session.md'), 'utf-8');
+    const sessions = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
+    expect(sessions).toHaveLength(1);
+    return fs.readFileSync(path.join(outputDir, sessions[0], 'session.md'), 'utf-8');
   };
 
   it('finishes a call longer than the shutdown watchdog when stdin ends', async ctx => {
@@ -428,7 +431,6 @@ describe.concurrent('interactive session recording', () => {
   it('delivers a large result to a slow stdout reader before exiting at end of input', async ctx => {
     const outputDir = makeTempDir(ctx, 'mcp-interactive-backpressure-');
     const repl = await startNavigatedRepl(ctx, outputDir);
-    const closed = new Promise(resolve => repl.child.on('close', resolve));
     repl.child.stdout.pause();
     const evaluate = { function: '() => "x".repeat(1_500_000) + ["TAIL", "MARKER"].join("-")' };
     repl.child.stdin.end(`browser_evaluate ${JSON.stringify(evaluate)}\n`);
@@ -439,7 +441,6 @@ describe.concurrent('interactive session recording', () => {
     expect(repl.child.exitCode ?? repl.child.signalCode).toBeNull();
     repl.child.stdout.resume();
     await repl.exited;
-    await closed;
     expect(repl.stdout().includes('TAIL-MARKER"'), `got ${repl.stdout().length} characters without the marker`).toBe(true);
     expect(repl.child.exitCode).toBe(0);
   }, 40_000);
@@ -480,7 +481,7 @@ describe.concurrent('interactive session recording', () => {
 
 describe.concurrent('browser session handles across handshake-free requests in proxy modes', () => {
   async function startServer(ctx: TestContext, args: string[]) {
-    const child = spawn(process.execPath, [...cliArgs, ...args, '--host', '127.0.0.1', '--port', '0'], { stdio: 'pipe' });
+    const child = spawn(process.execPath, [...cliArgs, ...args, '--host', '127.0.0.1', '--port', '0'], { stdio: 'pipe', env: cliEnv() });
     let stderr = '';
     let started = false;
     ctx.onTestFinished(() => { child.kill(started ? 'SIGTERM' : 'SIGKILL'); });
@@ -495,7 +496,7 @@ describe.concurrent('browser session handles across handshake-free requests in p
       });
       child.on('close', () => reject(new Error(`server exited early:\n${stderr}`)));
     });
-    return { child, url };
+    return { url };
   }
 
   async function rpc(url: string, id: number, method: string, params: object) {

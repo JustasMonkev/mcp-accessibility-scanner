@@ -6,6 +6,11 @@
 export const textSpacingOverrides = { lineHeight: 1.5, letterSpacingEm: 0.12, wordSpacingEm: 0.16, paragraphSpacingEm: 2 } as const;
 export const textSpacingLayerPrefix = 'mcp-text-spacing-';
 
+export function textSpacingCss(layerName: string): string {
+  const { lineHeight, letterSpacingEm, wordSpacingEm, paragraphSpacingEm } = textSpacingOverrides;
+  return `@layer ${layerName} { * { line-height: ${lineHeight} !important; letter-spacing: ${letterSpacingEm}em !important; word-spacing: ${wordSpacingEm}em !important; } p { margin-bottom: ${paragraphSpacingEm}em !important; } }`;
+}
+
 type TextSpacingRect = { x: number; y: number; width: number; height: number };
 export type TextSpacingClipper = {
   selector: string; overflowX: string; overflowY: string; width: string; height: string;
@@ -19,15 +24,19 @@ export type TextSpacingOverlap = { selector: string; text: string; otherSelector
 type TextSpacingBlocked = { selector: string; text: string; properties: string[]; inlineImportant: string[] };
 export type TextSpacingFrameMeasurement = {
   candidates: number; measured: number; truncated: number; stoppedEarly: 'node-limit' | 'time-limit' | null;
-  paragraphsTruncated: number; stale: number; overlapLinesTruncated: number;
+  paragraphsTruncated: number; stale: number; overlapLinesTruncated: number; overlapCount: number;
   clipped: TextSpacingClip[]; overlaps: TextSpacingOverlap[]; blocked: TextSpacingBlocked[];
 };
-export type TextSpacingMeasureArgs = {
-  layerName: string; maxElements: number; maxOverlapLines: number; maxNodes: number; timeBudgetMs: number; overrides: typeof textSpacingOverrides;
+type TextSpacingMeasureArgs = {
+  css: string; maxElements: number; maxOverlapLines: number; maxOverlaps?: number; maxNodes: number;
+  timeBudgetMs: number; frameTimeoutMs?: number; overrides: typeof textSpacingOverrides;
 };
 
-export async function measureTextSpacing({ layerName, maxElements, maxOverlapLines, maxNodes, timeBudgetMs, overrides }: TextSpacingMeasureArgs): Promise<TextSpacingFrameMeasurement> {
-  const deadline = performance.now() + timeBudgetMs;
+export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<TextSpacingFrameMeasurement> {
+  const { css, maxElements, maxOverlapLines, maxOverlaps = Infinity, maxNodes, timeBudgetMs, overrides } = args;
+  const start = performance.now();
+  const deadline = start + timeBudgetMs;
+  const frameDeadline = start + (args.frameTimeoutMs ?? Infinity);
   let stoppedEarly: TextSpacingFrameMeasurement['stoppedEarly'] = null;
   let visitedNodes = 0;
   let candidateCount = 0;
@@ -79,13 +88,16 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       if (stoppedEarly)
         return;
       const el = node as HTMLElement;
-      if (el.localName === 'p' && isVisible(el)) {
+      const isParagraph = el.localName === 'p';
+      const hasText = hasOwnText(el);
+      const visible = (isParagraph || hasText) && isVisible(el);
+      if (isParagraph && visible) {
         if (paragraphs.length < maxElements)
           paragraphs.push(el);
         else
           paragraphsTruncated++;
       }
-      if (hasOwnText(el) && isVisible(el)) {
+      if (hasText && visible) {
         candidateCount++;
         if (candidates.length < maxElements)
           candidates.push(el);
@@ -102,7 +114,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
   const scrolls = (value: string) => value === 'auto' || value === 'scroll';
   const paintContains = (style: CSSStyleDeclaration) => /\b(paint|strict|content)\b/.test(style.contain) || (style.contentVisibility ?? 'visible') !== 'visible';
   const unclippable = new Set(['contents', 'inline', 'table-row', 'table-row-group', 'table-header-group', 'table-footer-group', 'table-column', 'table-column-group']);
-  let regionCache = new Map<Element, Region | null>();
+  const regionCache = new Map<Element, Region | null>();
   let bodyPropagates = false;
 
   const regionOf = (cur: Element): Region | null => {
@@ -158,7 +170,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
   };
 
   const startPhase = () => {
-    regionCache = new Map();
+    regionCache.clear();
     const style = getComputedStyle(document.documentElement);
     bodyPropagates = style.overflowX === 'visible' && style.overflowY === 'visible';
   };
@@ -204,8 +216,6 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
   };
   const round1 = (value: number) => Math.round(value * 10) / 10;
   const union = (boxes: Box[]): TextSpacingRect => {
-    if (!boxes.length)
-      return { x: 0, y: 0, width: 0, height: 0 };
     const left = Math.min(...boxes.map(b => b.left));
     const top = Math.min(...boxes.map(b => b.top));
     return { x: round1(left), y: round1(top), width: round1(Math.max(...boxes.map(b => b.right)) - left), height: round1(Math.max(...boxes.map(b => b.bottom)) - top) };
@@ -224,14 +234,14 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
         parts.unshift(`#${CSS.escape(cur.id)}`);
         break;
       }
-      const parent = cur.parentElement;
+      const parent = cur.parentNode;
       if (parent && !siblingPositions.has(cur)) {
         for (const siblings of Map.groupBy(Array.from(parent.children), child => child.localName).values())
           siblings.forEach((sibling, i) => siblingPositions.set(sibling, siblings.length > 1 ? i + 1 : 0));
       }
       const pos = siblingPositions.get(cur);
       parts.unshift(pos ? `${cur.localName}:nth-of-type(${pos})` : cur.localName);
-      if (!parent || cur === document.body)
+      if (cur === document.body)
         break;
     }
     const own = parts.join(' > ');
@@ -261,14 +271,17 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
     }
     return best;
   };
-  const verticalSpan = (lines: Box[]) => {
-    let [top, bottom] = [Infinity, -Infinity];
+  const bounds = (lines: Box[]): Box => {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (let i = 0, count = Math.min(lines.length, maxOverlapLines); i < count; i++) {
+      left = Math.min(left, lines[i].left);
+      right = Math.max(right, lines[i].right);
       top = Math.min(top, lines[i].top);
       bottom = Math.max(bottom, lines[i].bottom);
     }
-    return { top, bottom };
+    return { left, top, right, bottom };
   };
+  const intersects = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
   startPhase();
   const before: Phase[] = [];
@@ -282,7 +295,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
   }
 
   const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`@layer ${layerName} { * { line-height: ${overrides.lineHeight} !important; letter-spacing: ${overrides.letterSpacingEm}em !important; word-spacing: ${overrides.wordSpacingEm}em !important; } p { margin-bottom: ${overrides.paragraphSpacingEm}em !important; } }`);
+  sheet.replaceSync(css);
   try {
     for (const root of roots)
       root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
@@ -352,7 +365,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       if (worst) {
         const style = getComputedStyle(worst.element);
         const typedSize = (prop: 'width' | 'height') => {
-          try { return (worst.element as HTMLElement).computedStyleMap?.().get(prop)?.toString() || style[prop]; } catch { return style[prop]; }
+          try { return worst.element.computedStyleMap?.().get(prop)?.toString() || style[prop]; } catch { return style[prop]; }
         };
         clippedBy = {
           selector: selectorFor(worst.element), overflowX: style.overflowX, overflowY: style.overflowY,
@@ -368,15 +381,24 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
     });
 
     const entries = after.flatMap((phase, index) => phase?.visibleLines.length
-      ? [{ index, lines: phase.visibleLines, ...verticalSpan(phase.visibleLines), baseline: verticalSpan(before[index].visibleLines) }]
+      ? [{ index, lines: phase.visibleLines, ...bounds(phase.visibleLines), baseline: bounds(before[index].visibleLines) }]
       : []).sort((a, b) => a.top - b.top);
     const overlaps: TextSpacingOverlap[] = [];
+    let overlapCount = 0;
+    let pairs = 0;
     for (let i = 0; i < entries.length; i++) {
       const a = entries[i];
       for (let j = i + 1; j < entries.length && entries[j].top < a.bottom; j++) {
+        // The outer timeout cannot interrupt synchronous page JS or restore its stylesheet.
+        if (pairs++ % 64 === 0 && performance.now() >= frameDeadline)
+          throw new Error('Text spacing frame timed out comparing overlaps');
         const b = entries[j];
-        const box = findOverlap(a.lines, b.lines, 'largest');
-        if (!box || (a.baseline.top < b.baseline.bottom && b.baseline.top < a.baseline.bottom && findOverlap(before[a.index].visibleLines, before[b.index].visibleLines, 'first')))
+        if (!intersects(a, b))
+          continue;
+        const box = findOverlap(a.lines, b.lines, overlaps.length < maxOverlaps ? 'largest' : 'first');
+        if (!box || (intersects(a.baseline, b.baseline) && findOverlap(before[a.index].visibleLines, before[b.index].visibleLines, 'first')))
+          continue;
+        if (++overlapCount > maxOverlaps)
           continue;
         const first = candidates[Math.min(a.index, b.index)];
         const second = candidates[Math.max(a.index, b.index)];
@@ -393,6 +415,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
       stale,
       overlapLinesTruncated: candidates.filter((_, i) => before[i].visibleLines.length > maxOverlapLines || (after[i]?.visibleLines.length ?? 0) > maxOverlapLines).length,
       clipped,
+      overlapCount,
       overlaps,
       blocked: [...blockedByEl.values()],
     };
@@ -402,7 +425,7 @@ export async function measureTextSpacing({ layerName, maxElements, maxOverlapLin
   }
 }
 
-export function applyTextSpacing({ layerName, overrides }: { layerName: string; overrides: typeof textSpacingOverrides }): number {
+export function applyTextSpacing(css: string): void {
   const roots: (Document | ShadowRoot)[] = [document];
   for (const root of roots) {
     for (const el of root.querySelectorAll('*')) {
@@ -411,18 +434,17 @@ export function applyTextSpacing({ layerName, overrides }: { layerName: string; 
     }
   }
   const sheet = new CSSStyleSheet();
-  sheet.replaceSync(`@layer ${layerName} { * { line-height: ${overrides.lineHeight} !important; letter-spacing: ${overrides.letterSpacingEm}em !important; word-spacing: ${overrides.wordSpacingEm}em !important; } p { margin-bottom: ${overrides.paragraphSpacingEm}em !important; } }`);
+  sheet.replaceSync(css);
   for (const root of roots)
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
-  return roots.length;
 }
 
-export function removeTextSpacing(layerPrefix: string): number {
+export function removeTextSpacing(layerName: string): number {
   let removed = 0;
   const isOurs = (sheet: CSSStyleSheet) => {
     try {
       const first = sheet.cssRules[0];
-      return typeof CSSLayerBlockRule !== 'undefined' && first instanceof CSSLayerBlockRule && first.name.startsWith(layerPrefix);
+      return typeof CSSLayerBlockRule !== 'undefined' && first instanceof CSSLayerBlockRule && first.name === layerName;
     } catch {
       return false;
     }

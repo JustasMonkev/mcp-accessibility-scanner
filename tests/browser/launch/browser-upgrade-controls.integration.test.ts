@@ -15,15 +15,15 @@
  */
 
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright-core';
 import type { Browser, Page } from 'playwright-core';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
+import { startHttpServer, textOf } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
@@ -33,9 +33,8 @@ const browserType = playwright[browserName];
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL;
 if (channel && browserName !== 'chromium')
   throw new Error('MCP_TEST_BROWSER_CHANNEL requires chromium');
-const require = createRequire(import.meta.url);
 const versions = {
-  playwrightCore: require('playwright-core/package.json').version,
+  playwrightCore: playwrightCorePackage.version,
 };
 let browser: Browser | undefined;
 let backend: BrowserServerBackend | undefined;
@@ -151,22 +150,17 @@ it('records Option-key text insertion and focused/unfocused nested frames (#4295
 
 it('delivers navigation errors, bounds stalled loads, and remains usable', async () => {
   const { page, backend } = await setup();
-  const server = http.createServer((request, response) => {
+  const { origin, close } = await startHttpServer((request, response) => {
     if (request.url === '/stall')
       return;
     response.writeHead(200, { 'content-type': 'text/html', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' });
     response.end('<h1>Navigation recovered</h1>');
   });
   try {
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected TCP server');
-    const origin = `http://127.0.0.1:${address.port}`;
     await page.route(`${origin}/abort`, route => route.abort('aborted'));
     for (const route of ['/ok', '/abort', '/ok', '/stall', '/ok']) {
       const result = await settlesWithin(15000, backend.callTool('browser_navigate', { url: origin + route }));
-      const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+      const text = textOf(result);
       if (route === '/ok') {
         expect(result.isError, text).not.toBe(true);
         expect(await page.locator('h1').textContent()).toBe('Navigation recovered');
@@ -180,7 +174,6 @@ it('delivers navigation errors, bounds stalled loads, and remains usable', async
       process.stdout.write(JSON.stringify({ route, error: result.isError === true }) + '\n');
     }
   } finally {
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    await close();
   }
 });

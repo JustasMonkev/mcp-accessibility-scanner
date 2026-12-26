@@ -60,7 +60,7 @@ describe('Mouse Tools', () => {
           const click = vi.fn();
           await new Function('page', 'return (async () => {\n' + fresh.code() + '\n})();')({ mouse: { click } });
           const options = Object.fromEntries(Object.entries({ button, clickCount, delay }).filter(([, value]) => value !== undefined));
-          expect(click.mock.calls[0]).toEqual(Object.keys(options).length ? [x, y, options] : [x, y]);
+          expect(click.mock.calls).toEqual([Object.keys(options).length ? [x, y, options] : [x, y]]);
           expect(mockClick).toHaveBeenCalledExactlyOnceWith(x, y, { button, clickCount, delay });
         }));
   });

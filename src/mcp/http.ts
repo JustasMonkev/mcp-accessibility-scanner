@@ -108,11 +108,11 @@ function sendJsonRpcError(res: http.ServerResponse, statusCode: number, code: nu
   res.setHeader('Content-Type', 'application/json').end(JSON.stringify(jsonRpcError(code, message)));
 }
 
-async function sendBodyTooLarge(req: http.IncomingMessage, res: http.ServerResponse, overflowBytes: number) {
-  const reusable = req.headers['content-length'] === undefined && await discardRequestBody(req, overflowBytes);
+async function sendBodyTooLarge(req: http.IncomingMessage, res: http.ServerResponse, error: BodyTooLargeError) {
+  const reusable = req.headers['content-length'] === undefined && await discardRequestBody(req, error.overflowBytes);
   if (res.destroyed)
     return;
-  const responseBody = JSON.stringify(jsonRpcError(-32600, `Request body exceeded maximum size of ${maxJsonBodyBytes} bytes`));
+  const responseBody = JSON.stringify(jsonRpcError(-32600, error.message));
   res.statusCode = 413;
   res.setHeader('Content-Type', 'application/json');
   if (reusable)
@@ -202,7 +202,7 @@ class SessionStore {
       body = await readJsonBody(req);
     } catch (error) {
       if (error instanceof BodyTooLargeError)
-        return await sendBodyTooLarge(req, res, error.overflowBytes);
+        return await sendBodyTooLarge(req, res, error);
       return sendJsonRpcError(res, 400, -32700, 'Parse error: Invalid JSON');
     }
     if (!(await isLegacyRequest(await toWebRequest(req, body), body)))

@@ -22,6 +22,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '@/index';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { Context } from '@/browser/context';
+import { SessionLog } from '@/browser/sessionLog';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
 import { makeTempDir, textOf, useChromiumBrowser } from '@tests/helpers/fixtures';
 
@@ -90,17 +91,16 @@ it.each([false, true])('renders URL parameters through real MCP without changing
     expect(await fs.readFile(reportPath, 'utf8')).toContain('synthetic-query-secret');
     expect(JSON.stringify(audit)).toContain(pathToFileURL(reportPath).href);
 
-    await vi.waitFor(async () => {
-      const files = await fs.readdir(folder, { recursive: true });
-      const sessionFiles = files.filter(file => file.endsWith('session.md') || file.endsWith('.snapshot.yml'));
-      expect(sessionFiles.some(file => file.endsWith('.snapshot.yml'))).toBe(true);
-      const text = (await Promise.all(sessionFiles.map(file => fs.readFile(path.join(folder, file), 'utf8')))).join('\n');
-      expect(text).toContain('browser_navigate');
-      expect(text).toContain('REDACTED');
-      expect(text).toContain('c%6Fde=synthetic-encoded-secret');
-      for (const secret of ['synthetic-query-secret', 'synthetic-fragment-secret', 'synthetic-link-secret'])
-        expect(text).not.toContain(secret);
-    }, { timeout: 5000 });
+    await SessionLog.flushAll();
+    const files = await fs.readdir(folder, { recursive: true });
+    const sessionFiles = files.filter(file => file.endsWith('session.md') || file.endsWith('.snapshot.yml'));
+    expect(sessionFiles.some(file => file.endsWith('.snapshot.yml'))).toBe(true);
+    const text = (await Promise.all(sessionFiles.map(file => fs.readFile(path.join(folder, file), 'utf8')))).join('\n');
+    expect(text).toContain('browser_navigate');
+    expect(text).toContain('REDACTED');
+    expect(text).toContain('c%6Fde=synthetic-encoded-secret');
+    for (const secret of ['synthetic-query-secret', 'synthetic-fragment-secret', 'synthetic-link-secret'])
+      expect(text).not.toContain(secret);
   }
 });
 
@@ -162,13 +162,8 @@ it.each([false, true])('reports an externally closed current tab once even after
 });
 
 it('bounds queued current-tab closure notices and reports the omitted count once', async () => {
-  const browserContext = await browser.get().newContext();
-  onTestFinished(() => browserContext.close().catch(() => {}));
-  let active = await browserContext.newPage();
-  const server = await createConnection({ timeouts: { settle: 0 } }, async () => browserContext);
-  const client = new Client({ name: 'bounded-tab-closures-fixture', version: '1' });
-  onTestFinished(() => client.close().catch(() => {}));
-  await client.connect(new InProcessTransport(server));
+  const { browserContext, client, pages } = await closureFixture(1);
+  let active = pages[0];
 
   const list = () => client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } });
   expect(textOf(await list())).toContain('(current)');
@@ -186,22 +181,11 @@ it('bounds queued current-tab closure notices and reports the omitted count once
 });
 
 it.each([0, 1, 2])('reports only the selected tab when the whole browser context closes outside the session (selected: %i)', async selected => {
-  const browserContext = await browser.get().newContext();
-  onTestFinished(() => browserContext.close().catch(() => {}));
-  const names = ['first', 'second', 'third'];
-  for (const name of names)
-    await (await browserContext.newPage()).goto(`about:blank?tab=${name}`);
-  const server = await createConnection({ timeouts: { settle: 0 } }, async () => browserContext);
-  const client = new Client({ name: 'context-close-fixture', version: '1' });
-  onTestFinished(() => client.close().catch(() => {}));
-  await client.connect(new InProcessTransport(server));
-
-  const selection = await client.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: selected } });
-  expect(textOf(selection)).toContain(`(current) [] (about:blank?tab=${names[selected]})`);
+  const { browserContext, tabs, closures } = await closureFixture(3);
+  expect(await tabs('select', selected)).toContain(`(current) [] (about:blank?tab=${selected})`);
   await browserContext.close();
 
-  const notices = textOf(await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } }));
-  expect(notices.match(/Current tab was closed: .*/g)).toEqual([`Current tab was closed: about:blank?tab=${names[selected]}`]);
+  expect(closures(await tabs('list'))).toEqual([`Current tab was closed: about:blank?tab=${selected}`]);
 });
 
 async function closureFixture(tabCount: number, config: Parameters<typeof createConnection>[0] = {}) {

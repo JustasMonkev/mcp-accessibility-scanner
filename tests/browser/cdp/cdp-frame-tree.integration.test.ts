@@ -17,7 +17,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -25,12 +24,12 @@ import { chromium } from 'playwright-core';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { runAxeScan } from '@/tools/audits/axe';
+import { forwarder } from '@tests/browser/cdp/fixtures';
+import { startHttpServer } from '@tests/helpers/fixtures';
 
 it.each(['endpoint', 'launch'] as const)('characterizes the top document when attaching through %s to a preloaded frame tree (#42955)', async mode => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-cdp-frame-tree-'));
-  let origin: string;
   let ready = false;
-  const server = http.createServer((request, response) => {
+  const { origin, close } = await startHttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     const url = new URL(origin);
     url.hostname = 'localhost';
@@ -52,15 +51,11 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
         response.end();
     }
   });
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-cdp-frame-tree-'));
   let child: ReturnType<typeof spawn> | undefined;
   let attached: Awaited<ReturnType<ReturnType<typeof contextFactory>['createContext']>> | undefined;
   let closeRequested = false;
   try {
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected TCP server');
-    origin = `http://127.0.0.1:${address.port}`;
     // Launch without a Playwright connection: the missing parent frame must
     // already exist before the first attach to reproduce the upstream report.
     child = spawn(chromium.executablePath(), [
@@ -79,16 +74,9 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
     ]));
     // The launch fixture forwards to the already-preloaded disposable browser.
     // The factory owns the forwarder; only this test owns the browser process.
-    const forwarder = `const net = require('node:net');
-      net.createServer(socket => {
-        const upstream = net.connect(${port}, '127.0.0.1');
-        socket.pipe(upstream).pipe(socket);
-        socket.on('error', () => upstream.destroy());
-        upstream.on('error', () => socket.destroy());
-      }).listen(Number(process.argv[1]), '127.0.0.1');`;
     const config = await resolveConfig({ browser: mode === 'endpoint'
       ? { cdpEndpoint: endpoint, cdpTimeout: 5000 }
-      : { cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}'], startupTimeoutMs: 10000 }, cdpTimeout: 5000 },
+      : { cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', String(port)], startupTimeoutMs: 10000 }, cdpTimeout: 5000 },
     });
     attached = await contextFactory(config).createContext({}, new AbortController().signal);
     const context = attached.browserContext;
@@ -143,8 +131,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
           child.kill('SIGKILL');
         await exited;
       }
-      server.closeAllConnections();
-      await new Promise<void>(resolve => server.close(() => resolve()));
+      await close();
       await fs.rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
   }

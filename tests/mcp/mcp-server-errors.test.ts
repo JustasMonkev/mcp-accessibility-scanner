@@ -35,31 +35,26 @@ describe('mcp server error mapping', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it('maps ProtocolError to protocol rejections and ordinary errors to isError results', async () => {
-    const protocolBackend = {
-      initialize: vi.fn(async () => undefined),
-      listTools: vi.fn(async () => []),
-      callTool: vi.fn(async () => { throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Tool "missing_tool" not found'); }),
-    };
-    const { client: protocolClient } = await connectInProcessClient(protocolBackend);
-    await expect(protocolClient.callTool({ name: 'missing_tool', arguments: {} }))
+    const { client } = await connectInProcessClient({
+      listTools: async () => [],
+      callTool: async name => {
+        if (name === 'missing_tool')
+          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Tool "missing_tool" not found');
+        throw new Error('tool execution exploded');
+      },
+    });
+    await expect(client.callTool({ name: 'missing_tool', arguments: {} }))
         .rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
 
-    const errorBackend = {
-      initialize: vi.fn(async () => undefined),
-      listTools: vi.fn(async () => []),
-      callTool: vi.fn(async () => { throw new Error('tool execution exploded'); }),
-    };
-    const { client: errorClient } = await connectInProcessClient(errorBackend);
-    const result = await errorClient.callTool({ name: 'some_tool', arguments: {} });
+    const result = await client.callTool({ name: 'some_tool', arguments: {} });
     expect(result.isError).toBe(true);
-    expect(textOf(result as { content?: { type: string; text?: string }[] })).toContain('tool execution exploded');
+    expect(textOf(result)).toContain('tool execution exploded');
   });
 
   it('exposes server title and instructions to the client', async () => {
     const backend = { initialize: vi.fn(async () => undefined), listTools: vi.fn(async () => []), callTool: vi.fn(async () => ({ content: [] })) };
     const server = createServer('Test', '1.0.0', backend, false, { title: 'Test Title', instructions: 'Use the tools wisely.' });
     const client = new Client({ name: 'test-client', version: '1.0.0' });
-    client.setRequestHandler('ping', () => ({}));
     onTestFinished(() => client.close().catch(() => {}));
     await client.connect(new InProcessTransport(server));
     expect(client.getInstructions()).toBe('Use the tools wisely.');
@@ -113,15 +108,15 @@ describe('mcp server error mapping', () => {
   }, 10_000);
 
   it('keeps disabled heartbeats off and passes only a valid positive timeout to a ping', async () => {
-    const blank = fc.constantFrom('', ' ', '\t');
-    await fc.assert(fc.asyncProperty(fc.oneof(fc.integer({ min: -10, max: 90000 }).map(String), blank, fc.constant('not-a-timeout')), async configured => {
+    const numeric = fc.integer({ min: -10, max: 90000 }).map(timeout => [String(timeout), timeout] as const);
+    const fallback = fc.constantFrom('', ' ', '\t', 'not-a-timeout', 'Infinity').map(text => [text, 5000] as const);
+    await fc.assert(fc.asyncProperty(fc.oneof(numeric, fallback), async ([configured, timeout]) => {
       vi.stubEnv('PLAYWRIGHT_MCP_PING_TIMEOUT_MS', configured);
       const backend = { initialize: async () => {}, listTools: async () => [], callTool: async () => ({ content: [] }) };
       const { client, server } = await connectHeartbeatClient(backend, () => ({}), false);
       const request = vi.spyOn(server, 'request');
       try {
         await client.callTool({ name: 'some_tool', arguments: {} });
-        const timeout = configured.trim() && Number.isFinite(Number(configured)) ? Number(configured) : 5000;
         if (timeout <= 0)
           expect(request).not.toHaveBeenCalled();
         else
@@ -129,6 +124,6 @@ describe('mcp server error mapping', () => {
       } finally {
         await client.close();
       }
-    }), { numRuns: 24, examples: [['0'], ['  '], ['120000']] });
+    }), { numRuns: 24, examples: [[['0', 0]], [['-1', -1]], [['  ', 5000]], [['120000', 120000]]] });
   });
 });

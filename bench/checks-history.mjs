@@ -3,16 +3,14 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const root = resolve(import.meta.dirname, '..');
 const checks = {
   'pinned-deps': 'scripts/check-pinned-deps.mjs',
   'runtime-deps': 'scripts/check-runtime-deps.mjs',
   'deps-list': 'scripts/check-deps-list.mjs',
 };
-const inputs = ['src', 'tsconfig.json', 'package.json'];
 
 const options = parseArgs(process.argv.slice(2));
 const workspace = mkdtempSync(join(tmpdir(), 'checks-history-'));
@@ -40,12 +38,16 @@ function parseChange(line) {
 }
 
 async function checkTree(commit) {
-  const directory = join(workspace, commit);
-  mkdirSync(directory);
-  const present = inputs.filter(path => git(['ls-tree', '--name-only', commit, path]).trim());
+  const present = git(['ls-tree', '--name-only', commit, '--', 'src', 'tsconfig.json']).split('\n');
   if (!present.includes('src') || !present.includes('tsconfig.json'))
     return { skipped: 'no src/ or tsconfig.json' };
-  execFileSync('sh', ['-c', `git -C "${root}" archive ${commit} ${present.join(' ')} | tar -x -C "${directory}"`]);
+  // Today's checks also inspect nested manifests and files imported from outside src/.
+  const directory = join(workspace, commit);
+  const archive = join(workspace, `${commit}.tar`);
+  mkdirSync(directory);
+  git(['archive', '--output', archive, commit]);
+  execFileSync('tar', ['-xf', archive, '-C', directory]);
+  rmSync(archive);
   const tree = {};
   for (const [name, script] of Object.entries(checks))
     tree[name] = await runCheck(join(root, script), directory);
@@ -115,7 +117,7 @@ async function runPool(items, size, work) {
     while (next < items.length)
       await work(items[next++]);
   };
-  await Promise.all(Array.from({ length: size }, worker));
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
 }
 
 function git(args) {
@@ -126,14 +128,19 @@ function parseArgs(args) {
   const parsed = { range: 'origin/main', out: undefined, jobs: 4 };
   for (let index = 0; index < args.length; index += 2) {
     const [flag, value] = [args[index], args[index + 1]];
-    if (flag === '--range')
+    if (!value?.trim() || value.startsWith('--'))
+      throw new Error(`${flag} needs a value`);
+    if (flag === '--range') {
       parsed.range = value;
-    else if (flag === '--out')
+    } else if (flag === '--out') {
       parsed.out = value;
-    else if (flag === '--jobs')
+    } else if (flag === '--jobs') {
       parsed.jobs = Number(value);
-    else
+      if (!Number.isSafeInteger(parsed.jobs) || parsed.jobs < 1)
+        throw new Error('--jobs must be a positive safe integer');
+    } else {
       throw new Error(`Unknown option ${flag}. Usage: node bench/checks-history.mjs [--range <rev-range>] [--out <file>] [--jobs <n>]`);
+    }
   }
   return parsed;
 }

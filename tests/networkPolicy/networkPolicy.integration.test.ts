@@ -15,22 +15,21 @@
  */
 
 import http from 'node:http';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '@/index';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
 import { once } from 'node:events';
 import { chromium, type Browser } from 'playwright-core';
 import { WebSocketServer } from 'ws';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 import { resolveConfig } from '@/config';
+import { makeTempDir } from '@tests/helpers/fixtures';
 import { ensureNetworkPolicyRoutes } from '@/networkPolicy';
 
 let browser: Browser;
 let allowed: string;
 let blocked: string;
+let middleHits = 0;
 const hits: string[] = [];
 const blockedServer = http.createServer((request, response) => {
   hits.push(request.url!);
@@ -48,6 +47,7 @@ const allowedServer = http.createServer(async (request, response) => {
     response.writeHead(302, { location: `${allowed}/middle` });
     response.end();
   } else if (origin.pathname === '/middle') {
+    middleHits++;
     response.writeHead(307, { location: `${blocked}/final` });
     response.end();
   } else if (origin.pathname === '/post') {
@@ -140,25 +140,31 @@ it.each(['allowlist', 'blocklist'] as const)('enforces %s across redirect hops, 
   }
 });
 
-it.each([true, false])('enforces redirect restrictions through MCP with isolated=%s', async isolated => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'network-policy-'));
+async function createPolicyClient(isolated: boolean) {
+  const directory = await makeTempDir('network-policy-');
   const server = await createConnection({
     browser: { browserName: 'chromium', isolated, userDataDir: directory, launchOptions: { channel: 'chromium', headless: true } },
     network: { blockedOrigins: [new URL(blocked).host] },
   });
   const client = new Client({ name: 'network-policy-test', version: '1' });
-  try {
-    await client.connect(new InProcessTransport(server));
-    hits.length = 0;
-    const result = await client.callTool({ name: 'browser_navigate', arguments: { url: `${allowed}/redirect` } });
-    expect(result.isError).toBe(true);
-    expect(hits).toEqual([]);
-  } finally {
+  onTestFinished(async () => {
     await client.callTool({ name: 'browser_close', arguments: {} }).catch(() => {});
     await client.close();
     await server.close();
-    await fs.rm(directory, { recursive: true, force: true });
-  }
+  });
+  await client.connect(new InProcessTransport(server));
+  return client;
+}
+
+it.each([true, false])('enforces redirect restrictions through MCP with isolated=%s', async isolated => {
+  const client = await createPolicyClient(isolated);
+  hits.length = 0;
+  const beforeRedirect = middleHits;
+  const result = await client.callTool({ name: 'browser_navigate', arguments: { url: `${allowed}/redirect` } });
+  expect(middleHits).toBeGreaterThan(beforeRedirect);
+  expect(result.isError).toBe(true);
+  expect(result.content).toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('ERR_BLOCKED_BY_CLIENT') }));
+  expect(hits).toEqual([]);
 });
 
 it('characterizes the documented worker-WebSocket limitation of page routing', async () => {
@@ -240,34 +246,21 @@ it('filters redirect destinations from a verified out-of-process iframe', async 
 });
 
 it.each([true, false])('blocks existing-page HTTP requests through MCP with isolated=%s', async isolated => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'network-policy-existing-'));
-  const server = await createConnection({
-    browser: { browserName: 'chromium', isolated, userDataDir: directory, launchOptions: { channel: 'chromium', headless: true } },
-    network: { blockedOrigins: [new URL(blocked).host] },
-  });
-  const client = new Client({ name: 'network-existing-test', version: '1' });
-  try {
-    await client.connect(new InProcessTransport(server));
-    const navigated = await client.callTool({ name: 'browser_navigate', arguments: { url: allowed } });
-    expect(navigated.isError).not.toBe(true);
-    hits.length = 0;
-    const evaluated = await client.callTool({ name: 'browser_evaluate', arguments: {
-      function: `async () => {
-        const allowed = await fetch(${JSON.stringify(allowed)} + '/echo').then(response => response.ok);
-        await fetch(${JSON.stringify(blocked)} + '/existing-page').catch(() => {});
-        await fetch(${JSON.stringify(allowed)} + '/redirect').catch(() => {});
-        return allowed;
-      }`,
-    } });
-    expect(evaluated.isError).not.toBe(true);
-    expect(evaluated.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'text', text: expect.stringContaining('### Result\ntrue') })]));
-    expect(hits).toEqual([]);
-  } finally {
-    await client.callTool({ name: 'browser_close', arguments: {} }).catch(() => {});
-    await client.close();
-    await server.close();
-    await fs.rm(directory, { recursive: true, force: true });
-  }
+  const client = await createPolicyClient(isolated);
+  const navigated = await client.callTool({ name: 'browser_navigate', arguments: { url: allowed } });
+  expect(navigated.isError).not.toBe(true);
+  hits.length = 0;
+  const evaluated = await client.callTool({ name: 'browser_evaluate', arguments: {
+    function: `async () => {
+      const allowed = await fetch(${JSON.stringify(allowed)} + '/echo').then(response => response.ok);
+      await fetch(${JSON.stringify(blocked)} + '/existing-page').catch(() => {});
+      await fetch(${JSON.stringify(allowed)} + '/redirect').catch(() => {});
+      return allowed;
+    }`,
+  } });
+  expect(evaluated.isError).not.toBe(true);
+  expect(evaluated.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'text', text: expect.stringContaining('### Result\ntrue') })]));
+  expect(hits).toEqual([]);
 });
 
 

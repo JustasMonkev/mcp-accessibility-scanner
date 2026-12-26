@@ -15,7 +15,7 @@
  */
 
 import fc from 'fast-check';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Context } from '@/browser/context';
 import { Response } from '@/response';
 import { allTools } from '@/tools';
@@ -37,15 +37,18 @@ describe('Context', () => {
   });
 
   describe('isRunningTool', () => {
+    const inCall = <T>(context: Context, name: string, work: () => Promise<T>) => {
+      const end = context.beginToolCall(name);
+      return context.runToolCall(end, work).finally(end);
+    };
+
     it('uses only an unambiguous open tab from the call after a tab switch', async () => {
       const context = openContext();
       const first = await context.newTab();
       const second = await context.newTab();
       const unrelated = await context.newTab();
-      for (const tab of context.tabs()) {
-        tab.page.bringToFront = vi.fn().mockResolvedValue(undefined);
+      for (const tab of context.tabs())
         tab.page.isClosed = () => false;
-      }
       const end = context.beginToolCall('browser_wait_for');
       expect(context.currentTab(end)).toBeUndefined();
       await context.runToolCall(end, () => context.selectTab(0));
@@ -117,16 +120,11 @@ describe('Context', () => {
 
     it('rejects another context\'s call on a claimed page (including cold attach), except answering a dialog', async () => {
       const page = createMockPage();
-      page.bringToFront = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.pages.mockReturnValue([page]);
       const owner = openContext({ modalStateTools: [dialogTool] });
       const other = openContext({ modalStateTools: [dialogTool] });
       await owner.ensureTab();
       await other.ensureTab();
-      const inCall = <T>(context: Context, name: string, work: () => Promise<T>) => {
-        const end = context.beginToolCall(name);
-        return context.runToolCall(end, work).finally(end);
-      };
 
       const claim = owner.claimPage('scan_page_matrix', page);
       await expect(inCall(other, 'browser_emulate_media', async () => other.currentTabOrDie())).rejects.toThrow('Tool "browser_emulate_media" is busy because "scan_page_matrix", started by another client sharing this browser, requires exclusive access to this page');
@@ -163,17 +161,12 @@ describe('Context', () => {
           for (const page of pages)
             page[setter].mockClear();
           const claim = owner.claimPage('scan_page_matrix', pages[index]);
-          const update = () => {
-            const release = other.beginToolCall(name);
-            return other.runToolCall(release, () => tool.handle(other, { timeout }, new Response(other, name, { timeout }))).finally(release);
-          };
+          const update = () => inCall(other, name, () => tool.handle(other, { timeout }, new Response(other, name, { timeout })));
           await expect(update()).rejects.toThrow('requires exclusive access to this page');
           for (const page of pages)
             expect(page[setter]).not.toHaveBeenCalled();
-          if (index !== 0) {
-            const release = other.beginToolCall('browser_emulate_media');
-            await other.runToolCall(release, async () => other.currentTabOrDie()).finally(release);
-          }
+          if (index !== 0)
+            await inCall(other, 'browser_emulate_media', async () => other.currentTabOrDie());
           claim.release();
           await update();
           for (const page of pages)

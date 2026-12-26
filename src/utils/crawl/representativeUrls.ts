@@ -111,7 +111,8 @@ function solveNode(node: TreeNode, k: number, spend: SpendBudget) {
     return;
   }
   if (!node.terminal.length && node.children.size === 1 && node.size > 1) {
-    node.best = node.children.values().next().value?.best ?? unsolved;
+    const [child] = node.children.values();
+    node.best = child.best;
     return;
   }
   const nodeParts = parts(node);

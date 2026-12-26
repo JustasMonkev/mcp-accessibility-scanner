@@ -4,6 +4,16 @@ import * as axe from '@/tools/audits/axe';
 import { createAxeResult } from '@tests/tools/audits/axeFixtures';
 import { createHarness, mockCleanScan, tool, parseParams, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
+function recordScannedUrls() {
+  const urls: string[] = [];
+  vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
+    const url = page.url();
+    urls.push(url);
+    return createAxeResult(url, []);
+  });
+  return urls;
+}
+
 describe('audit_site crawl scope and strategies', () => {
   let writeFileSpy: ReturnType<typeof resetAuditSiteMocks>;
 
@@ -16,11 +26,13 @@ describe('audit_site crawl scope and strategies', () => {
     params: Record<string, unknown>,
     options: Parameters<typeof createHarness>[1] = {},
   ) {
+    writeFileSpy.mockClear();
     const harness = createHarness(links, options);
-    mockCleanScan();
+    const scan = mockCleanScan().mockClear();
     await tool.handle(harness.context, parseParams(params), harness.response);
-    const report = JSON.parse(String(writeFileSpy.mock.lastCall![1]));
-    return { ...harness, report, crawledUrls: report.pages.map((page: { url: string }) => page.url) as string[] };
+    expect(writeFileSpy).toHaveBeenCalledExactlyOnceWith('/tmp/audit-site.json', expect.any(String), 'utf-8');
+    const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
+    return { ...harness, scan, report, crawledUrls: report.pages.map((page: { url: string }) => page.url) as string[] };
   }
 
   it('respects BFS maxPages, maxDepth, skipped batch counts, and link normalization/filtering', async () => {
@@ -47,10 +59,7 @@ describe('audit_site crawl scope and strategies', () => {
       'https://example.com/keep/': [],
     }, { maxPages: 5 });
     expect(normalized.context.outputFile).toHaveBeenCalled();
-    expect(writeFileSpy).toHaveBeenCalledWith('/tmp/audit-site.json', expect.any(String), 'utf-8');
-    expect(normalized.crawledUrls.filter(url => url === 'https://example.com/keep/')).toHaveLength(1);
-    expect(normalized.crawledUrls).not.toContain('https://example.com/logout');
-    expect(normalized.crawledUrls).not.toContain('https://external.example.org/path');
+    expect(normalized.crawledUrls).toEqual([root, root + 'keep/']);
   });
 
   it('deduplicates tracking and fragment variants without conflating distinct listed routes', async () => {
@@ -78,6 +87,7 @@ describe('audit_site crawl scope and strategies', () => {
 
   it.each([
     { reachedUrl: 'https://outside.example/landing', includeSubdomains: false },
+    { reachedUrl: 'https://example.com:9443/landing', includeSubdomains: false },
     { reachedUrl: 'https://sub.example.com/landing', includeSubdomains: false },
     { reachedUrl: 'http://sub.example.com/landing', includeSubdomains: true },
     { reachedUrl: 'https://example.com/logout', includeSubdomains: false },
@@ -96,11 +106,7 @@ describe('audit_site crawl scope and strategies', () => {
           setCurrentUrl(reachedUrl);
       });
     }
-    const scannedUrls: string[] = [];
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
-      scannedUrls.push(page.url());
-      return createAxeResult(page.url(), []);
-    });
+    const scannedUrls = recordScannedUrls();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ maxPages: 5, maxDepth: 2, includeSubdomains, waitAfterNavigationMs: duringSettling ? 100 : 0 }), response);
 
@@ -125,14 +131,11 @@ describe('audit_site crawl scope and strategies', () => {
   it.each([
     { reachedUrl: 'https://example.com/landing', sameOriginOnly: true, includeSubdomains: false },
     { reachedUrl: 'https://sub.example.com/landing', sameOriginOnly: true, includeSubdomains: true },
+    { reachedUrl: 'https://example.com:9443/landing', sameOriginOnly: true, includeSubdomains: true },
     { reachedUrl: 'https://outside.example/landing', sameOriginOnly: false, includeSubdomains: false },
   ])('audits an allowed redirect to $reachedUrl', async ({ reachedUrl, sameOriginOnly, includeSubdomains }) => {
     const { response } = createHarness({ [reachedUrl]: ['https://example.com/child'] }, { redirectMap: { 'https://example.com/': reachedUrl } });
-    const scannedUrls: string[] = [];
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
-      scannedUrls.push(page.url());
-      return createAxeResult(page.url(), []);
-    });
+    const scannedUrls = recordScannedUrls();
 
     await tool.handle(response.context, tool.schema.inputSchema.parse({ maxPages: 2, maxDepth: 1, sameOriginOnly, includeSubdomains, waitAfterNavigationMs: 0 }), response);
 
@@ -239,10 +242,17 @@ describe('audit_site crawl scope and strategies', () => {
       name: 'applies waitAfterNavigationMs before each scan',
       links: { 'https://example.com/': ['https://example.com/next'], 'https://example.com/next': [] },
       params: { maxPages: 10, maxDepth: 1, waitAfterNavigationMs: 3000 },
-      check: ({ crawlTab }) => {
+      check: ({ crawlTab, scan }) => {
+        expect(crawlTab.navigate).toHaveBeenCalledTimes(2);
         expect(crawlTab.waitForTimeout).toHaveBeenCalledTimes(2);
-        expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(1, 3000);
-        expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(2, 3000);
+        expect(scan).toHaveBeenCalledTimes(2);
+        for (const index of [0, 1]) {
+          expect(crawlTab.waitForTimeout).toHaveBeenNthCalledWith(index + 1, 3000);
+          const wait = crawlTab.waitForTimeout.mock.invocationCallOrder[index];
+          expect(crawlTab.navigate.mock.invocationCallOrder[index]).toBeLessThan(wait);
+          expect(wait).toBeLessThan(scan.mock.invocationCallOrder[index]);
+        }
+        expect(scan.mock.invocationCallOrder[0]).toBeLessThan(crawlTab.navigate.mock.invocationCallOrder[1]);
       },
     },
     {

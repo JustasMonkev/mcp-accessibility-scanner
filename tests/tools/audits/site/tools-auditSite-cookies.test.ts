@@ -65,7 +65,7 @@ describe('audit_site session cookie loss', () => {
   });
 
   it('scopes the cookie baseline to the crawled URLs', async () => {
-    const { context, response, cookiesMock } = createHarness({}, {
+    const { context, response, cookiesMock, crawlTab } = createHarness({}, {
       cookiesForUrl: () => [{ name: 'sid' }],
     });
     mockCleanScan();
@@ -77,7 +77,9 @@ describe('audit_site session cookie loss', () => {
       maxDepth: 0,
     }), response);
 
-    expect(cookiesMock).toHaveBeenCalledWith(['https://example.com/dashboard', 'https://example.com/profile']);
+    expect(cookiesMock.mock.calls[0][0]).toBeUndefined();
+    expect(cookiesMock).toHaveBeenNthCalledWith(2, ['https://example.com/dashboard', 'https://example.com/profile']);
+    expect(cookiesMock.mock.invocationCallOrder[1]).toBeLessThan(crawlTab.navigate.mock.invocationCallOrder[0]);
   });
 
   // An aborted navigation never leaves the previous page, so the URL asked for is the
@@ -147,7 +149,6 @@ describe('audit_site session cookie loss', () => {
       [app]: [logout],
       [logout]: [],
     }, {
-      redirectMap: path.endsWith('/') ? { [root + '/app']: app } : undefined,
       cookiesForUrl: url => url === logout ? [] : [{ name: 'app_sid', path }],
     });
     mockCleanScan();
@@ -168,23 +169,26 @@ describe('audit_site session cookie loss', () => {
     // snapshot. The discovered URLs must not adopt it into the baseline, or its
     // disappearance on /gone would be misreported as losing a cookie the
     // caller signed in with.
-    const { context, response } = createHarness({
-      'https://example.com/': ['https://example.com/app'],
-      'https://example.com/app': ['https://example.com/gone'],
-      'https://example.com/gone': [],
-    }, {
-      cookiesForUrl: url => url === 'about:blank' || url.endsWith('/gone') ? [] : [{ name: 'minted' }],
+    const root = 'https://example.com/';
+    const app = root + 'app';
+    const gone = root + 'gone';
+    // Keep loss checks active and force a scoped cookie read when /app is discovered.
+    const baseline = [{ name: 'sid' }, { name: 'app_sid', path: '/app' }];
+    const { context, response, cookiesMock } = createHarness({ [root]: [app], [app]: [gone] }, {
+      cookiesForUrl: url => url === root || url === app ? [...baseline, { name: 'minted' }] : baseline,
     });
     mockCleanScan();
 
     await tool.handle(context, parseParams({
-      startUrl: 'https://example.com/',
+      startUrl: root,
       maxPages: 5,
       maxDepth: 3,
       excludePathPatterns: [],
     }), response);
 
     const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
+    expect(report.pages).toMatchObject([root, app, gone].map(url => ({ url, status: 'scanned' })));
+    expect(cookiesMock).toHaveBeenCalledWith([app]);
     expect(report.sessionLosses).toEqual([]);
   });
 });

@@ -139,11 +139,10 @@ describe('Network Tools', () => {
     async function detail(
       requestOverrides: Record<string, unknown> = {},
       responseOverrides: Record<string, unknown> | null = {},
-      index = 1,
     ) {
       mockTab.requests = vi.fn().mockReturnValue(new Map([[1, makeEntry(requestOverrides, responseOverrides)]]));
       const result = new Response(mockContext, 'browser_network_request', {});
-      await detailTool.handle(mockContext, { index }, result);
+      await detailTool.handle(mockContext, { index: 1 }, result);
       return result;
     }
 
@@ -213,7 +212,7 @@ describe('Network Tools', () => {
 
     it('sorts headers by name and times out on a hanging response body', async () => {
       const sorted = (await detail({ allHeaders: async () => ({ zulu: '1', alpha: '2' }) })).result();
-      expect(sorted.indexOf('alpha: 2')).toBeLessThan(sorted.indexOf('zulu: 1'));
+      expect(sorted).toContain('\nalpha: 2\nzulu: 1\n');
 
       (mockTab as any).withPageStateTimeout = async (promise: Promise<unknown>, description: string) => {
         if (description.includes('body'))

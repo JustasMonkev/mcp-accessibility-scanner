@@ -27,6 +27,7 @@ import { Context } from '@/browser/context';
 import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
+import { readDevToolsPort, textOf } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL || 'chromium';
@@ -148,7 +149,7 @@ async function createHarness(ctx: TestContext) {
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 
-async function connect(harness: Harness, config: FullConfig, factory = contextFactory(config)) {
+async function connect(harness: Harness, config: FullConfig, factory: BrowserContextFactory = contextFactory(config)) {
   const client = new Client({ name: 'history-downloads-test', version: '1' });
   harness.clients.push(client);
   client.setRequestHandler('ping', () => ({}));
@@ -158,7 +159,8 @@ async function connect(harness: Harness, config: FullConfig, factory = contextFa
 
 async function call(client: Client, name: string, args = {}) {
   const result = await client.callTool({ name, arguments: args });
-  const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  expect(result.content).toBeInstanceOf(Array);
+  const text = textOf(result);
   expect(result.isError, text).not.toBe(true);
   return text;
 }
@@ -168,18 +170,6 @@ function linkRef(snapshot: string, name: string) {
   const ref = line?.match(/\[ref=([^\]]+)\]/)?.[1];
   expect(ref, snapshot).toBeDefined();
   return ref!;
-}
-
-// On Windows the browser can still hold DevToolsActivePort open while writing it
-// (EBUSY), or not have written the port yet, so read until a port is there.
-async function readDevToolsPort(profile: string, poll: TestContext['expect']['poll']) {
-  let port = '';
-  await poll(async () => {
-    port = await fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
-        .then(text => text.split('\n')[0].trim(), () => '');
-    return /^\d+$/.test(port);
-  }, { timeout: 10_000 }).toBe(true);
-  return port;
 }
 
 async function openHistoryBrowser(harness: Harness, mode: 'cdp' | 'launched') {
@@ -295,18 +285,13 @@ describe.concurrent('history and downloads', () => {
         } },
         outputDir, timeouts: { settle: 0 },
       });
-      const factory = contextFactory(config);
-      let context: BrowserContext | undefined;
-      const client = await connect(harness, config, {
-        createContext: async (...args) => {
-          const result = await factory.createContext(...args);
-          context = result.browserContext;
-          return result;
-        },
-      });
+      const { factory, launched } = trackedFactory(config);
+      const client = await connect(harness, config, factory);
       await call(client, 'browser_navigate', { url: `${origin}/downloads` });
-      const page = context!.pages()[0];
-      const browser = context!.browser()!;
+      expect(launched).toHaveLength(1);
+      const [context] = launched;
+      const page = context.pages()[0];
+      const browser = context.browser()!;
       process.stdout.write(JSON.stringify({ case: 'download', isolated, launch, browser: browser.version() }) + '\n');
       expect(await page.evaluate(() => localStorage.getItem('previousLaunch'))).toBe(!isolated && launch ? 'saved' : null);
       await page.evaluate(() => localStorage.setItem('previousLaunch', 'saved'));
@@ -332,23 +317,21 @@ describe.concurrent('history and downloads', () => {
       });
       const snapshot = await call(client, 'browser_snapshot');
       const clicked = await client.callTool({ name: 'browser_click', arguments: { element: 'Download file', ref: linkRef(snapshot, 'Download file') } });
-      const clickResult = clicked.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+      const clickResult = textOf(clicked);
       try {
         await harness.poll(() => savedFiles(outputDir), { timeout: 10_000 }).toEqual([
           expect.objectContaining({ bytes: downloadBytes }),
         ]);
         expect(clicked.isError, clickResult).not.toBe(true);
-        const afterSaveResult = await client.callTool({ name: 'browser_snapshot', arguments: {} });
-        const afterSave = textOf(afterSaveResult);
-        expect(afterSaveResult.isError, afterSave).not.toBe(true);
+        const afterSave = await call(client, 'browser_snapshot');
         expect(page.isClosed()).toBe(false);
         expect(browser.isConnected()).toBe(true);
         expect(afterSave).toContain('Download fixture');
         await client.ping();
       } catch (error) {
         process.stdout.write(JSON.stringify({ case: 'download-failure', isolated, launch, downloadEvents, downloadRequests,
-          pageClosed: page.isClosed(), browserConnected: context!.browser()!.isConnected(),
-          pages: context!.pages().map(candidate => candidate.url()), outputFiles: await fs.readdir(outputDir), clickResult }) + '\n');
+          pageClosed: page.isClosed(), browserConnected: browser.isConnected(),
+          pages: context.pages().map(candidate => candidate.url()), outputFiles: await fs.readdir(outputDir), clickResult }) + '\n');
         throw error;
       }
       await call(client, 'browser_close');
@@ -392,10 +375,6 @@ function trackedFactory(config: FullConfig) {
   };
 }
 
-function textOf(result: Awaited<ReturnType<Client['callTool']>>) {
-  return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-}
-
 async function savedFiles(outputDir: string) {
   const files = (await fs.readdir(outputDir)).filter(file => file.endsWith('.txt')).sort();
   return Promise.all(files.map(async file => ({ file, bytes: await fs.readFile(path.join(outputDir, file)) })));
@@ -414,17 +393,10 @@ async function nextDownloadFailure(client: Client, poll: TestContext['expect']['
   return { result: result!, text };
 }
 
-function watchUnhandledRejections() {
-  const reasons: unknown[] = [];
-  const listener = (reason: unknown) => reasons.push(reason);
-  process.on('unhandledRejection', listener);
-  return async (client: Client) => {
-    await call(client, 'browser_close');
-    // Node reports an unhandled rejection after the microtask queue drains.
-    await new Promise(resolve => setTimeout(resolve, 0));
-    process.off('unhandledRejection', listener);
-    return reasons;
-  };
+async function closeAndDrain(client: Client) {
+  await call(client, 'browser_close');
+  // Give Vitest a turn to report late rejections without installing process-wide listeners.
+  await new Promise(resolve => setTimeout(resolve, 0));
 }
 
 async function startSlowDownload(harness: Harness, client: Client) {
@@ -439,7 +411,6 @@ async function startSlowDownload(harness: Harness, client: Client) {
 describe.concurrent('interrupted downloads and idle relaunch', () => {
   it.for(['context', 'browser'] as const)('reports a named error when the %s is closed while a download is mid-save #230', { timeout: 60_000 }, async (closing, ctx) => {
     const harness = await createHarness(ctx);
-    const stopWatching = watchUnhandledRejections();
     const outputDir = path.join(harness.directory, 'downloads');
     const config = await persistentConfig(path.join(harness.directory, 'profile'), outputDir);
     // macOS full Chromium waits for Playwright's 30s kill deadline with a held download.
@@ -470,24 +441,22 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
     // Mid-drain tools are deliberately rejected. Wait for close, not a successful retry.
     await harness.poll(() => released.has(first), { timeout: 10_000 }).toBe(true);
     // Reported once: the failure is consumed, not repeated on every later response.
-    expect(textOf(await client.callTool({ name: 'browser_snapshot', arguments: {} }))).not.toContain('Failed to save download');
+    const followUp = await client.callTool({ name: 'browser_snapshot', arguments: {} });
+    expect(followUp.content).toBeInstanceOf(Array);
+    expect(textOf(followUp)).not.toContain('Failed to save download');
     await client.ping();
-    const navigated = await client.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/slow-downloads?id=${harness.slowId}` } });
-    expect(navigated.isError, textOf(navigated)).not.toBe(true);
+    await call(client, 'browser_navigate', { url: `${origin}/slow-downloads?id=${harness.slowId}` });
     const relaunched = launched.at(-1)!;
     expect(launched.length).toBeGreaterThan(1);
     expect(relaunched).not.toBe(first);
     expect(relaunched.browser()!.isConnected()).toBe(true);
-    const snapshotted = await client.callTool({ name: 'browser_snapshot', arguments: {} });
-    expect(snapshotted.isError, textOf(snapshotted)).not.toBe(true);
-    expect(textOf(snapshotted)).toContain('Slow download fixture');
+    expect(await call(client, 'browser_snapshot')).toContain('Slow download fixture');
     await client.ping();
-    expect(await stopWatching(client)).toEqual([]);
+    await closeAndDrain(client);
   });
 
   it('relaunches the same persistent profile after the idle release and saves exact bytes both times #230', async ctx => {
     const harness = await createHarness(ctx);
-    const stopWatching = watchUnhandledRejections();
     const profile = path.join(harness.directory, 'profile');
     const outputDir = path.join(harness.directory, 'downloads');
     const config = await persistentConfig(profile, outputDir, 1000);
@@ -528,19 +497,16 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
       { file: expect.stringMatching(/^second-.*\.txt$/), bytes: idleDownloads[1].bytes },
     ]);
     expect(clicked.isError, textOf(clicked)).not.toBe(true);
-    const afterSaveResult = await client.callTool({ name: 'browser_snapshot', arguments: {} });
-    const afterSave = textOf(afterSaveResult);
-    expect(afterSaveResult.isError, afterSave).not.toBe(true);
+    const afterSave = await call(client, 'browser_snapshot');
     expect(secondBrowser.isConnected()).toBe(true);
     expect(afterSave).toContain('Downloaded file second.txt');
     await client.ping();
-    expect(await stopWatching(client)).toEqual([]);
+    await closeAndDrain(client);
   }, 90_000);
 });
 
 it('holds the idle release while a download is still streaming, then releases and relaunches #230', async ctx => {
   const harness = await createHarness(ctx);
-  const stopWatching = watchUnhandledRejections();
   const profile = path.join(harness.directory, 'profile');
   const outputDir = path.join(harness.directory, 'downloads');
   const config = await persistentConfig(profile, outputDir, 500);
@@ -573,5 +539,5 @@ it('holds the idle release while a download is still streaming, then releases an
   expect(await launched[1].pages()[0].evaluate(() => localStorage.getItem('previousLaunch'))).toBe('saved');
   expect(await call(client, 'browser_snapshot')).toContain('Slow download fixture');
   await client.ping();
-  expect(await stopWatching(client)).toEqual([]);
+  await closeAndDrain(client);
 }, 90_000);

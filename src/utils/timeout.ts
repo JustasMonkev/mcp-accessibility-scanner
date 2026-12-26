@@ -15,7 +15,10 @@
  */
 
 async function raceTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout: (resolve: (value: T) => void, reject: (error: Error) => void) => void, signal?: AbortSignal): Promise<T> {
-  signal?.throwIfAborted();
+  if (signal?.aborted) {
+    void work.catch(() => {});
+    throw signal.reason;
+  }
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const timer = setTimeout(() => onTimeout(resolve, reject), timeoutMs);
   timer.unref?.();
@@ -63,10 +66,10 @@ export function sleep(milliseconds: number, signal?: AbortSignal): Promise<void>
   return signal ? rejectOnAbort(() => promise, signal).finally(() => clearTimeout(timer)) : promise;
 }
 
-export async function withConcurrency<T, R>(items: readonly T[], run: (item: T) => Promise<R>, concurrency = 4): Promise<R[]> {
+export async function withConcurrency<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
   let next = 0;
   const results: R[] = [];
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {
     while (next < items.length) {
       const index = next++;
       results[index] = await run(items[index]);

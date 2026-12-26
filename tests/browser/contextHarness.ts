@@ -26,6 +26,7 @@ export function createMockPage() {
   const page = new EventEmitter() as any;
   page.setDefaultNavigationTimeout = vi.fn();
   page.setDefaultTimeout = vi.fn();
+  page.bringToFront = vi.fn().mockResolvedValue(undefined);
   page.url = () => 'about:blank';
   return page;
 }

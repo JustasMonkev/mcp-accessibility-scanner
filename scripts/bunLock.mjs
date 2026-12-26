@@ -5,7 +5,9 @@ import { join } from 'node:path';
 // for a copy nested under eslint. A registry package's value is [`name@version`, registry, metadata, integrity];
 // other sources leave some of these out. The metadata object holds os, cpu and libc.
 export function parseBunLock(text) {
-  const { packages = {}, trustedDependencies } = JSON.parse(withoutTrailingCommas(text));
+  const { packages } = JSON.parse(withoutTrailingCommas(text));
+  if (!packages || typeof packages !== 'object' || Array.isArray(packages))
+    throw new Error('bun.lock packages must be an object');
   const entries = {};
   for (const [path, entry] of Object.entries(packages)) {
     if (!Array.isArray(entry) || typeof entry[0] !== 'string')
@@ -13,7 +15,7 @@ export function parseBunLock(text) {
     const [id, ...source] = entry;
     entries[path] = { id, metadata: source.find(item => item && typeof item === 'object') ?? {}, source };
   }
-  return { packages: entries, trustedDependencies };
+  return { packages: entries };
 }
 
 function withoutTrailingCommas(text) {
@@ -28,8 +30,14 @@ function withoutTrailingCommas(text) {
       continue;
     }
     closingBracket.lastIndex = index + 1;
-    if (character === ',' && closingBracket.test(text))
-      continue;
+    if (character === ',' && closingBracket.test(text)) {
+      // A comma in an otherwise empty container is not a trailing comma.
+      let previous = index - 1;
+      while (previous >= 0 && /\s/.test(text[previous]))
+        previous--;
+      if (text[previous] !== '{' && text[previous] !== '[')
+        continue;
+    }
     json += character;
     inString = character === '"';
   }

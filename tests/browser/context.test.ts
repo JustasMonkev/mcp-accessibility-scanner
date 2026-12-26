@@ -24,7 +24,6 @@ import { Response } from '@/response';
 import { allTools } from '@/tools';
 import { toolByName } from '@tests/helpers/tool';
 import type { BrowserContextFactory, ContextHandle } from '@/browser/browserContextFactory';
-import { EventEmitter } from 'events';
 import { createMockBrowserContext, createMockPage, mockContextHandle } from '@tests/browser/contextHarness';
 
 describe('closePage', () => {
@@ -100,10 +99,6 @@ describe('Context', () => {
     const close = vi.fn().mockResolvedValue(undefined);
     vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close, ...extra });
     return close;
-  };
-  const drainMicrotasks = async () => {
-    for (let i = 0; i < 10; i++)
-      await Promise.resolve();
   };
 
   beforeEach(async () => {
@@ -202,7 +197,6 @@ describe('Context', () => {
         const pages = Array.from({ length: count }, () => {
           const page = createMockPage();
           let closed = false;
-          page.bringToFront = vi.fn(async () => {});
           page.isClosed = () => closed;
           page.close = vi.fn(async () => { closed = true; page.emit('close', page); });
           return page;
@@ -214,13 +208,16 @@ describe('Context', () => {
           if (action === 'select')
             expect(context.currentTab()?.page).toBe(pages[index]);
           expect(context.tabs().map(tab => tab.page)).toEqual(pages.filter((_, i) => action === 'select' || i !== index));
-          for (const [i, page] of pages.entries())
+          for (const [i, page] of pages.entries()) {
             expect(page.close).toHaveBeenCalledTimes(action === 'close' && i === index ? 1 : 0);
+            if (action === 'select')
+              expect(page.bringToFront).toHaveBeenCalledTimes(i === index ? 1 : 0);
+          }
           expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
         } finally {
           await context.dispose();
         }
-      }), { numRuns: 24, examples: [[[2, 1], 'close']] });
+      }), { numRuns: 24, examples: [[[2, 1], 'close'], [[2, 1], 'select']] });
     });
 
     it.each([
@@ -255,7 +252,7 @@ describe('Context', () => {
       await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
       const controller = new AbortController();
       const closing = backend.callTool('browser_tabs', { action: 'close', index: 0 }, {
-        signal: controller.signal, requestId: 1, sendNotification: async () => {},
+        signal: controller.signal, sendNotification: async () => {},
       });
 
       await started.promise;
@@ -288,8 +285,7 @@ describe('Context', () => {
       expect(context.hasPendingDownloads()).toBe(true);
 
       const closing = context.closeBrowserContext();
-      await drainMicrotasks();
-      expect(closeStarting).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(closeStarting).toHaveBeenCalledOnce());
       expect(close).not.toHaveBeenCalled();
       await expect(context.newTab()).rejects.toThrow('Another browser context is being closed');
 
@@ -313,7 +309,7 @@ describe('Context', () => {
       context.trackPendingDownload(download.promise);
       const disposing = context.dispose();
       if (mode === 'settles') {
-        await drainMicrotasks();
+        await new Promise(resolve => setImmediate(resolve));
         expect(close).not.toHaveBeenCalled();
         download.resolve();
       } else {
@@ -343,9 +339,7 @@ describe('Context', () => {
       expect(context.takeDownloadErrors()).toEqual([]);
 
       // Reports a failed save on an error response even after its tab closed.
-      const page = Object.assign(new EventEmitter(), {
-        setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'https://fixture.local/',
-      });
+      const page = Object.assign(createMockPage(), { url: () => 'https://fixture.local/' });
       mockBrowserContext.newPage = vi.fn(async () => { mockBrowserContext.emit('page', page); return page; });
       await context.newTab();
       vi.spyOn(context, 'outputFile').mockResolvedValue('/tmp/not-created.txt');
@@ -371,7 +365,7 @@ describe('Context', () => {
 
   describe('shared context observers', () => {
     it('removes its page observers and tab wrappers from the context on close', async () => {
-      const context = openContext({ config: { timeouts: {} } as any });
+      const context = openContext();
       const page = createMockPage();
       mockBrowserContext.newPage = vi.fn(async () => { mockBrowserContext.emit('page', page); return page; });
       await context.newTab();

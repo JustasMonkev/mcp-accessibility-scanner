@@ -13,7 +13,7 @@ import { canLaunchBundledChromium } from '@tests/helpers/chromium';
 import { connectInProcessClient, makeTempDir, startHttpServer, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 // Uses the real playwright-core: the unit tests mock its trace viewer, which hid a broken call (#453).
-describe.skipIf(!await canLaunchBundledChromium())('--save-trace in a real browser', () => {
+describe.skipIf(!await canLaunchBundledChromium() || !await canLaunchBundledChromium('chromium'))('--save-trace in a real browser', () => {
   const viewer = useChromiumBrowser();
 
   async function viewerActions(url: string) {

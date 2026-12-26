@@ -54,9 +54,10 @@ describe('exact-name tool policy', () => {
     const blockedTools = ['browser_navigate', 'audit_site', 'audit_keyboard_operation', 'audit_form_validation', 'browser_session_open', 'browser_session_close', 'browser_pdf_save', 'browser_install'];
     const config = await resolveConfig({ capabilities: ['pdf', 'core-install'], allowedTools: blockedTools, blockedTools });
     const backend = new BrowserServerBackend(config, unusedFactory);
-    expect(names(await backend.listTools())).toContain('browser_snapshot');
+    const listed = names(await backend.listTools());
+    expect(listed).toContain('browser_snapshot');
     for (const name of blockedTools) {
-      expect(names(await backend.listTools())).not.toContain(name);
+      expect(listed).not.toContain(name);
       // Denial must precede argument parsing, session lookup and browser work.
       await expect(backend.callTool(name, { browserSessionId: 'unknown' })).rejects.toMatchObject({
         code: ProtocolErrorCode.InvalidParams, message: expect.stringContaining('not found'),
@@ -134,7 +135,6 @@ describe('server instructions follow the tool policy', () => {
   it('is what createConnection publishes at initialization', async () => {
     const server = await createConnection({ blockedTools: ['browser_navigate', 'audit_site', 'browser_session_open'] });
     const client = new Client({ name: 'instructions-test', version: '1' });
-    client.setRequestHandler('ping', () => ({}));
     onTestFinished(() => client.close().catch(() => {}));
     await client.connect(new InProcessTransport(server));
     const text = client.getInstructions()!;
@@ -159,7 +159,6 @@ for (const mode of ['browser', 'extension', 'direct proxy', 'VS Code proxy'] as 
         : mode === 'VS Code proxy' ? new VSCodeProxyBackend(config, connect)
           : new BrowserServerBackend(config, mode === 'extension' ? { ...unusedFactory, sharedContext: true, attachNeedsUser: true, sessionsUnsupportedReason: 'extension' } : unusedFactory);
       const { client } = await connectInProcessClient(backend);
-      client.setRequestHandler('ping', () => ({}));
       for (const listFirst of [false, true]) {
         if (listFirst) {
           const listed = names((await client.listTools()).tools);
@@ -192,7 +191,6 @@ for (const kind of ['direct', 'VS Code']) {
       ? new ProxyBackend([{ name: 'default', description: 'Default', connect }, { name: 'extension', description: 'Extension', connect }], undefined, config)
       : new VSCodeProxyBackend(config, connect);
     const { client } = await connectInProcessClient(backend);
-    client.setRequestHandler('ping', () => ({}));
     expect(names((await client.listTools()).tools)).toEqual(['browser_snapshot', 'browser_connect']);
     const changed = Promise.withResolvers<void>();
     client.setNotificationHandler('notifications/tools/list_changed', () => changed.resolve());

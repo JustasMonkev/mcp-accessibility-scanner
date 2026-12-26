@@ -16,10 +16,8 @@
 
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
-import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
 import type { BrowserContextOptions } from 'playwright-core';
@@ -27,11 +25,10 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
+import { makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 
 const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
-const browser = requestedBrowser || 'chromium';
-if (!['chromium', 'firefox', 'webkit'].includes(browser))
-  throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit; got ${JSON.stringify(browser)}`);
+const browser = testBrowserName();
 const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
 const names = `<title>Named accessibility roles</title>
 <nav aria-label="Primary"><a href="/docs"><strong>Docs</strong></a></nav>
@@ -52,51 +49,13 @@ const controls = `<title>Inert controls</title>
     });
   }
 </script>`;
-const server = http.createServer((request, response) => {
-  response.writeHead(200, { 'content-type': 'text/html' });
-  response.end(request.url === '/controls' ? controls : names);
-});
-let directory: string | undefined;
-let client: Client | undefined;
-let origin: string;
-
-beforeAll(async () => {
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
-  const address = server.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Expected a TCP fixture server');
-  origin = `http://127.0.0.1:${address.port}`;
-});
-
-afterEach(async () => {
-  try {
-    if (client)
-      await client.callTool({ name: 'browser_close', arguments: {} });
-  } finally {
-    try {
-      await client?.close();
-    } finally {
-      client = undefined;
-      if (directory)
-        await fs.rm(directory, { recursive: true, force: true });
-      directory = undefined;
-    }
-  }
-});
-
-afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-});
 
 async function setup(device?: string, contextOptions: BrowserContextOptions = {}) {
-  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-playwright-165-'));
+  const { origin } = await startHttpServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(request.url === '/controls' ? controls : names);
+  });
+  const directory = await makeTempDir('mcp-playwright-165-');
   const config = await resolveCLIConfig({
     browser, device, headless: true, isolated: true, outputDir: directory,
     defaultTimeout: 1000, navigationTimeout: 5000, timeoutSettle: 0,
@@ -117,21 +76,34 @@ async function setup(device?: string, contextOptions: BrowserContextOptions = {}
       throw error;
     }
   };
-  client = new Client({ name: 'playwright-165-test', version: '1' });
+  const client = new Client({ name: 'playwright-165-test', version: '1' });
+  onTestFinished(async () => {
+    try {
+      await client.callTool({ name: 'browser_close', arguments: {} });
+    } finally {
+      await client.close();
+    }
+  });
   await client.connect(await wrapInProcess(new BrowserServerBackend(config, factory)));
-  return config;
+
+  async function call(name: string, args = {}) {
+    const result = await client.callTool({ name, arguments: args });
+    return { ...result, text: textOf(result) };
+  }
+
+  async function ok(name: string, args = {}) {
+    const result = await call(name, args);
+    expect(result.isError, result.text).not.toBe(true);
+    return result;
+  }
+
+  return { config, origin, directory, call, ok };
 }
 
-async function call(name: string, args = {}) {
-  const result = await client!.callTool({ name, arguments: args });
-  const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
-  return { ...result, text };
-}
-
-async function ok(name: string, args = {}) {
-  const result = await call(name, args);
-  expect(result.isError, result.text).not.toBe(true);
-  return result;
+function expectDeviceScreen(text: string) {
+  expect(text).toMatch(/"width": 393(?=,|\s*})/);
+  expect(text).toMatch(/"height": 852(?=,|\s*})/);
+  expect(text).toMatch(/"dpr": 3(?=,|\s*})/);
 }
 
 function ref(snapshot: string, role: string, name: string) {
@@ -142,7 +114,7 @@ function ref(snapshot: string, role: string, name: string) {
 }
 
 it.skipIf(!canRun)(`preserves named roles and audits distilled names without hiding unnamed controls (${browser}, #325)`, async () => {
-  await setup();
+  const { origin, directory, ok } = await setup();
   const snapshot = (await ok('browser_navigate', { url: origin })).text;
   for (const [role, name] of [
     ['navigation', 'Primary'], ['dialog', 'Preferences'], ['table', 'Roster'],
@@ -158,7 +130,7 @@ it.skipIf(!canRun)(`preserves named roles and audits distilled names without hid
     },
     findings: [expect.objectContaining({ check: 'missing-accessible-name', role: 'button', name: null })],
   });
-  const report = JSON.parse(await fs.readFile(path.join(directory!, 'names.json'), 'utf8'));
+  const report = JSON.parse(await fs.readFile(path.join(directory, 'names.json'), 'utf8'));
   expect(report.findings).toEqual([
     expect.objectContaining({ check: 'missing-accessible-name', role: 'button', name: null }),
   ]);
@@ -166,7 +138,7 @@ it.skipIf(!canRun)(`preserves named roles and audits distilled names without hid
 });
 
 it.skipIf(!canRun)(`explains inert click failure without firing the handler and keeps ordinary clicks working (${browser}, #325)`, async () => {
-  await setup();
+  const { origin, call, ok } = await setup();
   const snapshot = (await ok('browser_navigate', { url: `${origin}/controls` })).text;
   const target = ref(snapshot, 'button', 'Target action');
   const control = ref(snapshot, 'button', 'Control action');
@@ -188,7 +160,7 @@ it.skipIf(!canRun)(`preserves or explicitly rejects the iPhone 15 screen descrip
     await expect(setup('iPhone 15')).rejects.toThrow(/Firefox 162.*mobile.*screen.*viewport.*No browser was started/);
     return;
   }
-  const config = await setup('iPhone 15');
+  const { config, origin, ok } = await setup('iPhone 15');
   expect(config.browser.contextOptions).toMatchObject({
     screen: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true,
   });
@@ -196,13 +168,11 @@ it.skipIf(!canRun)(`preserves or explicitly rejects the iPhone 15 screen descrip
   const result = await ok('browser_evaluate', {
     function: '() => ({ width: window.screen.width, height: window.screen.height, dpr: window.devicePixelRatio })',
   });
-  expect(result.text).toMatch(/"width": 393/);
-  expect(result.text).toMatch(/"height": 852/);
-  expect(result.text).toMatch(/"dpr": 3/);
+  expectDeviceScreen(result.text);
 });
 
 it.skipIf(!canRun || browser !== 'firefox')('preserves a distinct Firefox desktop screen without enabling mobile mode (#325)', async () => {
-  const config = await setup(undefined, {
+  const { config, origin, ok } = await setup(undefined, {
     viewport: { width: 393, height: 659 }, screen: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: false,
   });
   expect(config.browser.contextOptions.isMobile).toBe(false);
@@ -210,14 +180,12 @@ it.skipIf(!canRun || browser !== 'firefox')('preserves a distinct Firefox deskto
   const result = await ok('browser_evaluate', {
     function: '() => ({ width: screen.width, height: screen.height, dpr: devicePixelRatio, viewportHeight: innerHeight })',
   });
-  expect(result.text).toMatch(/"width": 393/);
-  expect(result.text).toMatch(/"height": 852/);
-  expect(result.text).toMatch(/"dpr": 3/);
+  expectDeviceScreen(result.text);
   expect(result.text).toMatch(/"viewportHeight": 659/);
 });
 
 it.skipIf(!canRun || browser !== 'firefox')('preserves Firefox mobile mode when the explicit viewport matches its screen (#325)', async () => {
-  const config = await setup('iPhone 15', { viewport: { width: 393, height: 852 } });
+  const { config, origin, ok } = await setup('iPhone 15', { viewport: { width: 393, height: 852 } });
   expect(config.browser.contextOptions).toMatchObject({
     screen: { width: 393, height: 852 }, viewport: { width: 393, height: 852 }, deviceScaleFactor: 3, isMobile: true,
   });
@@ -233,8 +201,6 @@ it.skipIf(!canRun || browser !== 'firefox')('preserves Firefox mobile mode when 
       return { width: screen.width, height: screen.height, dpr: devicePixelRatio, viewportWidth: innerWidth };
     }`,
   });
-  expect(result.text).toMatch(/"width": 393/);
-  expect(result.text).toMatch(/"height": 852/);
-  expect(result.text).toMatch(/"dpr": 3/);
+  expectDeviceScreen(result.text);
   expect(result.text).toMatch(/"viewportWidth": 393/);
 });

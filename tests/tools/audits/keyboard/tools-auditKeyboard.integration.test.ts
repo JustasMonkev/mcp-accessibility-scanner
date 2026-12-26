@@ -23,10 +23,10 @@ import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium, firefox, webkit, type Browser } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
-import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import type { KeyboardAuditOptions } from '@/tools/audits/auditKeyboard';
 import { wrapInProcess } from '@/mcp/server';
+import { textOf } from '@tests/helpers/fixtures';
 
 const browserTypes = { chromium, firefox, webkit };
 const browser = (process.env.MCP_TEST_BROWSER_NAME || 'chromium') as keyof typeof browserTypes;
@@ -166,16 +166,14 @@ afterAll(async () => {
 async function startKeyboardClient(label: string) {
   directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), `audit-keyboard-${label}-`));
   const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
-  const factory = sharedBrowser
-    ? {
-      ownsBrowser: true,
-      createsEmptyContext: true,
-      createContext: async () => {
-        const browserContext = await sharedBrowser!.newContext(config.browser.contextOptions);
-        return { browserContext, close: () => browserContext.close() };
-      },
-    }
-    : contextFactory(config);
+  const factory = {
+    ownsBrowser: true,
+    createsEmptyContext: true,
+    createContext: async () => {
+      const browserContext = await sharedBrowser!.newContext(config.browser.contextOptions);
+      return { browserContext, close: () => browserContext.close() };
+    },
+  };
   client = new Client({ name: `keyboard-${label}-test`, version: '1' });
   await client.connect(await wrapInProcess(new BrowserServerBackend(config, factory)));
 }
@@ -188,7 +186,7 @@ async function audit(options: Partial<KeyboardAuditOptions> & { settleAfterKeyMs
 
 async function ok(name: string, args = {}) {
   const result = await client!.callTool({ name, arguments: args });
-  const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  const text = textOf(result);
   expect(result.isError, text).not.toBe(true);
   return text;
 }

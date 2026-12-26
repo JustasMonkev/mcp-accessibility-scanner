@@ -38,7 +38,7 @@ export default [
   defineTabTool({
     capability: 'core',
     schema: {
-      name: 'browser_resize', title: 'Resize browser window', description: 'Resize the browser window', type: 'readOnly',
+      name: 'browser_resize', title: 'Resize browser window', description: 'Resize the browser window', type: 'stateChanging',
       inputSchema: z.object({ width: z.number().describe('Width of the browser window'), height: z.number().describe('Height of the browser window') }),
     },
     handle: async (tab, params, response) => {
@@ -84,7 +84,7 @@ export default [
   }),
   defineTabTool({
     capability: 'core',
-    schema: { name: 'browser_navigate_back', title: 'Go back', description: 'Go back to the previous page', inputSchema: emptySchema, type: 'readOnly' },
+    schema: { name: 'browser_navigate_back', title: 'Go back', description: 'Go back to the previous page', inputSchema: emptySchema, type: 'destructive' },
     handle: async (tab, _params, response) => {
       await tab.goBackReturningOnDialog({ waitUntil: 'commit' });
       response.setIncludeSnapshot();

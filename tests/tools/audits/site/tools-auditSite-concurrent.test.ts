@@ -4,7 +4,7 @@ import { Context } from '@/browser/context';
 import { Response } from '@/response';
 import * as axe from '@/tools/audits/axe';
 import { createAxeResult, createViolation } from '@tests/tools/audits/axeFixtures';
-import { auditSiteTool, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
+import { auditSiteTool, cookiesInScope, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
 // Every crawl tab gets a page of its own, with its own current URL, and
 // navigations take as long as `delayFor` says, so pages finish out of order.
@@ -27,16 +27,10 @@ function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
     // Browser requests serialize their URL scope before the asynchronous read.
     const scope = urls && [...urls];
     await options.beforeCookieRead?.(urls);
-    return (options.cookies?.() ?? [])
-        .map(cookie => ({ domain: 'example.com', path: '/', expires: -1, ...cookie }))
-        .filter(cookie => !scope || scope.some(url => {
-          const pathname = new URL(url).pathname;
-          return pathname === cookie.path
-            || pathname.startsWith(cookie.path.endsWith('/') ? cookie.path : `${cookie.path}/`);
-        }));
+    return cookiesInScope(options.cookies?.() ?? [], scope);
   });
-  const originalTab: any = { page: { url: () => 'https://example.com/' }, url: () => 'https://example.com/', modalStates: () => [] };
-  const tabs: any[] = [originalTab];
+  const originalTab = { page: { url: () => 'https://example.com/' }, url: () => 'https://example.com/', modalStates: () => [] };
+  const tabs = [originalTab];
   const createTab = () => {
     let currentUrl = 'about:blank';
     const mainFrame = { url: () => currentUrl };
@@ -71,14 +65,12 @@ function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
   };
   const context: any = {
     currentTabOrDie: () => originalTab,
-    tabs: () => tabs,
     _tabs: tabs,
     newTab: vi.fn(async () => {
       if (options.newTabFails?.(opened))
         throw new Error('Could not open a tab');
       opened++;
-      const tab: any = createTab();
-      tab.context = context;
+      const tab = createTab();
       tabs.push(tab);
       return tab;
     }),
@@ -92,7 +84,6 @@ function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
     outputFile: vi.fn(async () => '/tmp/audit-site.json'),
     config: { browser: { launchOptions: {}, contextOptions: {} }, network: {} },
   };
-  originalTab.context = context;
   const response = new Response(context, 'audit_site', {});
   return { context, response, tabs, originalTab, maxNavigating: () => maxNavigating };
 }
@@ -102,7 +93,7 @@ describe('audit_site concurrent crawl', () => {
 
   beforeEach(() => {
     writeFileSpy = resetAuditSiteMocks();
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
+    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
       const url = page.url();
       const violations = [createViolation('image-alt', `<img src="${new URL(url).pathname}.png">`)];
       if (url.includes('b'))

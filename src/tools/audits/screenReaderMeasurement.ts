@@ -33,15 +33,12 @@ type ScreenReaderMeasurementOptions = {
   reportProgress?: (progress: { progress: number; total: number; message: string }) => Promise<void>;
 };
 
-type ElementFactsInput<T> = T[] | { elements: T[]; measureNames: boolean; measureNameMask?: boolean[] };
+type ElementFactsInput<T> = { elements: T[]; measureNames: boolean; measureNameMask?: boolean[] };
 
 const measureChunkSize = 200;
 const refResolutionTimeoutMs = 1000;
 
-function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement>): ElementFacts[] {
-  const { elements, measureNames, measureNameMask } = Array.isArray(input)
-    ? { elements: input, measureNames: true, measureNameMask: undefined }
-    : input;
+function collectElementFacts({ elements, measureNames, measureNameMask }: ElementFactsInput<SVGElement | HTMLElement>): ElementFacts[] {
   const memo = <V>(fn: (el: Element) => V) => {
     const cache = new Map<Element, V>();
     return (el: Element): V => {
@@ -326,7 +323,7 @@ async function runBoundedWork<T>(pool: WorkPool, start: () => Promise<T>, fallba
 
 export async function measureScreenReaderElements(
   page: Page,
-  ariaNodes: readonly { ref: string | null }[],
+  ariaNodes: readonly { ref: string | null; parent: number | null }[],
   options: ScreenReaderMeasurementOptions,
 ) {
   const refIndexes = ariaNodes.flatMap((node, index) => node.ref ? [index] : []);
@@ -336,7 +333,6 @@ export async function measureScreenReaderElements(
   const unavailableFrames = new Set<Frame>();
   let unmeasuredNames = 0;
   let analyzedElements = 0;
-  let reachable = 0;
   let frameWorkSaturated = false;
   let refWorkSaturated = false;
   const pools = workPoolsByPage.get(page) ?? { frames: createWorkPool(frameConcurrency), refs: createWorkPool(measureChunkSize) };
@@ -350,10 +346,8 @@ export async function measureScreenReaderElements(
   const holdUnavailable = <T>(frame: Frame, pending: Promise<T>, onSettle?: (value: T) => void) => {
     unavailableFrames.add(frame);
     void pending.then(value => {
-      if (onSettle)
-        onSettle(value);
-      else
-        unavailableFrames.delete(frame);
+      unavailableFrames.delete(frame);
+      onSettle?.(value);
     });
   };
   const dispose = ({ handle, pendingCheck }: Measured) => {
@@ -417,12 +411,8 @@ export async function measureScreenReaderElements(
     if (known !== undefined)
       return known;
     const installation = await runFrameWork(() => injectAxeForNames(frame), false, frame);
-    if (installation.state === 'timedOut') {
-      holdUnavailable(frame, installation.pending, installed => {
-        axeByFrame.set(frame, installed);
-        unavailableFrames.delete(frame);
-      });
-    }
+    if (installation.state === 'timedOut')
+      holdUnavailable(frame, installation.pending, installed => axeByFrame.set(frame, installed));
     if (installation.state !== 'complete')
       return undefined;
     axeByFrame.set(frame, installation.value);
@@ -445,11 +435,7 @@ export async function measureScreenReaderElements(
     const input = measureNames && nameMask ? { elements, measureNames, measureNameMask: nameMask } : { elements, measureNames };
     const collected = await runFrameWork(() => readElementFacts(frame, input), null, frame);
     if (collected.state === 'timedOut') {
-      holdUnavailable(frame, collected.pending, facts => {
-        if (facts)
-          unavailableFrames.delete(frame);
-        batch.forEach(dispose);
-      });
+      holdUnavailable(frame, collected.pending, () => batch.forEach(dispose));
       return;
     }
     batch.forEach(dispose);
@@ -459,15 +445,25 @@ export async function measureScreenReaderElements(
     if (batchNeedsNames && nameMask)
       unmeasuredNames += facts.filter((fact, pos) => nameMask[pos] && !fact.nameMeasured).length;
     batch.forEach((entry, pos) => factsByIndex.set(entry.index, facts[pos]));
-    reachable += facts.filter(fact => !fact.ariaHidden).length;
   };
 
   const measureCeiling = Math.min(refIndexes.length, options.maxElements * 2);
+  const hidden: boolean[] = [];
+  let reachable = 0;
   for (let start = 0; start < measureCeiling && reachable < options.maxElements;) {
     const size = Math.min(measureChunkSize, options.maxElements - reachable, measureCeiling - start);
     const chunk = refIndexes.slice(start, start + size);
     start += size;
     await withConcurrency([...await groupByFrame(chunk)], measureFrameBatch);
+    // Frame-local DOM reads cannot see a hidden iframe ancestor. Follow snapshot
+    // parents in order, including nodes without refs, once all frame reads settle.
+    for (let index = hidden.length; index <= chunk[chunk.length - 1]; index++) {
+      const { parent } = ariaNodes[index];
+      const facts = factsByIndex.get(index);
+      hidden[index] = !!facts?.ariaHidden || (parent !== null && hidden[parent]);
+      if (facts && !hidden[index])
+        reachable++;
+    }
     await options.reportProgress?.({
       progress: analyzedElements,
       total: measureCeiling,

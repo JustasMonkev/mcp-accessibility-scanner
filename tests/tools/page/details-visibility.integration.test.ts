@@ -15,22 +15,18 @@
  */
 
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { expect, it, onTestFinished } from 'vitest';
 import fc from 'fast-check';
 import { chromium } from 'playwright-core';
-import { connectInProcessClient, makeTempDir, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
+import { connectInProcessClient, makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 
-const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
-const browser = requestedBrowser || 'chromium';
-if (!['chromium', 'firefox', 'webkit'].includes(browser))
-  throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit; got ${JSON.stringify(browser)}`);
-const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
-const require = createRequire(import.meta.url);
-const playwrightCore = require('playwright-core/package.json').version;
+const browser = testBrowserName();
+const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
+const playwrightCore = playwrightCorePackage.version;
 const summary = (index: number) => ['Outer section', 'Inner section'][index] ?? `Section ${index}`;
 
 it.skipIf(!canRun)(`hides an open details nested in a closed details from snapshots, find and verify (${browser}) #246`, async () => {
@@ -46,17 +42,12 @@ it.skipIf(!canRun)(`hides an open details nested in a closed details from snapsh
   });
   const directory = await makeTempDir('mcp-details-visibility-');
   const config = await resolveCLIConfig({ browser, caps: ['verify'], headless: true, isolated: true, outputDir: directory });
-  const { client } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)), { name: 'details-visibility-test', version: '1' });
+  const { client, callOkText: ok } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)), { name: 'details-visibility-test', version: '1' });
   onTestFinished(async () => { await client.callTool({ name: 'browser_close', arguments: {} }).catch(() => {}); });
 
   const call = async (name: string, args = {}) => {
     const result = await client.callTool({ name, arguments: args });
     return { text: textOf(result), isError: result.isError === true };
-  };
-  const ok = async (name: string, args = {}) => {
-    const result = await call(name, args);
-    expect(result.isError, result.text).toBe(false);
-    return result.text;
   };
 
   const closed = await ok('browser_navigate', { url: `${origin}/` });

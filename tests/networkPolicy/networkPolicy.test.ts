@@ -20,7 +20,6 @@ import fc from 'fast-check';
 import { assertNetworkPolicySupported, ensureNetworkPolicyRoutes } from '@/networkPolicy';
 import { resolveConfig } from '@/config';
 import { createConnection } from '@/index';
-import type { FullConfig } from '@/config';
 import type { BrowserContext } from 'playwright-core';
 
 function createMockContext() {
@@ -36,7 +35,7 @@ function createMockContext() {
   return { context: context as unknown as BrowserContext, route: context.route, routeWebSocket: context.routeWebSocket, browser, session };
 }
 
-const restrictedConfig = { browser: { browserName: 'chromium' }, network: { allowedOrigins: ['*.example'], blockedOrigins: ['tracker.example'] } } as FullConfig;
+const restrictedConfig = { browser: { browserName: 'chromium' as const }, network: { allowedOrigins: ['*.example'], blockedOrigins: ['tracker.example'] } };
 
 describe('ensureNetworkPolicyRoutes', () => {
   it('shares each installation attempt and installs routes once per context after recovery', async () => {
@@ -68,9 +67,10 @@ describe('ensureNetworkPolicyRoutes', () => {
   });
 
   it('touches nothing when no policy is configured', async () => {
-    const { context, browser, routeWebSocket } = createMockContext();
+    const { context, browser, route, routeWebSocket } = createMockContext();
     await ensureNetworkPolicyRoutes({ browser: restrictedConfig.browser, network: undefined }, context);
     expect(browser.newBrowserCDPSession).not.toHaveBeenCalled();
+    expect(route).not.toHaveBeenCalled();
     expect(routeWebSocket).not.toHaveBeenCalled();
   });
 
