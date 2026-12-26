@@ -97,6 +97,7 @@ export type CreateContextOptions = { browserSession?: boolean };
 export interface BrowserContextFactory {
   readonly ownsBrowser?: boolean;
   readonly sharedContext?: boolean;
+  readonly disconnectsOnClose?: boolean;
   readonly createsEmptyContext?: boolean;
   readonly attachNeedsUser?: boolean;
   readonly appliesStorageState?: boolean;

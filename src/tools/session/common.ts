@@ -25,10 +25,13 @@ type EmulateMediaOptions = NonNullable<Parameters<Page['emulateMedia']>[0]>;
 export default [
   defineTool({
     capability: 'core',
-    schema: { name: 'browser_close', title: 'Close browser', description: 'Close the browser and all open tabs. For non-isolated CDP attachments, disconnect from the browser and leave the existing context’s tabs open.', inputSchema: emptySchema, type: 'readOnly' },
+    schema: { name: 'browser_close', title: 'Close browser', description: 'Close the browser and all open tabs. For non-isolated CDP attachments, disconnect from the browser and leave the existing context’s tabs open. In extension mode, disconnect from the browser; session tabs stay open unless --close-tabs-on-disconnect is set.', inputSchema: emptySchema, type: 'readOnly' },
     handle: async (context, _params, response) => {
       await context.closeBrowserContext();
-      response.setIncludeTabs();
+      if (context.disconnectsOnClose())
+        response.addResult('Disconnected from the browser. Tabs may remain open.');
+      else
+        response.setIncludeTabs();
       response.addCode(`await page.context().close();`);
     },
   }),

@@ -26,6 +26,7 @@ const debugLogger = debug('pw:mcp:relay');
 
 export class ExtensionContextFactory implements BrowserContextFactory {
   readonly sharedContext = true;
+  readonly disconnectsOnClose = true;
   readonly appliesStorageState = false;
   readonly sessionsUnsupportedReason = '--extension works through the browser you are already running and uses its existing context, which every session would share (same tabs, cookies and storage).';
 

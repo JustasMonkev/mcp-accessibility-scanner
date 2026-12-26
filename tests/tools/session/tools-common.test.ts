@@ -20,7 +20,9 @@ import { useChromiumBrowser } from '@tests/helpers/fixtures';
 import { toolByName } from '@tests/helpers/tool';
 import commonTools from '@/tools/session/common';
 import { Response } from '@/response';
-import type { Context } from '@/browser/context';
+import { resolveConfig } from '@/config';
+import { Context } from '@/browser/context';
+import { ExtensionContextFactory } from '@/extension/extensionContextFactory';
 import type { Tab } from '@/browser/tab';
 
 describe('Common Tools', () => {
@@ -41,7 +43,7 @@ describe('Common Tools', () => {
       close: vi.fn().mockResolvedValue(undefined),
     };
     mockTab = { page: mockPage, modalStates: vi.fn().mockReturnValue([]), waitForCompletion: vi.fn(async cb => await cb()) } as any;
-    mockContext = { currentTabOrDie: () => mockTab, currentTab: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), config: {} } as any;
+    mockContext = { currentTabOrDie: () => mockTab, currentTab: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
     response = new Response(mockContext, 'test_tool', {});
   });
 
@@ -71,6 +73,20 @@ describe('Common Tools', () => {
     await emulateMediaTool.handle(mockContext, {}, emptyMediaResp);
     expect(mockPage.emulateMedia).not.toHaveBeenCalled();
     expect(emptyMediaResp.result()).toContain('Specify at least one media feature to emulate.');
+  });
+
+  it.each([
+    ['another factory', { createContext: vi.fn() }, '', 1],
+    ['ExtensionContextFactory', new ExtensionContextFactory({ browserChannel: 'chrome' }), 'Disconnected from the browser. Tabs may remain open.', 0],
+  ])('browser_close with %s', async (_name, browserContextFactory, result, tabListings) => {
+    const context = new Context({ tools: [], config: await resolveConfig({}), browserContextFactory, sessionLog: undefined, clientInfo: {} });
+    const closeBrowserContext = vi.spyOn(context, 'closeBrowserContext');
+    const closeResponse = new Response(context, 'browser_close', {});
+    const setIncludeTabs = vi.spyOn(closeResponse, 'setIncludeTabs');
+    await closeTool.handle(context, {}, closeResponse);
+    expect(closeBrowserContext).toHaveBeenCalled();
+    expect(closeResponse.result()).toBe(result);
+    expect(setIncludeTabs).toHaveBeenCalledTimes(tabListings);
   });
 
   it('replaying browser_close closes every tab of the owning context but leaves other contexts open', async () => {
