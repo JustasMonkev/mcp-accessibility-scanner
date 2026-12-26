@@ -35,7 +35,7 @@ describe.skipIf(!await canLaunchBundledChromium())('--save-trace in a real brows
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     onTestFinished(() => stderr.mockRestore());
 
-    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, sandbox: false, saveTrace: true, outputDir: root, ...options(root) } satisfies CLIOptions);
+    const config = await resolveCLIConfig({ browser: 'chromium', headless: true, sandbox: false, saveTrace: true, timeoutSettle: 0, outputDir: root, ...options(root) } satisfies CLIOptions);
     if (tracesDir)
       config.browser.launchOptions = { ...config.browser.launchOptions, tracesDir: path.join(root, tracesDir) };
     const { client } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)));

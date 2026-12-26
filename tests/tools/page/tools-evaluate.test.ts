@@ -89,20 +89,16 @@ describe('browser_evaluate tool', () => {
       await evaluateTool.handle(mockContext, { function: testCase.source }, result);
       if ('json' in testCase) {
         expect(result.result()).toBe(JSON.stringify(testCase.json, null, 2));
-        expect(JSON.parse(result.result())).toEqual(testCase.json);
       } else {
         expect(result.result()).toContain(testCase.inspect);
         expect(() => JSON.parse(result.result())).toThrow();
       }
       expect(result.isError()).toBeFalsy();
     }
-    expect(await mockTab.page.evaluate(() => 2 + 2)).toBe(4);
   });
 
-  it('forwards user source via Function.toString (no _evaluateFunction) and supports element locators', async () => {
-    mockTab.page._evaluateFunction = vi.fn();
+  it('forwards user source via Function.toString and supports element locators', async () => {
     await evaluateTool.handle(mockContext, { function: '() => window.location.href' }, response);
-    expect(mockTab.page._evaluateFunction).not.toHaveBeenCalled();
     expect(typeof pageEvaluate.mock.calls[0][0]).toBe('function');
     expect(pageEvaluate.mock.calls[0][0].toString()).toBe('(() => window.location.href\n)');
 

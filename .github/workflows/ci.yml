@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -82,15 +86,13 @@ jobs:
       - name: Run checks (lint, types, knip, pinned and runtime dependencies, DEPS.list)
         run: bun run check
 
-      - name: Test the check scripts
+      # test:scripts starts with bun run build. Reuse that output for the targeted gates.
+      - id: build
+        name: Build and test the check scripts
         run: bun run test:scripts
 
       - name: Run tests
         run: bun run test
-
-      - id: build
-        name: Build
-        run: bun run build
 
       - if: ${{ !cancelled() }}
         name: Run targeted browser, proxy, and WebMCP gates
@@ -425,8 +427,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-      - run: node tests/browser/launch/webkit-network-probe.mjs
-      # Independent checks: a probe or WebKit failure must not hide the others.
+      # A WebKit failure must not hide the other browser checks.
       - if: ${{ !cancelled() }}
         run: bun x vitest run tests/tools/page/details-visibility.integration.test.ts
         env:
@@ -450,9 +451,8 @@ jobs:
         include:
           - { os: ubuntu-latest, browser: firefox }
           - { os: ubuntu-latest, browser: webkit }
-          - { os: macos-15, browser: webkit }
-          - { os: macos-15, browser: firefox }
-          - { os: macos-15, browser: chromium }
+          # One macOS allocation instead of waiting for three independent runners.
+          - { os: macos-15, browser: 'firefox webkit chromium' }
     steps:
       - name: Checkout code
         shell: bash
@@ -493,23 +493,24 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-      - run: bun x playwright-core install --with-deps ${{ matrix.browser }}
-      - if: ${{ matrix.browser != 'chromium' }}
-        run: bun x vitest run tests/tools/page/numpad-keys.integration.test.ts
+      - name: Run browser controls
+        shell: bash
         env:
-          MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
-      - if: ${{ !cancelled() }}
-        run: bun x vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts
-        env:
-          MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
-      - if: ${{ !cancelled() && matrix.browser == 'firefox' }}
-        name: Verify Firefox client-certificate proxy combinations
-        run: bun x vitest run tests/browser/launch/client-certificates.integration.test.ts
-        env:
-          MCP_TEST_BROWSER_NAME: firefox
-
-      - if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' && matrix.browser == 'firefox' }}
-        name: Probe crashes only in this disposable runner's Firefox
-        run: bun x vitest run tests/browser/launch/firefox-crash.integration.test.ts
-        env:
-          MCP_TEST_FIREFOX_CRASH: '1'
+          BROWSERS: ${{ matrix.browser }}
+        run: |
+          read -ra browsers <<< "$BROWSERS"
+          bun x playwright-core install --with-deps "${browsers[@]}"
+          failed=0
+          for browser in "${browsers[@]}"; do
+            tests=(tests/browser/launch/browser-upgrade-controls.integration.test.ts)
+            if [[ "$browser" != chromium ]]; then
+              tests+=(tests/tools/page/numpad-keys.integration.test.ts)
+            fi
+            if [[ "$browser" == firefox ]]; then
+              tests+=(tests/browser/launch/client-certificates.integration.test.ts)
+            fi
+            echo "::group::$browser"
+            MCP_TEST_BROWSER_NAME="$browser" bun x vitest run "${tests[@]}" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

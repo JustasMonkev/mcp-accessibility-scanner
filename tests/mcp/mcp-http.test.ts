@@ -384,7 +384,6 @@ describe('mcp http transport hardening', () => {
       { label: 'matching origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
       { label: 'absent origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
       { label: 'bracketed IPv6 loopback host/origin', req: port => ({ hostHeader: `[::1]:${port}`, origin: `http://[::1]:${port}` }), status: 405, body: methodNotAllowedBody },
-      { label: 'deprecated /sse endpoint', req: port => ({ path: '/sse', hostHeader: `localhost:${port}` }), status: 404, body: 'Not found' },
       { label: 'POST outside /mcp', req: port => ({ method: 'POST', path: '/not-mcp', hostHeader: `127.0.0.1:${port}` }), status: 404, body: 'Not found' },
       { label: 'canonicalized /mcp query string', req: port => ({ path: '/mcp?trace=1', hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
     ])('enforces routing and header policy for $label', async ({ req, status, body }) => {

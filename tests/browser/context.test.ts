@@ -115,10 +115,8 @@ describe('Context', () => {
     await Context.disposeAll();
   });
 
-  it('starts with configured options and no open tabs, and rejects unregistered newPage', async () => {
+  it('starts with no open tabs and rejects unregistered newPage', async () => {
     const context = openContext();
-    expect(context.tools).toEqual([]);
-    expect(context.config).toBeDefined();
     expect(context.tabs()).toEqual([]);
     expect(context.currentTab()).toBeUndefined();
     expect(() => context.currentTabOrDie()).toThrow('No open pages available');

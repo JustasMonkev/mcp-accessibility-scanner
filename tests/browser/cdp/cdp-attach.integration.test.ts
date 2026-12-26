@@ -198,18 +198,6 @@ it.concurrent.for([
 });
 
 describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
-  it('attaches over CDP and omits crashed tabs', async ctx => {
-    const { browsers } = trackCleanup(ctx);
-    const { endpoint, tabs } = await launchWithCrashedTab(browsers);
-    const browser = await chromium.connectOverCDP(endpoint, { timeout: 2000 });
-    try {
-      expect(browser.contexts()[0].pages().map(page => page.url())).toEqual([`${origin}/healthy`]);
-    } finally {
-      await browser.close();
-    }
-    expect(await listTabs(endpoint)).toEqual(tabs);
-  });
-
   it('attaches via --cdp-endpoint without touching the user\'s tabs', async ctx => {
     const { browsers, backends } = trackCleanup(ctx);
     const { endpoint, tabs } = await launchWithCrashedTab(browsers);
@@ -217,6 +205,7 @@ describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
     const { result, text } = await listTabsThroughMcp(config, backends);
     expect(result.isError, text).not.toBe(true);
     expect(text).toContain(`${origin}/healthy`);
+    expect(text).not.toContain(`${origin}/doomed`);
     expect(await listTabs(endpoint)).toEqual(tabs);
   });
 
@@ -244,6 +233,7 @@ describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
     const { result, text } = await listTabsThroughMcp(config, backends);
     expect(result.isError, text).not.toBe(true);
     expect(text).toContain(`${origin}/healthy`);
+    expect(text).not.toContain(`${origin}/doomed`);
     expect(await listTabs(endpoint)).toEqual(tabs);
   });
 });

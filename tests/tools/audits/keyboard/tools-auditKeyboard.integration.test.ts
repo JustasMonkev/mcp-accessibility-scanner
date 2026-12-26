@@ -163,9 +163,9 @@ afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
 });
 
-async function startKeyboardClient(label: string, timeoutSettle?: number) {
+async function startKeyboardClient(label: string) {
   directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), `audit-keyboard-${label}-`));
-  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle });
+  const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
   const factory = sharedBrowser
     ? {
       ownsBrowser: true,
@@ -195,7 +195,7 @@ async function ok(name: string, args = {}) {
 
 it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'location-replace', 'document-forward'])(
   'property: continues auditing the original document across history shapes after %s skip-link activation', async kind => {
-    await startKeyboardClient('navigation', 0);
+    await startKeyboardClient('navigation');
     // Keep the context alive when a generated history's tab is closed.
     await ok('browser_navigate', { url: origin + '/prior' });
     let sample = 0;
@@ -269,7 +269,7 @@ it.skipIf(!canRun)('names stops from every aria-labelledby id reference', async 
 });
 
 it.skipIf(!canRun)('applies the audit key delay when focus handlers update asynchronously', async () => {
-  await startKeyboardClient('settle', 0);
+  await startKeyboardClient('settle');
   const html = `<button onfocus="setTimeout(() => this.textContent = 'Ready', 100)">Waiting</button>`;
   await ok('browser_navigate', { url: `data:text/html,${encodeURIComponent(html)}` });
   const { report } = await audit({ maxTabs: 1, settleAfterKeyMs: 200 });
@@ -287,7 +287,7 @@ it.skipIf(!canRun).each([
   // Chromium blurs the root on removal; Firefox and WebKit keep it focused.
   { route: '/focus-ring?focus=html&removeTabindex', root: browser === 'chromium' ? 'BODY' : 'HTML', missing: browser === 'chromium' ? [1] : [1, 3] },
 ])('classifies focus indicators after Tab on $route', async ({ route, root, missing }) => {
-  await startKeyboardClient('focus-ring', 0);
+  await startKeyboardClient('focus-ring');
   await ok('browser_navigate', { url: `${origin}${route}` });
   const { report, summary } = await audit({
     maxTabs: 3,
@@ -309,7 +309,7 @@ it.skipIf(!canRun).each([
 
 it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'trapped-focus'])(
   'distinguishes actual traps from %s traversal', async fixture => {
-    await startKeyboardClient('identity', 0);
+    await startKeyboardClient('identity');
     await ok('browser_navigate', { url: `${origin}/${fixture}` });
     const { report } = await audit({
       maxTabs: 3,
@@ -336,7 +336,7 @@ it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'tra
 );
 
 it.skipIf(!canRun).each([false, true])('property: painted descendants belong to their focus target across nested shadow roots when covered=%s', async covered => {
-  await startKeyboardClient('obscuration', 0);
+  await startKeyboardClient('obscuration');
   let sample = 0;
   await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async depth => {
     const reportFile = 'shadow-' + sample++ + '.json';
@@ -356,7 +356,7 @@ it.skipIf(!canRun).each([false, true])('property: painted descendants belong to 
 });
 
 it.skipIf(!canRun)('keeps the target-spacing verdict and witness independent of neighbor order', async () => {
-  await startKeyboardClient('spacing', 0);
+  await startKeyboardClient('spacing');
 
   const decoys = [56, 66, 136, 146].map(top => Array.from({ length: 10 }, (_, col) =>
     `<button style="left:${55 + col * 10}px;top:${top}px"></button>`).join('')).join('');
