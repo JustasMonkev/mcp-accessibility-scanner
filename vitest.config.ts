@@ -14,18 +14,14 @@
  * limitations under the License.
  */
 import os from 'node:os';
-import { configDefaults, defineConfig } from 'vitest/config';
+import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     globals: true,
     environment: 'node',
-    // Keep scratch builds and independent repositories out of scanner test discovery.
-    exclude: [
-      ...configDefaults.exclude, '.codex/worktrees/**', '.claude/worktrees/**',
-      'scripts/**', 'tmp/**', 'fast-axe/**', 'fast-re2/**', 'sites/axe-timing-explainer/**',
-    ],
+    include: ['tests/**/*.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],

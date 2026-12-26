@@ -474,7 +474,7 @@ test('history replay distinguishes silent failures on either revision from repor
 test('coverage rejects passing tests that miss any of the four documented thresholds', () => {
   const cwd = project({
     'src/covered.ts': 'export const covered = () => true;\nexport function untested(value) {\n  return value ? 1 : 2;\n}\n',
-    'covered.test.ts': "import { covered } from './src/covered.ts';\nit('passes', () => expect(covered()).toBe(true));",
+    'tests/covered.test.ts': "import { covered } from '../src/covered.ts';\nit('passes', () => expect(covered()).toBe(true));",
   });
   const result = spawnSync(process.execPath, [
     join(scripts, '../node_modules/vitest/vitest.mjs'), 'run', '--root', cwd,
