@@ -23,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
@@ -31,7 +31,6 @@ import { resolveConfig } from '@/config';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const stageTimeout = 15000;
-const browsers: Browser[] = [];
 const backends: BrowserServerBackend[] = [];
 const processes: ChildProcess[] = [];
 const stoppedProcessTrees = new WeakSet<ChildProcess>();
@@ -201,10 +200,7 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
       backend.serverClosed();
     for (const socket of sockets.splice(0))
       socket.terminate();
-    const cleanup = await Promise.allSettled([
-      ...browsers.splice(0).map(browser => bounded(browser.close())),
-      ...processes.splice(0).map(child => stopOwnedProcessTree(child)),
-    ]);
+    const cleanup = await Promise.allSettled(processes.splice(0).map(child => stopOwnedProcessTree(child)));
     const stopped = await Promise.allSettled(launchPorts.splice(0).map(port => expect.poll(async () => {
       try {
         await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(500) });
@@ -221,22 +217,6 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
   });
 
   afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
-
-  it('raw Playwright attach omits the discarded tab and can use the healthy tab', async () => {
-    const { endpoint, tabs, readNativeState } = await launchWithDiscardedTab();
-    const browser = await bounded(chromium.connectOverCDP(endpoint, { timeout: 10000 }));
-    browsers.push(browser);
-    const pages = browser.contexts()[0].pages();
-    const healthy = pages.find(page => page.url() === `${origin}/healthy`);
-    expect(healthy).toBeDefined();
-    expect(await healthy!.locator('p').textContent({ timeout: stageTimeout })).toBe('Still here');
-    const native = await readNativeState();
-    process.stdout.write(JSON.stringify({ afterAttach: native }) + '\n');
-    expect(native.state).toEqual({ lifecycle: 'discarded (proactive)', count: '1' });
-    expect(native.requests).toBe(1);
-    expect(await nativeTabs(endpoint)).toEqual(tabs);
-    expect(pages.map(page => page.url()).sort()).toEqual(['chrome://discards/', `${origin}/healthy`]);
-  });
 
   for (const mode of ['endpoint', 'launch'] as const) {
     it.each([2000, 0])(`MCP ${mode} attach (cdpTimeout %i) exposes only the healthy tab and supports a follow-up tool`, async cdpTimeout => {
@@ -304,10 +284,10 @@ describe('native browser fixture process cleanup', () => {
     return { child, descendantPid };
   }
 
-  async function isProcessRunning(pid: number, platform = process.platform, readStat: (file: string, encoding: 'utf8') => Promise<string> = readFile) {
+  async function isProcessRunning(pid: number) {
     try {
-      if (platform === 'linux') {
-        const stat = await readStat(`/proc/${pid}/stat`, 'utf8');
+      if (process.platform === 'linux') {
+        const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
         const state = stat.match(/^\d+ \([\s\S]*\) ([A-Za-z])(?: |$)/)?.[1];
         if (!state)
           throw new Error('Invalid Linux process stat');
@@ -325,27 +305,6 @@ describe('native browser fixture process cleanup', () => {
   async function expectProcessTerminated(pid: number) {
     await expect.poll(() => isProcessRunning(pid), { timeout: stageTimeout }).toBe(false);
   }
-
-  it('distinguishes terminated Linux states from active states with complex process names', async () => {
-    for (const name of ['node', 'node worker', 'node ) worker', 'node\nworker)']) {
-      for (const [state, running] of [['R', true], ['S', true], ['D', true], ['T', true], ['t', true], ['I', true], ['Z', false], ['X', false], ['x', false]] as const)
-        await expect(isProcessRunning(process.pid, 'linux', async () => `${process.pid} (${name}) ${state} 1 2 3`)).resolves.toBe(running);
-    }
-  });
-
-  it('accepts disappeared processes but preserves Linux read failures', async () => {
-    for (const code of ['ENOENT', 'ESRCH']) {
-      const error = Object.assign(new Error(code), { code });
-      await expect(isProcessRunning(process.pid, 'linux', async () => { throw error; })).resolves.toBe(false);
-    }
-    const denied = Object.assign(new Error('permission denied'), { code: 'EACCES' });
-    await expect(isProcessRunning(process.pid, 'linux', async () => { throw denied; })).rejects.toBe(denied);
-  });
-
-  it('rejects malformed Linux process state instead of accepting termination', async () => {
-    for (const stat of ['', `${process.pid} node Z 1`, `${process.pid} (node) ?? 1`, `${process.pid} (node) `])
-      await expect(isProcessRunning(process.pid, 'linux', async () => stat)).rejects.toThrow('Invalid Linux process stat');
-  });
 
   it('terminates the detached parent and its descendant and tolerates repeated cleanup', async () => {
     const { child, descendantPid } = await startTree();

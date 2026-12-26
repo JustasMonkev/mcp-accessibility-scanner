@@ -160,6 +160,7 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
       timeouts: {
         navigationTimeout: 15000,
         defaultTimeout: 10000,
+        settle: 0,
       },
     });
 
