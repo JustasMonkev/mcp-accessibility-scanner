@@ -43,14 +43,14 @@ function cliEnv(overrides?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...Object.fromEntries(inherited), ...overrides };
 }
 
-function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; timeout?: number; killSignal?: NodeJS.Signals }): Promise<{ status: number | null; stdout: string; stderr: string }> {
+function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string }): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: options?.cwd,
       env: cliEnv(options?.env),
       stdio: 'pipe',
-      timeout: options?.timeout ?? 15_000,
-      killSignal: options?.killSignal ?? 'SIGKILL',
+      timeout: 15_000,
+      killSignal: 'SIGKILL',
     });
     let stdout = '';
     let stderr = '';
@@ -63,7 +63,7 @@ function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: s
 }
 
 async function runCLI(args: string | string[], env?: NodeJS.ProcessEnv) {
-  const argv = Array.isArray(args) ? args : args.split(' ').filter(Boolean);
+  const argv = Array.isArray(args) ? args : args.split(' ');
   const { status, stdout, stderr } = await runProcess([...cliArgs, ...argv], { env });
   expect(status, stderr).toBe(0);
   return stdout;
@@ -241,8 +241,14 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
 });
 
 describe.concurrent('CLI server startup, stdio clients and process lifecycle', () => {
-  it('serves default stdio without loading the MCP client or unminified axe', async ctx => {
-    const client = await connectStdioClient(ctx, [], startupFlags(importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/)));
+  const stdioModes: [string, string[]][] = [
+    ['default stdio mode', []],
+    ['relative paths', ['--file-paths', 'relative']],
+    ['absolute paths with an authenticated proxy', ['--file-paths', 'absolute', '--proxy-server', 'http://private-user:private-password@private-proxy.test:3128']],
+  ];
+
+  it.for(stdioModes)('serves %s without loading the MCP client or unminified axe', async ([, args], ctx) => {
+    const client = await connectStdioClient(ctx, args, startupFlags(importGuard(/^(axe-core|@modelcontextprotocol\/client(\/.*)?)$/)));
     expect((await client.listTools()).tools.map(tool => tool.name)).toContain('scan_page');
   });
 
@@ -288,11 +294,7 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
     expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Invalid input for tool "browser_pdf_save"') });
   });
 
-  it.each([
-    ['default stdio mode', []],
-    ['relative paths', ['--file-paths', 'relative']],
-    ['absolute paths with an authenticated proxy', ['--file-paths', 'absolute', '--proxy-server', 'http://private-user:private-password@private-proxy.test:3128']],
-  ])('exits silently on EOF in %s', async (_label, args) => {
+  it.each(stdioModes)('exits silently on EOF in %s', async (_label, args) => {
     const result = await runProcess([...cliArgs, ...args]);
     expect(result).toEqual({ status: 0, stdout: '', stderr: '' });
   });
@@ -359,7 +361,7 @@ describe.concurrent('interactive session recording', () => {
     for (const { file, env, cli, rejected } of policies) {
       fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
       const args = [...cliArgs, '--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'];
-      const run = await runProcess(args, { input: '', timeout: 10_000, env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
+      const run = await runProcess(args, { env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
       expect(run.status, run.stderr).toBe(rejected ? 1 : 0);
       expect(run.stdout.includes('Interactive mode. Type')).toBe(!rejected);
       if (rejected) {
@@ -373,7 +375,7 @@ describe.concurrent('interactive session recording', () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (count, trailingNewline) => {
       const outputDir = makeTempDir(ctx, 'mcp-repl-eof-');
       const input = Array<string>(count).fill('browser_session_open {}').join('\n') + (trailingNewline ? '\n' : '');
-      const run = await runProcess([...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { input, killSignal: 'SIGTERM' });
+      const run = await runProcess([...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { input });
       expect(run.status, run.stderr).toBe(0);
       expect(sessionText(outputDir).match(/### Tool call: browser_session_open/g)).toHaveLength(count);
     }), { numRuns: 4, examples: [[1, true], [3, false]] });
