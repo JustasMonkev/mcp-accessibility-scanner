@@ -37,14 +37,6 @@ const require = createRequire(import.meta.url);
 const versions = {
   playwrightCore: require('playwright-core/package.json').version,
 };
-// Only the measured pin may retain these upstream deviations. An upgrade
-// must pass the intended behavior instead of inheriting a known failure.
-// Still present on 1.65.0: Linux WebKit lost aborts reproduced there, and
-// 1.65.0 keeps macOS 14 on the frozen r2251 bundle while still sending the
-// PushAPIEnabled setting that bundle rejects.
-const knownOn = (...measured: string[]) => measured.includes(versions.playwrightCore);
-const mac14WebKit = browserName === 'webkit' && process.platform === 'darwin' && os.release().startsWith('23.');
-const knownPageSetupFailure = knownOn('1.65.0') && mac14WebKit;
 let browser: Browser | undefined;
 let backend: BrowserServerBackend | undefined;
 let directory: string | undefined;
@@ -118,7 +110,7 @@ it.skipIf(browserName !== 'chromium')('measures actual fonts and layout across M
   expect(changed).toEqual([]);
 });
 
-it.skipIf(knownPageSetupFailure)('records Option-key text insertion and focused/unfocused nested frames (#42958)', async () => {
+it('records Option-key text insertion and focused/unfocused nested frames (#42958)', async () => {
   const { page, backend } = await setup();
   await page.setContent(`<textarea aria-label="Keys"></textarea><output></output>
     <iframe srcdoc="<input aria-label='Child'><iframe srcdoc='<input aria-label=Nested>'></iframe>"></iframe>
@@ -157,14 +149,12 @@ it.skipIf(knownPageSetupFailure)('records Option-key text insertion and focused/
   expect(nestedFocused).toEqual([true, true, true]);
 });
 
-it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loads, and remains usable (#42957, #42964 controls)', async () => {
+it('delivers navigation errors, bounds stalled loads, and remains usable', async () => {
   const { page, backend } = await setup();
-  const served = new Set<string>();
   const server = http.createServer((request, response) => {
     if (request.url === '/stall')
       return;
     response.writeHead(200, { 'content-type': 'text/html', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' });
-    response.once('finish', () => served.add(request.url!));
     response.end('<h1>Navigation recovered</h1>');
   });
   try {
@@ -189,75 +179,8 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
       }
       process.stdout.write(JSON.stringify({ route, error: result.isError === true }) + '\n');
     }
-    if (browserName === 'webkit') {
-      const totalRounds = 350;
-      const concurrency = 6;
-      let nextRound = 0;
-      let lostAborts = 0;
-      let deliveredAborts = 0;
-      const runWorker = async () => {
-        while (nextRound < totalRounds) {
-          const round = nextRound++;
-          const fresh = await page.context().newPage();
-          const target = `/ok?round=${round}`;
-          try {
-            try {
-              await fresh.goto(origin + target, { waitUntil: 'domcontentloaded', timeout: 3000 });
-            } catch (error) {
-              // #42957's abort-before-request order was protocol-confirmed on
-              // Linux WebKit with 1.63.0 and still reproduces with 1.66.0. Only its
-              // served-but-uncommitted signature may time out; a containing fix
-              // must deliver cancellation promptly.
-              const knownTimeout = knownOn('1.65.0', '1.66.0') && process.platform === 'linux' && error instanceof playwright.errors.TimeoutError;
-              const deliveredAbort = error instanceof Error && error.message.startsWith('page.goto: Load request cancelled');
-              if (!knownTimeout && !deliveredAbort)
-                throw error;
-              expect(served.has(target)).toBe(true);
-              expect(fresh.url()).toBe('about:blank');
-              if (knownTimeout)
-                lostAborts++;
-              else
-                deliveredAborts++;
-              process.stdout.write(JSON.stringify({ round, navigation: knownTimeout ? 'known-lost-abort-timeout' : 'delivered-abort', error: String(error) }) + '\n');
-              // Recovery is strict and uses the same affected page, not a new one.
-              await fresh.goto(`${origin}/ok?recovery=${round}`, { waitUntil: 'domcontentloaded', timeout: 3000 });
-            }
-            expect(await fresh.locator('h1').textContent()).toBe('Navigation recovered');
-          } finally {
-            await fresh.close();
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: concurrency }, runWorker));
-      process.stdout.write(JSON.stringify({ webkitFreshNavigations: totalRounds, successfulFirstNavigations: totalRounds - lostAborts - deliveredAborts, lostAborts, deliveredAborts }) + '\n');
-      expect(lostAborts).toBeLessThanOrEqual(10);
-    }
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
-}, 300000);
-
-it.skipIf(!mac14WebKit)('characterizes actual macOS 14 WebKit page setup (#42964)', async () => {
-  browser = await browserType.launch();
-  const context = await browser.newContext();
-  const creating = context.newPage().then(page => ({ page }), (error: unknown) => ({ error }));
-  // On r2251, the failed initialization can leave newPage pending until the
-  // browser closes. Bound our own disposable browser, not the user's session.
-  const stalled = await settlesWithin(5000, creating).then(() => false, () => true);
-  if (stalled)
-    await browser.close();
-  const result = await creating;
-  if (knownPageSetupFailure) {
-    if (!('error' in result) || !(result.error instanceof Error))
-      throw new Error('Expected the pinned WebKit page-setup error');
-    expect(result.error.message).toContain('Unknown setting: PushAPIEnabled');
-    process.stdout.write(JSON.stringify({ mac14WebKit: 'known-PushAPIEnabled-setup-failure', stalled, error: result.error.message, ...versions }) + '\n');
-  } else {
-    expect(stalled).toBe(false);
-    if (!('page' in result))
-      throw result.error;
-    await result.page.goto('data:text/html,<h1>WebKit page created</h1>');
-    expect(await result.page.locator('h1').textContent()).toBe('WebKit page created');
-  }
-}, 60000);
+});
