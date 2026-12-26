@@ -24,7 +24,7 @@ export default defineConfig({
     // Keep scratch builds and independent repositories out of scanner test discovery.
     exclude: [
       ...configDefaults.exclude, '.codex/worktrees/**', '.claude/worktrees/**',
-      'scripts/**', 'tmp/**', 'fast-axe/**', 'sites/axe-timing-explainer/**',
+      'scripts/**', 'tmp/**', 'fast-axe/**', 'fast-re2/**', 'sites/axe-timing-explainer/**',
     ],
     coverage: {
       provider: 'v8',
