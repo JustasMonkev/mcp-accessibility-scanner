@@ -450,9 +450,8 @@ jobs:
         include:
           - { os: ubuntu-latest, browser: firefox }
           - { os: ubuntu-latest, browser: webkit }
-          - { os: macos-15, browser: webkit }
-          - { os: macos-15, browser: firefox }
-          - { os: macos-15, browser: chromium }
+          # One job, because GitHub often has no free macOS runner.
+          - { os: macos-15, browser: chromium firefox webkit }
     steps:
       - name: Checkout code
         shell: bash
@@ -494,15 +493,29 @@ jobs:
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
       - run: bun x playwright-core install --with-deps ${{ matrix.browser }}
-      - if: ${{ matrix.browser != 'chromium' }}
-        run: bun x vitest run tests/tools/page/numpad-keys.integration.test.ts
+      - name: Verify numpad keys
+        shell: bash
         env:
-          MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
+          BROWSERS: ${{ matrix.browser }}
+        run: |
+          status=0
+          for browser in $BROWSERS; do
+            [ "$browser" = chromium ] && continue
+            MCP_TEST_BROWSER_NAME="$browser" bun x vitest run tests/tools/page/numpad-keys.integration.test.ts || status=1
+          done
+          exit "$status"
       - if: ${{ !cancelled() }}
-        run: bun x vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts
+        name: Verify browser upgrade controls
+        shell: bash
         env:
-          MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
-      - if: ${{ !cancelled() && matrix.browser == 'firefox' }}
+          BROWSERS: ${{ matrix.browser }}
+        run: |
+          status=0
+          for browser in $BROWSERS; do
+            MCP_TEST_BROWSER_NAME="$browser" bun x vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts || status=1
+          done
+          exit "$status"
+      - if: ${{ !cancelled() && contains(matrix.browser, 'firefox') }}
         name: Verify Firefox client-certificate proxy combinations
         run: bun x vitest run tests/browser/launch/client-certificates.integration.test.ts
         env:
