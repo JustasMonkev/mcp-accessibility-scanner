@@ -131,6 +131,14 @@ bun run test    # vitest on Node.js; `bun test` without `run` is a different run
 bun run build   # tsc + import alias rewrite — required before test:mcp, which runs the built cli.js
 ```
 
+Run only one full suite at a time on a computer (see `AGENTS.md`). On macOS, run the test line as `lockf -k /tmp/mcp-a11y-full-tests.lock bun run test`, which waits for any other full suite to finish.
+
+When the diff changes only Markdown files, skip the three commands and run just the tests that read them. CI runs the full gate on the pull request:
+
+```bash
+bun run test tests/tools/readme-tools.test.ts tests/tools/audits/tools-axe.test.ts tests/mcp-skills.test.ts
+```
+
 Then re-read your full diff one last time with fresh eyes, asking the two questions Codex asks best:
 
 1. *"On which input, mode, or timing does this silently do the wrong thing?"*
