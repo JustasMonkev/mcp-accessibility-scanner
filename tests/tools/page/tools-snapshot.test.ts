@@ -194,6 +194,26 @@ describe('Snapshot Tools', () => {
         expected: ['Found 3 matches for /target/i (showing first 1):', '', ...navLines.slice(0, 3), ...navLines.slice(4, 11)].join('\n'),
       },
       {
+        name: 'reads a slash-delimited path with invalid flags as a plain regex',
+        snapshot: ['- link "/api/users"', '- link "/api/orders"'], params: { regex: '/api/users' },
+        expected: 'Found 1 match for /\\/api\\/users/:\n\n- link "/api/users"\n- link "/api/orders"',
+      },
+      {
+        name: 'reads duplicate flags as part of a plain regex',
+        snapshot: ['- link "/a/ii"', '- link "A"'], params: { regex: '/a/ii' },
+        expected: 'Found 1 match for /\\/a\\/ii/:\n\n- link "/a/ii"\n- link "A"',
+      },
+      {
+        name: 'reads flags RE2 does not honor as part of a plain regex',
+        snapshot: ['- link "/a/v"', '- link "A"'], params: { regex: '/a/v' },
+        expected: 'Found 1 match for /\\/a\\/v/:\n\n- link "/a/v"\n- link "A"',
+      },
+      {
+        name: 'keeps escaped slashes and flags in slash-delimited notation',
+        snapshot: ['- text "1/2 cup of sugar"', '- text "2 cups of flour"'], params: { regex: '/1\\/2 CUP/gi' },
+        expected: 'Found 1 match for /1\\/2 CUP/i:\n\n- text "1/2 cup of sugar"\n- text "2 cups of flour"',
+      },
+      {
         name: 'retains separated windows only for selected matches',
         snapshot: separatedLines, params: { text: 'Target', maxResults: 2 },
         expected: ['Found 3 matches for "Target" (showing first 2):', '', ...separatedLines.slice(0, 4), '', '----', '', ...separatedLines.slice(5, 12)].join('\n'),
