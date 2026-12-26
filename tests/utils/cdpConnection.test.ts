@@ -486,7 +486,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
   ])('defers busy pages and reports them once unblocked: $name', async ({ specs, initial, unblockOrder, final }) => {
     const fixture = await busyPageCdpFixture(specs);
     const connect = vi.spyOn(chromium, 'connectOverCDP');
-    const browser = await connectTracked(fixture.ws, { timeout: 5000, maxPageAttachTime: 100, noDefaults: true });
+    const browser = await connectTracked(fixture.ws, { timeout: 5000, maxPageAttachTime: 500, noDefaults: true });
     expect(connect.mock.calls[0]).toEqual([expect.any(String), expect.any(Object)]);
     expect(connect.mock.calls[0]).not.toHaveProperty([1, 'maxPageAttachTime']);
 
@@ -547,7 +547,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
           fixture.closeTarget('closes-before-reattach');
       },
     });
-    const browser = await connectTracked(fixture.ws, { timeout: 5000, maxPageAttachTime: 100, noDefaults: true });
+    const browser = await connectTracked(fixture.ws, { timeout: 5000, maxPageAttachTime: 500, noDefaults: true });
     const context = browser.contexts()[0];
     expect(pageUrls(context)).toEqual(['https://example.test/healthy']);
     fixture.releaseHeldReplies();
@@ -607,7 +607,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       { targetId: 'healthy', url: 'https://example.test/healthy' },
       { targetId: 'uncommitted', url: '', frameTreeUrl: '' },
     ]);
-    const context = (await connectTracked(deferred.ws, { timeout: 5000, maxPageAttachTime: 120, noDefaults: true })).contexts()[0];
+    const context = (await connectTracked(deferred.ws, { timeout: 5000, maxPageAttachTime: 500, noDefaults: true })).contexts()[0];
     expect(pageUrls(context)).toEqual(['https://example.test/healthy']);
     await expect.poll(() => deferred.hasActiveSession('uncommitted')).toBe(true);
     await expect.poll(() => deferred.commands.some(c => c.sessionId === 'uncommitted-s2' && c.method === 'Runtime.runIfWaitingForDebugger')).toBe(true);
@@ -628,18 +628,18 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     expect(fixture.commands.some(c => c.method === 'Target.attachToTarget')).toBe(false);
   });
 
-  it('disables deferral at maxPageAttachTime 0 and clears the page-attach timer on timeout', async () => {
-    const disabled = await busyPageCdpFixture([{ targetId: 'busy', url: 'https://example.test/busy', busy: true }]);
-    await expect(connectOverCDP(disabled.ws, { timeout: 150, maxPageAttachTime: 0, noDefaults: true })).rejects.toMatchObject({ name: 'TimeoutError' });
-    expect(disabled.commands.some(c => c.method === 'Target.detachFromTarget')).toBe(false);
-
-    const timedOut = await busyPageCdpFixture([{ targetId: 'busy', url: 'https://example.test/busy', busy: true }]);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const handled = connectOverCDP(timedOut.ws, { timeout: 100, maxPageAttachTime: 500, noDefaults: true }).catch((error: unknown) => error);
-    await expect.poll(() => timedOut.commands.some(c => c.method === 'Page.enable')).toBe(true);
-    await vi.advanceTimersByTimeAsync(150);
-    expect(await handled).toMatchObject({ name: 'TimeoutError' });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(timedOut.commands.some(c => c.method === 'Target.detachFromTarget')).toBe(false);
+  it.each([0, 20_000])('times out and closes the upstream without detaching (maxPageAttachTime: %i)', async maxPageAttachTime => {
+    const fixture = await busyPageCdpFixture([{ targetId: 'busy', url: 'https://example.test/busy', busy: true }]);
+    // The relay computes its remaining budget from Date.now(). Don't spend it on real socket setup.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const connecting = connectOverCDP(fixture.ws, { timeout: 15_000, maxPageAttachTime, noDefaults: true }).catch((error: unknown) => error);
+    await expect.poll(() => fixture.commands.some(command => command.method === 'Page.enable')).toBe(true);
+    // Past the default 10s deferral but before the explicit 20s budget.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await connecting).toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(5000);
+    vi.useRealTimers();
+    await expect.poll(() => fixture.sockets.clients.size).toBe(0);
+    expect(fixture.commands.some(command => command.method === 'Target.detachFromTarget')).toBe(false);
   });
 });

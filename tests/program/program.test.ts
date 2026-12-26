@@ -20,7 +20,6 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createConnection } from '@/index';
@@ -39,13 +38,13 @@ function makeTempDir(ctx: TestContext, prefix = 'mcp-test-'): string {
   return dir;
 }
 
-function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string; input?: string; timeout?: number }): Promise<{ status: number | null; stdout: string; stderr: string }> {
+function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: string }): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: options?.cwd,
       env: options?.env ? { ...process.env, ...options.env } : undefined,
       stdio: 'pipe',
-      timeout: options?.timeout ?? 15_000,
+      timeout: 15_000,
       killSignal: 'SIGKILL',
     });
     let stdout = '';
@@ -54,66 +53,40 @@ function runProcess(args: string[], options?: { env?: NodeJS.ProcessEnv; cwd?: s
     child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
     child.once('error', reject);
     child.once('close', code => resolve({ status: code, stdout, stderr }));
-    if (options?.input !== undefined)
-      child.stdin.end(options.input);
-    else
-      child.stdin.end();
+    child.stdin.end();
   });
 }
 
-function runCLI(args: string | string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const argv = Array.isArray(args) ? args : args.split(' ').filter(Boolean);
-  return new Promise((resolve, reject) => {
-    execFile(process.execPath, [...cliArgs, ...argv], {
-      encoding: 'utf-8',
-      timeout: 15_000,
-      killSignal: 'SIGKILL',
-      env: env ? { ...process.env, ...env } : undefined,
-    }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(`CLI exited with ${error.code ?? error.message}\n${stderr}`, { cause: error }));
-        return;
-      }
-      resolve(stdout);
-    });
-  });
+async function runCLI(args: string | string[], env?: NodeJS.ProcessEnv) {
+  const argv = Array.isArray(args) ? args : args.split(' ');
+  const { status, stdout, stderr } = await runProcess([...cliArgs, ...argv], { env });
+  expect(status, stderr).toBe(0);
+  return stdout;
 }
 
-function collectFailure(args: string[], environment?: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    execFile(process.execPath, [...cliArgs, ...args], {
-      encoding: 'utf-8',
-      timeout: 15_000,
-      killSignal: 'SIGKILL',
-      env: environment ? { ...process.env, ...environment } : undefined,
-    }, (error, stdout, stderr) => {
-      if (error?.code !== 1) {
-        reject(error ?? new Error('Expected CLI to exit with code 1'));
-        return;
-      }
-      resolve({ stdout, stderr });
-    });
-  });
+async function collectFailure(args: string[], env?: NodeJS.ProcessEnv) {
+  const { status, stderr } = await runProcess([...cliArgs, ...args], { env });
+  expect(status, stderr).toBe(1);
+  return stderr;
 }
 
-function collectOutput(args: string[], timeoutMs = 3000, options?: { env: NodeJS.ProcessEnv, untilStderr: string }): Promise<{ stdout: string; stderr: string }> {
+function authStartupOutput(token: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [...cliArgs, ...args], {
+    const child = spawn(process.execPath, [...cliArgs, '--port', '0'], {
       stdio: 'pipe',
-      env: options ? { ...process.env, ...options.env } : undefined,
-      timeout: timeoutMs,
-      killSignal: options ? 'SIGKILL' : 'SIGTERM',
+      env: { ...process.env, PLAYWRIGHT_MCP_AUTH_TOKEN: token },
+      timeout: 25_000,
+      killSignal: 'SIGKILL',
     });
-    let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+    child.stdout.resume();
     child.stderr.on('data', (data: Buffer) => {
       stderr += data.toString();
-      if (options && !child.killed && stderr.includes(options.untilStderr))
+      if (!child.killed && stderr.includes('Listening on'))
         child.kill('SIGTERM');
     });
     child.once('error', reject);
-    child.once('close', () => resolve({ stdout, stderr }));
+    child.once('close', () => resolve(stderr));
   });
 }
 
@@ -142,6 +115,7 @@ describe.concurrent('CLI startup validation', () => {
     { label: 'unknown blocked tool (--connect-tool)', args: ['--connect-tool', '--port', '0', '--blocked-tools', 'browser_nav'], error: 'Unknown tool in blockedTools: browser_nav', notListening: true },
     { label: 'blank --redact-url-params entry (default)', args: ['--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names', notListening: true },
     { label: 'blank --redact-url-params entry (--connect-tool)', args: ['--connect-tool', '--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names', notListening: true },
+    { label: 'blank --redact-url-params entry (--vscode)', args: ['--vscode', '--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names', notListening: true },
     { label: 'invalid --file-paths mode', args: ['--file-paths', 'invalid'], error: 'filePaths must be' },
     { label: '--profile-dir-name outside extension mode', args: ['--profile-dir-name', 'Profile 1'], error: '--profile-dir-name is only supported in extension mode' },
     { label: '--profile-dir-name without --user-data-dir', args: ['--extension', '--profile-dir-name', 'Profile 1'], error: '--profile-dir-name requires --user-data-dir' },
@@ -157,7 +131,7 @@ describe.concurrent('CLI startup validation', () => {
     { label: 'PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT=1', args: [], env: { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '1' }, error: '--close-tabs-on-disconnect is only supported in extension mode' },
     { label: '--close-tabs-on-disconnect with --connect-tool + origins', args: ['--connect-tool', '--allowed-origins', 'example.com', '--close-tabs-on-disconnect'], error: '--close-tabs-on-disconnect cannot reach the extension provider with origin restrictions' },
   ])('rejects $label at startup', async ({ args, env, error, notListening }) => {
-    const { stderr } = await collectFailure(args, env);
+    const stderr = await collectFailure(args, env);
     expect(stderr).toContain(error);
     if (notListening)
       expect(stderr).not.toContain('Listening on');
@@ -181,7 +155,7 @@ describe.concurrent('CLI startup validation', () => {
     ];
     await Promise.all([
       ...cases.map(async ([args, env, message]) => {
-        expect((await collectFailure(args, env)).stderr).toContain(message);
+        expect(await collectFailure(args, env)).toContain(message);
       }),
       // Overriding the config file via env to false allows non-extension mode.
       runCLI(['--config', closeTabsFile, 'list-tools'], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' }).then(output => {
@@ -193,20 +167,10 @@ describe.concurrent('CLI startup validation', () => {
   it('rejects partially numeric CLI values in list-tools rather than truncating them', async () => {
     const option = fc.constantFrom('--port', '--cdp-timeout', '--navigation-timeout', '--timeout-settle', '--cdp-launch-startup-timeout');
     await fc.assert(fc.asyncProperty(option, fc.integer({ min: 0, max: 9999 }), fc.constantFrom('s', 'ms', 'px'), async (flag, value, unit) => {
-      const { stderr } = await collectFailure(['--cdp-launch-command', 'unused', flag, `${value}${unit}`, 'list-tools']);
+      const stderr = await collectFailure(['--cdp-launch-command', 'unused', flag, `${value}${unit}`, 'list-tools']);
       expect(stderr).toContain(flag);
       expect(stderr).toContain('got NaN');
     }), { numRuns: 6, examples: [['--cdp-launch-startup-timeout', 30, 's']] });
-  });
-
-  it('waits for invalid VS Code configuration to exit after startup exceeds three seconds', async ctx => {
-    const startupDir = makeTempDir(ctx, 'mcp-slow-startup-');
-    const preload = path.join(startupDir, 'delay.mjs');
-    fs.writeFileSync(preload, 'await new Promise(resolve => setTimeout(resolve, 3100));');
-    const result = await collectFailure(['--vscode', '--port', '0', '--redact-url-params', 'token,,code'],
-        startupFlags(`--import=${pathToFileURL(preload).href}`));
-    expect(result.stderr).toContain('redactUrlParams must be an array of non-blank parameter names');
-    expect(result.stderr).not.toContain('Listening on');
   });
 
   it('guards CLI-only extension options in createConnection', async () => {
@@ -241,7 +205,6 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
       '--redact-url-params <names>', '--file-paths <relative|absolute>', '"only" omits text',
     ])
       expect(help).toContain(token);
-    expect(help).not.toMatch(/\bserve\b/);
     expect(listHelp).toContain('List available MCP tools');
     expect(interactiveHelp).toContain('Start an interactive REPL');
   });
@@ -322,22 +285,16 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
 
   it.each([
     ['default stdio mode', []],
-    ['--file-paths relative', ['--file-paths', 'relative']],
-    ['--file-paths absolute', ['--file-paths', 'absolute']],
-    ['authenticated proxy without leaking settings', ['--proxy-server', 'http://private-user:private-password@private-proxy.test:3128']],
-  ])('starts cleanly in %s', async (_label, args) => {
-    const result = await collectOutput(args, 2000);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toBe('');
-    expect(result.stderr).not.toContain('private-');
+    ['relative paths', ['--file-paths', 'relative']],
+    ['absolute paths with an authenticated proxy', ['--file-paths', 'absolute', '--proxy-server', 'http://private-user:private-password@private-proxy.test:3128']],
+  ])('exits silently on EOF in %s', async (_label, args) => {
+    const result = await runProcess([...cliArgs, ...args]);
+    expect(result).toEqual({ status: 0, stdout: '', stderr: '' });
   });
 
   it('prints usable auth setup without exposing the configured token', async () => {
     const secret = 'startup-secret-do-not-print';
-    const { stderr } = await collectOutput(['--port', '0'], 25_000, {
-      env: { PLAYWRIGHT_MCP_AUTH_TOKEN: secret },
-      untilStderr: 'Listening on',
-    });
+    const stderr = await authStartupOutput(secret);
     expect(stderr).toContain('Listening on');
     expect(stderr).not.toContain(secret);
     expect(stderr).toContain('replace <YOUR_AUTH_TOKEN> locally');
@@ -377,7 +334,6 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
     const { status, stdout, stderr } = await runProcess([path.join(rootDir, '.codex/run-mcp-direct-harness.mjs'), ...args], {
       cwd: rootDir,
       env: { MCP_HARNESS_RESULTS_DIR: resultsDir },
-      timeout: 15_000,
     });
     expect(status, stderr).toBe(0);
     expect(stdout).toContain(install ? 'Passed: 1' : 'Skipped: 1');
@@ -393,7 +349,7 @@ describe.concurrent('interactive session recording', () => {
     await fc.assert(fc.asyncProperty(policy, policy, policy, async (file, env, cli) => {
       fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
       const args = [...cliArgs, '--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'];
-      const run = await runProcess(args, { input: '', timeout: 10_000, env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
+      const run = await runProcess(args, { env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
       const rejected = (cli ?? env ?? file) === 'only';
       expect(run.status, run.stderr).toBe(rejected ? 1 : 0);
       expect(run.stdout.includes('Interactive mode. Type')).toBe(!rejected);

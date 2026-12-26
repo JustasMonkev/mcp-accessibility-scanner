@@ -128,7 +128,7 @@ async function withSharedBrowser(run: (connect: (name: string) => Promise<Client
   const { port } = probe.address() as net.AddressInfo;
   await new Promise<void>(resolve => probe.close(() => resolve()));
   const browser = await chromium.launch({ args: [`--remote-debugging-port=${port}`] });
-  const config = await resolveConfig({ browser: { cdpEndpoint: `http://127.0.0.1:${port}`, cdpTimeout: 5000 }, outputDir: directory });
+  const config = await resolveConfig({ browser: { cdpEndpoint: `http://127.0.0.1:${port}`, cdpTimeout: 5000 }, timeouts: { settle: 0 }, outputDir: directory });
   const factory = contextFactory(config);
   const clients: Client[] = [];
   try {
@@ -156,7 +156,7 @@ beforeAll(async () => {
     throw new Error('Expected a TCP fixture server');
   origin = `http://127.0.0.1:${address.port}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scan-page-matrix-admission-'));
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, viewportSize: '1280,720' });
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720' });
   client = new Client({ name: 'scan-page-matrix-admission-test', version: '1' });
   await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
   const navigated = await client.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/` } });
@@ -395,7 +395,7 @@ it('checks the claim on the page a cold client\'s first navigation and an indexe
 });
 
 it('lets browser_close tear down a restore left waiting on a dialog when browser_handle_dialog is blocked', async () => {
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog'] });
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog'] });
   const blocked = new Client({ name: 'scan-page-matrix-blocked-dialog-test', version: '1' });
   await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
   try {
@@ -429,7 +429,7 @@ it('lets browser_close tear down a restore left waiting on a dialog when browser
 });
 
 it('reports a dialog opened while the original state is read, leaving nothing for browser_close to wait on', async () => {
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog'] });
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog'] });
   const blocked = new Client({ name: 'scan-page-matrix-capture-dialog-test', version: '1' });
   await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
   try {
@@ -455,7 +455,7 @@ it('reports a dialog opened while the original state is read, leaving nothing fo
 });
 
 it('lets browser_session_close close a session whose restore waits on a dialog nothing can answer', async () => {
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog', 'browser_close'] });
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog', 'browser_close'] });
   const blocked = new Client({ name: 'scan-page-matrix-session-close-test', version: '1' });
   await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
   try {
