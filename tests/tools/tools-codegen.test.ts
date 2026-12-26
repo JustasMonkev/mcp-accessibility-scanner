@@ -38,7 +38,7 @@ describe('tool code generation', () => {
         [pressKey, { key }, ['press', key]],
       ] as const) {
         const response = new Response(context as any, tool.schema.name, args);
-        await tool.handle(context as any, args as any, response);
+        await tool.prepare(args).run(response.context, response);
         const calls: unknown[][] = [];
         const page = {
           goto: (...values: unknown[]) => calls.push(['goto', ...values]),

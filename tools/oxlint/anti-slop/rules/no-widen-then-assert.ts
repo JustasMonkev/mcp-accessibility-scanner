@@ -1,5 +1,6 @@
 import { defineRule } from "@oxlint/plugins";
-import type { ESTree, Variable } from "@oxlint/plugins";
+import type { ESTree, Scope, Variable } from "@oxlint/plugins";
+import { unwrapExpressionParentheses } from "../shared/parentheses.ts";
 
 type BroadTypeKind = "top" | "object" | "record";
 
@@ -14,12 +15,6 @@ const functionBoundaryTypes = new Set([
   "TSDeclareFunction",
   "TSEmptyBodyFunctionExpression",
 ]);
-
-function unwrapExpressionParentheses(expression: ESTree.Expression): ESTree.Expression {
-  let current = expression;
-  while (current.type === "ParenthesizedExpression") current = current.expression;
-  return current;
-}
 
 function unwrapTypeParentheses(type: ESTree.TSType): ESTree.TSType {
   let current = type;
@@ -86,12 +81,6 @@ function broadTypeKind(type: ESTree.TSType): BroadTypeKind | null {
   if (unwrapped.type === "TSUnknownKeyword" || unwrapped.type === "TSAnyKeyword") return "top";
   if (unwrapped.type === "TSObjectKeyword") return "object";
   return isBroadRecordType(unwrapped) ? "record" : null;
-}
-
-function assertedExpression(
-  node: ESTree.TSAsExpression | ESTree.TSTypeAssertion,
-): ESTree.Expression {
-  return unwrapExpressionParentheses(node.expression);
 }
 
 function assertionFromExpression(
@@ -169,12 +158,7 @@ function functionBoundary(node: ESTree.Node): ESTree.Node | null {
 }
 
 function resolvedVariableForIdentifier(
-  scopes: readonly {
-    readonly references: readonly {
-      readonly identifier: ESTree.Node;
-      readonly resolved: Variable | null;
-    }[];
-  }[],
+  scopes: readonly Scope[],
   identifier: ESTree.IdentifierReference,
 ): Variable | null {
   for (const scope of scopes) {
@@ -199,7 +183,7 @@ function variableDeclarator(variable: Variable): ESTree.VariableDeclarator | nul
 
 function knownValueEvidence(
   expression: ESTree.Expression,
-  scopes: Parameters<typeof resolvedVariableForIdentifier>[0],
+  scopes: readonly Scope[],
   boundary: ESTree.Node | null,
   visitedVariables: ReadonlySet<Variable>,
 ): KnownValueEvidence | null {
@@ -245,6 +229,7 @@ function knownValueEvidence(
     declarator === null ||
     declarator.parent.type !== "VariableDeclaration" ||
     declarator.parent.kind !== "const" ||
+    declarator.id.type !== "Identifier" ||
     declarator.init === null ||
     variable.references.some((reference) => reference.isWrite() && !reference.init) ||
     functionBoundary(declarator) !== boundary
@@ -262,7 +247,7 @@ function knownValueEvidence(
 
 function widenedBinding(
   variable: Variable,
-  scopes: Parameters<typeof resolvedVariableForIdentifier>[0],
+  scopes: readonly Scope[],
 ): {
   readonly broadKind: BroadTypeKind;
   readonly evidence: KnownValueEvidence;
@@ -292,7 +277,7 @@ function widenedBinding(
 
   const originalExpression =
     initializerAssertion !== null && initializerBroadKind !== null
-      ? assertedExpression(initializerAssertion)
+      ? initializerAssertion.expression
       : declarator.init;
   const evidence = knownValueEvidence(originalExpression, scopes, boundary, new Set([variable]));
   return evidence === null ? null : { broadKind, evidence, declaredAt: declarator.end, boundary };
@@ -325,10 +310,10 @@ export const noWidenThenAssertRule = defineRule({
     },
   },
   createOnce(context) {
-    let scopes: Parameters<typeof resolvedVariableForIdentifier>[0] = [];
+    let scopes: readonly Scope[] = [];
 
     const checkAssertion = (node: ESTree.TSAsExpression | ESTree.TSTypeAssertion) => {
-      const expression = assertedExpression(node);
+      const expression = unwrapExpressionParentheses(node.expression);
       if (expression.type !== "Identifier") return;
 
       const variable = resolvedVariableForIdentifier(scopes, expression);

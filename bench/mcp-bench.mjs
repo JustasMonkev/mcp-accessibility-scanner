@@ -56,7 +56,7 @@ const startedAt = new Date().toISOString();
 
 let server;
 let origin;
-const outputDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'mcp-bench-'));
+const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bench-'));
 
 const transport = new StdioClientTransport({
   command: process.execPath,
@@ -76,6 +76,14 @@ const transport = new StdioClientTransport({
 });
 const client = new Client({ name: 'mcp-bench', version: '1.0.0' });
 
+function navigateHeavy() {
+  return call('browser_navigate', { url: `${origin}/heavy.html` });
+}
+
+function setupForRef(label) {
+  return async () => ({ ref: refFor(await navigateHeavy(), label) });
+}
+
 /**
  * Scenarios run in declaration order; `setup` is excluded from the timing so a
  * scenario measures one tool call and nothing else.
@@ -87,47 +95,38 @@ const scenarios = [
   },
   {
     name: 'browser_navigate (heavy page)',
-    run: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    run: navigateHeavy,
   },
   {
     name: 'browser_snapshot (heavy page)',
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('browser_snapshot', {}),
   },
   {
     name: 'browser_click (ref + snapshot)',
-    setup: async () => {
-      const snapshot = await call('browser_navigate', { url: `${origin}/heavy.html` });
-      return { ref: refFor(snapshot, 'Submit search') };
-    },
+    setup: setupForRef('Submit search'),
     run: state => call('browser_click', { element: 'Submit search button', ref: state.ref }),
   },
   {
     // browser_type only asks for a snapshot on its `slowly` and `submit` paths,
     // so a plain fill is what this measures: ref resolution plus the settle.
     name: 'browser_type (ref, fill only)',
-    setup: async () => {
-      const snapshot = await call('browser_navigate', { url: `${origin}/heavy.html` });
-      return { ref: refFor(snapshot, 'Search') };
-    },
+    setup: setupForRef('Search'),
     run: state => call('browser_type', { element: 'Search box', ref: state.ref, text: 'benchmark' }),
   },
   {
     name: 'browser_hover (ref + snapshot)',
-    setup: async () => {
-      const snapshot = await call('browser_navigate', { url: `${origin}/heavy.html` });
-      return { ref: refFor(snapshot, 'Home') };
-    },
+    setup: setupForRef('Home'),
     run: state => call('browser_hover', { element: 'Home link', ref: state.ref }),
   },
   {
     name: 'browser_press_key',
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('browser_press_key', { key: 'Tab' }),
   },
   {
     name: 'browser_find',
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('browser_find', { text: 'Item 200 link' }),
   },
   ...['first read', 'after snapshot'].map(mode => ({
@@ -162,7 +161,7 @@ const scenarios = [
   },
   {
     name: 'scan_page (axe)',
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('scan_page', {}),
   },
   {
@@ -179,7 +178,7 @@ const scenarios = [
   },
   {
     name: 'audit_keyboard (12 tabs)',
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('audit_keyboard', { maxTabs: 12 }),
   },
   ...[12, 50].map(maxTabs => ({
@@ -187,7 +186,7 @@ const scenarios = [
     optIn: maxTabs === 50,
     supported: async () => (await client.listTools()).tools.some(tool =>
       tool.name === 'audit_keyboard' && tool.inputSchema.properties?.settleAfterKeyMs),
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('audit_keyboard', { maxTabs, settleAfterKeyMs: 0 }),
     verify: result => {
       const report = JSON.parse(fs.readFileSync(new URL(result.structuredContent.reportUri), 'utf8'));
@@ -199,7 +198,7 @@ const scenarios = [
   })),
   {
     name: 'scan_page_matrix (3 variants)',
-    setup: () => call('browser_navigate', { url: `${origin}/heavy.html` }),
+    setup: navigateHeavy,
     run: () => call('scan_page_matrix', {
       variants: [
         { name: 'baseline' },
@@ -403,31 +402,28 @@ function compare(beforePath, afterPath) {
       beforeTotal += baseline.median;
       afterTotal += entry.median;
     }
-    const change = (entry.median - baseline.median) / baseline.median * 100;
-    rows.push([
-      name,
-      format(baseline.median),
-      format(entry.median),
-      `${change >= 0 ? '+' : ''}${change.toFixed(1)}%`,
-      `${(baseline.median / entry.median).toFixed(2)}x`,
-    ]);
+    rows.push(comparisonRow(name, baseline.median, entry.median));
   }
   if (!beforeTotal)
     throw new Error('The reports have no end-to-end scenarios in common.');
-  const totalChange = (afterTotal - beforeTotal) / beforeTotal * 100;
-  rows.push([
-    'TOTAL (end-to-end tool calls)',
-    format(beforeTotal),
-    format(afterTotal),
-    `${totalChange >= 0 ? '+' : ''}${totalChange.toFixed(1)}%`,
-    `${(beforeTotal / afterTotal).toFixed(2)}x`,
-  ]);
+  rows.push(comparisonRow('TOTAL (end-to-end tool calls)', beforeTotal, afterTotal));
   const widths = rows[0].map((_, column) => Math.max(...rows.map(row => row[column].length)));
   rows.forEach((row, index) => {
     process.stdout.write(`| ${row.map((cell, column) => cell.padEnd(widths[column])).join(' | ')} |\n`);
     if (index === 0)
       process.stdout.write(`|${widths.map(width => '-'.repeat(width + 2)).join('|')}|\n`);
   });
+}
+
+function comparisonRow(name, before, after) {
+  const change = (after - before) / before * 100;
+  return [
+    name,
+    format(before),
+    format(after),
+    `${change >= 0 ? '+' : ''}${change.toFixed(1)}%`,
+    `${(before / after).toFixed(2)}x`,
+  ];
 }
 
 function format(value) {

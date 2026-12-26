@@ -7,7 +7,7 @@ import { renderCheckSummaryTable, reserveReportPath, writeJsonReport } from '@/t
 /** @public */
 export type { ElementFacts, Rect } from '@/tools/audits/screenReaderMeasurement';
 
-type AriaTreeNode = { role: string; name: string | null; level: number | null; ref: string | null; depth: number; parent: number | null };
+type AriaTreeNode = { role: string; name: string | null; level: number | null; ref: string | null; parent: number | null };
 
 /** @public */
 export type ScreenReaderNode = AriaTreeNode & ElementFacts & { childCount: number };
@@ -66,7 +66,6 @@ export function parseAriaSnapshot(snapshot: string): AriaTreeNode[] {
       name: quotedName === undefined ? slashName ?? null : quotedName.replace(/\\(.)/g, '$1'),
       level: levelMatch ? Number(levelMatch[1]) : null,
       ref: /\[ref=([^\]]+)\]/.exec(metadata)?.[1] ?? null,
-      depth,
       parent: stack.length ? stack[stack.length - 1].index : null,
     });
     stack.push({ depth, index: nodes.length - 1 });
@@ -175,7 +174,7 @@ function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenRe
   groups.delete(undefined);
   for (const group of groups.values()) {
     const targets = new Set(group.map(node => node.href));
-    if (group.length < 2 || targets.has(null) || targets.size < 2)
+    if (targets.has(null) || targets.size < 2)
       continue;
     push({
       check: 'duplicate-accessible-name',
@@ -191,7 +190,7 @@ function checkDuplicateNames(nodes: ScreenReaderNode[], push: (finding: ScreenRe
 }
 
 function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenReaderFinding) => void) {
-  for (const [parentIndex, siblings] of Map.groupBy(nodes.filter(isLayoutRelevant), node => node.parent ?? null)) {
+  for (const [parentIndex, siblings] of Map.groupBy(nodes.filter(isLayoutRelevant), node => node.parent)) {
     if (parentIndex === null || siblings.length < 2)
       continue;
     const rects = siblings.map(node => node.rect);
@@ -199,7 +198,7 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
     if (singleRow === formsOneBand(rects, 'x'))
       continue;
     const parent = nodes[parentIndex];
-    const rtl = (parent?.rect && parent.tagName !== 'iframe' ? parent.direction : siblings[0].direction) === 'rtl';
+    const rtl = (parent.rect && parent.tagName !== 'iframe' ? parent.direction : siblings[0].direction) === 'rtl';
     let isInverted: (a: Rect, b: Rect) => boolean = (a, b) => a.x >= b.x + b.width - 1;
     let sortKey: (rect: Rect) => number = rect => rect.x;
     if (!singleRow) {
@@ -228,11 +227,11 @@ function checkReadingOrder(nodes: ScreenReaderNode[], push: (finding: ScreenRead
     push({
       check: 'reading-order-mismatch',
       wcag: '1.3.2 Meaningful Sequence',
-      ref: parent?.ref ?? siblings[0].ref,
-      role: parent?.role ?? 'generic',
-      name: parent?.name ?? null,
-      selector: parent?.selector ?? null,
-      problem: `Inside ${parent ? describe(parent) : 'the page'}, the Playwright ARIA snapshot order is [${label(siblings)}] while the ${rtl ? 'right-to-left ' : ''}visual order is [${label(visualOrder)}].`,
+      ref: parent.ref ?? siblings[0].ref,
+      role: parent.role,
+      name: parent.name,
+      selector: parent.selector,
+      problem: `Inside ${describe(parent)}, the Playwright ARIA snapshot order is [${label(siblings)}] while the ${rtl ? 'right-to-left ' : ''}visual order is [${label(visualOrder)}].`,
       fix: 'Verify the intended sequence with assistive technology. If it is confusing, align the source and visual order.',
     });
   }

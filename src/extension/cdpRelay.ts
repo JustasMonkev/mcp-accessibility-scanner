@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -73,7 +73,6 @@ export class CDPRelayServer {
   private _extensionConnection: ExtensionConnection | null = null;
   private _handler!: ExtensionProtocolHandler;
   private _extensionConnected!: PromiseWithResolvers<void>;
-  private _launchedBrowser: ChildProcess | undefined;
 
   constructor(private readonly _server: http.Server, private readonly _browser: ExtensionBrowserOptions) {
     this._wsHost = httpAddressToString(_server.address()).replace(/^http/, 'ws');
@@ -110,12 +109,11 @@ export class CDPRelayServer {
     if (!host || !LOOPBACK_HOSTNAMES.has(host.hostname))
       return { statusCode: 403, message: 'Forbidden Host header' };
     if (request.headers.origin !== undefined) {
-      try {
-        if (isHttpUrl(new URL(request.headers.origin)))
-          return { statusCode: 403, message: 'Forbidden Origin header' };
-      } catch {
+      const origin = URL.parse(request.headers.origin);
+      if (!origin)
         return { statusCode: 400, message: 'Invalid Origin header' };
-      }
+      if (isHttpUrl(origin))
+        return { statusCode: 403, message: 'Forbidden Origin header' };
     }
     const url = new URL(`http://localhost${request.url}`);
     if (url.pathname === this._cdpPath && !timingSafeTokenEqual(url.searchParams.get('token') ?? '', this._cdpToken))
@@ -127,16 +125,18 @@ export class CDPRelayServer {
 
   async ensureExtensionConnectionForMCPContext(clientInfo: ClientInfo, abortSignal: AbortSignal) {
     abortSignal.throwIfAborted();
-    if (!this._extensionConnection)
+    if (!this._extensionConnection) {
       await rejectOnAbort(() => this._connectBrowser(clientInfo, abortSignal), abortSignal);
-    const ready = rejectOnAbort(() => Promise.all([this._extensionConnected.promise, this._handler.ready()]), abortSignal);
+      abortSignal.throwIfAborted();
+    }
+    const ready = Promise.all([this._extensionConnected.promise, this._handler.ready()]);
     const versionHint = this._protocolVersion === 3
       ? ' If the connect page reports a protocol version mismatch, update the Playwright Extension or unset PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION.'
       : '';
     const [timeoutMs, msg] = this._token
       ? [30_000, EXTENSION_CONNECT_TIMEOUT_MESSAGE]
       : [EXTENSION_APPROVAL_TIMEOUT_MS, EXTENSION_APPROVAL_TIMEOUT_MESSAGE];
-    await rejectAfterTimeout(ready, timeoutMs, `${msg}${versionHint}`);
+    await rejectAfterTimeout(ready, timeoutMs, `${msg}${versionHint}`, abortSignal);
   }
 
   private async _connectBrowser(clientInfo: ClientInfo, abortSignal: AbortSignal) {
@@ -174,7 +174,6 @@ export class CDPRelayServer {
     args.push(url.toString());
 
     const child = spawn(executablePath, args, { windowsHide: true, detached: true, shell: false, stdio: 'ignore' });
-    this._launchedBrowser = child;
     await new Promise<void>((resolve, reject) => {
       let spawned = false;
       child.once('spawn', () => { spawned = true; resolve(); });
@@ -187,8 +186,6 @@ export class CDPRelayServer {
           this._failPendingExtensionConnection(`The browser launched for the Playwright extension (${executablePath}) failed: ${msg}`);
       });
       child.once('exit', (code, signal) => {
-        if (this._launchedBrowser === child)
-          this._launchedBrowser = undefined;
         if (code !== 0)
           this._failPendingExtensionConnection(`The browser launched for the Playwright extension (${executablePath}) exited ${signal ? `on signal ${signal}` : `with code ${code}`} before the extension connected.`);
       });
@@ -201,16 +198,13 @@ export class CDPRelayServer {
   }
 
   stop(): void {
-    this.closeConnections('Server stopped');
-    this._server.removeListener('upgrade', this._onUpgrade);
-    this._wss.close();
-    this._server.close();
-  }
-
-  closeConnections(reason: string) {
+    const reason = 'Server stopped';
     closeSocket(this._playwrightConnection, reason);
     this._playwrightConnection = null;
     this._closeExtensionConnection(reason);
+    this._server.removeListener('upgrade', this._onUpgrade);
+    this._wss.close();
+    this._server.close();
   }
 
   private _onConnection(ws: WebSocket, request: http.IncomingMessage): void {
@@ -261,7 +255,7 @@ export class CDPRelayServer {
     };
     this._handler = this._protocolVersion === 3
       ? new ExtensionProtocolV3(message => requireConn().sendRaw(message))
-      : new ExtensionProtocolV2((method, params) => requireConn().send(method as keyof ExtensionCommandV2, params), this._connectPagePrefix);
+      : new ExtensionProtocolV2((method, params) => requireConn().send(method, params), this._connectPagePrefix);
   }
 
   private _handleExtensionConnection(ws: WebSocket): void {

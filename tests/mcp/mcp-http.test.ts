@@ -84,6 +84,12 @@ async function startServer(serverBackendFactory = testBackendFactory, authToken?
   return { server, port: address.port };
 }
 
+async function startRecoverableServer() {
+  let factory = failingFactory;
+  const server = await startServer({ ...probeFactory, create: () => factory.create() });
+  return { ...server, recover: () => { factory = probeFactory; } };
+}
+
 function sendRequest(port: number, options?: {
   method?: string; path?: string; hostHeader?: string; origin?: string; sessionId?: string;
   accept?: string; protocolVersion?: string; body?: string; contentLength?: number;
@@ -107,7 +113,8 @@ function sendRequest(port: number, options?: {
       method: options?.method ?? 'GET', agent: options?.agent, headers,
     }, res => {
       const chunks: Buffer[] = [];
-      res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      res.once('error', reject);
+      res.on('data', chunk => chunks.push(chunk));
       res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
     });
     if (options?.onSocket)
@@ -250,15 +257,7 @@ describe('mcp http transport hardening', () => {
 
   describe('setup and transport failure handling', () => {
     it('contains backend construction failures and serves subsequent requests', async () => {
-      let failConstruction = true;
-      const { server, port } = await startServer({
-        ...probeFactory,
-        create: () => {
-          if (failConstruction)
-            throw new Error('private backend construction details');
-          return probeFactory.create();
-        },
-      });
+      const { server, port, recover } = await startRecoverableServer();
       const escapedErrors = captureEscapedErrors(server, res => { res.statusCode = 599; res.end('Unhandled request rejection'); });
       const message = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
       const failed = await postJson(port, message);
@@ -266,7 +265,7 @@ describe('mcp http transport hardening', () => {
       expect(JSON.parse(failed.body)).toEqual(internalError(1));
       expect(escapedErrors).toEqual([]);
 
-      failConstruction = false;
+      recover();
       const recovered = await postJson(port, message);
       expect(recovered.statusCode).toBe(200);
       expect(recovered.body).toContain('probe');
@@ -384,6 +383,7 @@ describe('mcp http transport hardening', () => {
       { label: 'matching origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
       { label: 'absent origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
       { label: 'bracketed IPv6 loopback host/origin', req: port => ({ hostHeader: `[::1]:${port}`, origin: `http://[::1]:${port}` }), status: 405, body: methodNotAllowedBody },
+      { label: 'GET on the retired /sse endpoint', req: port => ({ path: '/sse', hostHeader: `localhost:${port}` }), status: 404, body: 'Not found' },
       { label: 'POST outside /mcp', req: port => ({ method: 'POST', path: '/not-mcp', hostHeader: `127.0.0.1:${port}` }), status: 404, body: 'Not found' },
       { label: 'canonicalized /mcp query string', req: port => ({ path: '/mcp?trace=1', hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
     ])('enforces routing and header policy for $label', async ({ req, status, body }) => {
@@ -466,9 +466,9 @@ describe('mcp http transport hardening', () => {
 
     it('recognizes the configured internationalized listener across equivalent origin spellings', async () => {
       const { port } = await startNamedServer(undefined, 'MÜNCHEN.example');
-      const label = fc.array(fc.boolean(), { minLength: 21, maxLength: 21 });
+      const ascii = 'xn--mnchen-3ya.example';
+      const label = fc.array(fc.boolean(), { minLength: ascii.length, maxLength: ascii.length });
       await fc.assert(fc.asyncProperty(label, fc.boolean(), async (uppercase, withOrigin) => {
-        const ascii = 'xn--mnchen-3ya.example';
         const hostName = Array.from(ascii, (char, i) => uppercase[i] ? char.toUpperCase() : char).join('');
         const allowed = await sendRequest(port, {
           hostHeader: `${hostName}:${port}`, origin: withOrigin ? `http://${ascii}:${port}` : undefined,
@@ -497,15 +497,7 @@ describe('mcp http transport hardening', () => {
     const initializeSession = (port: number, id: string | number = 1) => postJson(port, initializeMessage(id));
 
     it.each([0, ''])('contains stateful backend construction failures for initialize ID %j', async id => {
-      let failConstruction = true;
-      const { port } = await startServer({
-        ...probeFactory,
-        create: () => {
-          if (failConstruction)
-            throw new Error('private stateful backend construction details');
-          return probeFactory.create();
-        },
-      });
+      const { port, recover } = await startRecoverableServer();
       const attemptedSessionId = '00000000-0000-4000-8000-000000000001';
       const spy = vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(attemptedSessionId);
       onTestFinished(() => spy.mockRestore());
@@ -519,7 +511,7 @@ describe('mcp http transport hardening', () => {
       expect(abandoned.statusCode).toBe(404);
       expect(abandoned.body).toBe('Session not found');
 
-      failConstruction = false;
+      recover();
       const recovered = await initializeSession(port, id);
       expect(recovered.statusCode).toBe(200);
       const sessionId = recovered.headers['mcp-session-id'] as string;
@@ -757,7 +749,7 @@ describe('mcp http transport hardening', () => {
             sent += filler.length;
             if (!req.write(filler)) { req.once('drain', pump); return; }
           }
-          req.end('"}');
+          req.end('"}}');
         };
         pump();
       });
@@ -838,6 +830,7 @@ describe('mcp http transport hardening', () => {
       const createBrowserContext = makeMockBrowserContextFactory();
       const sessionRegistry = new BrowserSessionRegistry();
       onTestFinished(() => Context.disposeAll());
+      onTestFinished(() => sessionRegistry.disposeAll());
       const { port } = await startServer({
         ...testBackendFactory,
         create: () => new BrowserServerBackend(config, { createContext: createBrowserContext }, sessionRegistry),
@@ -856,9 +849,11 @@ describe('mcp http transport hardening', () => {
       const browserSessionId = openResult.structuredContent?.browserSessionId;
       expect(browserSessionId).toMatch(/^bs_/);
 
-      const listResult = resultOf(await postJson(port, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_tabs', arguments: { action: 'list', browserSessionId } } }), 3);
-      expect(listResult.isError).not.toBe(true);
-      expect(createBrowserContext).toHaveBeenCalledTimes(2);
+      for (const id of [3, 4]) {
+        const listResult = resultOf(await postJson(port, { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'browser_tabs', arguments: { action: 'list', browserSessionId } } }), id);
+        expect(listResult.isError).not.toBe(true);
+        expect(createBrowserContext).toHaveBeenCalledTimes(2);
+      }
     });
   });
 
@@ -905,18 +900,13 @@ describe('mcp http transport hardening', () => {
       await vi.waitFor(() => expect(serverClosed.mock.calls.length).toBeGreaterThanOrEqual(2));
     });
 
-    const cacheHint = { ttlMs: 3600000, cacheScope: 'private' } as const;
-    it.each([
-      { scenario: 'static list with a hint', factory: { ...probeFactory, toolListCacheHint: cacheHint }, ttlMs: cacheHint.ttlMs },
-      { scenario: 'no hint', factory: probeFactory, ttlMs: 0 },
-      { scenario: 'dynamic list overrides the hint', factory: { ...probeFactory, toolListCacheHint: cacheHint, create: () => ({ ...probeFactory.create(), dynamicToolList: true }) }, ttlMs: 0 },
-    ])('sets the tools/list cache lifetime for $scenario', async ({ factory, ttlMs }) => {
-      const { port } = await startServer(factory);
+    it('keeps tools/list private with a zero cache lifetime', async () => {
+      const { port } = await startServer(probeFactory);
       const { statusCode, json } = await modernPost(port,
           { jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: envelope } },
           { 'Mcp-Method': 'tools/list', 'Mcp-Name': 'raw-modern' });
       expect(statusCode).toBe(200);
-      expect(json.result).toMatchObject({ resultType: 'complete', ttlMs, cacheScope: 'private', tools: [expect.objectContaining({ name: 'probe' })] });
+      expect(json.result).toMatchObject({ resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools: [expect.objectContaining({ name: 'probe' })] });
     });
 
     it.each<[string, Record<string, string>]>([

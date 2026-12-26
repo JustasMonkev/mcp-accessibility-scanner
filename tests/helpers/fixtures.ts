@@ -10,7 +10,8 @@ import path from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/client';
-import { afterAll, beforeAll, onTestFinished } from 'vitest';
+import type { CallToolResult } from '@modelcontextprotocol/server';
+import { afterAll, beforeAll, beforeEach, expect, onTestFinished } from 'vitest';
 import { chromium, type Browser, type LaunchOptions, type Page } from 'playwright-core';
 import { wrapInProcess, type ServerBackend } from '@/mcp/server';
 
@@ -47,6 +48,13 @@ export function textOf(result: { content?: { type: string; text?: string }[] }):
   return (result.content ?? []).filter(item => item.type === 'text').map(item => item.text ?? '').join('\n');
 }
 
+export function firstTextBlock(result: Pick<CallToolResult, 'content'>): string {
+  const first = result.content[0];
+  if (first?.type !== 'text')
+    throw new Error(`Expected text as the first content block, got ${first?.type ?? 'no content'}`);
+  return first.text;
+}
+
 export async function connectInProcessClient(backend: ServerBackend, clientInfo = { name: 'test', version: '1.0.0' }) {
   const client = new Client(clientInfo);
   await client.connect(await wrapInProcess(backend));
@@ -62,28 +70,74 @@ export async function connectInProcessClient(backend: ServerBackend, clientInfo 
     client,
     close,
     callText: async (name: string, args: Record<string, unknown> = {}) => textOf(await client.callTool({ name, arguments: args })),
+    callOkText: async (name: string, args: Record<string, unknown> = {}) => {
+      const result = await client.callTool({ name, arguments: args });
+      const text = textOf(result);
+      expect(result.isError, text).not.toBe(true);
+      return text;
+    },
   };
 }
 
-export function useChromiumBrowser(options: LaunchOptions = { headless: true, chromiumSandbox: false }) {
+export function testBrowserName(): 'chromium' | 'firefox' | 'webkit' {
+  const name = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
+  if (name !== 'chromium' && name !== 'firefox' && name !== 'webkit')
+    throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit; got ${JSON.stringify(name)}`);
+  return name;
+}
+
+export async function closeAuditSuite(client: Client | undefined, server: http.Server, directory: string | undefined) {
+  try {
+    await client?.callTool({ name: 'browser_close', arguments: {} });
+  } finally {
+    await client?.close();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (directory)
+      await fs.promises.rm(directory, { recursive: true, force: true });
+  }
+}
+
+// On Windows the browser can still hold DevToolsActivePort open while writing it
+// (EBUSY), or not have written the port yet, so read until a port is there.
+export async function readDevToolsPort(profile: string, poll: typeof expect.poll) {
+  let port = '';
+  await poll(async () => {
+    port = await fs.promises.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
+        .then(text => text.split('\n')[0].trim(), () => '');
+    return /^\d+$/.test(port);
+  }, { timeout: 10_000 }).toBe(true);
+  return port;
+}
+
+export function useChromiumBrowser({ skipIfMissing = false, ...options }: LaunchOptions & { skipIfMissing?: boolean } = { headless: true, chromiumSandbox: false }) {
   let browser: Browser | undefined;
   beforeAll(async () => {
-    browser = await chromium.launch(options);
+    try {
+      browser = await chromium.launch(options);
+    } catch (error) {
+      if (!skipIfMissing || !(error instanceof Error && error.message.includes("Executable doesn't exist at ")))
+        throw error;
+    }
   });
+  if (skipIfMissing) {
+    beforeEach(ctx => {
+      if (!browser)
+        ctx.skip('Chromium is not installed');
+    });
+  }
   afterAll(async () => {
     await browser?.close();
     browser = undefined;
   });
+  const get = () => {
+    if (!browser)
+      throw new Error('Browser not launched');
+    return browser;
+  };
   return {
-    get: () => {
-      if (!browser)
-        throw new Error('Browser not launched');
-      return browser;
-    },
+    get,
     newPage: async (): Promise<Page> => {
-      if (!browser)
-        throw new Error('Browser not launched');
-      const page = await browser.newPage();
+      const page = await get().newPage();
       onTestFinished(() => page.close().catch(() => {}));
       return page;
     },

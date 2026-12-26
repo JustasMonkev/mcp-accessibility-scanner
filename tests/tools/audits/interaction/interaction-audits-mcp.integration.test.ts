@@ -24,6 +24,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
+import { closeAuditSuite, textOf } from '@tests/helpers/fixtures';
 import { openBrowserSession } from '@tests/helpers/tool';
 
 const fixtureEvents = new Map<string, () => void>();
@@ -76,16 +77,7 @@ beforeAll(async () => {
   await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
 });
 
-afterAll(async () => {
-  try {
-    await client?.callTool({ name: 'browser_close', arguments: {} });
-  } finally {
-    await client?.close();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    if (directory)
-      await fs.rm(directory, { recursive: true, force: true });
-  }
-});
+afterAll(() => closeAuditSuite(client, server, directory));
 
 it('publishes non-idempotent mutation annotations and runs both audits through MCP with saved reports', async () => {
   const catalog = await client.listTools();
@@ -124,7 +116,7 @@ it('publishes non-idempotent mutation annotations and runs both audits through M
     function: '() => window.interactions.keys === 13 && window.interactions.pointer === 0 && window.interactions.submits === 1 && window.interactions.value === "invalid-email"',
   } });
   expect(interaction.isError).not.toBe(true);
-  expect(interaction.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('true');
+  expect(textOf(interaction)).toContain('true');
 });
 
 it('accepts text and editing steps through the MCP schema', async () => {
@@ -157,7 +149,7 @@ it('routes a strict-schema audit into a named browser session and still rejects 
       { key: 'Enter', expect: [{ selector: '#toggle', expanded: true }] },
     ];
     const routed = await client.callTool({ name: 'audit_keyboard_operation', arguments: { browserSessionId, timeoutMs: 0, steps } });
-    expect(routed.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).not.toContain('Unrecognized key');
+    expect(textOf(routed)).not.toContain('Unrecognized key');
     expect(routed.isError).not.toBe(true);
     expect(routed.structuredContent).toMatchObject({ kind: 'audit_keyboard_operation', status: 'passed' });
 
@@ -165,11 +157,11 @@ it('routes a strict-schema audit into a named browser session and still rejects 
     const sessionState = await client.callTool({ name: 'browser_evaluate', arguments: {
       browserSessionId, function: '() => document.querySelector("#toggle").getAttribute("aria-expanded")',
     } });
-    expect(sessionState.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('true');
+    expect(textOf(sessionState)).toContain('true');
 
     const unknown = await client.callTool({ name: 'audit_keyboard_operation', arguments: { browserSessionId, steps, unexpectedField: true } });
     expect(unknown.isError).toBe(true);
-    expect(unknown.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('Unrecognized key: "unexpectedField"');
+    expect(textOf(unknown)).toContain('Unrecognized key: "unexpectedField"');
   } finally {
     await client.callTool({ name: 'browser_session_close', arguments: { browserSessionId } });
   }
@@ -191,14 +183,14 @@ it('admits interactive audits exclusively per browser context and releases admis
     function: '() => document.querySelector("#toggle").click()',
   } });
   expect(competingMutation.isError).toBe(true);
-  expect(competingMutation.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('busy because "audit_keyboard_operation" requires exclusive access');
+  expect(textOf(competingMutation)).toContain('busy because "audit_keyboard_operation" requires exclusive access');
 
   const independentContext = await client.callTool({ name: 'browser_evaluate', arguments: {
     browserSessionId,
     function: '() => document.querySelector("#toggle").getAttribute("aria-expanded")',
   } });
   expect(independentContext.isError).not.toBe(true);
-  expect(independentContext.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('false');
+  expect(textOf(independentContext)).toContain('false');
 
   const auditResult = await audit;
   expect(auditResult.isError).not.toBe(true);
@@ -206,7 +198,7 @@ it('admits interactive audits exclusively per browser context and releases admis
     function: '() => document.querySelector("#toggle").getAttribute("aria-expanded")',
   } });
   expect(afterAudit.isError).not.toBe(true);
-  expect(afterAudit.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('false');
+  expect(textOf(afterAudit)).toContain('false');
 
   const evaluationStarted = waitForFixtureEvent('evaluate');
   const ordinaryCall = client.callTool({ name: 'browser_evaluate', arguments: {
@@ -218,18 +210,21 @@ it('admits interactive audits exclusively per browser context and releases admis
       function: '() => "ordinary concurrency retained"',
     } });
     expect(concurrentOrdinaryCall.isError).not.toBe(true);
+    expect(textOf(concurrentOrdinaryCall)).toContain('### Result\n"ordinary concurrency retained"');
     const overlappingAudit = await client.callTool({ name: 'audit_form_validation', arguments: {
       fields: [{ selector: '#email', value: 'invalid-email' }], submitSelector: '#submit',
       expectedFeedback: [{ selector: '#error', kind: 'error' }],
     } });
     expect(overlappingAudit.isError).toBe(true);
-    expect(overlappingAudit.content.filter(item => item.type === 'text').map(item => item.text).join('\n')).toContain('requires exclusive access to this browser context and other tool calls are running');
+    expect(textOf(overlappingAudit)).toContain('requires exclusive access to this browser context and other tool calls are running');
   } finally {
     const release = await client.callTool({ name: 'browser_evaluate', arguments: {
       function: '() => { window.releaseOrdinaryEvaluation?.(); delete window.releaseOrdinaryEvaluation; return "ordinary evaluation released"; }',
     } });
     expect(release.isError).not.toBe(true);
-    await ordinaryCall;
+    const finished = await ordinaryCall;
+    expect(finished.isError).not.toBe(true);
+    expect(textOf(finished)).toContain('### Result\n"finished"');
   }
 
   const controller = new AbortController();

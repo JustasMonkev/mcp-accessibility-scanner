@@ -45,40 +45,47 @@ async function replay(response: Response, page: ReturnType<typeof setup>['page']
 
 describe('form tool generated-code replay', () => {
   it('replays exactly the attempted prefix of a mixed form when a native modal interrupts it', async () => {
-    const field = fc.record({ type: fc.constantFrom('textbox', 'checkbox', 'radio', 'combobox', 'slider'), value: fc.oneof(fc.string(), fc.constantFrom('true', 'false')) });
+    const field = fc.oneof(
+        fc.record({ type: fc.constantFrom('textbox', 'combobox', 'slider'), value: fc.string() }),
+        fc.record({ type: fc.constantFrom('checkbox', 'radio'), value: fc.constantFrom('true', 'false') }),
+    );
     await fc.assert(fc.asyncProperty(fc.array(field, { minLength: 1, maxLength: 14 }), fc.nat(13), async (inputs, stop) => {
       const fields = inputs.map((input, i) => ({ ...input, name: 'field ' + i, ref: 'e' + i }));
       const attempted = Math.min(fields.length, 1 + stop);
       const actions: unknown[][] = [];
-      const locator = {
-        normalize: async () => ({ toString: () => "getByLabel('Field')" }),
-        fill: async (value: string) => { actions.push(['fill', value]); },
-        setChecked: async (value: boolean) => { actions.push(['setChecked', value]); },
-        selectOption: async (value: { label: string }) => { actions.push(['selectOption', value]); },
-      };
+      const getByLabel = (label: string) => ({
+        normalize: async () => `getByLabel('${label}')`,
+        fill: async (value: string) => { actions.push([label, 'fill', value]); },
+        setChecked: async (value: boolean) => { actions.push([label, 'setChecked', value]); },
+        selectOption: async (value: { label: string }) => { actions.push([label, 'selectOption', value]); },
+      });
       const tab = {
         modalStates: () => actions.length > stop ? [{ type: 'dialog' }] : [],
-        refLocator: vi.fn(async () => locator),
+        refLocator: vi.fn(async ({ element }: { element: string }) => getByLabel(element)),
         waitForCompletion: async (run: () => Promise<void>) => run(),
       };
       const context = { currentTabOrDie: () => tab, config: {} } as unknown as Context;
       const result = new Response(context, 'browser_fill_form', {});
-      const expected = fields.slice(0, attempted).map(({ type, value }) => {
+      const expected = fields.slice(0, attempted).map(({ name, type, value }) => {
         if (type === 'combobox')
-          return ['selectOption', { label: value }];
+          return [name, 'selectOption', { label: value }];
         if (type === 'radio' || type === 'checkbox')
-          return ['setChecked', value === 'true'];
-        return ['fill', value];
+          return [name, 'setChecked', value === 'true'];
+        return [name, 'fill', value];
       });
-      await toolByName(keyboardTools, 'browser_fill_form').handle(context, { fields }, result);
+      await toolByName(keyboardTools, 'browser_fill_form').prepare({ fields }).run(context, result);
       expect(actions).toEqual(expected);
       expect(tab.refLocator.mock.calls).toEqual(fields.slice(0, attempted).map(({ name, ref }) => [{ element: name, ref }]));
       if (fields.length > stop)
         expect(result.result()).toContain((fields.length - attempted) + ' remaining');
       actions.length = 0;
-      await new Function('page', 'return (async () => {\n' + result.code() + '\n})();')({ getByLabel: () => locator });
+      await new Function('page', 'return (async () => {\n' + result.code() + '\n})();')({ getByLabel });
       expect(actions).toEqual(expected);
-    }));
+    }), { examples: [[[
+      { type: 'textbox', value: 'same' },
+      { type: 'textbox', value: 'same' },
+      { type: 'checkbox', value: 'true' },
+    ], 1]] });
   });
 
   it.each(['Preferred', `Owner's "choice"\nline`])('replays label-only selection for %j', async label => {

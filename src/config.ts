@@ -48,11 +48,8 @@ type CdpLaunchSource = 'file' | 'env' | 'cli';
 type ConfigLayers = { file: Config, env: Config, cli: Config, cdpLaunch: CdpLaunch | undefined };
 
 export type FullConfig = Config & {
-  browser: Omit<BrowserUserConfig, 'browserName'> & {
-    browserName: 'chromium' | 'firefox' | 'webkit';
+  browser: BrowserUserConfig & Required<Pick<BrowserUserConfig, 'browserName' | 'launchOptions' | 'contextOptions'>> & {
     chromiumSandboxDefaulted?: boolean;
-    launchOptions: NonNullable<BrowserUserConfig['launchOptions']>;
-    contextOptions: NonNullable<BrowserUserConfig['contextOptions']>;
   };
   network: NonNullable<Config['network']>;
   saveTrace: boolean;
@@ -79,9 +76,6 @@ const maxTimerDelayMs = 2_147_483_647;
 const maxPort = 65_535;
 const plainBypassEntry = /^\.?[a-z0-9-]+(\.[a-z0-9-]+)*$/i;
 const chromiumChannels = new Set(['chrome', 'chrome-beta', 'chrome-canary', 'chrome-dev', 'chromium', 'msedge', 'msedge-beta', 'msedge-canary', 'msedge-dev']);
-const browserNameMap = new Map<string, 'chromium' | 'firefox' | 'webkit'>([
-  ['firefox', 'firefox'], ['webkit', 'webkit'], ...[...chromiumChannels].map(channel => [channel, 'chromium'] as const),
-]);
 const cdpLaunchSources: CdpLaunchSource[] = ['file', 'env', 'cli'];
 const cdpLaunchSourceNames: Record<CdpLaunchSource, string> = { file: 'the config file', env: 'the environment', cli: 'the CLI' };
 const defaultOutputDirs = new WeakMap<FullConfig, string>();
@@ -96,7 +90,7 @@ export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConf
   const envOptions = cliOptionsFromEnv();
   const configInFile = await loadConfig(cliOptions.config ?? envOptions.config);
   const device = cliOptions.device || envOptions.device;
-  if (device && !Object.prototype.hasOwnProperty.call(devices, device))
+  if (device && !Object.hasOwn(devices, device))
     throw new Error(`Unknown device "${device}"`);
   const envOverrides = configFromCLIOptions(envOptions, true);
   const noTabGroup = envToBoolean(process.env.PLAYWRIGHT_MCP_NO_TAB_GROUP);
@@ -104,13 +98,28 @@ export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConf
     envOverrides.tabGroup = !noTabGroup;
   const cdpLaunch = mergeCdpLaunchLayers({ file: configInFile.browser?.cdpLaunch, env: cdpLaunchFromCLI(envOptions), cli: cdpLaunchFromCLI(cliOptions) });
   const layers: ConfigLayers = { file: configInFile, env: envOverrides, cli: configFromCLIOptions(cliOptions), cdpLaunch };
-  return validateResolvedConfig(applyMobileConfig(mergeConfigLayers(layers), layers, envOptions, cliOptions));
+  const resolved = applyMobileConfig(mergeConfigLayers(layers), layers, envOptions, cliOptions);
+  const { cdpEndpoint, isolated, launchOptions } = resolved.browser;
+  if (device && !isolated && (cdpEndpoint || cdpLaunch))
+    throw new Error('Device emulation is not supported with cdpEndpoint or cdpLaunch when reusing a browser context. Add --isolated to create a fresh context.');
+  // Replacing a server replaces its credentials and bypass list as a unit.
+  const bypass = cliOptions.proxyBypass ?? (cliOptions.proxyServer ? undefined : envOptions.proxyBypass);
+  if (bypass && !launchOptions.proxy?.server)
+    throw new Error('--proxy-bypass requires a proxy server. Set --proxy-server, PLAYWRIGHT_MCP_PROXY_SERVER or browser.launchOptions.proxy.server.');
+  if (bypass !== undefined && launchOptions.proxy)
+    launchOptions.proxy = { ...launchOptions.proxy, bypass };
+  return validateResolvedConfig(resolved);
 }
 
 async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
-  assertNetworkPolicySupported(config);
   const { telemetry, browser, server, timeouts } = config;
+  if (!['chromium', 'firefox', 'webkit'].includes(browser.browserName))
+    throw new Error(`Unknown browser ${JSON.stringify(browser.browserName)}. Set browserName to chromium, firefox or webkit. --browser also accepts Chromium channels: ${[...chromiumChannels].join(', ')}.`);
+  assertNetworkPolicySupported(config);
   const checks: [unknown, string][] = [
+    [browser.cdpEndpoint && browser.cdpLaunch, 'CDP launch is not supported with cdpEndpoint.'],
+    [browser.cdpLaunch && (typeof browser.cdpLaunch.command !== 'string' || !browser.cdpLaunch.command.trim()), 'browser.cdpLaunch.command must be a non-blank string.'],
+    [config.imageResponses !== undefined && !['allow', 'omit', 'auto', 'only'].includes(config.imageResponses), 'imageResponses (--image-responses) must be allow, omit, auto or only.'],
     [telemetry?.enabled !== undefined && typeof telemetry.enabled !== 'boolean', 'telemetry.enabled must be a boolean.'],
     [telemetry?.detail !== undefined && !['standard', 'detailed'].includes(telemetry.detail), 'telemetry.detail must be standard or detailed.'],
     [telemetry?.screenshots !== undefined && !['off', 'failures', 'audits', 'all'].includes(telemetry.screenshots), 'telemetry.screenshots must be off, failures, audits or all.'],
@@ -255,38 +264,33 @@ function cdpLaunchFromCLI(options: CLIOptions): Partial<CdpLaunch> | undefined {
 }
 
 function configFromCLIOptions(options: CLIOptions, sandboxTrueIsExplicit = false): Config {
-  if (options.device && options.cdpEndpoint)
-    throw new Error('Device emulation is not supported with cdpEndpoint.');
-  if (options.cdpEndpoint && options.cdpLaunchCommand)
-    throw new Error('CDP launch is not supported with cdpEndpoint.');
+  const channel = options.browser && chromiumChannels.has(options.browser) ? options.browser : undefined;
+  const browserName = channel ? 'chromium' : options.browser as BrowserUserConfig['browserName'];
   const launchOptions: LaunchOptions = {
-    channel: options.browser && chromiumChannels.has(options.browser) ? options.browser : undefined,
-    executablePath: options.executablePath, headless: options.headless,
+    channel, executablePath: options.executablePath, headless: options.headless,
   };
   if (options.sandbox === false || (sandboxTrueIsExplicit && options.sandbox === true))
     launchOptions.chromiumSandbox = options.sandbox;
-  if (options.proxyServer) {
+  if (options.proxyServer)
     launchOptions.proxy = proxySettingsFromString(options.proxyServer);
-    if (options.proxyBypass)
-      launchOptions.proxy.bypass = options.proxyBypass;
-  }
   let viewport: { width: number, height: number } | undefined;
-  if (options.viewportSize) {
-    const [width, height] = options.viewportSize.split(',').map(part => +part);
-    if (isNaN(width) || isNaN(height))
+  if (options.viewportSize !== undefined) {
+    const dimensions = options.viewportSize.split(',').map(Number);
+    if (dimensions.length !== 2 || dimensions.some(size => !Number.isSafeInteger(size) || size <= 0))
       throw new Error('Invalid viewport size format: use "width,height", for example --viewport-size="800,600"');
-    viewport = { width, height };
+    viewport = { width: dimensions[0], height: dimensions[1] };
   }
   return {
     browser: {
-      browserName: options.browser ? browserNameMap.get(options.browser) : undefined,
+      browserName,
       isolated: options.isolated, userDataDir: options.userDataDir, profileDirName: options.profileDirName, allowedUploadDirs: options.allowedUploadDirs,
       launchOptions, cdpEndpoint: options.cdpEndpoint, cdpHeaders: parseCdpHeaders(options.cdpHeader), cdpTimeout: options.cdpTimeout,
       contextOptions: {
         ...(options.device ? devices[options.device] : undefined),
         ...pickDefined<BrowserContextOptions>({
           storageState: options.storageState || undefined, userAgent: options.userAgent || undefined, viewport,
-          ignoreHTTPSErrors: options.ignoreHttpsErrors || undefined, serviceWorkers: options.blockServiceWorkers ? 'block' : undefined,
+          ignoreHTTPSErrors: options.ignoreHttpsErrors,
+          ...(options.blockServiceWorkers !== undefined && { serviceWorkers: options.blockServiceWorkers ? 'block' : 'allow' }),
         }),
       },
     },
@@ -311,8 +315,8 @@ const envToString = (value: string | undefined): string | undefined => value ? v
 const envToBoolean = (value: string | undefined): boolean | undefined => value !== undefined ? envBooleans.get(value) : undefined;
 
 const envParserGroups: [readonly (keyof CLIOptions)[], (value: string | undefined) => unknown][] = [
-  [['browser', 'cdpLaunchCommand', 'cdpLaunchCwd', 'cdpEndpoint', 'config', 'device', 'executablePath', 'host',
-    'otelDetail', 'otelScreenshots', 'outputDir', 'filePaths', 'proxyBypass', 'proxyServer', 'storageState',
+  [['browser', 'cdpLaunchCwd', 'cdpEndpoint', 'config', 'device', 'executablePath', 'host',
+    'imageResponses', 'otelDetail', 'otelScreenshots', 'outputDir', 'filePaths', 'proxyBypass', 'proxyServer', 'storageState',
     'userAgent', 'userDataDir', 'viewportSize'], envToString],
   [['blockServiceWorkers', 'closeTabsOnDisconnect', 'headless', 'ignoreHttpsErrors', 'isolated', 'mobile',
     'sandbox', 'otel', 'saveTrace', 'smartSettle', 'snapshotBoxes'], envToBoolean],
@@ -321,14 +325,16 @@ const envParserGroups: [readonly (keyof CLIOptions)[], (value: string | undefine
   [['allowedOrigins', 'blockedOrigins'], semicolonSeparatedList],
   [['caps', 'cdpLaunchArgs'], commaSeparatedList],
   [['allowedTools', 'blockedTools', 'redactUrlParams'], toolNameList],
-  [['imageResponses'], value => value === 'allow' || value === 'omit' || value === 'auto' || value === 'only' ? value : undefined],
 ];
 
 function cliOptionsFromEnv(): CLIOptions {
   const cdpHeaders = process.env.PLAYWRIGHT_MCP_CDP_HEADERS?.split('\n').map(line => line.trim()).filter(Boolean);
+  const launchCommand = process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND;
   const options: CLIOptions = {
     allowedUploadDirs: uploadDirectoryList(process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS),
     authToken: process.env.PLAYWRIGHT_MCP_AUTH_TOKEN,
+    // Keep whitespace-only input for validation if this layer wins.
+    cdpLaunchCommand: envToString(launchCommand) || launchCommand,
     cdpHeader: cdpHeaders?.length ? cdpHeaders : undefined,
     profileDirName: envToString(process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME) || undefined,
   };
@@ -408,10 +414,10 @@ function mergeConfig(base: FullConfig, overrides: Config): FullConfig {
     throw new Error('telemetry must be an object.');
   const browser: FullConfig['browser'] = {
     ...pickDefined(base.browser), ...pickDefined(overrides.browser),
-    browserName: overrides.browser?.browserName ?? base.browser?.browserName ?? 'chromium',
-    isolated: overrides.browser?.isolated ?? base.browser?.isolated ?? false,
-    launchOptions: { ...pickDefined(base.browser?.launchOptions), ...pickDefined(overrides.browser?.launchOptions), assistantMode: true } as LaunchOptions,
-    contextOptions: { ...pickDefined(base.browser?.contextOptions), ...pickDefined(overrides.browser?.contextOptions) },
+    browserName: overrides.browser?.browserName === undefined ? base.browser.browserName : overrides.browser.browserName,
+    isolated: overrides.browser?.isolated ?? base.browser.isolated ?? false,
+    launchOptions: { ...pickDefined(base.browser.launchOptions), ...pickDefined(overrides.browser?.launchOptions), assistantMode: true } as LaunchOptions,
+    contextOptions: { ...pickDefined(base.browser.contextOptions), ...pickDefined(overrides.browser?.contextOptions) },
   };
   if (browser.browserName !== 'chromium')
     delete browser.launchOptions.channel;

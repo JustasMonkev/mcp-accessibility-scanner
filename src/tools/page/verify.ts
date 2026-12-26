@@ -15,11 +15,15 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, fieldTypeSchema, resolveLocator } from '@/tools/tool';
+import { defineTabTool, fieldTypeSchema, resolveLocator, withCheckedValue } from '@/tools/tool';
 import * as javascript from '@/utils/codegen';
 import type { Page } from 'playwright-core';
 
 type AriaRole = Parameters<Page['getByRole']>[0];
+
+function normalizeText(text: string): string {
+  return text.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
 
 export default [
   defineTabTool({
@@ -32,11 +36,12 @@ export default [
       }),
     },
     handle: async (tab, params, response) => {
-      if (await tab.page.getByRole(params.role as AriaRole, { name: params.accessibleName }).count() === 0) {
+      const element = tab.page.getByRole(params.role as AriaRole, { name: params.accessibleName }).filter({ visible: true }).first();
+      if (!await element.isVisible()) {
         response.addError(`Element with role "${params.role}" and accessible name "${params.accessibleName}" not found`);
         return;
       }
-      response.addCode(`await expect(page.getByRole(${javascript.quote(params.role)}, { name: ${javascript.quote(params.accessibleName)} })).toBeVisible();`);
+      response.addCode(`await expect(page.getByRole(${javascript.quote(params.role)}, { name: ${javascript.quote(params.accessibleName)} }).filter({ visible: true }).first()).toBeVisible();`);
       response.addResult('Done');
     },
   }),
@@ -47,11 +52,11 @@ export default [
       inputSchema: z.object({ text: z.string().describe('TEXT to verify. Can be found in the snapshot like this: `- role "Accessible Name": {TEXT}` or like this: `- text: {TEXT}`') }),
     },
     handle: async (tab, params, response) => {
-      if (await tab.page.getByText(params.text).filter({ visible: true }).count() === 0) {
+      if (!await tab.page.getByText(params.text).filter({ visible: true }).first().isVisible()) {
         response.addError('Text not found');
         return;
       }
-      response.addCode(`await expect(page.getByText(${javascript.quote(params.text)})).toBeVisible();`);
+      response.addCode(`await expect(page.getByText(${javascript.quote(params.text)}).filter({ visible: true }).first()).toBeVisible();`);
       response.addResult('Done');
     },
   }),
@@ -62,21 +67,30 @@ export default [
       inputSchema: z.object({
         element: z.string().describe('Human-readable list description'),
         ref: z.string().describe('Exact target element reference that points to the list'),
-        items: z.array(z.string()).describe('Items to verify'),
+        items: z.array(z.string()).describe('Text to find in visible list items, in any order. An empty array checks only the list itself.'),
       }),
     },
     handle: async (tab, params, response) => {
-      const locator = await tab.refLocator({ ref: params.ref, element: params.element });
-      const itemTexts: string[] = [];
+      const locator = await tab.refLocator(params);
+      if (!await locator.and(tab.page.getByRole('list')).isVisible()) {
+        response.addError('Visible list not found');
+        return;
+      }
+      // Playwright's allInnerTexts() runs in a world without the snapshot's aria-ref map.
+      const list = await locator.normalize();
+      const itemTexts = params.items.length ? (await list.getByRole('listitem').filter({ visible: true }).allInnerTexts()).map(normalizeText) : [];
       for (const item of params.items) {
-        const itemLocator = locator.getByText(item);
-        if (await itemLocator.count() === 0) {
+        const needle = normalizeText(item);
+        if (!itemTexts.some(text => text.includes(needle))) {
           response.addError(`Item "${item}" not found`);
           return;
         }
-        itemTexts.push(await itemLocator.textContent() ?? '');
       }
-      response.addCode(`await expect(page.locator('body')).toMatchAriaSnapshot(\`\n- list:\n${itemTexts.map(text => `  - listitem: ${JSON.stringify(text)}`).join('\n')}\n\`);`);
+      const code = `page.${list}`;
+      response.addCode(`await expect(${code}).toHaveRole('list');`);
+      response.addCode(`await expect(${code}).toBeVisible();`);
+      for (const item of params.items)
+        response.addCode(`await expect(${code}.getByRole('listitem').filter({ visible: true })).toContainText([${javascript.quote(item)}], { useInnerText: true, ignoreCase: true });`);
       response.addResult('Done');
     },
   }),
@@ -84,12 +98,12 @@ export default [
     capability: 'verify',
     schema: {
       name: 'browser_verify_value', title: 'Verify value', description: 'Verify element value', type: 'readOnly',
-      inputSchema: z.object({
+      inputSchema: withCheckedValue(z.object({
         type: fieldTypeSchema.describe('Type of the element'),
         element: z.string().describe('Human-readable element description'),
         ref: z.string().describe('Exact target element reference that points to the element'),
-        value: z.string().describe('Value to verify. For checkbox, use "true" or "false".'),
-      }),
+        value: z.string().describe('Value to verify. For a checkbox or radio, use "true" or "false".'),
+      })),
     },
     handle: async (tab, params, response) => {
       const { locator, code: locatorSource } = await resolveLocator(tab, { ref: params.ref, element: params.element });

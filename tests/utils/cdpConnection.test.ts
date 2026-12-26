@@ -31,12 +31,12 @@ const commandSchema = z.object({ id: z.number(), method: z.string(), sessionId: 
 const version = { product: 'HeadlessChrome/158.0.8127.18', userAgent: 'HeadlessChrome', revision: 'fixture', jsVersion: 'fixture', protocolVersion: '1.3' };
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   for (const browser of browsers.splice(0))
     await browser.close();
   for (const close of cleanup.splice(0).reverse())
     await close();
-  vi.restoreAllMocks();
 });
 
 async function listenTracked(server: http.Server | net.Server, sockets?: WebSocketServer, rawSockets?: Set<net.Socket>) {
@@ -273,11 +273,10 @@ type SyntheticTargetSpec = {
   type?: string;
   browserContextId?: string;
   busy?: boolean;
-  frameTreeUrl?: string;
   crashOnAttach?: boolean;
 };
 
-type SyntheticTargetState = Required<Pick<SyntheticTargetSpec, 'targetId' | 'url' | 'type' | 'busy' | 'frameTreeUrl' | 'crashOnAttach'>> & {
+type SyntheticTargetState = Required<Pick<SyntheticTargetSpec, 'targetId' | 'url' | 'type' | 'busy' | 'crashOnAttach'>> & {
   browserContextId?: string;
   closed: boolean;
   sessionId?: string;
@@ -312,7 +311,7 @@ async function busyPageCdpFixture(
     const state: SyntheticTargetState = {
       targetId: spec.targetId, url: spec.url, type: spec.type ?? 'page',
       browserContextId: 'browserContextId' in spec ? spec.browserContextId : 'default-ctx',
-      busy: spec.busy ?? false, frameTreeUrl: spec.frameTreeUrl ?? spec.url,
+      busy: spec.busy ?? false,
       crashOnAttach: spec.crashOnAttach ?? false, closed: false, queued: [],
     };
     targets.set(spec.targetId, state);
@@ -339,7 +338,7 @@ async function busyPageCdpFixture(
   };
   const respondSessionCommand = (socket: WebSocket, target: SyntheticTargetState, command: z.infer<typeof commandSchema>) => {
     const result = command.method === 'Page.getFrameTree'
-      ? { frameTree: { frame: { id: target.targetId, loaderId: 'loader-1', url: target.frameTreeUrl, securityOrigin: target.frameTreeUrl, mimeType: 'text/html' } } }
+      ? { frameTree: { frame: { id: target.targetId, loaderId: 'loader-1', url: target.url, securityOrigin: target.url, mimeType: 'text/html' } } }
       : {};
     send(socket, { id: command.id, sessionId: command.sessionId, result });
   };
@@ -444,7 +443,7 @@ async function busyPageCdpFixture(
       const target = targets.get(targetId);
       if (!target?.sessionId || !activeSocket)
         throw new Error(`Target ${targetId} is not attached`);
-      target.url = target.frameTreeUrl = url;
+      target.url = url;
       send(activeSocket, {
         sessionId: target.sessionId,
         method: 'Page.frameNavigated',
@@ -452,7 +451,7 @@ async function busyPageCdpFixture(
       });
     },
     closeTarget,
-    hasActiveSession: (targetId: string) => Boolean(targets.get(targetId)?.sessionId),
+    activeSessionId: (targetId: string) => targets.get(targetId)?.sessionId,
   };
 }
 
@@ -495,7 +494,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     const cdpSession = await browser.newBrowserCDPSession();
     expect((await cdpSession.send('Browser.getVersion')).product).toBe(version.product);
 
-    await expect.poll(() => unblockOrder.every(id => fixture.hasActiveSession(id))).toBe(true);
+    await expect.poll(() => unblockOrder.every(fixture.activeSessionId)).toBe(true);
     for (const targetId of unblockOrder) {
       const late = context.waitForEvent('page');
       fixture.unblock(targetId);
@@ -552,7 +551,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     expect(pageUrls(context)).toEqual(['https://example.test/healthy']);
     fixture.releaseHeldReplies();
 
-    await expect.poll(() => fixture.hasActiveSession('closes-after-reattach')).toBe(true);
+    await expect.poll(() => fixture.activeSessionId('closes-after-reattach')).toBeDefined();
     fixture.closeTarget('closes-after-reattach');
     await expect.poll(() => pageUrls(context)).toEqual(['https://example.test/healthy']);
     const session = await browser.newBrowserCDPSession();
@@ -579,7 +578,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     const context = (await connecting).contexts()[0];
     await expect.poll(() => pageUrls(context)).toContain('https://example.test/late-during-connect');
     expect(pageUrls(context)).not.toContain('https://example.test/ephemeral');
-    await expect.poll(() => fixture.hasActiveSession('busy')).toBe(true);
+    await expect.poll(() => fixture.activeSessionId('busy')).toBeDefined();
     const late = context.waitForEvent('page');
     fixture.unblock('busy');
     expect((await late).url()).toBe('https://example.test/busy');
@@ -591,12 +590,12 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       { targetId: 'closing-early', url: 'https://example.test/closing', busy: true },
     ]);
     const closingConnect = connectTracked(closing.ws, { timeout: 5000, maxPageAttachTime: 1000, noDefaults: true });
-    await expect.poll(() => closing.hasActiveSession('closing-early')).toBe(true);
+    await expect.poll(() => closing.activeSessionId('closing-early')).toBeDefined();
     closing.closeTarget('closing-early');
     expect(pageUrls((await closingConnect).contexts()[0])).toEqual(['https://example.test/healthy']);
     expect(closing.commands.some(c => c.method === 'Target.detachFromTarget')).toBe(false);
 
-    const earlyCommit = await busyPageCdpFixture([{ targetId: 'empty-then-commit', url: '', frameTreeUrl: '' }]);
+    const earlyCommit = await busyPageCdpFixture([{ targetId: 'empty-then-commit', url: '' }]);
     const commitConnect = connectTracked(earlyCommit.ws, { timeout: 5000, maxPageAttachTime: 1000, noDefaults: true });
     await expect.poll(() => earlyCommit.commands.some(c => c.sessionId === 'empty-then-commit-s1' && c.method === 'Runtime.runIfWaitingForDebugger')).toBe(true);
     earlyCommit.commitNavigation('empty-then-commit', 'https://example.test/early-commit');
@@ -605,12 +604,16 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
 
     const deferred = await busyPageCdpFixture([
       { targetId: 'healthy', url: 'https://example.test/healthy' },
-      { targetId: 'uncommitted', url: '', frameTreeUrl: '' },
+      { targetId: 'uncommitted', url: '' },
     ]);
     const context = (await connectTracked(deferred.ws, { timeout: 5000, maxPageAttachTime: 500, noDefaults: true })).contexts()[0];
     expect(pageUrls(context)).toEqual(['https://example.test/healthy']);
-    await expect.poll(() => deferred.hasActiveSession('uncommitted')).toBe(true);
-    await expect.poll(() => deferred.commands.some(c => c.sessionId === 'uncommitted-s2' && c.method === 'Runtime.runIfWaitingForDebugger')).toBe(true);
+    await expect.poll(() => {
+      const detached = deferred.commands.find(command => command.method === 'Target.detachFromTarget')?.params?.sessionId;
+      const current = deferred.activeSessionId('uncommitted');
+      return !!detached && !!current && current !== detached &&
+        deferred.commands.some(command => command.sessionId === current && command.method === 'Runtime.runIfWaitingForDebugger');
+    }).toBe(true);
     const late = context.waitForEvent('page');
     deferred.commitNavigation('uncommitted', 'https://example.test/committed');
     expect((await late).url()).toBe('https://example.test/committed');
@@ -632,11 +635,20 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     const fixture = await busyPageCdpFixture([{ targetId: 'busy', url: 'https://example.test/busy', busy: true }]);
     // The relay computes its remaining budget from Date.now(). Don't spend it on real socket setup.
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const scheduled = vi.spyOn(globalThis, 'setTimeout');
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
     const connecting = connectOverCDP(fixture.ws, { timeout: 15_000, maxPageAttachTime, noDefaults: true }).catch((error: unknown) => error);
     await expect.poll(() => fixture.commands.some(command => command.method === 'Page.enable')).toBe(true);
     // Past the default 10s deferral but before the explicit 20s budget.
     await vi.advanceTimersByTimeAsync(15_000);
     expect(await connecting).toMatchObject({ name: 'TimeoutError' });
+    if (maxPageAttachTime) {
+      const attachIndex = scheduled.mock.calls.findIndex(([, delay]) => delay === maxPageAttachTime);
+      const attachTimer = scheduled.mock.results[attachIndex]?.value;
+      expect(attachTimer).toBeDefined();
+      expect(cleared.mock.calls.some(([timer]) => timer === attachTimer)).toBe(true);
+    }
+    vi.restoreAllMocks();
     await vi.advanceTimersByTimeAsync(5000);
     vi.useRealTimers();
     await expect.poll(() => fixture.sockets.clients.size).toBe(0);

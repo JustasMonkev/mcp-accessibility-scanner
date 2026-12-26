@@ -100,17 +100,27 @@ describe('Screenshot Tools', () => {
     const outputDir = await makeTempDir('mcp-screenshot-');
     const config = await resolveConfig({ outputDir });
     mockTab.context.outputFile = (name: string, exclusive: boolean) => outputFile(config, name, exclusive);
-    const emptyCapture = vi.fn(async (options: { path: string }) => {
+    const emptyCapture = async (options: { path: string }) => {
       await fs.writeFile(options.path, '');
       return Buffer.alloc(0);
-    });
-    mockPage.screenshot = emptyCapture;
-    mockTab.refLocator = vi.fn().mockResolvedValue({ screenshot: emptyCapture, toString: () => "locator('div')" });
+    };
     for (const capture of [{}, { fullPage: true }, { element: 'Tall element', ref: 'e1' }]) {
       for (const filename of [undefined, 'capture.webp']) {
+        const pageCapture = vi.fn(emptyCapture);
+        const elementCapture = vi.fn(emptyCapture);
+        mockPage.screenshot = pageCapture;
+        mockTab.refLocator = vi.fn().mockResolvedValue({ screenshot: elementCapture });
         response = new Response(mockContext, 'browser_take_screenshot', {});
         const params = screenshotTool.schema.inputSchema.parse({ type: 'webp', scale, filename, ...capture });
         await expect(screenshotTool.handle(mockContext, params, response)).rejects.toThrow('empty webp screenshot');
+        if (capture.ref) {
+          expect(mockTab.refLocator).toHaveBeenCalledExactlyOnceWith(capture);
+          expect(elementCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scale }));
+          expect(pageCapture).not.toHaveBeenCalled();
+        } else {
+          expect(mockTab.refLocator).not.toHaveBeenCalled();
+          expect(pageCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scale, ...capture }));
+        }
         expect(response.result()).not.toContain('Took the');
         expect(response.images()).toEqual([]);
         expect(await fs.readdir(outputDir)).toHaveLength(1);
@@ -118,6 +128,35 @@ describe('Screenshot Tools', () => {
         expect(await fs.readdir(outputDir)).toEqual([]);
       }
     }
+  });
+
+  it('keeps multiline descriptions and paths inside a single replay comment', async () => {
+    const file = '/out/shot\nfile.png';
+    const element = 'Save\r\nchanges\u2028button\u2029label';
+    mockTab.context.outputFile.mockResolvedValue(file);
+    mockTab.refLocator = vi.fn().mockResolvedValue({ screenshot: mockPage.screenshot, normalize: async () => "locator('button')" });
+    await screenshotTool.prepare({ element, ref: 'e1' }).run(mockContext, response);
+    expect(response.code().split('\n')[0]).toBe('// Screenshot Save changes button label and save it as /out/shot file.png');
+    const screenshot = vi.fn();
+    await new Function('page', `return (async () => {\n${response.code()}\n})();`)({ locator: () => ({ screenshot }) });
+    expect(screenshot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: file }));
+    expect(response.result()).toContain(element);
+  });
+
+  it.each([undefined, 'named.pdf'])('removes a partial PDF without reporting success for filename %s', async filename => {
+    const outputDir = await makeTempDir();
+    const config = await resolveConfig({ outputDir });
+    mockTab.context.outputFile = (name: string, exclusive: boolean) => outputFile(config, name, exclusive);
+    mockPage.pdf = async (options: { path: string }) => {
+      await fs.writeFile(options.path, 'partial');
+      throw new Error('PDF failed');
+    };
+    const tool = toolByName(screenshotTools, 'browser_pdf_save');
+    const pdf = new Response(mockContext, tool.schema.name, {});
+    await expect(tool.prepare({ filename }).run(mockContext, pdf)).rejects.toThrow('PDF failed');
+    expect(pdf.result()).toBe('');
+    await pdf.cleanupFilesOnError();
+    expect(await fs.readdir(outputDir)).toEqual([]);
   });
 
   it('removes a partial auto-named screenshot when Playwright throws', async () => {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Page } from 'playwright-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { assertRuleOptionsValid, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations, trimAxeResults } from '@/tools/audits/axe';
+import { assertRuleOptionsValid, type AxeNode, axeScanSchema, prepareAxeResults, runAxeScan, summarizeAxeViolations } from '@/tools/audits/axe';
 import { useChromiumBrowser } from '@tests/helpers/fixtures';
 import { createViolation } from '@tests/tools/audits/axeFixtures';
 
@@ -70,8 +70,6 @@ function pageWithSelectorCounts(countBySelector: Record<string, number> = {}, ch
     frames: () => [frame, ...childFrames],
     mainFrame: () => frame,
   }) as any;
-  page.parentFrame = () => null;
-  frame.parentFrame = () => null;
   for (const child of childFrames) {
     if (!child.parentFrame())
       child.parentFrame = () => frame;
@@ -85,11 +83,11 @@ function makeInstallerHandle() {
 
 function resetScan() {
   lastScan = undefined;
-  scanResult = { url: 'https://example.com', violations: [], incomplete: [], passes: [], inapplicable: [] };
+  scanResult = { url: 'https://example.com', violations: [], incomplete: [], passes: 0, inapplicable: 0 };
 }
 
-function violationWith(id: string, nodes: any[]) {
-  return { ...createViolation(id, ''), nodes } as any;
+function violationWith(id: string, nodes: AxeNode[]) {
+  return { ...createViolation(id, ''), nodes };
 }
 
 describe('axe helpers', () => {
@@ -102,7 +100,6 @@ describe('axe helpers', () => {
     });
     const failed = { parent: 0, outcome: 'failed', included: true, excluded: false, hidden: false, path: '/a' };
     await fc.assert(fc.asyncProperty(fc.array(frame, { maxLength: 9 }), async specs => {
-      resetScan();
       const frames = specs.map(s => makeFrame({}, 'https://frames.test' + s.path, s.outcome !== 'failed', '', s.outcome !== 'lost', {
         ...s, reachable: s.outcome !== 'unreachable',
       }));
@@ -135,7 +132,7 @@ describe('axe helpers', () => {
   });
 
   it('property: summaries count unique structured target/HTML pairs before the evidence cap', () => {
-    const paths = [['#frame', ['#host', 'img']], ['#frame', '#host', 'img'], ['#host,img'], ['#host', 'img']];
+    const paths: AxeNode['target'][] = [['#frame', ['#host', 'img']], ['#frame', '#host', 'img'], ['#host,img'], ['#host', 'img']];
     const occurrence = fc.tuple(fc.integer({ min: 0, max: paths.length - 1 }), fc.constantFrom('<img>', '<img alt="">'));
     fc.assert(fc.property(fc.array(occurrence, { maxLength: 24 }), fc.integer({ min: 1, max: 5 }), (items, cap) => {
       const nodes = items.map(([index, html], i) => ({ target: paths[index], html, failureSummary: 'first witness ' + i }));
@@ -169,11 +166,11 @@ describe('axe helpers', () => {
 
   it('trims node lists and summarizes counts by impact and rule id', () => {
     const n = (target: string, html: string) => ({ target: [target], html, failureSummary: `${target} failed` });
-    const trimmed = trimAxeResults([violationWith('rule', [n('#a', '<a>'), n('#b', '<b>'), n('#c', '<c>')])], { maxNodesPerViolation: 2 });
+    const { trimmed } = prepareAxeResults([violationWith('rule', [n('#a', '<a>'), n('#b', '<b>'), n('#c', '<c>')])], 2);
     expect(trimmed[0].nodes).toHaveLength(2);
     expect(trimmed[0].nodes[0]).toEqual({ target: ['#a'], html: '<a>', failureSummary: '#a failed' });
 
-    const multi = trimAxeResults([violationWith('rule-a', [n('#a', '<a>')]), violationWith('rule-b', [n('#b', '<b>'), n('#c', '<c>')])], { maxNodesPerViolation: 10 });
+    const multi = prepareAxeResults([violationWith('rule-a', [n('#a', '<a>')]), violationWith('rule-b', [n('#b', '<b>'), n('#c', '<c>')])], 10).trimmed;
     expect(summarizeAxeViolations(multi)).toEqual({
       totalRules: 2, totalNodes: 3, byImpact: { serious: 3 }, byRuleId: { 'rule-a': 1, 'rule-b': 2 },
     });
@@ -364,13 +361,13 @@ describe('axe helpers', () => {
   it('keeps nested frames in scope under ancestor include and does not reapply flat exclude to descendants', async () => {
     const outerIn = makeFrame({ '#main': 1 }, 'https://example.com/outer', true, '', true, { included: true, excluded: false });
     const nestedIn = makeFrame({ '#main': 1 }, 'https://example.com/nested', false, '', true, { included: false, excluded: false });
-    nestedIn.parentFrame = () => outerIn as any;
+    nestedIn.parentFrame = () => outerIn;
     expect((await runAxeScan(pageWithSelectorCounts({ '#main': 1 }, [outerIn, nestedIn]), { include: ['#main'] })).unscannedFrames)
         .toEqual(['https://example.com/nested']);
 
     const outerEx = makeFrame({}, 'https://example.com/outer', true, '', true, { included: false, excluded: false });
     const nestedEx = makeFrame({}, 'https://example.com/nested', false, '', true, { included: false, excluded: true });
-    nestedEx.parentFrame = () => outerEx as any;
+    nestedEx.parentFrame = () => outerEx;
     expect((await runAxeScan(pageWithSelectorCounts({ '.widget': 1 }, [outerEx, nestedEx]), { exclude: ['.widget'] })).unscannedFrames)
         .toEqual(['https://example.com/nested']);
   });
@@ -378,7 +375,6 @@ describe('axe helpers', () => {
   it('property: replacing frame identities during probes reports only final occupants or fails explicit instability', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 4 }),
         fc.constantFrom('stable', 'replace-once', 'churn'), fc.boolean(), async (initial, next, mode, sameUrl) => {
-          resetScan();
           const page = pageWithSelectorCounts();
           let generation = 0;
           let replacements = mode === 'churn' ? 12 : Number(mode === 'replace-once');
@@ -409,7 +405,6 @@ describe('axe helpers', () => {
   it('property: late frame-element lookups never evaluate abandoned handles and every handle is released exactly once', async () => {
     const timing = fc.record({ injectable: fc.boolean(), delay: fc.constantFrom(1, 999, 1001, 1800) });
     await fc.assert(fc.asyncProperty(fc.array(timing, { minLength: 1, maxLength: 7 }), async frames => {
-      resetScan();
       vi.useFakeTimers();
       try {
         const handles: { late: boolean; evaluate: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }[] = [];
@@ -572,7 +567,6 @@ describe('axe helpers', () => {
 
   it('property: concurrent installations release every losing handle, regardless of completion order or intervening navigation', async () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.nat(20), { minLength: 2, maxLength: 6 }), fc.boolean(), async (priorities, navigate) => {
-      resetScan();
       const page = pageWithSelectorCounts();
       const frame = page.mainFrame();
       const handles = priorities.map(() => makeInstallerHandle());
@@ -626,7 +620,6 @@ describe('axe helpers', () => {
     vi.resetModules();
     const second = await import('@/tools/audits/axe');
     await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }), async blocked => {
-      resetScan();
       const children = blocked.map((_, i) => makeFrame({}, 'https://frame.test/' + i));
       const page = pageWithSelectorCounts({}, children);
       expect((await first.runAxeScan(page)).unscannedFrames).toEqual([]);
@@ -640,7 +633,6 @@ describe('axe helpers', () => {
 
   it('property: healthy frames queued on one renderer receive their own install budget after admission', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 5, max: 16 }), fc.integer({ min: 100, max: 230 }), async (count, delay) => {
-      resetScan();
       vi.useFakeTimers();
       try {
         let tail = Promise.resolve();
@@ -666,7 +658,6 @@ describe('axe helpers', () => {
   it('property: frame descriptions bound the URL and normalized name independently without merging identical failures', async () => {
     await fc.assert(fc.asyncProperty(fc.integer({ min: 2010, max: 2100 }), fc.integer({ min: 0, max: 90 }),
         fc.constantFrom(' ', '\t\n'), async (length, nameSize, gap) => {
-          resetScan();
           const url = 'https://frame.test/'.padEnd(length, 'x');
           const name = ('f' + gap + 'n').repeat(nameSize);
           const normalized = name.replace(/\s+/g, ' ').slice(0, 80);

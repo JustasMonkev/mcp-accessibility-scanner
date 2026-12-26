@@ -16,7 +16,7 @@
 
 import fc from 'fast-check';
 import crypto from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -32,14 +32,13 @@ const { connectOverCDP, spawnMock, startTraceViewerServerMock } = vi.hoisted(() 
 vi.mock('@/utils/cdpConnection', () => ({ connectOverCDP }));
 
 vi.mock('playwright-core', () => {
-  const makeBrowserType = (extra: Record<string, unknown> = {}) => ({
+  const makeBrowserType = () => ({
     connect: vi.fn(),
     launch: vi.fn(),
     launchPersistentContext: vi.fn(),
-    ...extra,
   });
   return {
-    chromium: makeBrowserType({ connectOverCDP }),
+    chromium: makeBrowserType(),
     firefox: makeBrowserType(),
     webkit: makeBrowserType(),
     devices: {},
@@ -65,6 +64,7 @@ import { assertStorageStateDoesNotResetUserProfile, assertStorageStateSupported,
 import { ExtensionContextFactory } from '@/extension/extensionContextFactory';
 import { VSCodeBrowserContextFactory } from '@/vscode/browserContextFactory';
 import { resolveConfig } from '@/config';
+import type { Config } from '@root/config';
 import { makeTempDirSync } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
@@ -84,20 +84,14 @@ function temporaryProfiles() {
 
 function createMockBrowserContext() {
   return {
-    addCookies: vi.fn().mockResolvedValue(undefined),
     clearCookies: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
-    cookies: vi.fn().mockResolvedValue([]),
     newPage: vi.fn().mockResolvedValue({ close: vi.fn().mockResolvedValue(undefined) }),
     pages: vi.fn().mockReturnValue([]),
     on: vi.fn(),
     off: vi.fn(),
-    route: vi.fn().mockResolvedValue(undefined),
-    unroute: vi.fn().mockResolvedValue(undefined),
-    unrouteAll: vi.fn().mockResolvedValue(undefined),
     setStorageState: vi.fn().mockResolvedValue(undefined),
     storageState: vi.fn().mockResolvedValue({ cookies: [], origins: [] }),
-    tracing: { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) },
   } as any;
 }
 
@@ -113,19 +107,9 @@ function createMockBrowser(browserContext: any) {
 function createMockPage(url: string) {
   return {
     url: () => url,
-    frames: vi.fn().mockReturnValue([]),
-    reload: vi.fn().mockResolvedValue(undefined),
     goto: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
   };
-}
-
-const recordedState = { cookies: [{ name: 'app_session', value: 'recorded', domain: 'app.example', path: '/' }], origins: [] };
-
-function writeStateFile() {
-  const file = path.join(makeTempDirSync('mcp-a11y-state-'), 'auth.json');
-  fs.writeFileSync(file, JSON.stringify(recordedState));
-  return file;
 }
 
 function createMockChildProcess() {
@@ -140,7 +124,7 @@ function createMockChildProcess() {
   return childProcess;
 }
 
-const makeFactory = async (browser: Record<string, any> = {}) => contextFactory(await resolveConfig({ browser }));
+const makeFactory = async (browser: Config['browser'] = {}) => contextFactory(await resolveConfig({ browser }));
 
 describe('browserContextFactory', () => {
   async function attachFactory(browser: Browser, options: { isolated?: boolean; contextOptions?: BrowserContextOptions } = {}) {
@@ -301,8 +285,11 @@ describe('browserContextFactory', () => {
       const attaching = factory.createContext(clientInfo, makeSignal());
       await vi.waitFor(() => expect(connectOverCDP).toHaveBeenCalledTimes(1));
       launcher.emit('exit', 0, null);
+      await expect(factory.createContext(clientInfo, makeSignal())).rejects.toThrow('pinned --cdp-launch-port 9222');
       firstAttach.reject(new Error('connect ECONNREFUSED'));
-      await (await attaching).close();
+      const handle = await attaching;
+      await expect(factory.createContext(clientInfo, makeSignal())).rejects.toThrow('pinned --cdp-launch-port 9222');
+      await handle.close();
       expect(connectOverCDP).toHaveBeenCalledTimes(2);
     });
 
@@ -431,11 +418,23 @@ describe('browserContextFactory', () => {
       spawnMock.mockReturnValue(childProcess);
       const [firstError, lastError] = Array.isArray(errors) ? errors : [errors, errors];
       connectOverCDP.mockRejectedValueOnce(firstError).mockRejectedValue(lastError);
-      const factory = await makeFactory({ cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 10 } });
-      const error = await factory.createContext(clientInfo, makeSignal()).catch(e => e);
+      const startupTimeoutMs = Array.isArray(errors) ? 60 : 10;
+      const factory = await makeFactory({ cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      const pending = factory.createContext(clientInfo, makeSignal()).catch(e => e);
+      childProcess.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(startupTimeoutMs);
+      expect(vi.getTimerCount()).toBe(0);
+      const error = await pending;
+      expect(connectOverCDP).toHaveBeenCalledTimes(Array.isArray(errors) ? 2 : 1);
+      expect(error.cause).toBe(lastError);
       expect(error.message.startsWith('Timed out waiting for CDP endpoint http://127.0.0.1:9222.')).toBe(true);
       expect(error.message.includes(attachHint)).toBe(explained);
       expect(childProcess.kill).toHaveBeenCalledWith('SIGTERM');
+      spawnMock.mockReturnValueOnce(createMockChildProcess());
+      connectOverCDP.mockResolvedValueOnce(createMockBrowser(createMockBrowserContext()));
+      await (await factory.createContext(clientInfo, makeSignal())).close();
     });
   });
 
@@ -450,7 +449,7 @@ describe('browserContextFactory', () => {
       const browserA = createMockBrowser(createMockBrowserContext());
       const browserB = createMockBrowser(createMockBrowserContext());
       spawnMock.mockImplementation(() => createMockChildProcess());
-      const gateA = Promise.withResolvers<any>();
+      const gateA = Promise.withResolvers<Browser>();
       connectOverCDP.mockImplementationOnce(() => gateA.promise).mockResolvedValueOnce(browserB);
 
       const factory = await makeFactory({ isolated: true, cdpLaunch: { command: 'open', args: ['--remote-debugging-port={port}'], startupTimeoutMs: 500 } });
@@ -555,7 +554,7 @@ describe('browserContextFactory', () => {
     else
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValueOnce(browserContext);
     const signals = { handleSIGINT: true, handleSIGTERM: true, handleSIGHUP: true };
-    const factory = await makeFactory({ isolated, launchOptions: signals, contextOptions: signals });
+    const factory = await makeFactory({ isolated, launchOptions: signals, contextOptions: { viewport: null, ...signals } });
     const result = await factory.createContext(clientInfo, makeSignal());
     await result.close();
     const options = expect.objectContaining({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
@@ -563,6 +562,18 @@ describe('browserContextFactory', () => {
       expect(playwright.chromium.launch).toHaveBeenCalledWith(options);
     else
       expect(playwright.chromium.launchPersistentContext).toHaveBeenCalledWith(expect.any(String), options);
+  });
+
+  it('delays only between persistent launch attempts when a profile stays locked', async () => {
+    const factory = await makeFactory({ browserName: 'firefox', userDataDir: temporaryProfiles() });
+    const launch = vi.mocked(playwright.firefox.launchPersistentContext).mockRejectedValue(new Error('ProcessSingleton'));
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); launch.mockReset(); });
+    const failure = expect(factory.createContext(clientInfo, makeSignal())).rejects.toThrow('Browser is already in use');
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(launch).toHaveBeenCalledTimes(5);
+    expect(vi.getTimerCount()).toBe(0);
+    await failure;
   });
 
   it('falls back to the generic not-installed message when no executable path is present', async () => {
@@ -701,23 +712,33 @@ describe('browserContextFactory', () => {
     holder.closeStarting!();
     const closing = holder.close();
 
+    const probe = net.createServer();
+    const probed = once(probe, 'close');
+    const createServer = vi.spyOn(net, 'createServer').mockReturnValueOnce(probe);
+    const mkdir = vi.spyOn(fs.promises, 'mkdir');
     const pendingSuccessor = factory.createContext(clientInfo, signal);
-    for (let i = 0; i < 10; i++)
-      await Promise.resolve();
-    expect(vi.mocked(playwright.chromium.launchPersistentContext).mock.calls).toHaveLength(1);
-
-    shutdown.resolve();
-    await closing;
+    try {
+      await probed;
+      // Allow the port reservation to resume and reach the stable-profile slot.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mkdir).not.toHaveBeenCalled();
+      expect(playwright.chromium.launchPersistentContext).toHaveBeenCalledOnce();
+    } finally {
+      createServer.mockRestore();
+      mkdir.mockRestore();
+      shutdown.resolve();
+      await closing;
+    }
     const successor = await pendingSuccessor;
     expect(launchedDirs.get(successor.browserContext)).toBe(stableDir);
     await successor.close();
   });
 
   it('releases the stable-profile claim and the reserved CDP port across mkdir and launch failures', async () => {
+    const root = temporaryProfiles();
     await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('mkdir', 'launch', 'success'), { maxLength: 6 }), async attempts => {
-      const profilesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-profiles-'));
-      const savedDir = process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-      process.env.PWMCP_PROFILES_DIR_FOR_TEST = profilesDir;
+      const profilesDir = fs.mkdtempSync(path.join(root, 'example-'));
+      vi.stubEnv('PWMCP_PROFILES_DIR_FOR_TEST', profilesDir);
       const mkdir = vi.spyOn(fs.promises, 'mkdir');
       const launch = vi.mocked(playwright.chromium.launchPersistentContext).mockClear().mockImplementation(async () => createMockBrowserContext());
       let offers = 0;
@@ -752,11 +773,6 @@ describe('browserContextFactory', () => {
       } finally {
         mkdir.mockRestore();
         probe.mockRestore();
-        if (savedDir === undefined)
-          delete process.env.PWMCP_PROFILES_DIR_FOR_TEST;
-        else
-          process.env.PWMCP_PROFILES_DIR_FOR_TEST = savedDir;
-        fs.rmSync(profilesDir, { recursive: true, force: true });
       }
     }), { numRuns: 10, examples: [[['mkdir']], [['launch', 'mkdir', 'success', 'launch']]] });
   });
@@ -805,7 +821,7 @@ describe('browserContextFactory', () => {
 
   it('gives concurrent persistent launches distinct per-launch CDP ports without mutating shared config', async () => {
     temporaryProfiles();
-    const launchGates: Array<(context: any) => void> = [];
+    const launchGates: Array<(context: BrowserContext) => void> = [];
     vi.mocked(playwright.chromium.launchPersistentContext).mockImplementation(() => new Promise(resolve => launchGates.push(resolve)));
 
     const config = await resolveConfig({});
@@ -815,11 +831,12 @@ describe('browserContextFactory', () => {
     const pendingB = factory.createContext(clientInfo, signal, { browserSession: true });
     await vi.waitFor(() => expect(launchGates).toHaveLength(2));
 
-    const ports = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls.map((call: any[]) => call[1]?.cdpPort as number | undefined);
+    const ports = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls.map(([, options]) =>
+      options && 'cdpPort' in options ? options.cdpPort : undefined);
     expect(ports[0]).toEqual(expect.any(Number));
     expect(ports[1]).toEqual(expect.any(Number));
     expect(ports[0]).not.toBe(ports[1]);
-    expect((config.browser.launchOptions as any)?.cdpPort).toBeUndefined();
+    expect(config.browser.launchOptions).not.toHaveProperty('cdpPort');
 
     launchGates.forEach(release => release(createMockBrowserContext()));
     await Promise.all([pendingA, pendingB]);
@@ -852,7 +869,7 @@ describe('browserContextFactory', () => {
       held.close.mockImplementation(() => gate.promise);
       const browserContext = createMockBrowserContext();
       browserContext.pages.mockReturnValue(restored);
-      const replacements: any[] = [];
+      const replacements: Array<ReturnType<typeof createMockPage>> = [];
       browserContext.newPage.mockImplementation(async () => {
         const fresh = createMockPage('about:blank');
         replacements.push(fresh);
@@ -907,13 +924,11 @@ describe('browserContextFactory', () => {
       vi.restoreAllMocks();
     });
 
-    function createTabStreamContext(options: { hangAfter?: number } = {}) {
+    function createTabStreamContext(stall?: { after: number; until: Promise<void> }) {
       const browserContext = createMockBrowserContext();
       const events = new EventEmitter();
       browserContext.on.mockImplementation((event: string, listener: (...args: any[]) => void) => events.on(event, listener));
       browserContext.off.mockImplementation((event: string, listener: (...args: any[]) => void) => events.off(event, listener));
-      const closed = Promise.withResolvers<void>();
-      browserContext.close.mockImplementation(async () => closed.resolve());
       const streamPage = () => {
         const page = createMockPage('https://restored.example/');
         page.close.mockImplementation(async () => { events.emit('page', streamPage()); });
@@ -921,8 +936,8 @@ describe('browserContextFactory', () => {
       };
       let newPages = 0;
       browserContext.newPage.mockImplementation(async () => {
-        if (options.hangAfter !== undefined && ++newPages > options.hangAfter) {
-          await closed.promise;
+        if (stall && ++newPages > stall.after) {
+          await stall.until;
           throw new Error('Target page, context or browser has been closed');
         }
         await new Promise(resolve => setTimeout(resolve, 10));
@@ -932,19 +947,21 @@ describe('browserContextFactory', () => {
       return browserContext;
     }
 
-    async function runSweepTimeout(browserContext: any, expectedMessage: RegExp | string) {
+    async function startSweep(browserContext: any, expectedMessage: RegExp | string) {
+      temporaryProfiles();
       vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
       const factory = await makeFactory({ contextOptions: { storageState: '/tmp/auth.json' } });
       const failure = expect(factory.createContext(clientInfo, makeSignal())).rejects.toThrow(expectedMessage);
       while (!browserContext.newPage.mock.calls.length)
         await new Promise(resolve => setImmediate(resolve));
-      await vi.advanceTimersByTimeAsync(30_000);
-      await failure;
+      return { failure };
     }
 
     it('fails the whole replacement phase at one deadline and stops admitting new pages', async () => {
       const browserContext = createTabStreamContext();
-      await runSweepTimeout(browserContext, /Timed out after 30000ms replacing the pages open in the browser profile before applying the storage state/);
+      const { failure } = await startSweep(browserContext, /Timed out after 30000ms replacing the pages open in the browser profile before applying the storage state/);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failure;
       expect(browserContext.setStorageState).not.toHaveBeenCalled();
       expect(browserContext.close).toHaveBeenCalledTimes(1);
       const replacements = browserContext.newPage.mock.calls.length;
@@ -953,12 +970,23 @@ describe('browserContextFactory', () => {
     });
 
     it('lets replacements still in flight settle before removing the disposable profile', async () => {
-      const browserContext = createTabStreamContext({ hangAfter: 3 });
-      const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
-      await runSweepTimeout(browserContext, 'Timed out after 30000ms');
-      const profileRemoval = rm.mock.calls.findIndex(([dir]) => String(dir).includes('-storage-state-'));
-      expect(profileRemoval).toBeGreaterThanOrEqual(0);
-      expect(browserContext.close.mock.invocationCallOrder[0]).toBeLessThan(rm.mock.invocationCallOrder[profileRemoval]);
+      const replacement = Promise.withResolvers<void>();
+      const browserContext = createTabStreamContext({ after: 3, until: replacement.promise });
+      const { failure } = await startSweep(browserContext, 'Timed out after 30000ms');
+      const profile = vi.mocked(playwright.chromium.launchPersistentContext).mock.calls[0][0];
+      expect(profile).toContain('-storage-state-');
+      const rm = vi.spyOn(fs.promises, 'rm');
+      try {
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(browserContext.newPage).toHaveBeenCalledTimes(4);
+        expect(browserContext.close).toHaveBeenCalledOnce();
+        expect(rm).not.toHaveBeenCalled();
+      } finally {
+        replacement.resolve();
+        await failure;
+      }
+      expect(rm).toHaveBeenCalledWith(profile, { recursive: true, force: true });
+      expect(fs.existsSync(profile)).toBe(false);
     });
   });
 
@@ -993,7 +1021,6 @@ describe('browserContextFactory', () => {
     expect(browser.close).not.toHaveBeenCalled();
 
     // Evicts an externally closed fallback context from the memo.
-    browser.contexts.mockReturnValue([]);
     browser.newContext.mockResolvedValueOnce(context1).mockResolvedValueOnce(context2);
     const fallbackFactory = await attachFactory(browser);
     const first = await fallbackFactory.createContext(clientInfo, makeSignal());
@@ -1007,9 +1034,9 @@ describe('browserContextFactory', () => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
     browser.contexts.mockReturnValueOnce([]).mockReturnValue([browserContext]);
-    const gate = Promise.withResolvers<any>();
+    const gate = Promise.withResolvers<BrowserContext>();
     browser.newContext.mockImplementationOnce(() => gate.promise);
-    const factory = await attachFactory(browser, { contextOptions: { storageState: writeStateFile() } });
+    const factory = await attachFactory(browser, { contextOptions: { storageState: '/tmp/auth.json' } });
 
     const pendingA = factory.createContext(clientInfo, makeSignal());
     await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalled());
@@ -1026,7 +1053,7 @@ describe('browserContextFactory', () => {
     const contextB = createMockBrowserContext();
     const browser = createMockBrowser(contextA);
     browser.contexts.mockReturnValue([]);
-    const gateB = Promise.withResolvers<any>();
+    const gateB = Promise.withResolvers<BrowserContext>();
     browser.newContext.mockResolvedValueOnce(contextA).mockImplementationOnce(() => gateB.promise);
     vi.mocked(playwright.chromium.launch).mockResolvedValue(browser);
 
@@ -1183,7 +1210,7 @@ describe('browserContextFactory', () => {
     it('releases a failed creating sibling after the previous holder deferred shutdown', async () => {
       const browserContext = createMockBrowserContext();
       const browser = createMockBrowser(browserContext);
-      const creation = Promise.withResolvers<any>();
+      const creation = Promise.withResolvers<never>();
       browser.newContext.mockResolvedValueOnce(browserContext).mockImplementationOnce(() => creation.promise);
       vi.mocked(obtain).mockResolvedValue(browser);
       const factory = await makeFactory(browserOptions);
@@ -1305,6 +1332,7 @@ describe('VSCodeBrowserContextFactory', () => {
     browser.contexts.mockReturnValue(existing ? [browserContext] : []);
     const config = await resolveConfig({ browser: { contextOptions: { storageState: { cookies: [], origins: [] } } } });
     const factory = new VSCodeBrowserContextFactory(config, createVSCodePlaywright(browser), 'ws://127.0.0.1:1234/');
+    expect(factory.sharedContext).toBe(true);
     const result = factory.createContext({ name: 'vitest' }, makeSignal());
     if (existing) {
       await expect(result).rejects.toThrow('Cannot apply --storage-state');

@@ -4,8 +4,10 @@ set -euo pipefail
 IMAGE_TAG="${IMAGE_TAG:-mcp-accessibility-scanner:test}"
 PORT="${MCP_DOCKER_SMOKE_PORT:-18931}"
 CONTAINER_NAME="mcp-a11y-smoke-${RANDOM}-${RANDOM}"
+response_file="$(mktemp)"
 
 cleanup() {
+  rm -f "$response_file"
   docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -32,11 +34,26 @@ test "$(docker run --rm --entrypoint id "$IMAGE_TAG" -un)" = mcp
 docker run --rm --init "$IMAGE_TAG" --version >/dev/null
 
 echo "[docker-smoke] Verifying stdio startup"
-stdio_response="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"docker-smoke","version":"1.0.0"}}}' | timeout 30s docker run --rm -i "$IMAGE_TAG")"
-if [[ "$stdio_response" != *'"result"'* ]]; then
-  echo "[docker-smoke] No MCP initialize response over stdio: $stdio_response"
-  exit 1
-fi
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"docker-smoke","version":"1.0.0"}}}' |
+  timeout 30s docker run --rm -i "$IMAGE_TAG" |
+  node --input-type=module -e '
+import { createInterface } from "node:readline";
+let initialized = false;
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const message = JSON.parse(line);
+  if (message?.jsonrpc !== "2.0" || "error" in message)
+    throw new Error(`Invalid MCP message: ${line}`);
+  if (typeof message.method === "string" && !("id" in message) && !("result" in message) &&
+      (!("params" in message) || (message.params !== null && typeof message.params === "object")))
+    continue;
+  const version = message.result?.protocolVersion;
+  if (initialized || message.id !== 1 || "method" in message || typeof version !== "string" || !version.trim())
+    throw new Error(`Unexpected MCP initialize response: ${line}`);
+  initialized = true;
+}
+if (!initialized) throw new Error("No MCP initialize response over stdio");
+'
 
 echo "[docker-smoke] Verifying Chromium launch inside container"
 docker run --rm --entrypoint node "${IMAGE_TAG}" --input-type=module -e "import { chromium } from 'playwright-core'; const browser = await chromium.launch({ headless: true, chromiumSandbox: false }); await browser.close(); console.log('chromium-ok');"
@@ -64,8 +81,8 @@ docker run -d --name "${CONTAINER_NAME}" -p "127.0.0.1:${PORT}:8931" \
 
 ready=0
 for _ in $(seq 1 80); do
-  http_code="$(curl -sS -o /tmp/mcp-docker-smoke-response.txt -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/mcp" -H 'content-type: application/json' -d '{}' 2>/dev/null || true)"
-  if [[ "${http_code}" == "400" ]] && grep -Fq 'Bad Request: the request body is not a valid JSON-RPC message' /tmp/mcp-docker-smoke-response.txt; then
+  http_code="$(curl -sS -o "$response_file" -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/mcp" -H 'content-type: application/json' -d '{}' 2>/dev/null || true)"
+  if [[ "${http_code}" == "400" ]] && grep -Fq 'Bad Request: the request body is not a valid JSON-RPC message' "$response_file"; then
     ready=1
     break
   fi
@@ -74,7 +91,7 @@ done
 
 if [[ "${ready}" != "1" ]]; then
   echo "[docker-smoke] MCP endpoint did not become ready on localhost:${PORT} (HTTP ${http_code})"
-  cat /tmp/mcp-docker-smoke-response.txt || true
+  cat "$response_file" || true
   docker logs "${CONTAINER_NAME}" || true
   exit 1
 fi
@@ -110,7 +127,8 @@ for (let i = 0; i < 6; i++) {
       arguments: { url: 'data:text/html,<title>Docker smoke</title>' },
     });
     if (result.isError) throw new Error(JSON.stringify(result.content));
-    await client.callTool({ name: 'browser_close', arguments: {} });
+    const closed = await client.callTool({ name: 'browser_close', arguments: {} });
+    if (closed.isError) throw new Error(JSON.stringify(closed.content));
   } finally {
     await client.close();
   }

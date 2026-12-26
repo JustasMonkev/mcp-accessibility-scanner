@@ -17,6 +17,7 @@
 import fc from 'fast-check';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Response } from '@/response';
 import { Context } from '@/browser/context';
@@ -63,7 +64,6 @@ describe('Response', () => {
 
     mockContext = {
       currentTab: () => mockTab,
-      currentTabOrDie: () => mockTab,
       _tabs: [mockTab],
       modalStateTools: [],
       tabListing: Context.prototype.tabListing,
@@ -88,7 +88,6 @@ describe('Response', () => {
           const contentTypes = captures.map((_, index) => index % 2 === 0 ? 'image/png' : 'image/webp');
           for (const [index, capture] of captures.entries())
             response.addImage({ contentType: contentTypes[index], data: Buffer.from(capture) });
-          vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce([]);
           await response.finish();
           vi.mocked(mockContext.takeDownloadErrors).mockReturnValueOnce(lateFailure ? ['failed to download'] : []);
           const serialized = response.serialize();
@@ -214,7 +213,7 @@ describe('Response', () => {
       });
       const update = { progress, total: progress + 1, message: 'work' };
       const result = new Response(mockContext, 'test', {}, {
-        _meta: { progressToken }, sendNotification, requestId: 1, signal: new AbortController().signal,
+        _meta: { progressToken }, sendNotification, signal: new AbortController().signal,
       });
       await result.reportProgress(update);
       expect(sendNotification.mock.calls).toEqual(progressToken === undefined ? [] : [[{ method: 'notifications/progress', params: { progressToken, ...update } }]]);
@@ -261,7 +260,8 @@ describe('Response', () => {
     response.addCode('await page.type("input", "text")');
     expect(response.code()).toBe('await page.click("button")\nawait page.type("input", "text")');
 
-    response.addFileResourceLink('/tmp/report.json', {
+    const report = '/tmp/report.json';
+    response.addFileResourceLink(report, {
       name: 'audit-site-report',
       title: 'Audit site JSON report',
       mimeType: 'application/json',
@@ -271,7 +271,7 @@ describe('Response', () => {
     expect(serialized.content).toHaveLength(3);
     expect(textOf(serialized)).toContain('Ran Playwright code');
     expect(textOf(serialized)).toContain('await page.click("button")');
-    expect(serialized.content[1]).toMatchObject({ type: 'resource_link', uri: 'file:///tmp/report.json', name: 'audit-site-report', mimeType: 'application/json' });
+    expect(serialized.content[1]).toMatchObject({ type: 'resource_link', uri: pathToFileURL(report).href, name: 'audit-site-report', mimeType: 'application/json' });
     expect(serialized.content[2]).toMatchObject({ type: 'image', mimeType: 'image/png' });
 
     const errorResponse = new Response(mockContext, 'test_tool', {});

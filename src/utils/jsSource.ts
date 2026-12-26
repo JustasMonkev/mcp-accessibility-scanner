@@ -20,7 +20,12 @@ const trivia = /\s+|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/y;
 export function isFunctionSource(source: string): boolean {
   let body = source.slice(skipTrivia(source, 0));
   for (;;) {
-    const afterAsync = /^async\b/.test(body) ? body.slice(skipTrivia(body, 5)) : body;
+    let afterAsync = body;
+    if (/^async\b/.test(body)) {
+      afterAsync = body.slice(skipTrivia(body, 5));
+      if (afterAsync.startsWith('=>'))
+        return true;
+    }
     if (/^function\b/.test(afterAsync))
       return true;
     if (afterAsync[0] !== '(') {

@@ -55,7 +55,6 @@ describe('Config', () => {
           userDataDir: resolve('profile'),
           allowedUploadDirs: uploadDirs,
           profileDirName: 'Profile 1',
-          cdpEndpoint: 'http://localhost:9222',
           cdpLaunch: { command: './app', args: ['./argument'], cwd: resolve('app-cwd') },
           launchOptions: {
             executablePath: resolve('browser'), downloadsPath: resolve('downloads'),
@@ -665,8 +664,8 @@ describe('Config', () => {
     it.each(settings)('rejects mistyped and explicit JSON null values for $name', async ({ name, env, cli, file, invalid }) => {
       vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND', 'app');
       vi.stubEnv(env, '30s');
-      await expect(resolveCLIConfig({})).rejects.toThrow(`${name} (`);
-      await expect(resolveCLIConfig({})).rejects.toThrow('must be an integer from');
+      const flag = env.slice('PLAYWRIGHT_MCP_'.length).toLowerCase().replaceAll('_', '-');
+      await expect(resolveCLIConfig({})).rejects.toThrow(`${name} (--${flag}, ${env}) must be an integer from`);
       vi.stubEnv(env, '');
       vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND', '');
       await expect(resolveCLIConfig({ cdpLaunchCommand: 'app', [cli]: NaN })).rejects.toThrow(/must be an integer from \d+ to \d+; got NaN\./);
@@ -790,6 +789,7 @@ describe('Config', () => {
         vi.stubEnv('PLAYWRIGHT_MCP_CDP_HEADERS', headers.join('\n'));
         const expected = Object.fromEntries(entries.map(([name, value]) => [`X-${name}`, value]));
         expect((await resolveCLIConfig({})).browser.cdpHeaders).toEqual(expected);
+        vi.stubEnv('PLAYWRIGHT_MCP_CDP_HEADERS', 'Env-Only: ignored');
         expect((await resolveCLIConfig({ cdpHeader: headers })).browser.cdpHeaders).toEqual(expected);
       }), { numRuns: 24, examples: [[[['forward', 'a:b, c']]]] });
     });
@@ -876,7 +876,7 @@ describe('Config', () => {
     it('sanitizes traversal, rejects reserved/blank names and keeps temp fallback', async () => {
       const config = await resolveConfig({});
       expect(config.outputDir).toBeUndefined();
-      expect(await outputFile(config, 'test/../../../etc/passwd')).not.toContain('../');
+      expect(path.dirname(await outputFile(config, 'test/../../../etc/passwd'))).toBe(resolveOutputDir(config));
       expect(path.dirname(await outputFile(config, 'artifact.txt'))).toContain('playwright-mcp-output');
 
       const unusedDir = path.join(os.tmpdir(), `mcp-invalid-output-${process.pid}-${Math.random()}`);

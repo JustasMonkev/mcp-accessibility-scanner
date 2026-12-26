@@ -127,7 +127,8 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
     elements: { total: 4, analyzed: 4, unresolved: 0, unmeasuredNames: 0, truncated: false },
     countByCheck, totalFindings, truncatedChecks, findings,
   };
-  fs.writeFileSync(reportPath, JSON.stringify(report));
+  const persistReport = () => fs.writeFileSync(reportPath, JSON.stringify(report));
+  persistReport();
   const result = {
     content: [{ type: 'resource_link', uri: reportUri }],
     structuredContent: {
@@ -139,7 +140,7 @@ function screenReaderRun(checkNames = true, check = 'missing-accessible-name') {
       findings,
     },
   };
-  return { result, report, reportPath, fixture, origin };
+  return { result, report, reportPath, persistReport, fixture, origin };
 }
 
 it.each([
@@ -153,12 +154,21 @@ it.each([
 
 it.each([
   ['dropped elements', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.summary.elementsAnalyzed--; }],
-  ['dropped capped findings', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings.pop(); }],
-  ['wrong finding target', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[0].selector = 'button#wrong'; }],
-  ['duplicate ref', (run: ReturnType<typeof screenReaderRun>) => { run.result.structuredContent.findings[1].ref = 'a'; }],
+  ['dropped capped findings', (run: ReturnType<typeof screenReaderRun>) => {
+    run.result.structuredContent.findings.pop();
+    run.persistReport();
+  }],
+  ['wrong finding target', (run: ReturnType<typeof screenReaderRun>) => {
+    run.result.structuredContent.findings[0].selector = 'button#wrong';
+    run.persistReport();
+  }],
+  ['duplicate ref', (run: ReturnType<typeof screenReaderRun>) => {
+    run.result.structuredContent.findings[1].ref = 'a';
+    run.persistReport();
+  }],
   ['persisted report disagreement', (run: ReturnType<typeof screenReaderRun>) => {
     run.report.elements.analyzed = 3;
-    fs.writeFileSync(run.reportPath, JSON.stringify(run.report));
+    run.persistReport();
   }],
   ['missing report file', (run: ReturnType<typeof screenReaderRun>) => { fs.unlinkSync(run.reportPath); }],
 ])('rejects %s instead of recording an apparent speedup', (_, mutate) => {

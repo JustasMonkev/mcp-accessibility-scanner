@@ -123,7 +123,7 @@ export default [
         const res = request.existingResponse();
         response.addResult(res ? `${requestLine(index, request)} => [${res.status()}] ${res.statusText()}` : requestLine(index, request));
       }
-      if (hasMore && lastShownId !== undefined)
+      if (lastShownId !== undefined)
         response.addResult(`\nMore requests available. Continue with afterId: ${lastShownId}.`);
       if (shown.length)
         response.addResult('\nCall browser_network_request with one of the indexes above to see its headers and body metadata.');

@@ -84,13 +84,6 @@
       }
     ],
     "eqeqeq": "error",
-    "accessor-pairs": [
-      "error",
-      {
-        "getWithoutSet": false,
-        "setWithoutGet": false
-      }
-    ],
     "@stylistic/brace-style": [
       "error",
       "1tbs",
@@ -175,41 +168,8 @@
       }
     ],
     "@stylistic/no-whitespace-before-property": "error",
-    "@stylistic/keyword-spacing": [
-      "error",
-      {
-        "overrides": {
-          "if": {
-            "after": true
-          },
-          "else": {
-            "after": true
-          },
-          "for": {
-            "after": true
-          },
-          "while": {
-            "after": true
-          },
-          "do": {
-            "after": true
-          },
-          "switch": {
-            "after": true
-          },
-          "return": {
-            "after": true
-          }
-        }
-      }
-    ],
-    "@stylistic/arrow-spacing": [
-      "error",
-      {
-        "after": true,
-        "before": true
-      }
-    ],
+    "@stylistic/keyword-spacing": "error",
+    "@stylistic/arrow-spacing": "error",
     "@stylistic/type-annotation-spacing": "error",
     "@stylistic/no-multiple-empty-lines": [
       "error",
@@ -312,15 +272,8 @@
       "files": [
         ".codex/run-mcp-direct-harness.mjs",
         ".codex/run-mcp-tool-loop.mjs",
+        "src/utils/terminal.ts",
         "scripts/**"
-      ],
-      "rules": {
-        "no-console": "off"
-      }
-    },
-    {
-      "files": [
-        "src/utils/terminal.ts"
       ],
       "rules": {
         "no-console": "off"

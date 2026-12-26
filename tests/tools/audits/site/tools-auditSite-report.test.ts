@@ -1,4 +1,3 @@
-import fs from 'fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import * as axe from '@/tools/audits/axe';
@@ -27,7 +26,7 @@ describe('audit_site scan results and report', () => {
   }
 
   it('warns about pages with unscanned frames and stays silent when all frames are scanned', async () => {
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => ({
+    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => ({
       ...createAxeResult(page.url(), []),
       unscannedFrames: page.url() === 'https://example.com/embedded' ? ['https://widget.example/embed'] : [],
     }));
@@ -81,7 +80,7 @@ describe('audit_site scan results and report', () => {
   });
 
   it('reports incomplete results per page and aggregated, and drops them when disabled', async () => {
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) =>
+    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page =>
       createAxeResult(page.url(), [createViolation('image-alt', '<img>')], [createViolation('color-contrast', '<h1>Hi</h1>', ['h1'])]));
 
     const included = await runReport({ 'https://example.com/': [] }, { includeIncomplete: true });
@@ -95,7 +94,7 @@ describe('audit_site scan results and report', () => {
   });
 
   it('keeps crawling through a page whose scan failed', async () => {
-    vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) => {
+    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
       if (page.url() === 'https://example.com/gate')
         throw new Error('No elements matched includeSelectors: #main');
       return createAxeResult(page.url(), []);
@@ -113,7 +112,7 @@ describe('audit_site scan results and report', () => {
     const { context, response, crawlTab } = createHarness({ 'https://example.com/': ['https://example.com/export.csv', 'https://example.com/about'] });
     const navigate = crawlTab.navigate.getMockImplementation();
     crawlTab.navigate.mockImplementation(async (url: string) => url.endsWith('.csv') ? 'download' : navigate(url));
-    const scan = vi.spyOn(axe, 'runAxeScan').mockImplementation(async (page: any) =>
+    const scan = vi.spyOn(axe, 'runAxeScan').mockImplementation(async page =>
       createAxeResult(page.url(), [createViolation('image-alt', `<img src="${page.url()}">`)]));
 
     await tool.handle(context, reportParams({ maxPages: 5, maxDepth: 2 }), response);
@@ -165,8 +164,7 @@ describe('audit_site scan results and report', () => {
       expect(report.pages.map((page: { url: string }) => new URL(page.url).pathname)).toEqual(['/', ...order]);
       const { similarPatterns, similarPatternsCapped, sampleNodes } = report.summary.violations[0];
       summaries.push({ similarPatterns, similarPatternsCapped, samples: sampleNodes.map((node: { html: string }) => node.html) });
-      vi.restoreAllMocks();
-      writeFileSpy = vi.spyOn(fs.promises, 'writeFile').mockResolvedValue(undefined);
+      writeFileSpy = resetAuditSiteMocks();
     }
     expect(summaries[0]).toEqual(summaries[1]);
     expect(summaries[0]).toMatchObject({ similarPatterns: 2, similarPatternsCapped: false });
@@ -284,7 +282,7 @@ describe('audit_site scan results and report', () => {
     const sendNotification = vi.fn(async () => undefined);
     mockCleanScan();
     await runReport({ 'https://example.com/': ['https://example.com/one'], 'https://example.com/one': [] }, { maxPages: 2, maxDepth: 1 }, {
-      requestContext: { _meta: { progressToken: 'progress-site' }, sendNotification, signal: new AbortController().signal, requestId: 1 },
+      requestContext: { _meta: { progressToken: 'progress-site' }, sendNotification, signal: new AbortController().signal },
     });
 
     expect(sendNotification).toHaveBeenCalledTimes(3);

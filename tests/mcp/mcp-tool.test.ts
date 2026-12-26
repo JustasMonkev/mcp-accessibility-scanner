@@ -16,7 +16,6 @@
 
 import { describe, it, expect } from 'vitest';
 import { z } from 'zod';
-import type { JSONSchema7 } from 'json-schema';
 import { toMcpTool } from '@/mcp/tool';
 
 describe('mcp/tool', () => {
@@ -55,9 +54,7 @@ describe('mcp/tool', () => {
     expect(tool.annotations?.destructiveHint).toBe(false);
     expect(tool.annotations?.openWorldHint).toBe(true);
 
-    const jsonSchema = tool.inputSchema as JSONSchema7;
-    expect(jsonSchema.type).toBe('object');
-    expect((jsonSchema.properties?.url as JSONSchema7)?.type).toBe('string');
+    expect(tool.inputSchema).toMatchObject({ type: 'object', properties: { url: { type: 'string' } } });
   });
 
   it('allows a state-changing tool to declare idempotent retries', () => {

@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "node",
       "args": [
-        "/Users/justas/Desktop/mcp-accessibility-scanner/cli.js",
+        "./cli.js",
         "--headless",
         "--no-sandbox",
         "--isolated"

@@ -15,6 +15,7 @@
  */
 
 import { z } from 'zod';
+import { quote } from '@/utils/codegen';
 import type { Locator } from 'playwright-core';
 import type { Context } from '@/browser/context';
 import type { ToolCapability } from '@root/config';
@@ -74,18 +75,18 @@ export function defineTabTool<Input extends ToolInputSchema, Name extends string
   });
 }
 
-export async function generateLocator(locator: Locator): Promise<string> {
+export async function generateLocator(locator: Locator, ref: string): Promise<string> {
   try {
     return (await locator.normalize()).toString();
   } catch {
-    const text = String(locator);
-    return text === '[object Object]' ? `locator('<unresolved>')` : text;
+    // The original locator's toString() may be the caller's human-readable description.
+    return `getByRef(${quote(ref)})`;
   }
 }
 
 export async function resolveLocator(tab: Tab, target: { element: string; ref: string }): Promise<{ locator: Locator; code: string }> {
   const locator = await tab.refLocator(target);
-  return { locator, code: `page.${await generateLocator(locator)}` };
+  return { locator, code: `page.${await generateLocator(locator, target.ref)}` };
 }
 
 export const navigationWaitUntil = z.enum(['load', 'domcontentloaded']).default('load').describe('Wait for load (default) or proceed at DOMContentLoaded without waiting for images and subframes. The earlier snapshot or audit may miss late content.');
@@ -96,6 +97,13 @@ export const elementSchema = z.object({
 });
 export const fieldTypeSchema = z.enum(['textbox', 'checkbox', 'radio', 'combobox', 'slider']);
 export const mouseButtonSchema = z.enum(['left', 'right', 'middle']).optional().describe('Button to click, defaults to left');
+
+export function withCheckedValue<S extends z.ZodType<{ type: string; value: string }>>(schema: S) {
+  return schema.refine(field => (field.type !== 'checkbox' && field.type !== 'radio') || field.value === 'true' || field.value === 'false', {
+    message: 'Checkbox and radio values must be "true" or "false".',
+    path: ['value'],
+  });
+}
 
 export function withElementRefPair<S extends z.ZodType<{ element?: string; ref?: string }>>(schema: S) {
   return schema.refine(data => !!data.element === !!data.ref, {

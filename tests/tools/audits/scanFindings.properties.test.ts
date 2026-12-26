@@ -11,13 +11,17 @@ import { Response } from '@/response';
 import type { AxeNode, AxeViolation } from '@/tools/audits/axe';
 import { getScanFindings, stageScanFindings } from '@/tools/audits/scanFindings';
 
+function makeContext() {
+  return { config: {}, takeDownloadErrors: () => [] } as unknown as Context;
+}
+
 function findings(nodes: AxeNode[]): AxeViolation[] {
   return [{ id: 'label', impact: 'serious', description: '', help: '', helpUrl: '', tags: [], nodes }];
 }
 
 it('property: the retention boundary counts UTF-8 evidence bytes, and refuses the entire oversized scan', () => {
   const cap = 1024 * 1024;
-  const context = { config: {}, takeDownloadErrors: () => [] } as unknown as Context;
+  const context = makeContext();
   fc.assert(fc.property(fc.constantFrom('🙂', 'é', '界', 'a'), fc.integer({ min: -4, max: 4 }), (unit, margin) => {
     const response = new Response(context, 'scan_page', {});
     const node = { target: ['#field'], html: '', failureSummary: null };
@@ -46,7 +50,6 @@ it('property: paginated evidence reconstructs both outcomes exactly and only suc
   const example = { html: '<input>', target: ['#field'], failureSummary: null };
   await fc.assert(fc.asyncProperty(fc.array(node, { maxLength: 30 }), fc.array(node, { maxLength: 30 }),
       fc.integer({ min: 1, max: 15 }), fc.boolean(), async (violations, incomplete, limit, failure) => {
-        const makeContext = () => ({ config: {}, takeDownloadErrors: () => [] } as unknown as Context);
         const context = makeContext();
         const scan = new Response(context, 'scan_page', {});
         stageScanFindings(context, scan, findings(violations), findings(incomplete));

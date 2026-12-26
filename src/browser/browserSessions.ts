@@ -39,7 +39,7 @@ export class BrowserSessionRegistry {
     BrowserSessionRegistry.checkSessionsSupported(sessionsUnsupportedReason);
     const id = `bs_${crypto.randomUUID()}`;
     this._sessions.set(id, { context: createContext(id), lastUsedAt: Date.now() });
-    if (!this._reaper && this._ttlMs > 0 && this._sessions.size) {
+    if (!this._reaper && this._ttlMs > 0) {
       this._reaper = setInterval(() => this._reap(), Math.min(this._ttlMs, 60_000));
       this._reaper.unref?.();
     }

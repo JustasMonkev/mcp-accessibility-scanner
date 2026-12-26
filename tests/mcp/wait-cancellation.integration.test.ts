@@ -14,9 +14,6 @@
  * limitations under the License.
  */
 
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
@@ -26,10 +23,11 @@ import { Context } from '@/browser/context';
 import { ProxyBackend } from '@/mcp/proxyBackend';
 import { wrapInProcess } from '@/mcp/server';
 import { VSCodeProxyBackend } from '@/vscode/host';
+import { makeTempDir } from '@tests/helpers/fixtures';
 import { openBrowserSession } from '@tests/helpers/tool';
 
 it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text waits through %s MCP routing', async mode => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-wait-cancel-'));
+  const directory = await makeTempDir('mcp-wait-cancel-');
   const config = await resolveConfig({
     browser: { isolated: true, launchOptions: { channel: 'chromium', headless: true } },
     outputDir: directory,
@@ -65,8 +63,6 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
     }
   } finally {
     await client.close();
-    backend.serverClosed?.();
     await Context.disposeAll();
-    await fs.rm(directory, { recursive: true, force: true });
   }
 });

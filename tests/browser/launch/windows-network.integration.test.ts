@@ -15,24 +15,24 @@
  */
 
 import { once } from 'node:events';
-import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
 import { wrapInProcess } from '@/mcp/server';
+import { makeTempDir } from '@tests/helpers/fixtures';
 
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL || 'chromium';
 const enabled = process.platform === 'win32' || process.env.MCP_TEST_WINDOWS_NETWORK === '1';
 
 it.skipIf(!enabled).each([true, false])('completes bounded Chromium TCP churn through MCP (isolated=%s)', async isolated => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-windows-network-'));
+  const directory = await makeTempDir('mcp-windows-network-');
   const requests: string[] = [];
   const server = http.createServer((request, response) => {
     response.setHeader('Connection', 'close');
@@ -62,46 +62,45 @@ it.skipIf(!enabled).each([true, false])('completes bounded Chromium TCP churn th
     return handle;
   };
   const backend = new BrowserServerBackend(config, factory);
-  try {
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Fixture did not receive a TCP port');
-    const origin = `http://127.0.0.1:${address.port}`;
-    await client.connect(await wrapInProcess(backend));
-    for (let iteration = 0; iteration < 12; iteration++) {
-      const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/page/${iteration}` } }, { timeout: 15000 });
-      expect(navigation.isError, JSON.stringify(navigation.content)).not.toBe(true);
-      expect(JSON.stringify(navigation.content)).toContain(`Network fixture /page/${iteration}`);
-      const resources = await client.callTool({ name: 'browser_evaluate', arguments: {
-        function: `async () => Promise.all(Array.from({ length: 4 }, async (_, resource) => {
-          const response = await fetch('/data/${iteration}/' + resource);
-          if (!response.ok) throw new Error('Unexpected status ' + response.status);
-          return response.text();
-        }))`,
-      } }, { timeout: 15000 });
-      expect(resources.isError, JSON.stringify(resources.content)).not.toBe(true);
-      for (let resource = 0; resource < 4; resource++)
-        expect(JSON.stringify(resources.content)).toContain(`received:/data/${iteration}/${resource}`);
-    }
-    expect(browserVersion).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
-    expect(requests.sort()).toEqual(Array.from({ length: 12 }, (_, iteration) =>
-      Array.from({ length: 4 }, (_, resource) => `/data/${iteration}/${resource}`)).flat().sort());
-    const followup = await client.callTool({ name: 'browser_snapshot', arguments: {} }, { timeout: 5000 });
-    expect(followup.isError, JSON.stringify(followup.content)).not.toBe(true);
-    expect(JSON.stringify(followup.content)).toContain('Network fixture /page/11');
-    process.stdout.write(JSON.stringify({ scenario: 'bounded-network-churn', platform: process.platform, release: os.release(), machine: os.machine(),
-      node: process.version, playwrightCore: playwrightCorePackage.version,
-      channel, isolated, browserVersion, navigations: 12, resourceResponses: requests.length }) + '\n');
-  } finally {
-    await client.close();
-    backend.serverClosed();
-    await Context.disposeAll();
+  onTestFinished(async () => {
     if (server.listening) {
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
-    await fs.rm(directory, { recursive: true, force: true });
+  });
+  onTestFinished(() => Context.disposeAll());
+  onTestFinished(() => backend.serverClosed());
+  onTestFinished(() => client.close());
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Fixture did not receive a TCP port');
+  const origin = `http://127.0.0.1:${address.port}`;
+  await client.connect(await wrapInProcess(backend));
+  for (let iteration = 0; iteration < 12; iteration++) {
+    const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/page/${iteration}` } }, { timeout: 15000 });
+    expect(navigation.isError, JSON.stringify(navigation.content)).not.toBe(true);
+    expect(JSON.stringify(navigation.content)).toContain(`Network fixture /page/${iteration}`);
+    const resources = await client.callTool({ name: 'browser_evaluate', arguments: {
+      function: `async () => Promise.all(Array.from({ length: 4 }, async (_, resource) => {
+        const response = await fetch('/data/${iteration}/' + resource);
+        if (!response.ok) throw new Error('Unexpected status ' + response.status);
+        return response.text();
+      }))`,
+    } }, { timeout: 15000 });
+    expect(resources.isError, JSON.stringify(resources.content)).not.toBe(true);
+    for (let resource = 0; resource < 4; resource++)
+      expect(JSON.stringify(resources.content)).toContain(`received:/data/${iteration}/${resource}`);
   }
+  expect(browserVersion).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+  expect(requests.sort()).toEqual(Array.from({ length: 12 }, (_, iteration) =>
+    Array.from({ length: 4 }, (_, resource) => `/data/${iteration}/${resource}`)).flat().sort());
+  const followup = await client.callTool({ name: 'browser_snapshot', arguments: {} }, { timeout: 5000 });
+  expect(followup.isError, JSON.stringify(followup.content)).not.toBe(true);
+  expect(JSON.stringify(followup.content)).toContain('Network fixture /page/11');
+  process.stdout.write(JSON.stringify({ scenario: 'bounded-network-churn', platform: process.platform, release: os.release(), machine: os.machine(),
+    node: process.version, playwrightCore: playwrightCorePackage.version,
+    channel, isolated, browserVersion, navigations: 12, resourceResponses: requests.length }) + '\n');
 }, 60000);

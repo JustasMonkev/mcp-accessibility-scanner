@@ -12,19 +12,9 @@ export function node(overrides: Partial<ScreenReaderNode>): ScreenReaderNode {
     name: null,
     level: null,
     ref: 'e1',
-    depth: 0,
     parent: null,
-    tagName: 'div',
-    selector: 'div',
-    visibleText: null,
-    href: null,
-    accessibleName: null,
+    ...baseFacts,
     nameMeasured: true,
-    rect: null,
-    direction: 'ltr',
-    positionFixed: false,
-    floating: false,
-    ariaHidden: false,
     childCount: 0,
     ...overrides,
   };
@@ -55,6 +45,11 @@ export const baseFacts: ElementFacts = {
 export function snapshotOf(entries: { role: string; ref: string }[]): string {
   return ['- generic:', ...entries.map(entry => `  - ${entry.role} [ref=${entry.ref}]`)].join('\n');
 }
+
+type Handle = { ref: string };
+type FrameEvaluation =
+  | [source: string]
+  | [collect: (...args: never[]) => unknown, input: Handle[] | { elements: Handle[]; measureNames: boolean; measureNameMask?: boolean[] }];
 
 export function createToolHarness(options: {
   snapshot: string;
@@ -92,25 +87,27 @@ export function createToolHarness(options: {
   const ownerFrames = { calls: 0, current: 0, max: 0 };
   const disposals = { count: 0 };
   const installs = { count: 0 };
-  const frameIndexOf = (ref: string) => {
+  const installedFrames = new Set<number>();
+  const frameIndexOf = (ref: string): number => {
     const match = /^(?:f(\d+))?e\d+$/.exec(ref);
     return options.ownerFramesByRef?.[ref] ?? (match ? Number(match[1] ?? 0) : Number(ref.replace(/\D/g, '')) % frames.length);
   };
-  const frames: any[] = Array.from({ length: options.frameCount ?? 1 }, (_, frameIndex) => ({
+  const frames = Array.from({ length: options.frameCount ?? 1 }, (_, frameIndex) => ({
     parentFrame: () => options.childFrames || frameIndex > 0 ? ({}) : null,
-    evaluate: vi.fn(async (collect: unknown, input: { ref: string }[] | { elements: { ref: string }[]; measureNames: boolean; measureNameMask?: boolean[] }) => {
+    evaluate: vi.fn(async (...args: FrameEvaluation) => {
       frameConcurrency.current++;
       try {
         frameConcurrency.max = Math.max(frameConcurrency.max, frameConcurrency.current);
         if (options.frozen)
           await new Promise(() => undefined);
-        if (typeof collect !== 'string') {
+        if (args.length === 2) {
+          const input = args[1];
           const delay = options.frameReadDelayFor?.(frameIndex) ?? options.frameReadDelayMs;
           if (delay)
             await elapse(delay);
           if (Array.isArray(input))
             return input.map(handle => frameIndexOf(handle.ref) === frameIndex);
-          const measured = input.measureNames && installs.count > 0 && (options.installAxe ?? 'accept') === 'accept';
+          const measured = input.measureNames && installedFrames.has(frameIndex);
           return input.elements.map((handle, position) => {
             const nameMeasured = measured && (!input.measureNameMask || input.measureNameMask[position]);
             return { ...baseFacts, nameMeasured, ...options.factsFor?.(handle.ref, nameMeasured) };
@@ -124,6 +121,7 @@ export function createToolHarness(options: {
           throw new Error('Evaluation failed');
         if (options.installAxe === 'hang')
           await new Promise(() => undefined);
+        installedFrames.add(frameIndex);
         return undefined;
       } finally {
         frameConcurrency.current--;
@@ -165,9 +163,6 @@ export function createToolHarness(options: {
     mainFrame: vi.fn(() => frame),
     url: vi.fn(() => 'https://example.com/'),
     $: vi.fn(resolveRef),
-    locator: vi.fn((selector: string) => ({
-      elementHandle: () => resolveRef(selector),
-    })),
   };
   const outputFile = vi.fn(async (name: string) => `/tmp/${name}`);
   const tab: any = {

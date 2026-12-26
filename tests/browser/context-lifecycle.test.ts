@@ -19,7 +19,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
 import type { BrowserContextFactory } from '@/browser/browserContextFactory';
-import { EventEmitter } from 'events';
 import { createMockBrowserContext, createMockPage } from '@tests/browser/contextHarness';
 
 describe('Context', () => {
@@ -46,10 +45,7 @@ describe('Context', () => {
 
     it('returns each newly requested tab when page requests resolve together', async () => {
       const context = openContext();
-      const pages = Array.from({ length: 2 }, () => Object.assign(new EventEmitter(), {
-        setDefaultNavigationTimeout: vi.fn(),
-        setDefaultTimeout: vi.fn(),
-      }));
+      const pages = Array.from({ length: 2 }, createMockPage);
       let nextPage = 0;
       mockBrowserContext.newPage = vi.fn(async () => {
         const page = pages[nextPage++];
@@ -143,9 +139,9 @@ describe('Context', () => {
       const { opened, close, context } = setupDeferredPage();
       if (!hungClose)
         close.mockImplementation(async () => opened.reject(new Error('Target closed')));
-      let settled = false;
-      let openingError: unknown;
-      const pending = context[method]().then(() => { settled = true; }, error => { settled = true; openingError = error; });
+      const pending = expect(context[method]()).rejects.toMatchObject({
+        message: hungClose ? 'The browser context closed while a tab was being opened.' : 'Target closed',
+      });
       await vi.advanceTimersByTimeAsync(0);
       const disposed = context.dispose();
       const page = { close: vi.fn(() => new Promise<void>(() => {})), isClosed: () => false };
@@ -157,8 +153,6 @@ describe('Context', () => {
       await vi.advanceTimersByTimeAsync(1);
       await disposed;
       await pending;
-      expect(settled).toBe(true);
-      expect(openingError).toMatchObject({ message: hungClose ? 'The browser context closed while a tab was being opened.' : 'Target closed' });
       expect(close).toHaveBeenCalledTimes(1);
       if (hungClose) {
         expect(page.close).toHaveBeenCalledTimes(1);
@@ -250,6 +244,20 @@ describe('Context', () => {
           await Promise.all(contexts.map(context => context.dispose()));
         }
       }), { numRuns: 12, examples: [[[2, 1], 1000]] });
+    });
+
+    it('releases the promoted tab on idle detach without losing the closure notice', async () => {
+      const context = await createContext();
+      const selected = createMockPage();
+      const remaining = createMockPage();
+      mockBrowserContext.pages.mockReturnValue([selected, remaining]);
+      await context.ensureTab();
+      selected.emit('close');
+      expect(context.currentTab()?.page).toBe(remaining);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(close).toHaveBeenCalledOnce();
+      expect(context['_promotedCurrentTab']).toBeUndefined();
+      expect(context.closedCurrentTabs()).toEqual({ urls: ['about:blank'], omitted: 0 });
     });
 
     it('holds idle cleanup until downloads finish and resets the idle window afterward', async () => {
@@ -354,7 +362,7 @@ describe('Context', () => {
     });
 
     it('keeps explicit recordings alive and rearms after the recorder stops', async () => {
-      const page = Object.assign(createMockPage(), { bringToFront: vi.fn().mockResolvedValue(undefined) });
+      const page = createMockPage();
       mockBrowserContext.pages.mockReturnValue([page]);
       mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
       const context = await createContext();

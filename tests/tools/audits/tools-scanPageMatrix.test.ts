@@ -4,6 +4,7 @@ import type { Page } from 'playwright-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import scanPageMatrixTools from '@/tools/audits/scanPageMatrix';
 import { Context } from '@/browser/context';
+import type { CallToolRequestContext } from '@/mcp/server';
 import { Response } from '@/response';
 import { renderModalStates, type Tab } from '@/browser/tab';
 import * as axe from '@/tools/audits/axe';
@@ -22,7 +23,7 @@ function claimPage() {
 }
 
 function pageState(zoom = '', media: Record<string, unknown> = {}) {
-  return { zoom, media: { ...defaultMedia, ...media } };
+  return { zoom: { value: zoom, priority: '' }, media: { ...defaultMedia, ...media } };
 }
 
 function createAxeResult(url: string, violationIds: string[], incompleteIds: string[] = []) {
@@ -30,9 +31,8 @@ function createAxeResult(url: string, violationIds: string[], incompleteIds: str
   return axeResult(url, violationIds.map(rule), incompleteIds.map(rule));
 }
 
-function createMatrixHarness(outputFile = '/tmp/scan-matrix.json', requestContext?: any) {
+function createMatrixHarness(outputFile = '/tmp/scan-matrix.json', requestContext?: CallToolRequestContext) {
   const mockPage = {
-    url: vi.fn(() => 'https://example.com/page'),
     viewportSize: vi.fn((): { width: number, height: number } | null => ({ width: 1024, height: 768 })),
     setViewportSize: vi.fn(async () => undefined),
     emulateMedia: vi.fn<Page['emulateMedia']>().mockResolvedValue(undefined),
@@ -70,12 +70,14 @@ describe('scan_page_matrix tool', () => {
 
   async function runMatrix(
     params: Record<string, unknown> = {},
-    options: { outputFile?: string; requestContext?: any; signal?: AbortSignal; setup?: (harness: ReturnType<typeof createMatrixHarness>) => void } = {},
+    options: { outputFile?: string; requestContext?: CallToolRequestContext; setup?: (harness: ReturnType<typeof createMatrixHarness>) => void } = {},
   ) {
     const harness = createMatrixHarness(options.outputFile, options.requestContext);
     options.setup?.(harness);
-    await tool.handle(harness.response.context, tool.schema.inputSchema.parse({ waitAfterApplyMs: 0, ...params }), harness.response, options.signal);
-    const report = writeFileSpy.mock.lastCall ? JSON.parse(String(writeFileSpy.mock.lastCall[1])) : null;
+    writeFileSpy.mockClear();
+    await tool.handle(harness.response.context, tool.schema.inputSchema.parse({ waitAfterApplyMs: 0, ...params }), harness.response);
+    expect(writeFileSpy).toHaveBeenCalledTimes(1);
+    const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
     return { ...harness, report };
   }
 
@@ -175,10 +177,13 @@ describe('scan_page_matrix tool', () => {
             expect(mockPage.setViewportSize).toHaveBeenLastCalledWith({ width: 731, height: 511 });
           expect(mockPage.emulateMedia).toHaveBeenNthCalledWith(1, originalMedia);
           expect(mockPage.emulateMedia).toHaveBeenLastCalledWith(originalMedia);
-          expect(mockPage.evaluate.mock.calls.slice(1).map(call => call[1])).toEqual([...zooms.slice(0, count).map(z => z + '%'), '125%']);
+          expect(mockPage.evaluate.mock.calls.slice(1).map(call => call[1])).toEqual([
+            ...zooms.slice(0, count).flatMap(percent => [{ value: percent + '%', priority: 'important' }, percent]),
+            { value: '125%', priority: '' },
+          ]);
           expect(mockPage.reload).toHaveBeenCalledTimes(reload ? count : 0);
           for (const [i, reloadOrder] of mockPage.reload.mock.invocationCallOrder.entries())
-            expect(reloadOrder).toBeLessThan(mockPage.evaluate.mock.invocationCallOrder[i + 1]);
+            expect(reloadOrder).toBeLessThan(mockPage.evaluate.mock.invocationCallOrder[2 * i + 1]);
         }), { numRuns: 28, examples: [[[200], true, false, 'complete', 0], [[200], true, true, 'cancel', 0], [[50, 125], false, true, 'error', 1]] });
   });
 
@@ -332,7 +337,7 @@ describe('scan_page_matrix tool', () => {
   it('restores and releases the page without sending progress when canceled during telemetry capture', async () => {
     const controller = new AbortController();
     const sendNotification = vi.fn();
-    const { context, mockPage, response } = createMatrixHarness(undefined, { _meta: { progressToken: 1 }, sendNotification });
+    const { context, mockPage, response } = createMatrixHarness(undefined, { _meta: { progressToken: 1 }, sendNotification, signal: controller.signal });
     const release = vi.fn();
     vi.spyOn(context, 'claimPage').mockReturnValue({ ...claimPage(), release });
     vi.spyOn(axe, 'runAxeScan').mockResolvedValue(createAxeResult('https://example.com/page', []));
@@ -345,7 +350,7 @@ describe('scan_page_matrix tool', () => {
 
     await expect(pending).rejects.toThrow('cancel during capture');
     expect(sendNotification).not.toHaveBeenCalled();
-    expect(mockPage.evaluate).toHaveBeenLastCalledWith(expect.any(Function), '');
+    expect(mockPage.evaluate).toHaveBeenLastCalledWith(expect.any(Function), { value: '', priority: '' });
     expect(release).toHaveBeenCalledTimes(1);
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
@@ -447,9 +452,9 @@ describe('scan_page_matrix tool', () => {
     [{ withRules: ['image-alt'], disableRules: ['image-alt'] }, /disabled every rule in withRules/],
   ])('rejects run-wide rule filters before applying any variant (%o)', async (ruleParams, message) => {
     const runAxeScanSpy = vi.spyOn(axe, 'runAxeScan');
-    const { context, mockPage, response } = createMatrixHarness('/tmp/scan-invalid-rules.json');
+    const { mockPage, response } = createMatrixHarness('/tmp/scan-invalid-rules.json');
 
-    await expect(tool.handle(context as any, tool.schema.inputSchema.parse({
+    await expect(tool.handle(response.context, tool.schema.inputSchema.parse({
       waitAfterApplyMs: 0, reloadBetweenVariants: true, ...ruleParams,
     }), response)).rejects.toThrow(message);
 
@@ -468,12 +473,12 @@ describe('scan_page_matrix tool', () => {
     expect(included.report.variants[0].violations.map((item: any) => item.id)).toEqual(['color-contrast']);
     expect(included.report.variants[0].nodeCountByRuleId['aria-hidden-focus']).toBeUndefined();
     expect(included.response.result()).toMatch(/^baseline \| 1 \| 1 \| 1 \| /m);
-    expect((included.response.structuredContent() as any).variants[0].totalIncomplete).toBe(1);
+    expect(included.response.structuredContent()).toHaveProperty('variants.0.totalIncomplete', 1);
 
     const excluded = await runMatrix({ variants: [{ name: 'baseline' }], includeIncomplete: false });
     expect(excluded.report.variants[0].incomplete).toEqual([]);
     expect(excluded.response.result()).toMatch(/^baseline \| 1 \| 1 \| - \| /m);
-    expect((excluded.response.structuredContent() as any).variants[0].totalIncomplete).toBeNull();
+    expect(excluded.response.structuredContent()).toHaveProperty('variants.0.totalIncomplete', null);
   });
 
   it.each([1, 2, 50])('keeps full deduplicated totals and deltas when the node detail cap is %i', async maxNodesPerViolation => {
@@ -546,7 +551,7 @@ describe('scan_page_matrix tool', () => {
     expect([report.variants[0].targetChangesFromBaseline, report.variants[1].targetChangesFromBaseline, report.variants[0].diffFromBaseline, report.variants[1].diffFromBaseline])
         .toEqual([null, null, null, null]);
     expect(report.variants[1].unscannedFrames).toEqual([]);
-    expect((response.structuredContent() as any).variants[1].newViolationIds).toBeNull();
+    expect(response.structuredContent()).toHaveProperty('variants.1.newViolationIds', null);
     expect(response.result()).not.toContain('partial scan');
     expect(response.result()).toContain('n/a (coverage differs)');
   });
@@ -559,8 +564,14 @@ describe('scan_page_matrix tool', () => {
       scan.mockResolvedValueOnce(r);
 
     const def = await runMatrix();
-    expect(def.report.variants).toHaveLength(6);
-    expect(def.report.variants[0].name).toBe('baseline');
+    expect(def.report.variants).toMatchObject([
+      { name: 'baseline', applied: { viewport: null, media: defaultMedia, zoomPercent: null } },
+      { name: 'mobile', applied: { viewport: { width: 375, height: 812 } } },
+      { name: 'desktop', applied: { viewport: { width: 1280, height: 720 } } },
+      { name: 'forced-colors', applied: { media: { forcedColors: 'active', contrast: 'more' } } },
+      { name: 'reduced-motion', applied: { media: { reducedMotion: 'reduce' } } },
+      { name: 'zoom-200', applied: { zoomPercent: 200 } },
+    ]);
     expect(def.report.variants[1].diffFromBaseline.newViolationIds).toContain('label');
     expect(def.report.variants[3].diffFromBaseline.resolvedViolationIds).toContain('color-contrast');
 
@@ -605,7 +616,7 @@ describe('scan_page_matrix tool', () => {
       variants: [{ name: 'baseline' }, { name: 'mobile', viewport: { width: 390, height: 844 } }],
       reportFile: 'my-matrix.json',
     }, {
-      requestContext: { _meta: { progressToken: 'progress-matrix' }, sendNotification, signal: new AbortController().signal, requestId: 1 },
+      requestContext: { _meta: { progressToken: 'progress-matrix' }, sendNotification, signal: new AbortController().signal },
       setup: h => { h.context.outputFile.mockImplementation(async name => `/tmp/${name}`); },
     });
 

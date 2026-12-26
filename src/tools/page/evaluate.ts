@@ -16,7 +16,7 @@
 
 import { inspect } from 'util';
 import { z } from 'zod';
-import { defineTabTool, resolveLocator, withElementRefPair } from '@/tools/tool';
+import { defineTabTool, elementSchema, resolveLocator, withElementRefPair } from '@/tools/tool';
 import { quote } from '@/utils/codegen';
 import { isFunctionSource } from '@/utils/jsSource';
 
@@ -47,10 +47,8 @@ export default [
     capability: 'core',
     schema: {
       name: 'browser_evaluate', title: 'Evaluate JavaScript', description: 'Evaluate JavaScript expression on page or element', type: 'destructive',
-      inputSchema: withElementRefPair(z.object({
+      inputSchema: withElementRefPair(elementSchema.partial().extend({
         function: z.string().describe('() => { /* code */ } or (element) => { /* code */ } when element is provided. A bare expression such as document.title, or element.textContent when element is provided, is also accepted.'),
-        element: z.string().optional().describe('Human-readable element description used to obtain permission to interact with the element'),
-        ref: z.string().optional().describe('Exact target element reference from the page snapshot'),
       })),
     },
     handle: async (tab, params, response) => {

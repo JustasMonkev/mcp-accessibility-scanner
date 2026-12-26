@@ -78,27 +78,29 @@ export function scenarioGuard(tab: Tab, signal: AbortSignal | undefined, budgetM
   };
 }
 
-export async function assertFocusedEditable(target: ElementHandle<Element>, bounded: Bounded): Promise<void> {
-  const editable = await bounded(() => target.evaluate(el => {
+export async function assertFocusedEditable(target: ElementHandle<Element>, bounded: Bounded, requireTextarea = false): Promise<void> {
+  const editable = await bounded(() => target.evaluate((el, requireTextarea) => {
     let focused = document.activeElement;
     while (focused?.shadowRoot?.activeElement)
       focused = focused.shadowRoot.activeElement;
     if (window !== window.top || el.ownerDocument !== document || !el.isConnected || focused !== el || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-readonly') === 'true')
       return false;
-    if (el instanceof HTMLInputElement)
-      return ['text', 'search', 'email', 'tel', 'url', 'password', 'number'].includes(el.type) && !el.readOnly && !el.matches(':disabled');
     if (el instanceof HTMLTextAreaElement)
       return !el.readOnly && !el.matches(':disabled');
+    if (requireTextarea)
+      return false;
+    if (el instanceof HTMLInputElement)
+      return ['text', 'search', 'email', 'tel', 'url', 'password', 'number'].includes(el.type) && !el.readOnly && !el.matches(':disabled');
     return el instanceof HTMLElement && el.isContentEditable;
-  }));
+  }, requireTextarea));
   if (!editable)
     throw new Error('focus-changed');
 }
 
-export async function typeIntoFocusedElement(page: Page, target: ElementHandle<Element>, text: string, bounded: Bounded): Promise<void> {
-  await assertFocusedEditable(target, bounded);
+export async function typeIntoFocusedElement(page: Page, target: ElementHandle<Element>, text: string, bounded: Bounded, requireTextarea = false): Promise<void> {
+  await assertFocusedEditable(target, bounded, requireTextarea);
   for (const ch of text.replace(/\r\n?/g, '\n')) {
     await bounded(() => ch === '\n' ? page.keyboard.press('Enter') : page.keyboard.type(ch));
-    await assertFocusedEditable(target, bounded);
+    await assertFocusedEditable(target, bounded, requireTextarea);
   }
 }

@@ -43,13 +43,11 @@ async function createHarness(allowedUploadDirs?: string[], setFilesImpl: (files:
     setDefaultTimeout: vi.fn(),
     setDefaultNavigationTimeout: vi.fn(),
     waitForTimeout: vi.fn().mockResolvedValue(undefined),
-    _wrapApiCall: async (callback: () => Promise<void>) => callback(),
   });
   const tab = {
     page,
     modalStates: vi.fn(() => [modalState]),
     clearModalState: vi.fn(),
-    waitForCompletion: vi.fn(async (action: () => Promise<void>) => action()),
     waitForTimeout: page.waitForTimeout,
     context,
   };
@@ -138,6 +136,8 @@ describe('browser_file_upload completion', () => {
 });
 
 describe('browser_file_upload allowedUploadDirs', () => {
+  const MiB = 1024 * 1024;
+
   it.each([
     { name: 'unrestricted mode allows any path', dirs: undefined, paths: ['/etc/passwd'] },
     { name: 'empty upload clears the file chooser even when deny-all', dirs: [], paths: [] },
@@ -176,7 +176,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
         const allowed = path.join(root, 'allowed');
         await fs.promises.mkdir(allowed);
         await fs.promises.writeFile(path.join(root, 'outside.txt'), 'outside');
-        return { allowed: [allowed], paths: [path.join(allowed, '..', 'outside.txt')] };
+        return { allowed: [allowed], paths: [[allowed, '..', 'outside.txt'].join(path.sep)] };
       },
       error: /outside the allowed upload directories/,
     },
@@ -203,16 +203,23 @@ describe('browser_file_upload allowedUploadDirs', () => {
       },
       error: /regular files/,
     },
-    {
-      name: 'restricted uploads over the 50 MiB total limit',
+    ...[
+      { name: 'a single file over 50 MiB', sizes: [50 * MiB + 1] },
+      { name: 'two files exceeding 50 MiB only in total', sizes: [25 * MiB, 25 * MiB + 1] },
+    ].map(({ name, sizes }) => ({
+      name,
       setup: async (root: string) => {
-        const target = path.join(root, 'large.bin');
-        await fs.promises.writeFile(target, '');
-        await fs.promises.truncate(target, 50 * 1024 * 1024 + 1);
-        return { allowed: [root], paths: [target] };
+        const paths: string[] = [];
+        for (const [index, size] of sizes.entries()) {
+          const target = path.join(root, `large-${index}.bin`);
+          await fs.promises.writeFile(target, '');
+          await fs.promises.truncate(target, size);
+          paths.push(target);
+        }
+        return { allowed: [root], paths };
       },
       error: /50 MiB/,
-    },
+    })),
   ])('rejects $name before touching the file chooser', async ({ setup, error }) => {
     const root = await makeTempDir('mcp-upload-');
     const { allowed, paths } = await setup(root);

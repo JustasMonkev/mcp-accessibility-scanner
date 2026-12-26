@@ -22,10 +22,9 @@ import type { PageScreenshotOptions } from 'playwright-core';
 import type { Tab } from '@/browser/tab';
 import type { Response } from '@/response';
 
-async function prepareCaptureFile(tab: Tab, response: Response, filename: string | undefined, ext: string, alwaysDeleteOnError: boolean) {
+async function prepareCaptureFile(tab: Tab, response: Response, filename: string | undefined, ext: string) {
   const fileName = await tab.context.outputFile(filename ?? `page-${safeIsoTimestampForFileName()}.${ext}`, filename !== undefined);
-  if (alwaysDeleteOnError || filename !== undefined)
-    response.deleteFileOnError(fileName);
+  response.deleteFileOnError(fileName);
   return { fileName, displayPath: response.formatFilePath(fileName) };
 }
 
@@ -46,13 +45,13 @@ export default [
     },
     handle: async (tab, params, response) => {
       const fileType = params.type;
-      const { fileName, displayPath } = await prepareCaptureFile(tab, response, params.filename, fileType, true);
+      const { fileName, displayPath } = await prepareCaptureFile(tab, response, params.filename, fileType);
       const options: PageScreenshotOptions = { type: fileType, quality: fileType === 'png' ? undefined : 90, scale: params.scale, path: fileName };
       if (params.fullPage !== undefined)
         options.fullPage = params.fullPage;
       const defaultTarget = params.fullPage ? 'full page' : 'viewport';
       const screenshotTarget = params.ref ? params.element : defaultTarget;
-      response.addCode(`// Screenshot ${screenshotTarget} and save it as ${displayPath}`);
+      response.addCode(`// Screenshot ${screenshotTarget} and save it as ${displayPath}`.replace(/[\r\n\u2028\u2029]+/g, ' '));
       const resolved = params.ref ? await resolveLocator(tab, { element: params.element || '', ref: params.ref }) : undefined;
       response.addCode(`await ${resolved ? resolved.code : 'page'}.screenshot(${javascript.formatObject({ ...options, path: displayPath })});`);
       const buffer = resolved ? await resolved.locator.screenshot(options) : await tab.page.screenshot(options);
@@ -70,10 +69,10 @@ export default [
       inputSchema: z.object({ filename: z.string().optional().describe('File name to save the pdf to. Existing files are never overwritten. Defaults to `page-{timestamp}-{token}.pdf` if not specified.') }),
     },
     handle: async (tab, params, response) => {
-      const { fileName, displayPath } = await prepareCaptureFile(tab, response, params.filename, 'pdf', false);
+      const { fileName, displayPath } = await prepareCaptureFile(tab, response, params.filename, 'pdf');
       response.addCode(`await page.pdf(${javascript.formatObject({ path: displayPath })});`);
-      response.addResult(`Saved page as ${displayPath}`);
       await tab.page.pdf({ path: fileName });
+      response.addResult(`Saved page as ${displayPath}`);
     },
   }),
 ];

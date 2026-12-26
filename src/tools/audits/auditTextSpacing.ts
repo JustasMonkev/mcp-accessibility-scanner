@@ -16,6 +16,7 @@ import {
   applyTextSpacing,
   measureTextSpacing,
   removeTextSpacing,
+  textSpacingCss,
   textSpacingLayerPrefix,
   textSpacingOverrides,
   type TextSpacingClip,
@@ -28,10 +29,10 @@ import type { Frame, Page } from 'playwright-core';
 import type { Tab } from '@/browser/tab';
 import type { Response } from '@/response';
 
-type TextSpacingCheck = 'text-clipped' | 'text-overlap';
 type TextSpacingFinding = {
-  check: TextSpacingCheck; wcag: '1.4.12'; frameUrl: string | null; selector: string; text: string; problem: string; fix: string;
+  wcag: '1.4.12'; frameUrl: string | null; selector: string; text: string; problem: string; fix: string;
 } & ({ check: 'text-clipped'; clip: Omit<TextSpacingClip, 'selector' | 'text'> } | { check: 'text-overlap'; overlap: Omit<TextSpacingOverlap, 'selector' | 'text'> });
+type TextSpacingCheck = TextSpacingFinding['check'];
 type FrameOutcome = { frame: Frame; frameUrl: string | null; measurement: TextSpacingFrameMeasurement | null; error: string | null; evaluation: Promise<unknown> };
 
 const maxDiscoveryNodes = 100_000;
@@ -94,17 +95,17 @@ export function buildTextSpacingFindings(outcomes: { frameUrl: string | null; me
   return findings;
 }
 
-async function cleanupFrame(frame: Frame): Promise<boolean> {
+async function cleanupFrame(frame: Frame, layerName: string): Promise<boolean> {
   let ok = false;
-  await settleWithin(frame.evaluate(removeTextSpacing, textSpacingLayerPrefix).then(() => { ok = true; }), cleanupTimeoutMs);
+  await settleWithin(frame.evaluate(removeTextSpacing, layerName).then(() => { ok = true; }), cleanupTimeoutMs);
   return ok;
 }
 
-async function measureFrame(frame: Frame, maxElements: number, layerName: string): Promise<FrameOutcome> {
+async function measureFrame(frame: Frame, { maxElements, maxFindingsPerCheck }: z.output<typeof auditTextSpacingSchema>, css: string): Promise<FrameOutcome> {
   const frameUrl = frameLabel(frame);
   const timeoutMs = frameTimeoutMs(frame);
   const evaluation = frame.evaluate(measureTextSpacing, {
-    layerName, maxElements, maxOverlapLines, maxNodes: maxDiscoveryNodes,
+    css, maxElements, maxOverlapLines, maxOverlaps: maxFindingsPerCheck, maxNodes: maxDiscoveryNodes, frameTimeoutMs: timeoutMs,
     timeBudgetMs: frame.parentFrame() === null ? 10_000 : 3_000, overrides: textSpacingOverrides,
   });
   try {
@@ -114,13 +115,13 @@ async function measureFrame(frame: Frame, maxElements: number, layerName: string
   }
 }
 
-async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerName: string, cleanupFailures: string[]): Promise<{ path: string | null; error: string | null }> {
+async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], sheet: { layerName: string; css: string }, cleanupFailures: string[]): Promise<{ path: string | null; error: string | null }> {
   const styled = outcomes.flatMap(outcome => outcome.measurement !== null ? [outcome.frame] : []);
   let path: string | null = null;
   let error: string | null = null;
   try {
     const applied = await Promise.all(styled.map(frame =>
-      rejectAfterTimeout(frame.evaluate(applyTextSpacing, { layerName, overrides: textSpacingOverrides }), frameTimeoutMs(frame), 'timed out').then(() => true, () => false)));
+      rejectAfterTimeout(frame.evaluate(applyTextSpacing, sheet.css), frameTimeoutMs(frame), 'timed out').then(() => true, () => false)));
     const unstyled = styled.flatMap((frame, index) => applied[index] ? [] : [frameName(frame)]);
     if (unstyled.length) {
       error = `the overrides could not be re-applied to ${unstyled.join(', ')}`;
@@ -132,7 +133,7 @@ async function captureWithOverrides(tab: Tab, outcomes: FrameOutcome[], layerNam
     }
   } finally {
     for (const frame of styled) {
-      if (!frame.isDetached() && !await cleanupFrame(frame))
+      if (!frame.isDetached() && !await cleanupFrame(frame, sheet.layerName))
         cleanupFailures.push(frameName(frame));
     }
   }
@@ -150,12 +151,13 @@ const pageLocks = new WeakMap<Page, Promise<void>>();
 
 async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSpacingSchema>, response: Response, reportPath: string): Promise<void> {
   const layerName = `${textSpacingLayerPrefix}${randomUUID().replaceAll('-', '')}`;
+  const css = textSpacingCss(layerName);
   const page = tab.page;
   const frames = page.frames();
 
   let completed = 0;
   const outcomes = await withConcurrency(frames, async frame => {
-    const outcome = await measure('spacing.measure', () => measureFrame(frame, params.maxElements, layerName), true);
+    const outcome = await measure('spacing.measure', () => measureFrame(frame, params, css), true);
     await response.reportProgress({ progress: ++completed, total: frames.length, message: `Measured text spacing in ${completed}/${frames.length} frame(s)` });
     return outcome;
   });
@@ -163,7 +165,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   const cleanupFailures = (await Promise.all(outcomes.filter(outcome => outcome.error !== null && !outcome.frame.isDetached()).map(async outcome => {
     let ended = false;
     await settleWithin(outcome.evaluation.finally(() => { ended = true; }), cleanupTimeoutMs);
-    const cleaned = await cleanupFrame(outcome.frame);
+    const cleaned = await cleanupFrame(outcome.frame, layerName);
     return ended && cleaned ? null : outcome.frameUrl ?? 'main frame';
   }))).filter(failure => failure !== null);
 
@@ -185,17 +187,18 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   }
 
   const findings = buildTextSpacingFindings(outcomes);
-  const countByCheck: Record<TextSpacingCheck, number> = { 'text-clipped': 0, 'text-overlap': 0 };
-  for (const finding of findings)
-    countByCheck[finding.check]++;
+  const countByCheck: Record<TextSpacingCheck, number> = {
+    'text-clipped': outcomes.reduce((total, outcome) => total + (outcome.measurement?.clipped.length ?? 0), 0),
+    'text-overlap': outcomes.reduce((total, outcome) => total + (outcome.measurement?.overlapCount ?? 0), 0),
+  };
   const checks = Object.keys(countByCheck) as TextSpacingCheck[];
   const truncatedChecks = checks.filter(check => countByCheck[check] > params.maxFindingsPerCheck);
   const listedFindings = checks.flatMap(check => findings.filter(finding => finding.check === check).slice(0, params.maxFindingsPerCheck));
   const blocked = outcomes.flatMap(outcome => (outcome.measurement?.blocked ?? []).map(entry => ({ ...entry, frameUrl: outcome.frameUrl })));
   const unmeasuredFrames = outcomes.flatMap(outcome => outcome.error === null ? [] : [{ frameUrl: outcome.frameUrl ?? 'main frame', error: outcome.error }]);
-  const { path: screenshotPath, error: screenshotError } = params.screenshot ? await captureWithOverrides(tab, outcomes, layerName, cleanupFailures) : { path: null, error: null };
+  const { path: screenshotPath, error: screenshotError } = params.screenshot ? await captureWithOverrides(tab, outcomes, { layerName, css }, cleanupFailures) : { path: null, error: null };
 
-  const totalFindings = findings.length;
+  const totalFindings = countByCheck['text-clipped'] + countByCheck['text-overlap'];
   const report = {
     version: 'v1',
     metadata: { url: tab.url(), options: params, overrides: textSpacingOverrides, generatedAt: new Date().toISOString() },
@@ -232,7 +235,7 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
     '',
     ...(listedFindings.length
       ? listedFindings.map(finding => `- [${finding.check}] WCAG ${finding.wcag} — ${finding.problem}\n  Fix: ${finding.fix}\n  Selector: ${finding.selector}${finding.frameUrl ? `\n  Frame: ${finding.frameUrl}` : ''}`)
-      : ['- No text was clipped or overlapping under the text spacing overrides. This is a heuristic result, not a WCAG 1.4.12 pass: check the screenshot or the page for lost meaning or function.']),
+      : ['- No new overlap or significant increase in clipping was detected in the measured text. This is a heuristic result, not a WCAG 1.4.12 pass: check the screenshot or the page for lost meaning or function.']),
     '',
     `JSON report: ${reportResource.path}`,
     ...(screenshotResource ? [`Screenshot (overrides applied): ${screenshotResource.path}`] : []),

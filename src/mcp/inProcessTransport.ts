@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { JSONRPCMessage, MessageExtraInfo, Server, Transport, TransportSendOptions } from '@modelcontextprotocol/server';
+import type { JSONRPCMessage, MessageExtraInfo, Server, Transport } from '@modelcontextprotocol/server';
 
 export class InProcessTransport implements Transport {
   private _connected = false;
@@ -26,8 +26,6 @@ export class InProcessTransport implements Transport {
   onclose?: (() => void) | undefined;
   onerror?: ((error: Error) => void) | undefined;
   onmessage?: ((message: JSONRPCMessage, extra?: MessageExtraInfo) => void) | undefined;
-  sessionId?: string | undefined;
-  setProtocolVersion?: ((version: string) => void) | undefined;
 
   constructor(private readonly _server: Server) {}
 
@@ -38,7 +36,7 @@ export class InProcessTransport implements Transport {
     this._connected = true;
   }
 
-  async send(message: JSONRPCMessage, _options?: TransportSendOptions): Promise<void> {
+  async send(message: JSONRPCMessage): Promise<void> {
     if (!this._connected)
       throw new Error('Transport not connected');
     this._serverTransport.onmessage?.(message);

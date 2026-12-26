@@ -15,7 +15,7 @@
  */
 
 import { z } from 'zod';
-import { defineTabTool, elementSchema, fieldTypeSchema, resolveLocator } from '@/tools/tool';
+import { defineTabTool, elementSchema, fieldTypeSchema, resolveLocator, withCheckedValue } from '@/tools/tool';
 import * as javascript from '@/utils/codegen';
 
 export default [
@@ -65,12 +65,12 @@ export default [
     schema: {
       name: 'browser_fill_form', title: 'Fill form', description: 'Fill multiple form fields', type: 'destructive',
       inputSchema: z.object({
-        fields: z.array(z.object({
+        fields: z.array(withCheckedValue(z.object({
           name: z.string().describe('Human-readable field name'),
           type: fieldTypeSchema.describe('Type of the field'),
           ref: z.string().describe('Exact target field reference from the page snapshot'),
-          value: z.string().describe('Value to fill in the field. If the field is a checkbox, the value should be `true` or `false`. If the field is a combobox, the value should be the text of the option.'),
-        })).describe('Fields to fill in'),
+          value: z.string().describe('Value to fill in the field. For a checkbox or radio, use "true" or "false". For a combobox, use the text of the option.'),
+        }))).describe('Fields to fill in'),
       }),
     },
     handle: async (tab, params, response) => {

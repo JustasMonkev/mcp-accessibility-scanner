@@ -16,23 +16,35 @@
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { Context } from '@/browser/context';
 import { BrowserSessionRegistry } from '@/browser/browserSessions';
 import { resolveConfig } from '@/config';
 import { allTools } from '@/tools';
-import { toolByName } from '@tests/helpers/tool';
+import { makeTempDirSync, textOf } from '@tests/helpers/fixtures';
+import { openedSessionId, toolByName } from '@tests/helpers/tool';
 import type { ToolCapability } from '@root/config';
 
 const unusedFactory = {
   createContext: async () => {
     throw new Error('browser should not be launched in this test');
   },
-} as any;
+};
+
+async function initializeBackend(backend: BrowserServerBackend) {
+  onTestFinished(() => backend.serverClosed());
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  return backend;
+}
+
+function sharedRegistry() {
+  const registry = new BrowserSessionRegistry();
+  onTestFinished(() => registry.disposeAll());
+  return registry;
+}
 
 describe('BrowserServerBackend.listTools', () => {
   it('keeps built-in schemas and routing properties separate across backends', async () => {
@@ -107,52 +119,39 @@ describe('BrowserServerBackend.callTool', () => {
   });
 
   it('rejects retention on a stateless default context rather than returning an immediately expired ID', async () => {
-    const backend = new BrowserServerBackend(await resolveConfig({}), unusedFactory, undefined, { ephemeralDefaultContext: true });
-    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
-    try {
-      await expect(backend.callTool('scan_page', { retainFindings: true })).rejects.toThrow('explicit browserSessionId');
-    } finally {
-      backend.serverClosed();
-    }
+    const backend = await initializeBackend(new BrowserServerBackend(await resolveConfig({}), unusedFactory, undefined, { ephemeralDefaultContext: true }));
+    await expect(backend.callTool('scan_page', { retainFindings: true })).rejects.toThrow('explicit browserSessionId');
   });
 
   it('does not wake an idle browser or inspect its tab for a findings lookup', async () => {
-    const backend = new BrowserServerBackend(await resolveConfig({}), unusedFactory);
-    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1' });
+    const backend = await initializeBackend(new BrowserServerBackend(await resolveConfig({}), unusedFactory));
     const resume = vi.spyOn(Context.prototype, 'resumeAfterIdle');
     const tab = vi.spyOn(Context.prototype, 'currentTab');
-    try {
-      const result = await backend.callTool('get_scan_findings', { scanId: 'unknown', ruleId: 'image-alt', outcome: 'violation' });
-      expect(result.isError).toBe(true);
-      expect(resume).not.toHaveBeenCalled();
-      expect(tab).not.toHaveBeenCalled();
-    } finally {
-      backend.serverClosed();
-    }
+    const result = await backend.callTool('get_scan_findings', { scanId: 'unknown', ruleId: 'image-alt', outcome: 'violation' });
+    expect(result.isError).toBe(true);
+    expect(resume).not.toHaveBeenCalled();
+    expect(tab).not.toHaveBeenCalled();
   });
 
   it('removes reserved output files when a tool fails', async () => {
-    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-reservation-'));
+    const outputDir = makeTempDirSync('mcp-a11y-reservation-');
     const tool = toolByName(allTools, 'browser_default_timeout');
-    const originalHandle = tool.handle;
-    try {
-      tool.handle = async (context, _params, response) => {
-        const filePath = await context.outputFile('reserved.json', true);
-        response.deleteFileOnError(filePath);
-        throw new Error('write failed');
-      };
-      const config = await resolveConfig({ outputDir });
-      const backend = new BrowserServerBackend(config, unusedFactory);
-      await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+    let reservedPath: string | undefined;
+    vi.spyOn(tool, 'handle').mockImplementation(async (context, _params, response) => {
+      const filePath = await context.outputFile('reserved.json', true);
+      if (fs.existsSync(filePath))
+        reservedPath = filePath;
+      response.deleteFileOnError(filePath);
+      throw new Error('write failed');
+    });
+    const config = await resolveConfig({ outputDir });
+    const backend = await initializeBackend(new BrowserServerBackend(config, unusedFactory));
+    const result = await backend.callTool('browser_default_timeout', { timeout: 30000 });
 
-      const result = await backend.callTool('browser_default_timeout', { timeout: 30000 });
-
-      expect(result.isError).toBe(true);
-      expect(fs.existsSync(path.join(outputDir, 'reserved.json'))).toBe(false);
-    } finally {
-      tool.handle = originalHandle;
-      fs.rmSync(outputDir, { recursive: true, force: true });
-    }
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('write failed');
+    expect(reservedPath).toBe(path.join(outputDir, 'reserved.json'));
+    expect(fs.existsSync(reservedPath!)).toBe(false);
   });
 
   it('registers no session when the --save-session log cannot be created', async () => {
@@ -160,20 +159,21 @@ describe('BrowserServerBackend.callTool', () => {
     // registered its Context: the rejection became an isError result carrying
     // no handle to close, so every retry accumulated another live session
     // until TTL reaping. The log must resolve before the handle is minted.
-    const blockingFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-log-')), 'not-a-dir');
+    const blockingFile = path.join(makeTempDirSync('mcp-a11y-log-'), 'not-a-dir');
     fs.writeFileSync(blockingFile, '');
     const config = await resolveConfig({
       saveSession: true,
       // mkdir of the output directory fails with ENOTDIR under a plain file.
       outputDir: path.join(blockingFile, 'session-output'),
     });
-    const registry = new BrowserSessionRegistry();
-    const backend = new BrowserServerBackend(config, unusedFactory, registry);
-    await backend.initialize({} as any, { name: 'vitest', version: '1.0.0' });
+    const registry = sharedRegistry();
+    const open = vi.spyOn(registry, 'open');
+    const backend = await initializeBackend(new BrowserServerBackend(config, unusedFactory, registry));
 
     const result = await backend.callTool('browser_session_open', {});
     expect(result.isError).toBe(true);
-    expect((registry as any)._sessions.size).toBe(0);
+    expect(textOf(result)).toContain(blockingFile);
+    expect(open).not.toHaveBeenCalled();
   });
 
   it('logs a routed no-browser call made before the session launches a browser', async () => {
@@ -183,43 +183,34 @@ describe('BrowserServerBackend.callTool', () => {
     // explicit session therefore returned fine but never reached session.md.
     // The routed branch must resolve the session's log supplier — the opener
     // backend's async-once log — instead of reading the possibly-unset field.
-    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-a11y-routed-log-'));
+    const outputDir = makeTempDirSync('mcp-a11y-routed-log-');
     // Silence SessionLog.create()'s `Session: <folder>` announcement.
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const config = await resolveConfig({ saveSession: true, outputDir });
-      const registry = new BrowserSessionRegistry();
-      const opener = new BrowserServerBackend(config, unusedFactory, registry);
-      await opener.initialize({} as any, { name: 'vitest', version: '1.0.0' });
-      const openResult = await opener.callTool('browser_session_open', {});
-      expect(openResult.isError).not.toBe(true);
-      const browserSessionId = (openResult.structuredContent as any).browserSessionId as string;
+    const config = await resolveConfig({ saveSession: true, outputDir });
+    const registry = sharedRegistry();
+    const opener = await initializeBackend(new BrowserServerBackend(config, unusedFactory, registry));
+    const browserSessionId = openedSessionId(await opener.callTool('browser_session_open', {}));
 
-      // Route through a SECOND backend sharing the registry, as stateless
-      // HTTP does: the call must land in the OPENER backend's log, not mint
-      // one for the router.
-      const router = new BrowserServerBackend(config, unusedFactory, registry);
-      await router.initialize({} as any, { name: 'vitest', version: '1.0.0' });
-      const result = await router.callTool('browser_default_timeout', { timeout: 30000, browserSessionId });
-      expect(result.isError).not.toBe(true);
+    // Route through a SECOND backend sharing the registry, as stateless
+    // HTTP does: the call must land in the OPENER backend's log, not mint
+    // one for the router.
+    const router = await initializeBackend(new BrowserServerBackend(config, unusedFactory, registry));
+    const result = await router.callTool('browser_default_timeout', { timeout: 30000, browserSessionId });
+    expect(result.isError).not.toBe(true);
 
-      // Flush the log's debounced buffer deterministically.
-      const sessionLog = await (opener as any)._sessionLog;
-      expect(sessionLog).toBeDefined();
-      await (sessionLog)._flushEntries();
-      await (sessionLog)._sessionFileQueue;
+    // Flush the log's debounced buffer deterministically.
+    const sessionLog = opener.peekSession(browserSessionId)?.sessionLog;
+    expect(sessionLog).toBeDefined();
+    await sessionLog!.flush();
 
-      const sessionFolders = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
-      // The routing backend minted no log of its own.
-      expect(sessionFolders).toHaveLength(1);
-      const sessionMd = fs.readFileSync(path.join(outputDir, sessionFolders[0], 'session.md'), 'utf-8');
-      expect(sessionMd).toContain('browser_default_timeout');
-      // Attributed to the session by label; the live bearer handle is never written.
-      expect(sessionMd).toContain(`bs_redacted_${createHash('sha256').update(browserSessionId).digest('hex').slice(0, 8)}`);
-      expect(sessionMd).not.toContain(browserSessionId);
-    } finally {
-      fs.rmSync(outputDir, { recursive: true, force: true });
-    }
+    const sessionFolders = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
+    // The routing backend minted no log of its own.
+    expect(sessionFolders).toHaveLength(1);
+    const sessionMd = fs.readFileSync(path.join(outputDir, sessionFolders[0], 'session.md'), 'utf-8');
+    expect(sessionMd).toContain('browser_default_timeout');
+    // Attributed to the session by label; the live bearer handle is never written.
+    expect(sessionMd).toContain(`bs_redacted_${createHash('sha256').update(browserSessionId).digest('hex').slice(0, 8)}`);
+    expect(sessionMd).not.toContain(browserSessionId);
   });
 
   it('rejects tool calls before initialize with a clear error', async () => {

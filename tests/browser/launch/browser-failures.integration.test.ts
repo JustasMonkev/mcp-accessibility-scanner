@@ -23,6 +23,7 @@ import { chromium, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
+import { textOf } from '@tests/helpers/fixtures';
 
 describe('pinned browser failure regressions (#224, #226)', () => {
   let context: BrowserContext | undefined;
@@ -55,20 +56,26 @@ describe('pinned browser failure regressions (#224, #226)', () => {
   it.each(['css', 'device'])('rejects oversized WebP page/element captures at %s scale and cleans output', async scale => {
     const { backend, page, directory } = await setup('<div role="button" aria-label="Tall capture" style="width:50px;height:16384px;background:red"></div>');
     const snapshot = await backend.callTool('browser_snapshot', {});
-    const text = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const text = textOf(snapshot);
     const ref = text.match(/button "Tall capture" \[ref=([^\]]+)\]/)?.[1];
     expect(ref).toBeDefined();
-    for (const capture of [{ fullPage: true }, { element: 'Tall capture', ref }]) {
+    const captures = [{ fullPage: true }, { element: 'Tall capture', ref }];
+    for (const capture of captures) {
       const result = await backend.callTool('browser_take_screenshot', { type: 'webp', scale, ...capture });
       expect(result.isError).toBe(true);
       expect(result.content.some(item => item.type === 'image')).toBe(false);
       expect(await fs.readdir(directory)).toEqual([]);
     }
     await page.locator('div').evaluate(element => { element.style.height = '40px'; });
-    const control = await backend.callTool('browser_take_screenshot', { type: 'webp', scale });
-    expect(control.isError).not.toBe(true);
-    expect(control.content.some(item => item.type === 'image')).toBe(true);
-    expect(await fs.readdir(directory)).toHaveLength(1);
+    for (const capture of [{}, ...captures]) {
+      const control = await backend.callTool('browser_take_screenshot', { type: 'webp', scale, ...capture });
+      expect(control.isError, textOf(control)).not.toBe(true);
+      expect(control.content.some(item => item.type === 'image')).toBe(!('fullPage' in capture));
+    }
+    const files = await fs.readdir(directory);
+    expect(files).toHaveLength(3);
+    for (const file of files)
+      expect((await fs.readFile(path.join(directory, file))).toString('ascii', 8, 12)).toBe('WEBP');
   });
 
   it.each([false, true])('retains an actual setFiles failure for retry (clear selection: %s)', async clear => {

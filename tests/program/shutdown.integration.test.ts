@@ -160,11 +160,10 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
       } else {
         child.kill(trigger);
       }
-      await ctx.expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 5000 }).toBe(0);
-      await expect(exited).resolves.toEqual({ code: 0, signal: null });
+      await expect(settlesWithin(5000, exited, ctx.expect)).resolves.toEqual({ code: 0, signal: null });
       await ctx.expect.poll(() => pids.filter(alive), { timeout: 5000 }).toEqual([]);
       for (const browserDirectory of browserDirectories)
-        await expect(fs.stat(browserDirectory)).rejects.toThrow();
+        await expect(fs.stat(browserDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await fs.readFile(sentinel, 'utf8')).toBe('retain');
       if (interruptCall) {
         const root = path.join(directory, 'telemetry');

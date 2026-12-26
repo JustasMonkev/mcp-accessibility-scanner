@@ -28,6 +28,13 @@ import { wrapInProcess } from '@/mcp/server';
 import { listWebMCPTools } from '@/webmcp';
 import type { Tab } from '@/browser/tab';
 import type { Response } from '@/response';
+import { textOf } from '@tests/helpers/fixtures';
+
+function launchBrowser(...args: string[]) {
+  if (process.env.WEBMCP_BROWSER_NO_SANDBOX === '1')
+    args.push('--no-sandbox');
+  return chromium.launch({ headless: true, executablePath: process.env.WEBMCP_BROWSER_EXECUTABLE_PATH || undefined, args });
+}
 
 // Opt-in because the default unit suite must not require a browser download.
 // This fixture verifies actual evaluate/serialization across Chromium using a
@@ -35,10 +42,7 @@ import type { Response } from '@/response';
 const browserTests = process.env.WEBMCP_BROWSER_TEST === '1' ? describe : describe.skip;
 browserTests('WebMCP browser boundary', () => {
   it('discovers, calls, isolates frames, retires stale names and bounds a hung page promise', async () => {
-    const browser = await chromium.launch({ headless: true,
-      executablePath: process.env.WEBMCP_BROWSER_EXECUTABLE_PATH || undefined,
-      args: process.env.WEBMCP_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [],
-    });
+    const browser = await launchBrowser();
     try {
       const page = await browser.newPage();
       await page.setContent('<h1>Audit setup</h1><iframe srcdoc="<h2>Widget</h2>"></iframe>');
@@ -99,10 +103,7 @@ browserTests('WebMCP browser boundary', () => {
 
 browserTests('Native WebMCP over MCP', () => {
   it('lists and invokes registerTool registrations through the pinned browser and real MCP SDK', async () => {
-    const browser = await chromium.launch({ headless: true,
-      executablePath: process.env.WEBMCP_BROWSER_EXECUTABLE_PATH || undefined,
-      args: ['--enable-features=WebMCP', ...(process.env.WEBMCP_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
-    });
+    const browser = await launchBrowser('--enable-features=WebMCP');
     const client = new Client({ name: 'native-webmcp-test', version: '1' });
     try {
       const browserContext = await browser.newContext();
@@ -135,27 +136,25 @@ browserTests('Native WebMCP over MCP', () => {
       const tools = (await client.listTools()).tools.filter(tool => tool.name.startsWith('webmcp_'));
       assert.equal(tools.length, 2);
       const child = tools.find(tool => tool.description?.endsWith('native-frame-1'))!;
-      const result = await client.callTool({ name: child.name, arguments: { browserSessionId: 42, _meta: 'page input' } });
-      assert.notEqual(result.isError, true);
-      const text = JSON.stringify(result.content);
-      assert.ok(text.includes('page input'));
-      assert.ok(text.includes('frame=1;'));
-      assert.ok(text.includes('42'));
-      assert.ok(text.includes('calls=1;type=object;'));
-      const repeated = await client.callTool({ name: child.name, arguments: { browserSessionId: 43, _meta: 'second call' } });
-      assert.notEqual(repeated.isError, true);
-      assert.match(JSON.stringify(repeated.content), /calls=2;type=object;/);
       const byFrame = [tools.find(tool => tool.description?.endsWith('native-frame-0'))!, child];
-      const callCounts = [0, 2];
-      await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 1 }), fc.integer(), fc.stringMatching(/^[a-z]{1,15}$/), async (frame, value, label) => {
-        const args = { browserSessionId: value, _meta: `marker-${label}` };
+      const callCounts = [0, 0];
+      const checkEcho = async (frame: number, args: { browserSessionId: number; _meta: string }) => {
         const called = await client.callTool({ name: byFrame[frame].name, arguments: args });
         assert.notEqual(called.isError, true);
-        const output = JSON.stringify(called.content);
-        assert.ok(output.includes(`frame=${frame};calls=${++callCounts[frame]};type=object;`));
-        assert.ok(output.includes(args._meta));
-        assert.ok(output.includes(String(value)));
-      }), { numRuns: 8 });
+        const output = textOf(called);
+        const payload = output.match(/^WebMCP output .*:\n(.+)$/m);
+        assert.ok(payload, output);
+        const [block] = JSON.parse(payload[1]).content;
+        assert.equal(block.type, 'text');
+        const marker = `frame=${frame};calls=${++callCounts[frame]};type=object;`;
+        assert.ok(block.text.startsWith(marker), block.text);
+        assert.deepEqual(JSON.parse(block.text.slice(marker.length)), args);
+      };
+      await checkEcho(1, { browserSessionId: 42, _meta: 'page input' });
+      await checkEcho(1, { browserSessionId: 43, _meta: 'second call' });
+      await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 1 }), fc.integer(), fc.stringMatching(/^[a-z]{1,15}$/), async (frame, value, label) => {
+        await checkEcho(frame, { browserSessionId: value, _meta: `marker-${label}` });
+      }), { numRuns: 8, examples: [[0, 0, 'zero'], [1, 1, 'one']] });
       await page.goto('http://localhost/next');
       const stale = await client.callTool({ name: child.name, arguments: { browserSessionId: 42, _meta: 'page input' } });
       assert.equal(stale.isError, true);
@@ -179,10 +178,7 @@ browserTests('Stateless shared-browser WebMCP', () => {
     assert.ok(address && typeof address !== 'string');
     const port = address.port;
     await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
-    const browser = await chromium.launch({ headless: true,
-      executablePath: process.env.WEBMCP_BROWSER_EXECUTABLE_PATH || undefined,
-      args: [`--remote-debugging-port=${port}`, '--enable-features=WebMCP', ...(process.env.WEBMCP_BROWSER_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
-    });
+    const browser = await launchBrowser(`--remote-debugging-port=${port}`, '--enable-features=WebMCP');
     const clients: Client[] = [];
     try {
       const context = await browser.newContext();
@@ -203,10 +199,10 @@ browserTests('Stateless shared-browser WebMCP', () => {
         createContext: async (...args) => {
           const result = await originalFactory.createContext(...args);
           attachedContexts.push(result.browserContext);
-          let finishClose: () => void;
-          closed.push(new Promise<void>(resolve => { finishClose = resolve; }));
+          const { promise, resolve } = Promise.withResolvers<void>();
+          closed.push(promise);
           return { ...result, close: async () => {
-            try { await result.close(); } finally { finishClose!(); }
+            try { await result.close(); } finally { resolve(); }
           } };
         },
       };
@@ -219,18 +215,21 @@ browserTests('Stateless shared-browser WebMCP', () => {
       const first = await connect();
       const [tool] = (await first.listTools()).tools.filter(tool => tool.name.startsWith('webmcp_'));
       assert.ok(tool, 'tools/list attaches to the configured existing shared browser');
+      assert.equal(attachedContexts.length, 1);
       await first.close();
       await closed[0];
       const second = await connect();
       const [again] = (await second.listTools()).tools.filter(tool => tool.name.startsWith('webmcp_'));
       assert.equal(again.name, tool.name);
+      assert.equal(attachedContexts.length, 2);
       assert.notEqual(attachedContexts[1], attachedContexts[0], 'a fresh CDP wrapper must preserve the document identity');
       await second.close();
       await closed[1];
       const third = await connect();
       const result = await third.callTool({ name: tool.name, arguments: {} });
       assert.notEqual(result.isError, true);
-      assert.notEqual(attachedContexts[2], attachedContexts[1]);
+      assert.equal(attachedContexts.length, 3);
+      assert.equal(new Set(attachedContexts).size, 3);
       assert.match(JSON.stringify(result.content), /shared-result/);
       await page.goto('http://localhost/replaced');
       assert.equal((await third.callTool({ name: tool.name, arguments: {} })).isError, true);

@@ -15,56 +15,39 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/client';
-import { wrapInProcess } from '@/mcp/server';
+import type { ServerBackend } from '@/mcp/server';
+import { connectInProcessClient } from '@tests/helpers/fixtures';
 
 describe('mcp server progress plumbing', () => {
   it('passes request context into backend tool calls and delivers progress notifications', async () => {
-    const backend = {
-      initialize: vi.fn(async () => undefined),
-      listTools: vi.fn(async () => []),
-      callTool: vi.fn(async (_name: string, _args: Record<string, unknown> | undefined, requestContext?: any) => {
-        await requestContext?.sendNotification({
-          method: 'notifications/progress',
-          params: {
-            progressToken: requestContext?._meta?.progressToken,
-            progress: 1,
-            total: 1,
-            message: 'Complete',
-          },
-        });
-        return {
-          content: [{ type: 'text', text: '### Result\nok' }],
-        };
-      }),
-    };
-
-    const transport = await wrapInProcess(backend as any);
-    const client = new Client({ name: 'test-client', version: '1.0.0' });
-    client.setRequestHandler('ping', () => ({}));
-    await client.connect(transport);
-
-    try {
-      const onprogress = vi.fn();
-      const result = await client.callTool({
-        name: 'audit_site',
-        arguments: {},
-      }, { onprogress });
-
-      expect(result.isError).not.toBe(true);
-      expect(backend.callTool).toHaveBeenCalledTimes(1);
-      expect(backend.callTool.mock.calls[0][2]).toMatchObject({
-        _meta: expect.objectContaining({
-          progressToken: expect.any(Number),
-        }),
+    const callTool = vi.fn<ServerBackend['callTool']>(async (_name, _args, requestContext) => {
+      if (requestContext?._meta?.progressToken === undefined)
+        throw new Error('Expected a progress token');
+      await requestContext.sendNotification({
+        method: 'notifications/progress',
+        params: { progressToken: requestContext._meta.progressToken, progress: 1, total: 1, message: 'Complete' },
       });
-      expect(onprogress).toHaveBeenCalledWith(expect.objectContaining({
-        progress: 1,
-        total: 1,
-        message: 'Complete',
-      }));
-    } finally {
-      await client.close();
-    }
+      return { content: [{ type: 'text' as const, text: '### Result\nok' }] };
+    });
+    const { client } = await connectInProcessClient({ listTools: async () => [], callTool });
+
+    const onprogress = vi.fn();
+    const result = await client.callTool({
+      name: 'audit_site',
+      arguments: {},
+    }, { onprogress });
+
+    expect(result.isError).not.toBe(true);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(callTool.mock.calls[0][2]).toMatchObject({
+      _meta: expect.objectContaining({
+        progressToken: expect.any(Number),
+      }),
+    });
+    expect(onprogress).toHaveBeenCalledWith(expect.objectContaining({
+      progress: 1,
+      total: 1,
+      message: 'Complete',
+    }));
   });
 });

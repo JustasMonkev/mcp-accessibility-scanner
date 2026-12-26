@@ -66,7 +66,7 @@ export async function existingOrNewBrowserContext(browser: Browser, config: Full
   return existing;
 }
 
-function resolveContextFactory(config: FullConfig): BrowserContextFactory {
+export function contextFactory(config: FullConfig): BrowserContextFactory & { readonly appliesStorageState: true } {
   const { remoteEndpoint, cdpLaunch, cdpEndpoint, browserName, isolated, contextOptions, launchOptions } = config.browser;
   if (remoteEndpoint)
     return new RemoteContextFactory(config);
@@ -82,12 +82,6 @@ function resolveContextFactory(config: FullConfig): BrowserContextFactory {
   if (browserName === 'firefox' && clientCertificates?.length && (proxy ?? launchOptions.proxy))
     throw new Error('Persistent Firefox does not support clientCertificates together with a proxy: Playwright bypasses the certificate interceptor and omits the client certificate. Use --isolated with Firefox, select Chromium explicitly, or remove the proxy. No browser was started.');
   return new PersistentContextFactory(config);
-}
-
-export function contextFactory(config: FullConfig): BrowserContextFactory {
-  const factory = resolveContextFactory(config);
-  assertStorageStateSupported(config, factory, 'Drop the storage state and sign in interactively before auditing.');
-  return factory;
 }
 
 export type ClientInfo = { name?: string; version?: string };
@@ -325,19 +319,28 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     let browser: Browser;
     let childProcess: ReturnType<typeof spawn>;
     let pinnedLaunch: SlotClaim | undefined;
+    const launchFinished = Promise.withResolvers<void>();
     try {
       childProcess = spawn(cdpLaunch.command, args, { cwd: cdpLaunch.cwd, env: { ...process.env, ...cdpLaunch.env }, stdio: ['ignore', 'ignore', 'pipe'] });
       const launchFailure = watchLaunchFailure(childProcess, cdpLaunch.command, endpoint);
       if (cdpLaunch.port !== undefined) {
-        pinnedLaunch = this._pinnedPortSlot.claim();
-        childProcess.once('exit', pinnedLaunch.release);
-        childProcess.once('error', pinnedLaunch.release);
+        const claim = this._pinnedPortSlot.claim();
+        pinnedLaunch = claim;
+        childProcess.once('exit', code => {
+          // A clean launcher exit can hand off to a still-running application.
+          if (code === 0)
+            void launchFinished.promise.then(claim.release);
+          else
+            claim.release();
+        });
+        childProcess.once('error', claim.release);
       }
       childProcess.stderr?.on('data', data => testDebug(`cdp-launch stderr: ${String(data).trimEnd()}`));
       browser = await this._waitForBrowser(endpoint, clientInfo, childProcess, startupTimeoutMs, launchFailure);
     } catch (error) {
       if (pinnedLaunch)
         pinnedLaunch.closing = true;
+      launchFinished.resolve();
       throw error;
     } finally {
       reserved?.release();
@@ -346,6 +349,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
       if (pinnedLaunch)
         pinnedLaunch.closing = true;
       await browser.close().catch(logUnhandledError);
+      launchFinished.resolve();
       childProcess.kill('SIGTERM');
     };
     try {
@@ -362,8 +366,15 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     const cdpTimeout = this.config.browser.cdpTimeout ?? defaultCdpTimeoutMs;
     const failLaunch = () => { childProcess.kill('SIGTERM'); return launchFailure.reason; };
     let attachTimedOut = false;
+    let lastError: unknown;
     for (;;) {
-      const remaining = Math.max(1, deadline - Date.now());
+      if (launchFailure.aborted)
+        throw failLaunch();
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        childProcess.kill('SIGTERM');
+        throw new Error(`Timed out waiting for CDP endpoint ${endpoint}.${attachTimedOut ? ` ${cdpAttachTimeoutHint}` : ''}`, { cause: lastError });
+      }
       const attempt = connectOverCDP(endpoint, { headers, timeout: cdpTimeout > 0 ? Math.min(cdpTimeout, remaining) : remaining, noDefaults: true });
       try {
         return await rejectOnAbort(() => attempt, launchFailure);
@@ -373,13 +384,13 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
           throw failLaunch();
         }
         attachTimedOut ||= isCdpAttachTimeout(error);
-        if (Date.now() >= deadline) {
-          childProcess.kill('SIGTERM');
-          throw new Error(`Timed out waiting for CDP endpoint ${endpoint}.${attachTimedOut ? ` ${cdpAttachTimeoutHint}` : ''}`, { cause: error });
-        }
+        lastError = error;
       }
+      const backoff = Math.min(50, deadline - Date.now());
+      if (backoff <= 0)
+        continue;
       try {
-        await sleep(50, launchFailure);
+        await sleep(backoff, launchFailure);
       } catch {
         throw failLaunch();
       }
@@ -468,7 +479,8 @@ export class PersistentContextFactory implements BrowserContextFactory {
 
   private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<BrowserType['launchPersistentContext']>[1]): Promise<BrowserContext> {
     const browserType = playwright[this.config.browser.browserName];
-    for (let attempt = 0; attempt < 5; attempt++) {
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         return await browserType.launchPersistentContext(userDataDir, launchOptions);
       } catch (error) {
@@ -477,7 +489,8 @@ export class PersistentContextFactory implements BrowserContextFactory {
           throw browserNotInstalledError(message);
         if (!message.includes('ProcessSingleton') && !message.includes('Invalid URL'))
           throw error;
-        await sleep(1000);
+        if (attempt < maxAttempts)
+          await sleep(1000);
       }
     }
     throw new Error(`Browser is already in use for ${userDataDir}, use --isolated to run multiple instances of the same browser`);

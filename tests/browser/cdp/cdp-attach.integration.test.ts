@@ -15,16 +15,15 @@
  */
 
 import http from 'node:http';
-import net from 'node:net';
-import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
-
-const require = createRequire(import.meta.url);
-const playwrightCoreVersion: string = require('playwright-core/package.json').version;
+import { forwarder, freePort } from '@tests/browser/cdp/fixtures';
+import { textOf } from '@tests/helpers/fixtures';
 
 let origin: string;
 const busyTab = { spinning: Promise.withResolvers<void>(), release: () => {} };
@@ -68,8 +67,8 @@ const server = http.createServer((request, response) => {
 
 beforeAll(async () => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  origin = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
-  process.stdout.write(JSON.stringify({ platform: process.platform, node: process.version, playwrightCore: playwrightCoreVersion }) + '\n');
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.stdout.write(JSON.stringify({ platform: process.platform, node: process.version, playwrightCore: playwrightCorePackage.version }) + '\n');
 });
 
 afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
@@ -85,20 +84,17 @@ function trackCleanup(ctx: TestContext) {
   return { browsers: localBrowsers, backends: localBackends };
 }
 
-async function freePort(): Promise<number> {
-  const probe = net.createServer();
-  await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
-  const { port } = probe.address() as net.AddressInfo;
-  await new Promise<void>(resolve => probe.close(() => resolve()));
-  return port;
-}
-
-/** A disposable browser with one healthy tab and one whose renderer crashed. */
-async function launchWithCrashedTab(localBrowsers: Browser[]) {
+async function launchDisposableBrowser(localBrowsers: Browser[]) {
   const port = await freePort();
   localBrowsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
   const endpoint = `http://127.0.0.1:${port}`;
   const setup = await chromium.connectOverCDP(endpoint);
+  return { port, endpoint, setup };
+}
+
+/** A disposable browser with one healthy tab and one whose renderer crashed. */
+async function launchWithCrashedTab(localBrowsers: Browser[]) {
+  const { endpoint, port, setup } = await launchDisposableBrowser(localBrowsers);
   const context = setup.contexts()[0];
   await (await context.newPage()).goto(`${origin}/healthy`);
   const doomed = await context.newPage();
@@ -124,16 +120,13 @@ async function listTabsThroughMcp(config: FullConfig, localBackends: BrowserServ
   localBackends.push(backend);
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
   const result = await backend.callTool('browser_tabs', { action: 'list' });
-  const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  const text = textOf(result);
   return { result, text };
 }
 
 it.concurrent('requires an explicit index to close a tab from a fresh CDP backend', async ctx => {
   const { browsers, backends } = trackCleanup(ctx);
-  const port = await freePort();
-  browsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
-  const endpoint = `http://127.0.0.1:${port}`;
-  const setup = await chromium.connectOverCDP(endpoint);
+  const { endpoint, setup } = await launchDisposableBrowser(browsers);
   try {
     const context = setup.contexts()[0];
     await (await context.newPage()).goto(`${origin}/first`);
@@ -154,7 +147,7 @@ it.concurrent('requires an explicit index to close a tab from a fresh CDP backen
   const selecting = await freshBackend();
   const selected = await selecting.callTool('browser_tabs', { action: 'select', index: 1 });
   expect(selected.isError).not.toBe(true);
-  const selectedText = selected.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  const selectedText = textOf(selected);
   const selectedUrl = selectedText.match(/^- 1: \(current\) \[.*] \((.+)\)$/m)?.[1];
   expect(before.map(tab => tab.url)).toContain(selectedUrl);
   expect(selectedText).toContain(`Page URL: ${selectedUrl}`);
@@ -178,10 +171,7 @@ it.concurrent.for([
   ['scan_page', {}, (): string => `URL: ${origin}/healthy`],
 ] as const)('runs %s on an existing tab from a fresh CDP backend', async ([name, args, expected], ctx) => {
   const { browsers, backends } = trackCleanup(ctx);
-  const port = await freePort();
-  browsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
-  const endpoint = `http://127.0.0.1:${port}`;
-  const setup = await chromium.connectOverCDP(endpoint);
+  const { endpoint, setup } = await launchDisposableBrowser(browsers);
   try {
     await (await setup.contexts()[0].newPage()).goto(`${origin}/healthy`);
   } finally {
@@ -192,7 +182,7 @@ it.concurrent.for([
   backends.push(backend);
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
   const result = await backend.callTool(name, args);
-  const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+  const text = textOf(result);
   expect(result.isError, text).not.toBe(true);
   expect(text).toContain(expected());
 });
@@ -214,14 +204,6 @@ describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
     const { endpoint, port, tabs } = await launchWithCrashedTab(browsers);
     // The "launched application" forwards its CDP port to the prepared
     // browser, so the tab has crashed before the launch path's first attach.
-    const forwarder = `const net = require('node:net');
-      const [port, target] = process.argv.slice(1).map(Number);
-      net.createServer(socket => {
-        const upstream = net.connect(target, '127.0.0.1');
-        socket.pipe(upstream).pipe(socket);
-        socket.on('error', () => upstream.destroy());
-        upstream.on('error', () => socket.destroy());
-      }).listen(port, '127.0.0.1');`;
     const launchPort = await freePort();
     const config = await resolveConfig({
       browser: {
@@ -241,10 +223,7 @@ describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
 /** A disposable browser with one healthy tab and one whose renderer is busy. */
 async function launchWithBusyTab(localBrowsers: Browser[]) {
   busyTab.spinning = Promise.withResolvers<void>();
-  const port = await freePort();
-  localBrowsers.push(await chromium.launch({ args: [`--remote-debugging-port=${port}`] }));
-  const endpoint = `http://127.0.0.1:${port}`;
-  const setup = await chromium.connectOverCDP(endpoint);
+  const { endpoint, setup } = await launchDisposableBrowser(localBrowsers);
   try {
     const context = setup.contexts()[0];
     await (await context.newPage()).goto(`${origin}/healthy`);
@@ -282,24 +261,24 @@ describe('CDP attach with a busy renderer tab (#393)', () => {
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
 
     const firstList = await backend.callTool('browser_tabs', { action: 'list' });
-    const firstText = firstList.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const firstText = textOf(firstList);
     expect(firstList.isError, firstText).not.toBe(true);
     expect(firstText).toContain(`${origin}/healthy`);
     expect(firstText).not.toContain(`${origin}/busy`);
 
     const snapshot = await backend.callTool('browser_snapshot', {});
-    const snapshotText = snapshot.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const snapshotText = textOf(snapshot);
     expect(snapshot.isError, snapshotText).not.toBe(true);
     expect(snapshotText).toContain('Still here');
 
     busyTab.release();
     await expect.poll(async () => {
       const listed = await backend.callTool('browser_tabs', { action: 'list' });
-      return listed.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+      return textOf(listed);
     }, { timeout: 10_000, interval: 250 }).toContain(`${origin}/busy`);
 
     const finalList = await backend.callTool('browser_tabs', { action: 'list' });
-    const finalText = finalList.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const finalText = textOf(finalList);
     expect(finalText).toContain('Unblocked tab');
     expect(finalText).toContain(`${origin}/healthy`);
     expect((await listTabs(endpoint)).map(tab => tab.url)).toEqual([`${origin}/busy`, `${origin}/healthy`]);

@@ -19,14 +19,15 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
+import { textOf } from '@tests/helpers/fixtures';
 
 // Playwright 1.63.0 answered a website's 401 challenge with the cached proxy
 // credentials after a 407 had been answered (microsoft/playwright#43482, #284).
@@ -37,8 +38,7 @@ const browser = requestedBrowser || 'chromium';
 if (!['chromium', 'firefox', 'webkit'].includes(browser))
   throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit; got ${JSON.stringify(browser)}`);
 const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
-const require = createRequire(import.meta.url);
-const versions = { playwrightCore: require('playwright-core/package.json').version };
+const versions = { playwrightCore: playwrightCorePackage.version };
 
 const encoded = Buffer.from('proxy-user:proxy-secret').toString('base64');
 const siteAuthorization: (string | null)[] = [];
@@ -113,7 +113,7 @@ it.skipIf(!canRun)(`sends proxy credentials only to the proxy (${browser}) #284`
   // it (with or without a proxy); the other engines show the 401 page.
   for (const url of ['http://proxy-credential-probe.test/', 'http://proxy-credential-probe.test/again']) {
     const result = await client.callTool({ name: 'browser_navigate', arguments: { url } });
-    const text = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+    const text = textOf(result);
     expect(text).toMatch(/Site login required|net::ERR_INVALID_AUTH_CREDENTIALS/);
   }
   process.stdout.write(JSON.stringify({ proxyAuthorized, siteAuthorization }) + '\n');

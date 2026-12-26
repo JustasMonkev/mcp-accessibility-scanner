@@ -14,6 +14,12 @@ function frameEvalCalls(harness: ReturnType<typeof createToolHarness>) {
   return harness.frames.reduce((sum, frame) => sum + frame.evaluate.mock.calls.length, 0);
 }
 
+function factReads(frame: ReturnType<typeof createToolHarness>['frame']) {
+  return frame.evaluate.mock.calls.flatMap(([, input]) => input && !Array.isArray(input) ? [input] : []);
+}
+
+const unresolvedElements = /None of the \d+ accessibility tree elements could be resolved/;
+
 describe('screen-reader measurement contract', () => {
   it('property: the Axe name build uses the actual owner’s deadline: ten seconds on main, one on children', async () => {
     const delay = fc.constantFrom(50, 999, 1001, 5000, 9999, 10001);
@@ -42,7 +48,7 @@ describe('screen-reader measurement contract', () => {
           const results = await pending;
           for (const result of results) {
             if (timeout) {
-              expect(result.status).toBe('rejected');
+              expect(result).toMatchObject({ status: 'rejected', reason: { message: expect.stringMatching(unresolvedElements) } });
             } else {
               expect(result).toMatchObject({ status: 'fulfilled', value: {
                 analyzedElements: frameCount, limitations: { unresolvedElements: 0, stoppedAtFrameWorkLimit: null },
@@ -182,12 +188,13 @@ describe('audit_screen_reader tool measurement', () => {
   });
 
   it.each([
-    [62, 50, ['Elements analyzed: 50', 'truncated: analyzed the first 50 of 62', 'missing-accessible-name | 50']],
-    [120, 51, ['Elements analyzed: 51']],
-    [120, 5, ['Elements analyzed: 5']],
-    [460, 201, ['Elements analyzed: 201']],
-  ])('stops at budget %i of %i reachable elements', async (total, maxElements, expected) => {
+    { total: 62, maxElements: 50, expected: ['truncated: analyzed the first 50 of 62', 'missing-accessible-name | 50'] },
+    { total: 120, maxElements: 51 },
+    { total: 120, maxElements: 5 },
+    { total: 460, maxElements: 201 },
+  ])('stops at budget $maxElements of $total reachable elements', async ({ total, maxElements, expected = [] }) => {
     const result = await run(createToolHarness({ snapshot: buttonSnapshot(total) }), maxElements);
+    expect(result).toMatch(new RegExp(`Elements analyzed: ${maxElements}\\b`));
     for (const snippet of expected)
       expect(result).toContain(snippet);
   });
@@ -261,31 +268,31 @@ describe('audit_screen_reader tool measurement', () => {
     { name: 'axe installations', checkNames: true, installAxe: 'hang' as const },
   ])('does not replace four timed-out $name with more frame work', async ({ checkNames, ...options }) => {
     const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, ...options });
-    const outcome = run(harness, 8, checkNames).then(() => 'resolved', () => 'rejected');
+    const rejection = expect(run(harness, 8, checkNames)).rejects.toThrow(unresolvedElements);
     await vi.advanceTimersByTimeAsync(1_100);
     expect(harness.frameConcurrency.max).toBe(4);
     expect(harness.frameConcurrency.current).toBe(4);
     expect(frameEvalCalls(harness)).toBe(4);
-    expect(await outcome).toBe('rejected');
+    await rejection;
   });
 
   it('keeps timed-out owner-frame lookups inside the shared limit', async () => {
     const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, ownerFrameDelayMs: 10_500 });
-    const outcome = run(harness, 8, false).then(() => 'resolved', () => 'rejected');
+    const rejection = expect(run(harness, 8, false)).rejects.toThrow(unresolvedElements);
     await vi.advanceTimersByTimeAsync(10_100);
     expect(harness.ownerFrames).toEqual({ calls: 4, current: 4, max: 4 });
     expect(harness.disposals.count).toBe(4);
-    expect(await outcome).toBe('rejected');
+    await rejection;
     await vi.advanceTimersByTimeAsync(500);
     expect(harness.disposals.count).toBe(8);
   });
 
   it('shares the frame-work limit across overlapping audits of one page (both timed-out and healthy)', async () => {
     const slow = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, frameReadDelayMs: 1_500 });
-    const slowOutcomes = [run(slow, 8, false), run(slow, 8, false)].map(a => a.then(() => 'resolved', () => 'rejected'));
+    const rejections = [run(slow, 8, false), run(slow, 8, false)].map(audit => expect(audit).rejects.toThrow(unresolvedElements));
     await vi.advanceTimersByTimeAsync(1_100);
     expect([slow.frameConcurrency.max, slow.frameConcurrency.current, frameEvalCalls(slow)]).toEqual([4, 4, 4]);
-    expect(await Promise.all(slowOutcomes)).toEqual(['rejected', 'rejected']);
+    await Promise.all(rejections);
 
     const healthy = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, frameReadDelayMs: 10 });
     const audits = Promise.all([run(healthy, 8, false), run(healthy, 8, false)]);
@@ -304,29 +311,35 @@ describe('audit_screen_reader tool measurement', () => {
     expect(result).toContain('WARNING: 150 of these went stale before measurement');
   });
 
-  it('does not retry a frame that timed out in an earlier chunk', async () => {
+  it('does not retry a frame while a timed-out read is still pending', async () => {
     const harness = createToolHarness({ snapshot: buttonSnapshot(401), childFrames: true, frameReadDelayMs: 1_500 });
-    const outcome = run(harness, 401, false).then(() => 'resolved', () => 'rejected');
+    const rejection = expect(run(harness, 401, false)).rejects.toThrow(unresolvedElements);
     await vi.advanceTimersByTimeAsync(1_100);
     expect(harness.frame.evaluate).toHaveBeenCalledTimes(1);
     expect(harness.frameConcurrency.current).toBe(1);
     expect(harness.disposals.count).toBe(201);
-    expect(await outcome).toBe('rejected');
+    await rejection;
     await vi.advanceTimersByTimeAsync(500);
     expect(harness.disposals.count).toBe(401);
   });
 
   it.each([
     { name: 'fact read', checkNames: false, installAxe: undefined },
+    { name: 'rejected fact read', checkNames: false, installAxe: undefined, rejectFirstRead: true },
     { name: 'axe installation', checkNames: true, installAxe: undefined },
     { name: 'rejected axe installation', checkNames: true, installAxe: 'reject' as const },
-  ])('retries a frame after a timed-out $name settles', async ({ checkNames, installAxe }) => {
+  ])('retries a frame after a timed-out $name settles', async ({ checkNames, installAxe, rejectFirstRead }) => {
     let slowCalls = 0;
     const harness = createToolHarness({
       snapshot: buttonSnapshot(401),
       frameCount: 8,
       childFrames: true,
       installAxe,
+      factsFor: ref => {
+        if (rejectFirstRead && ref === 'b0')
+          throw new Error('First batch went stale');
+        return {};
+      },
       installAxeDelayFor: i => checkNames && i === 0 && slowCalls++ === 0 ? 1_500 : 0,
       frameReadDelayFor: i => !checkNames && i === 0 && slowCalls++ === 0 ? 1_500 : i ? 900 : 0,
     });
@@ -334,8 +347,8 @@ describe('audit_screen_reader tool measurement', () => {
     const audit = run(harness, 401, checkNames);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await audit).toContain('Elements analyzed: 401');
-    expect(harness.frames[0].evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect !== 'string')).toHaveLength(checkNames ? 2 : 3);
-    expect(harness.frames[0].evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect === 'string')).toHaveLength(checkNames ? 1 : 0);
+    expect(harness.frame.evaluate.mock.calls.filter(([collect]) => typeof collect !== 'string')).toHaveLength(checkNames ? 2 : 3);
+    expect(harness.frame.evaluate.mock.calls.filter(([collect]) => typeof collect === 'string')).toHaveLength(checkNames ? 1 : 0);
   });
 
   it('reports saturation and cleans up when it happens in the final chunk', async () => {
@@ -364,13 +377,15 @@ describe('audit_screen_reader tool measurement', () => {
     const withNames = createToolHarness({ snapshot });
     await run(withNames, 401);
     expect(withNames.installs.count).toBe(1);
-    expect(withNames.frame.evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect !== 'string').length).toBeGreaterThan(1);
+    expect(factReads(withNames.frame).length).toBeGreaterThan(1);
 
     const withoutNames = createToolHarness({ snapshot });
     const result = await run(withoutNames, 401, false);
     expect(withoutNames.installs.count).toBe(0);
     expect(result).not.toContain('accessible names could not be measured');
-    expect(withoutNames.frame.evaluate.mock.calls.every(([, input]: any[]) => input.measureNames === false)).toBe(true);
+    const reads = factReads(withoutNames.frame);
+    expect(reads.length).toBeGreaterThan(1);
+    expect(reads.map(input => input.measureNames)).toEqual(Array(reads.length).fill(false));
   });
 
   it('counts unmeasured names from the measurement itself, not from the installation', async () => {
@@ -404,33 +419,33 @@ describe('audit_screen_reader tool measurement', () => {
     expect(text).toContain('missing-accessible-name | 1');
     expect(text).toContain('Missing name inconclusive (no snapshot name, accessible name not measured; not counted as missing-accessible-name): 1');
     expect(text).toContain('- button button#unmeasured Ref: b1');
-    const structured = response.structuredContent() as any;
-    expect(structured.findings.map((finding: { check: string; ref: string }) => [finding.check, finding.ref])).toEqual([['missing-accessible-name', 'b0']]);
-    expect(structured.inconclusiveNames).toEqual({ count: 1, elements: [{ ref: 'b1', role: 'button', selector: 'button#unmeasured' }] });
+    const structured = response.structuredContent();
+    expect(structured?.findings).toMatchObject([{ check: 'missing-accessible-name', ref: 'b0' }]);
+    const inconclusiveNames = { count: 1, elements: [{ ref: 'b1', role: 'button', selector: 'button#unmeasured' }] };
+    expect(structured?.inconclusiveNames).toEqual(inconclusiveNames);
     const report = JSON.parse(vi.mocked(fs.promises.writeFile).mock.calls[0][1] as string);
-    expect(report.inconclusiveNames).toEqual(structured.inconclusiveNames);
+    expect(report.inconclusiveNames).toEqual(inconclusiveNames);
     expect(report.countByCheck['missing-accessible-name']).toBe(1);
   });
 
   it('does not ask a frame that refused the axe copy to measure names', async () => {
     const harness = createToolHarness({ snapshot: buttonSnapshot(401), installAxe: 'reject' });
     const result = await run(harness, 401);
-    const collects = harness.frame.evaluate.mock.calls.filter(([collect]: [unknown]) => typeof collect !== 'string');
-    expect(collects.length).toBeGreaterThan(1);
-    expect(collects.every(([, input]: [unknown, { measureNames: boolean }]) => !input.measureNames)).toBe(true);
+    const reads = factReads(harness.frame);
+    expect(reads.length).toBeGreaterThan(1);
+    expect(reads.map(input => input.measureNames)).toEqual(Array(reads.length).fill(false));
     expect(result).toContain('WARNING: accessible names could not be measured for 401 of these');
   });
 
   it.each([
-    { name: 'with hanging axe installation', count: 2, checkNames: true, installAxe: 'hang' as const },
-    { name: 'without name checks', count: 1, checkNames: false, installAxe: undefined },
-  ])('ends instead of hanging on a frozen child frame $name', async ({ count, checkNames, installAxe }) => {
-    const harness = createToolHarness({ snapshot: buttonSnapshot(count), installAxe, frozen: true, childFrames: true });
+    { name: 'with name checks', count: 2, checkNames: true },
+    { name: 'without name checks', count: 1, checkNames: false },
+  ])('ends instead of hanging on a frozen child frame $name', async ({ count, checkNames }) => {
+    const harness = createToolHarness({ snapshot: buttonSnapshot(count), frozen: true, childFrames: true });
     const rejection = expect(run(harness, 50, checkNames)).rejects.toThrow(`None of the ${count} accessibility tree elements could be resolved`);
     await vi.runAllTimersAsync();
     await rejection;
-    if (!checkNames)
-      expect(harness.installs.count).toBe(0);
+    expect(typeof harness.frame.evaluate.mock.calls[0][0]).toBe(checkNames ? 'string' : 'function');
   });
 
   it.each([
@@ -440,12 +455,12 @@ describe('audit_screen_reader tool measurement', () => {
     const harness = createToolHarness({ snapshot: buttonSnapshot(1), frozen, installAxe });
     const audit = run(harness, 50, checkNames);
     let settled = false;
-    const outcome = audit.then(() => 'resolved', () => 'rejected').then(value => { settled = true; return value; });
+    const markSettled = () => { settled = true; };
+    void audit.then(markSettled, markSettled);
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect([settled, harness.frame.evaluate.mock.calls.length, harness.installs.count]).toEqual([false, 1, expectedInstalls]);
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(await outcome).toBe('rejected');
     await expect(audit).rejects.toThrow('None of the 1 accessibility tree elements could be resolved');
   });
 
@@ -460,9 +475,7 @@ describe('audit_screen_reader tool measurement', () => {
     const result = await run(harness, 360, false);
     expect(result).toContain('Elements analyzed: 360');
     expect(harness.ownerFrames.calls).toBe(4);
-    expect(harness.frames.map(frame => frame.evaluate.mock.calls.flatMap(([, input]: [unknown, { elements: { ref: string }[] }]) =>
-      Array.isArray(input) ? [] : input.elements.map(handle => handle.ref),
-    ))).toEqual([
+    expect(harness.frames.map(frame => factReads(frame).flatMap(input => input.elements.map(handle => handle.ref)))).toEqual([
       entries.slice(0, 120).map(entry => entry.ref),
       entries.slice(120, 240).map(entry => entry.ref),
       entries.slice(240).map(entry => entry.ref),
@@ -507,6 +520,7 @@ describe('audit_screen_reader tool measurement', () => {
     const harness = createToolHarness({ snapshot, frameCount: 2, installAxe: 'reject' });
     const result = await run(harness, 50, true, false);
     expect(harness.installs.count).toBe(1);
+    expect(harness.frames[1].evaluate).toHaveBeenCalledWith(expect.any(String));
     expect(result).toContain('WARNING: accessible names could not be measured for 1 of these');
   });
 

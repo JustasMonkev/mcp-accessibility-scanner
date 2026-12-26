@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import RE2 from 'fast-re2';
 import { z } from 'zod';
-import type { Page, Request, Response } from 'playwright-core';
+import type { Cookie, Page, Request, Response } from 'playwright-core';
 import type { FullConfig } from '@/config';
 import type { Response as ToolResponse } from '@/response';
 import type { Context } from '@/browser/context';
@@ -42,6 +42,7 @@ type PageReport = CrawlItem & {
   violations: AxeViolation[];
   incomplete: AxeViolation[];
   unscannedFrames: string[];
+  ruleWarning?: string;
 };
 type SummaryViolation = Omit<AxeViolation, 'nodes'> & {
   pagesAffected: string[];
@@ -74,7 +75,7 @@ const auditSiteSchema = z.object({
   maxDepth: z.number().int().min(0).max(5).default(2).describe('Maximum crawl depth for link strategy.'),
   pageSelection: z.enum(['discovery', 'representative']).default('discovery').describe('Which URLs fill maxPages when strategy is "sitemap" or "provided" lists more. "discovery" takes them in listed order; "representative" builds a tree of URL templates (host, path, query; id-like parts masked). Every branch of a group gets a page when its share of the budget covers its branches (so every top-level section is scanned when maxPages is at least their number); the rest go by exact k-median, which favors populous groups.'),
   sameOriginOnly: z.boolean().default(true).describe('Restrict crawl to the start origin/host.'),
-  includeSubdomains: z.boolean().default(false).describe('Only applies when sameOriginOnly=true. When enabled, also allows subdomains of the start host (e.g. blog.example.com when start host is example.com). Ignored when sameOriginOnly=false.'),
+  includeSubdomains: z.boolean().default(false).describe('When sameOriginOnly=true, allow the start hostname and its subdomains on any port using the same protocol. Ignored when sameOriginOnly=false.'),
   excludePathPatterns: z.array(z.string()).default(['logout|signout']).describe('Regex patterns applied to pathname+query. Avoid complex nested quantifiers to prevent performance issues.'),
   ignoreQueryParams: z.array(z.string()).default(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid']).describe('Query parameters dropped during URL normalization.'),
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
@@ -337,13 +338,16 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   };
 }
 
-const cookieIdentity = (cookie: { name: string; domain: string; path: string }) => `${cookie.name}\n${cookie.domain}\n${cookie.path}`;
-const readCrawlCookies = async (page: Page, urls: string[]) =>
-  new Map((await page.context().cookies(urls)).map(cookie => [cookieIdentity(cookie), { name: cookie.name, expires: cookie.expires }]));
+const cookieIdentity = (cookie: Cookie) => JSON.stringify([cookie.name, cookie.domain, cookie.path, cookie.partitionKey]);
 
 async function createSessionLossDetector(page: Page, scopeUrls: string[], signal?: AbortSignal) {
-  const initialIdentities = new Set((await rejectOnAbort(() => page.context().cookies().catch(() => []), signal)).map(cookieIdentity));
-  const baseline = await rejectOnAbort(() => readCrawlCookies(page, scopeUrls), signal);
+  const readCookies = (target: Page, urls?: string[]) => rejectOnAbort(() => target.context().cookies(urls).catch(() => {
+    throw new Error('Site audit stopped: could not read browser cookies to monitor session loss.');
+  }), signal);
+  const readCrawlCookies = async (target: Page, urls: string[]) =>
+    new Map((await readCookies(target, urls)).map(cookie => [cookieIdentity(cookie), { name: cookie.name, expires: cookie.expires }]));
+  const initialIdentities = new Set((await readCookies(page)).map(cookieIdentity));
+  const baseline = await readCrawlCookies(page, scopeUrls);
   const scope = new Set(scopeUrls);
   const untracked = new Set([...initialIdentities].filter(id => !baseline.has(id)));
   const activeSinceCheck = new Map<number, string>();
@@ -359,7 +363,7 @@ async function createSessionLossDetector(page: Page, scopeUrls: string[], signal
       scope.add(cookieUrl);
       if (!untracked.size)
         return;
-      for (const [id, cookie] of await rejectOnAbort(() => readCrawlCookies(targetPage, [cookieUrl]).catch(() => null), signal) ?? []) {
+      for (const [id, cookie] of await readCrawlCookies(targetPage, [cookieUrl])) {
         if (untracked.delete(id))
           baseline.set(id, cookie);
       }
@@ -371,19 +375,15 @@ async function createSessionLossDetector(page: Page, scopeUrls: string[], signal
         const activeDuringWindow = [...activeSinceCheck];
         if (baseline.size) {
           const snapshot = new Map(baseline);
-          const current = await rejectOnAbort(() => readCrawlCookies(targetPage, [...scope]).catch(() => null), signal);
-          if (current) {
-            const now = Date.now();
-            const missing = [...snapshot].filter(([id, cookie]) => !current.has(id) && !(cookie.expires > 0 && cookie.expires * 1000 <= now));
-            if (missing.length) {
-              const concurrentUrls = activeSinceCheck.entries().filter(([other]) => other !== seq).map(([, activeUrl]) => activeUrl).toArray();
-              const cookies = [...new Set(missing.map(([, cookie]) => cookie.name))];
-              losses.push(concurrentUrls.length ? { url, cookies, concurrentUrls } : { url, cookies });
-              for (const [id] of missing) {
-                baseline.delete(id);
-                untracked.delete(id);
-              }
-            }
+          const current = await readCrawlCookies(targetPage, [...scope]);
+          const now = Date.now();
+          const missing = [...snapshot].filter(([id, cookie]) => !current.has(id) && !(cookie.expires > 0 && cookie.expires * 1000 <= now));
+          if (missing.length) {
+            const concurrentUrls = activeSinceCheck.entries().filter(([other]) => other !== seq).map(([, activeUrl]) => activeUrl).toArray();
+            const cookies = [...new Set(missing.map(([, cookie]) => cookie.name))];
+            losses.push(concurrentUrls.length ? { url, cookies, concurrentUrls } : { url, cookies });
+            for (const [id] of missing)
+              baseline.delete(id);
           }
         }
         if (finished)
@@ -446,7 +446,11 @@ async function scanCrawledPage(
     linkSelector = 'nav a[href], header a[href], [role="navigation"] a[href]';
   const { title, links } = await rejectOnAbort(() => dialogWatch.guard(tab.page.evaluate(selector => ({
     title: document.title,
-    links: selector ? Array.from(document.querySelectorAll<HTMLAnchorElement>(selector)).flatMap(a => a.href ? [a.href] : []) : [],
+    links: selector ? Array.from(document.querySelectorAll(selector)).flatMap(anchor => {
+      const href = anchor.getAttribute('href');
+      const url = href === null ? null : URL.parse(href, anchor.baseURI);
+      return url ? [url.href] : [];
+    }) : [],
   }), linkSelector)), signal);
   signal?.throwIfAborted();
   report.title = title;
@@ -456,6 +460,7 @@ async function scanCrawledPage(
   signal?.throwIfAborted();
   const violations = prepareAxeResults(axeResult.violations, params.maxNodesPerViolation);
   report.unscannedFrames = axeResult.unscannedFrames;
+  report.ruleWarning = axeResult.ruleWarning;
   report.violations = violations.trimmed;
   report.summary = summarizeAxeViolations(violations.deduped);
   const incomplete = params.includeIncomplete ? prepareAxeResults(axeResult.incomplete, params.maxNodesPerViolation) : null;
@@ -477,7 +482,7 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
     throw error;
   }
 
-  const workers = Array.from({ length: Math.min(params.concurrency, params.maxPages) }, (_, i) => ({ tab: i === 0 ? firstTab : undefined as Tab | undefined, abandoned: false }));
+  const workers = Array.from({ length: Math.min(params.concurrency, params.maxPages) }, (_, i) => ({ tab: i === 0 ? firstTab : undefined, abandoned: false }));
   const retiredTabs: Tab[] = [];
   const pages: PageReport[] = [];
   const crawlTabRestarts: { url: string }[] = [];
@@ -650,6 +655,7 @@ const auditSite = defineTabTool({
     signal?.throwIfAborted();
     const { pages, sessionLosses, crawlTabRestarts } = crawl;
     const pagesWithUnscannedFrames = pages.filter(page => page.unscannedFrames.length);
+    const pagesWithoutRules = pages.filter(page => page.ruleWarning);
     const scannedPagesByViolations = pages.filter(page => page.status === 'scanned').sort((a, b) => (b.summary?.totalRules ?? 0) - (a.summary?.totalRules ?? 0));
     const summary = {
       violationWitnessPages: selectViolationWitnesses(pages),
@@ -702,6 +708,7 @@ const auditSite = defineTabTool({
 
     const sel = frontier.state.representativeSelection;
     const markdown = [
+      ...(pagesWithoutRules.length ? [`${pagesWithoutRules[0].ruleWarning} Affected pages: ${pagesWithoutRules.length}.`, ''] : []),
       ...unscannedFrameLines(pagesWithUnscannedFrames.map(page => `${page.url}: ${page.unscannedFrames.join(', ')}`), { unit: 'page(s)', maxEntries: 10, trailingLines: [''] }),
       ...(sessionLosses.length ? [
         ...sessionLosses.map(loss => `WARNING: cookie(s) ${loss.cookies.join(', ')} present when the crawl started disappeared while loading ${loss.url}${loss.concurrentUrls ? `, or one of the pages loading at the same time: ${loss.concurrentUrls.join(', ')}` : ''}.`),
@@ -741,6 +748,7 @@ const auditSite = defineTabTool({
       representativeSelection: report.representativeSelection,
       sessionLosses,
       crawlTabRestarts,
+      pagesWithoutRules: pagesWithoutRules.map(page => page.url),
       pagesWithUnscannedFrames: pagesWithUnscannedFrames.map(page => ({ url: page.url, unscannedFrames: page.unscannedFrames })),
       violationWitnessPages: summary.violationWitnessPages,
       topViolations: topSummaryEntries(summary.violations),

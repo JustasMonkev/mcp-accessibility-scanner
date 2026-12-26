@@ -26,18 +26,21 @@ const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const oxlintBin = path.join(repoRoot, 'node_modules', 'oxlint', 'bin', 'oxlint');
 const oxlintConfig = path.join(repoRoot, '.oxlintrc.json');
 
-async function lintSnippet(code: string, relativePath = 'sample.ts') {
-  const dir = await makeTempDir('oxlint-rules-');
-  const file = path.join(dir, relativePath);
+async function runOxlint(code: string, file: string, config: string, cwd: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, `// Copyright\n${code}\n`, 'utf8');
-  try {
-    const { stdout } = await execFileAsync(process.execPath, [oxlintBin, '--config', oxlintConfig, '--format', 'json', file], { cwd: repoRoot });
-    return JSON.parse(stdout).diagnostics as { code: string; message: string }[];
-  } catch (error) {
-    const stdout = (error as { stdout?: string }).stdout ?? '';
-    return JSON.parse(stdout).diagnostics as { code: string; message: string }[];
-  }
+  const { stdout } = await execFileAsync(process.execPath, [oxlintBin, '--config', config, '--format', 'json', file], { cwd })
+      .catch((error: unknown) => {
+        if (error instanceof Error && 'code' in error && error.code === 1 && 'stdout' in error && typeof error.stdout === 'string' && error.stdout.trim())
+          return { stdout: error.stdout };
+        throw error;
+      });
+  return JSON.parse(stdout).diagnostics as { code: string; message: string; labels: { span: { line: number } }[] }[];
+}
+
+async function lintSnippet(code: string) {
+  const dir = await makeTempDir('oxlint-rules-');
+  return runOxlint(code, path.join(dir, 'sample.ts'), oxlintConfig, repoRoot);
 }
 
 describe('anti-slop/no-playwright-namespace-types', () => {
@@ -92,6 +95,7 @@ import type { Browser, Page } from 'playwright-core';
 export type Mod = typeof import('playwright-core');
 export type InlineChromium = typeof import('playwright-core').chromium;
 export type Chromium = typeof playwright.chromium;
+export type Launch = typeof playwright.chromium.launch;
 export function fn(page: Page, browser: Browser) { return [page, browser, playwright.chromium]; }
 `);
     expect(diagnostics.filter(d => d.code === 'anti-slop(no-playwright-namespace-types)')).toEqual([]);
@@ -107,17 +111,66 @@ async function lintSrcRuleSnippet(code: string) {
     categories: { correctness: 'off' },
     overrides: [{ files: ['src/**/*.ts'], rules: { 'id-length': srcOverride.rules['id-length'] } }],
   }), 'utf8');
-  const file = path.join(dir, 'src', 'sample.ts');
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, `// Copyright\n${code}\n`, 'utf8');
-  try {
-    const { stdout } = await execFileAsync(process.execPath, [oxlintBin, '--config', configPath, '--format', 'json', file], { cwd: dir });
-    return JSON.parse(stdout).diagnostics as { code: string; message: string }[];
-  } catch (error) {
-    const stdout = (error as { stdout?: string }).stdout ?? '';
-    return JSON.parse(stdout).diagnostics as { code: string; message: string }[];
-  }
+  return runOxlint(code, path.join(dir, 'src', 'sample.ts'), configPath, dir);
 }
+
+describe('anti-slop/no-module-mocking', () => {
+  it('recognizes vitest imports and globals but ignores local shadows and dynamic keys', async () => {
+    const dir = await makeTempDir('oxlint-mocks-');
+    const config = path.join(dir, 'oxlint.json');
+    await fs.writeFile(config, JSON.stringify({
+      categories: { correctness: 'off' },
+      jsPlugins: [path.join(repoRoot, 'tools/oxlint/anti-slop/index.ts')],
+      rules: { 'anti-slop/no-module-mocking': 'error' },
+    }));
+    const code = `import { vitest as renamed, vi } from 'vitest';
+renamed.mock('first');
+vitest['doMock']('second');
+vi.unstable_mockModule('third');
+vitest[mock]('fourth');
+function shadow(vitest, renamed) { vitest.mock('fifth'); renamed.mock('sixth'); }`;
+    const diagnostics = await runOxlint(code, path.join(dir, 'sample.integration.test.ts'), config, dir);
+    const matches = diagnostics.filter(diagnostic => diagnostic.code === 'anti-slop(no-module-mocking)');
+    expect(matches.map(match => match.labels[0].span.line)).toEqual([3, 4, 5]);
+  });
+});
+
+describe('anti-slop/no-unknown-type-aliases', () => {
+  it('resolves nested arguments and defaults without capturing caller parameters or recursing forever', async () => {
+    const diagnostics = await lintSnippet(`
+type Id<T> = T;
+type Forward<T, U = Id<T>> = U;
+type Nested = Id<Id<unknown>>;
+type Defaulted = Forward<unknown>;
+type T = string;
+type Base = T;
+type Generic<T> = Base;
+type Concrete = Generic<unknown>;
+type Cycle<T> = Id<Cycle<T>>;
+`);
+    const aliases = diagnostics.filter(diagnostic => diagnostic.code === 'anti-slop(no-unknown-type-aliases)');
+    expect(aliases.map(alias => alias.message)).toEqual([expect.stringContaining('`Nested`'), expect.stringContaining('`Defaulted`')]);
+  });
+});
+
+describe('anti-slop/no-widen-then-assert', () => {
+  it('follows simple bindings but does not attribute a container type to a destructured value', async () => {
+    const diagnostics = await lintSnippet(`
+function read(input: { x: unknown }, tuple: [unknown], known: string) {
+  const { x } = input;
+  const [item] = tuple;
+  const field: unknown = x;
+  const element: unknown = item;
+  const copy = known;
+  const widened = (copy) as unknown;
+  return [field as string, element as string, <string>(widened)];
+}
+`);
+    const matches = diagnostics.filter(diagnostic => diagnostic.code === 'anti-slop(no-widen-then-assert)');
+    expect(matches).toHaveLength(1);
+    expect(matches[0].message).toContain('"widened"');
+  });
+});
 
 describe('eslint/id-length on src/**/*.ts', () => {
   it('rejects single-letter callback parameters like c => c.sequence', async () => {

@@ -40,8 +40,8 @@ export type TabOwner = {
   trackPendingDownload(promise: Promise<unknown>, filename?: string): void;
 };
 
-export const TabEvents = { modalState: 'modalState' };
-export type TabEventsInterface = { [TabEvents.modalState]: [modalState: ModalState] };
+export const TabEvents = { modalState: 'modalState' } as const;
+type TabEventsInterface = { [TabEvents.modalState]: [modalState: ModalState] };
 export type ConsoleMessage = { type: ReturnType<PlaywrightConsoleMessage['type']> | undefined; text: string; toString(): string };
 
 type NavigationOptions = { returnOnDialog?: boolean; waitUntil?: 'load' | 'domcontentloaded' };
@@ -58,6 +58,7 @@ export type TabSnapshot = {
   omittedDownloads?: number;
 };
 
+const staleSnapshotMessage = 'Page changed while capturing accessibility snapshot.';
 class StaleAriaSnapshotError extends Error {}
 
 const defaultActionTimeoutMs = 5000;
@@ -94,12 +95,25 @@ function retainRecent<T>(list: T[], item: T, limit: number): number {
   return 1;
 }
 
-function listenAll(page: Page, handlers: [string, (...args: any[]) => void][]): () => void {
-  for (const [event, listener] of handlers)
-    page.on(event as any, listener);
+type PageHandler =
+  | ['framenavigated', (frame: Frame) => void]
+  | ['console', (message: PlaywrightConsoleMessage) => void]
+  | ['pageerror', (error: Error) => void]
+  | ['request' | 'requestfailed' | 'requestfinished', (request: Request) => void]
+  | ['response', (response: Response) => void]
+  | ['close', (page: Page) => void]
+  | ['filechooser', (fileChooser: FileChooser) => void]
+  | ['dialog' | 'dialogclosed', (dialog: Dialog) => void]
+  | ['download', (download: Download) => void];
+
+function listenAll(page: Page, handlers: PageHandler[]): () => void {
+  // Playwright overloads on/off for individual events, not unions of valid pairs.
+  const events = page as { on(...handler: PageHandler): void; off(...handler: PageHandler): void };
+  for (const handler of handlers)
+    events.on(...handler);
   return () => {
-    for (const [event, listener] of handlers)
-      page.off(event as any, listener);
+    for (const handler of handlers)
+      events.off(...handler);
   };
 }
 
@@ -485,11 +499,12 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   }
 
   async captureSnapshot(boxes?: boolean): Promise<TabSnapshot> {
-    let tabSnapshot: TabSnapshot | undefined;
+    let captured: [ariaSnapshot: string, title: string] | undefined;
     const capture = { valid: true };
+    const pageGeneration = this._pageGeneration;
     const snapshotGeneration = this._ariaSnapshotGeneration;
     const modalStates = await this._raceAgainstModalStates(async () => {
-      const [ariaSnapshot, title] = await Promise.all([
+      captured = await Promise.all([
         this.withPageStateTimeout(this._captureAriaSnapshot(capture, boxes), 'capturing page accessibility snapshot').catch(error => {
           if (!(error instanceof StaleAriaSnapshotError)) {
             capture.valid = false;
@@ -501,16 +516,23 @@ export class Tab extends EventEmitter<TabEventsInterface> {
         }),
         this.withPageStateTimeout(this.page.title(), 'reading page title').catch(error => { logUnhandledError(error); return this._lastTitle; }),
       ]);
-      this._lastTitle = title;
-      tabSnapshot = { url: this.page.url(), title, mainDocumentStatus: this._mainDocumentStatus, ariaSnapshot, modalStates: [], consoleMessages: [], downloads: this._downloads.slice(), omittedDownloads: this._omittedDownloads };
     });
-    if (!tabSnapshot) {
+    if (!captured) {
       capture.valid = false;
       this._invalidateAriaSnapshot();
       return { url: this.page.url(), title: '', mainDocumentStatus: this._mainDocumentStatus, ariaSnapshot: '', modalStates, consoleMessages: [], downloads: [] };
     }
-    tabSnapshot.consoleMessages = this._recentConsoleMessages;
-    tabSnapshot.omittedConsoleMessages = this._omittedRecentConsoleMessages;
+    // The main frame can navigate after ARIA resolves while the title is pending.
+    const stale = pageGeneration !== this._pageGeneration;
+    const [ariaSnapshot, title] = captured;
+    if (!stale)
+      this._lastTitle = title;
+    const tabSnapshot: TabSnapshot = {
+      url: this.page.url(), title: stale ? '' : title, mainDocumentStatus: this._mainDocumentStatus,
+      ariaSnapshot: stale ? `# Page snapshot unavailable: ${staleSnapshotMessage}` : ariaSnapshot,
+      modalStates: [], consoleMessages: this._recentConsoleMessages, omittedConsoleMessages: this._omittedRecentConsoleMessages,
+      downloads: this._downloads.slice(), omittedDownloads: this._omittedDownloads,
+    };
     this._recentConsoleMessages = [];
     this._omittedRecentConsoleMessages = 0;
     return tabSnapshot;
@@ -518,7 +540,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private _javaScriptBlocked(): boolean { return this._modalStates.some(state => state.type === 'dialog'); }
   private _raceAgainstModalStates(action: () => Promise<unknown>): Promise<ModalState[]> {
-    return this.modalStates().length ? Promise.resolve(this.modalStates()) : this._raceAgainstNewModalState(action);
+    return this._modalStates.length ? Promise.resolve(this.modalStates()) : this._raceAgainstNewModalState(action);
   }
 
   private async _raceAgainstNewModalState(action: () => Promise<unknown>): Promise<ModalState[]> {
@@ -572,7 +594,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const pageGeneration = this._pageGeneration;
     const snapshot = await this.page.ariaSnapshot({ mode: 'ai', boxes });
     if (!capture.valid || pageGeneration !== this._pageGeneration)
-      throw new StaleAriaSnapshotError('Page changed while capturing accessibility snapshot.');
+      throw new StaleAriaSnapshotError(staleSnapshotMessage);
     ++this._ariaSnapshotGeneration;
     this._lastAriaSnapshot = snapshot;
     return snapshot;

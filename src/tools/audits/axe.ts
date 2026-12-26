@@ -30,7 +30,7 @@ const defaultAxeTags: readonly AxeTag[] = axeTagValues.filter(tag => tag.startsW
 
 export type AxeNode = { target: axe.NodeResult['target']; html: string; failureSummary: string | null };
 export type AxeViolation = { id: string; impact: axe.ImpactValue | null | undefined; tags: string[]; help: string; helpUrl: string; description: string; nodes: AxeNode[] };
-export type AxeScanResult = { url: string; violations: AxeViolation[]; incomplete: AxeViolation[]; passes: { id: string }[]; inapplicable: { id: string }[]; unscannedFrames: string[] };
+export type AxeScanResult = { url: string; violations: AxeViolation[]; incomplete: AxeViolation[]; passes: number; inapplicable: number; unscannedFrames: string[]; ruleWarning?: string };
 export type AxeScanOptions = { includeIncomplete?: boolean; tags?: readonly AxeTag[]; rules?: readonly string[]; disableRules?: readonly string[]; include?: readonly string[]; exclude?: readonly string[] };
 
 export const axeFilters = {
@@ -315,8 +315,8 @@ async function runAxeInPage({ context, options }: { context: axe.ElementContext 
     url: results.url,
     violations: findings(results.violations),
     incomplete: findings(results.incomplete),
-    passes: results.passes.map(({ id }) => ({ id })),
-    inapplicable: results.inapplicable.map(({ id }) => ({ id })),
+    passes: results.passes.length,
+    inapplicable: results.inapplicable.length,
   };
 }
 
@@ -339,7 +339,10 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
   const results = await measure('axe.execute', () => page.evaluate(runAxeInPage, { context, options: axeOptions }), true);
   const decode = (list: typeof results.violations): AxeViolation[] =>
     list.map(rule => ({ ...rule, nodes: typeof rule.nodes === 'string' ? JSON.parse(rule.nodes) as AxeNode[] : rule.nodes }));
-  return { ...results, violations: decode(results.violations), incomplete: decode(results.incomplete), unscannedFrames };
+  const ruleWarning = !rules.length && !results.violations.length && !results.incomplete.length && !results.passes && !results.inapplicable
+    ? 'WARNING: Axe ran no rules for the selected tags and scope. Check violationsTag and disableRules before interpreting zero violations.'
+    : undefined;
+  return { ...results, violations: decode(results.violations), incomplete: decode(results.incomplete), unscannedFrames, ruleWarning };
 }
 
 export function unscannedFrameLines(frames: readonly string[], options: { unit?: string; maxEntries?: number; trailingLines?: readonly string[] } = {}): string[] {
@@ -363,15 +366,10 @@ function dedupeAxeNodes(nodes: AxeNode[]): AxeNode[] {
   });
 }
 
-/** @public */
-export function trimAxeResults(violations: AxeViolation[], options: { maxNodesPerViolation: number; dedupe?: boolean }): AxeViolation[] {
-  const shouldDedupe = options.dedupe ?? true;
-  return violations.map(violation => ({ ...violation, nodes: (shouldDedupe ? dedupeAxeNodes(violation.nodes) : violation.nodes).slice(0, options.maxNodesPerViolation) }));
-}
-
 export function prepareAxeResults(violations: AxeViolation[], maxNodesPerViolation: number) {
   const deduped = violations.map(violation => ({ ...violation, nodes: dedupeAxeNodes(violation.nodes) }));
-  return { deduped, trimmed: trimAxeResults(deduped, { maxNodesPerViolation, dedupe: false }) };
+  const trimmed = deduped.map(violation => ({ ...violation, nodes: violation.nodes.slice(0, maxNodesPerViolation) }));
+  return { deduped, trimmed };
 }
 
 export function summarizeAxeViolations(violations: AxeViolation[]) {

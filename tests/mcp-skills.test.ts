@@ -17,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/client';
 import { SKILLS_EXTENSION_ID } from '@modelcontextprotocol/server/ext/skills';
@@ -35,7 +35,7 @@ const anyResult = z.looseObject({});
 
 function createBackend() {
   return {
-    listTools: vi.fn(async () => [{ name: 'scan_page', inputSchema: { type: 'object' as const } }]),
+    listTools: async () => [{ name: 'scan_page', inputSchema: { type: 'object' as const } }],
     callTool: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] })),
   };
 }
@@ -45,6 +45,7 @@ async function connectClient(skills?: SkillsExtension) {
   const server = createServer('Test', '1.0.0', backend, false, { skills });
   const client = new Client({ name: 'skills-test', version: '1' });
   await client.connect(new InProcessTransport(server));
+  onTestFinished(() => client.close());
   return { client, backend };
 }
 
@@ -110,67 +111,55 @@ describe('bundled skills', () => {
 describe('skills over MCP', () => {
   it('declares the skills extension next to tools and serves skills/list, skills/get and resources/read', async () => {
     const { client, backend } = await connectClient(await loadBundledSkills());
-    try {
-      const capabilities = client.getServerCapabilities();
-      expect(capabilities?.tools).toEqual({ listChanged: true });
-      expect(capabilities?.resources).toBeDefined();
-      expect(capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toBeDefined();
+    const capabilities = client.getServerCapabilities();
+    expect(capabilities?.tools).toEqual({ listChanged: true });
+    expect(capabilities?.resources).toBeDefined();
+    expect(capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toBeDefined();
 
-      const listed = await client.request({ method: 'skills/list', params: {} }, anyResult) as { skills: { uri: string, frontmatter: { name: string } }[] };
-      expect(listed.skills).toEqual(expect.arrayContaining([expect.objectContaining({ uri: skillUri, frontmatter: expect.objectContaining({ name: 'accessibility-audit' }) })]));
+    const listed = await client.request({ method: 'skills/list', params: {} }, anyResult) as { skills: { uri: string, frontmatter: { name: string } }[] };
+    expect(listed.skills).toEqual(expect.arrayContaining([expect.objectContaining({ uri: skillUri, frontmatter: expect.objectContaining({ name: 'accessibility-audit' }) })]));
 
-      const got = await client.request({ method: 'skills/get', params: { uri: skillUri } }, anyResult) as { skill: { uri: string } };
-      expect(got.skill.uri).toBe(skillUri);
+    const got = await client.request({ method: 'skills/get', params: { uri: skillUri } }, anyResult) as { skill: { uri: string } };
+    expect(got.skill.uri).toBe(skillUri);
 
-      const read = await client.readResource({ uri: skillUri });
-      expect(read.contents[0]).toMatchObject({ uri: skillUri, mimeType: 'text/markdown' });
-      expect((read.contents[0] as { text: string }).text).toBe(fs.readFileSync(path.join(bundledSkillsRoot, 'accessibility-audit', 'SKILL.md'), 'utf8'));
+    const read = await client.readResource({ uri: skillUri });
+    expect(read.contents[0]).toMatchObject({ uri: skillUri, mimeType: 'text/markdown' });
+    expect((read.contents[0] as { text: string }).text).toBe(fs.readFileSync(path.join(bundledSkillsRoot, 'accessibility-audit', 'SKILL.md'), 'utf8'));
 
-      const reference = await client.readResource({ uri: 'skill://accessibility-audit/references/manual-checks.md' });
-      expect((reference.contents[0] as { text: string }).text).toContain('# Checks automation cannot make');
+    const reference = await client.readResource({ uri: 'skill://accessibility-audit/references/manual-checks.md' });
+    expect((reference.contents[0] as { text: string }).text).toContain('# Checks automation cannot make');
 
-      const references = {
-        'evidence-report-template.md': 'text/markdown',
-        'worked-example/evidence-report.md': 'text/markdown',
-        'worked-example/accessibility-demo.html': 'text/html',
-        'worked-example/audit-site.json': 'application/json',
-        'worked-example/scan-page-annotated.png': 'image/png',
-      };
-      for (const [file, mimeType] of Object.entries(references)) {
-        const { contents } = await client.readResource({ uri: `skill://accessibility-audit/references/${file}` });
-        expect(contents[0], file).toMatchObject({ mimeType });
-      }
-
-      const resources = await client.listResources();
-      expect(resources.resources.map(resource => resource.uri)).toContain(skillUri);
-
-      // Tools keep going through the backend, not McpServer's own tool registry.
-      expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['scan_page']);
-      expect(await client.callTool({ name: 'scan_page', arguments: {} })).toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
-      expect(backend.callTool).toHaveBeenCalledWith('scan_page', {}, expect.anything());
-    } finally {
-      await client.close();
+    const references = {
+      'evidence-report-template.md': 'text/markdown',
+      'worked-example/evidence-report.md': 'text/markdown',
+      'worked-example/accessibility-demo.html': 'text/html',
+      'worked-example/audit-site.json': 'application/json',
+      'worked-example/scan-page-annotated.png': 'image/png',
+    };
+    for (const [file, mimeType] of Object.entries(references)) {
+      const { contents } = await client.readResource({ uri: `skill://accessibility-audit/references/${file}` });
+      expect(contents[0], file).toMatchObject({ mimeType });
     }
+
+    const resources = await client.listResources();
+    expect(resources.resources.map(resource => resource.uri)).toContain(skillUri);
+
+    // Tools keep going through the backend, not McpServer's own tool registry.
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['scan_page']);
+    expect(await client.callTool({ name: 'scan_page', arguments: {} })).toMatchObject({ content: [{ type: 'text', text: 'ok' }] });
+    expect(backend.callTool).toHaveBeenCalledWith('scan_page', {}, expect.anything());
   });
 
   it('rejects an unknown skill with invalid params', async () => {
     const { client } = await connectClient(await loadBundledSkills());
-    try {
-      await expect(client.request({ method: 'skills/get', params: { uri: 'skill://missing/SKILL.md' } }, anyResult)).rejects.toMatchObject({ code: -32602 });
-    } finally {
-      await client.close();
-    }
+    await expect(client.request({ method: 'skills/get', params: { uri: 'skill://missing/SKILL.md' } }, anyResult)).rejects.toMatchObject({ code: -32602 });
   });
 
   it('declares neither resources nor skills when none are configured', async () => {
     const { client } = await connectClient();
-    try {
-      const capabilities = client.getServerCapabilities();
-      expect(capabilities?.tools).toEqual({ listChanged: true });
-      expect(capabilities?.resources).toBeUndefined();
-      expect(capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toBeUndefined();
-    } finally {
-      await client.close();
-    }
+    const capabilities = client.getServerCapabilities();
+    expect(capabilities?.tools).toEqual({ listChanged: true });
+    expect(capabilities?.resources).toBeUndefined();
+    expect(capabilities?.extensions?.[SKILLS_EXTENSION_ID]).toBeUndefined();
   });
 });

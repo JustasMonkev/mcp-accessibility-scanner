@@ -17,7 +17,7 @@
 import type http from 'node:http';
 import { expect, it, onTestFinished } from 'vitest';
 import { chromium, type BrowserContext } from 'playwright-core';
-import { connectInProcessClient, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { connectInProcessClient, startHttpServer } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
 import { openBrowserSession } from '@tests/helpers/tool';
@@ -48,7 +48,7 @@ it('retains bounded request history with stable IDs across real MCP navigation, 
   ]);
   const pendingResponse = await heldResponse.promise;
   const config = await resolveConfig({ timeouts: { settle: 20 } });
-  const { client } = await connectInProcessClient(new BrowserServerBackend(config, {
+  const { client, callOkText: call } = await connectInProcessClient(new BrowserServerBackend(config, {
     createContext: async () => {
       const browserContext = providedContext ?? await browser.newContext();
       providedContext = undefined;
@@ -56,12 +56,6 @@ it('retains bounded request history with stable IDs across real MCP navigation, 
     },
   }), { name: 'network-history-test', version: '1' });
 
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const result = await client.callTool({ name, arguments: args });
-    const text = textOf(result);
-    expect(result.isError, text).not.toBe(true);
-    return text;
-  };
   const requestId = (listing: string, url: string) => {
     const id = listing.split('\n').find(line => line.split(' => ')[0].endsWith(`[GET] ${url}`))?.match(/^\[(\d+)\]/)?.[1];
     if (!id)

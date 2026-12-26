@@ -77,6 +77,7 @@ async function annotateAndScreenshot(tab: Tab, violations: AxeViolation[], respo
   }
   const marks = [...marksByElement.values()];
   const fileName = await tab.context.outputFile(`scan-page-annotated-${safeIsoTimestampForFileName()}.png`);
+  response.deleteFileOnError(fileName);
   const layerId = `mcp-a11y-annotation-layer-${crypto.randomUUID()}`;
   let markedNodes = 0;
   try {
@@ -155,7 +156,7 @@ function compileRegex(source: string): { regex: RE2; display: string } {
   const literal = /^\/(.*)\/([a-z]*)$/.exec(source);
   const pattern = literal ? literal[1] : source;
   const flags = literal ? literal[2].replace(/g/g, '') : '';
-  return { regex: new RE2(pattern, flags), display: literal ? `/${pattern}/${flags}` : `/${pattern}/` };
+  return { regex: new RE2(pattern, flags), display: `/${pattern}/${flags}` };
 }
 
 function renderFindSnippets(lines: string[], shownMatches: number[]): string[] {
@@ -261,11 +262,12 @@ export default [
     },
     handle: async (tab, params, response) => {
       const compiled = params.regex ? compileRegex(params.regex) : undefined;
-      if (!compiled && params.text === undefined)
-        throw new Error('Provide either text or regex.');
       const needle = params.text?.toLowerCase() ?? '';
       const query = compiled ? compiled.display : `"${params.text}"`;
-      const matches = compiled ? (line: string) => compiled.regex.test(line) : (line: string) => line.toLowerCase().includes(needle);
+      const matches = compiled ? (line: string) => {
+        compiled.regex.lastIndex = 0; // Sticky patterns start at the beginning of each line.
+        return compiled.regex.test(line);
+      } : (line: string) => line.toLowerCase().includes(needle);
       const lines = (await tab.page.ariaSnapshot({ mode: 'ai' })).split('\n');
       const shownMatches: number[] = [];
       let matchCount = 0;
@@ -319,7 +321,7 @@ export default [
         { ref: params.startRef, element: params.startElement },
         { ref: params.endRef, element: params.endElement },
       ]);
-      response.addCode(`await page.${await generateLocator(startLocator)}.dragTo(page.${await generateLocator(endLocator)});`);
+      response.addCode(`await page.${await generateLocator(startLocator, params.startRef)}.dragTo(page.${await generateLocator(endLocator, params.endRef)});`);
       await tab.waitForCompletion(() => startLocator.dragTo(endLocator));
     },
   }),
@@ -383,7 +385,8 @@ export default [
       const incompleteCount = params.includeIncomplete ? `Incomplete: ${results.incomplete.length}, ` : '';
       response.addResult([
         `URL: ${results.url}`, '',
-        `Violations: ${results.violations.length}, ${incompleteCount}Passes: ${results.passes.length}, Inapplicable: ${results.inapplicable.length}`,
+        ...(results.ruleWarning ? [results.ruleWarning] : []),
+        `Violations: ${results.violations.length}, ${incompleteCount}Passes: ${results.passes}, Inapplicable: ${results.inapplicable}`,
         ...unscannedFrameLines(results.unscannedFrames),
         ...annotationLines,
       ].join('\n'));

@@ -15,17 +15,17 @@
  */
 
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { Page } from 'playwright-core';
 import type { Config } from '@root/config';
 import type { Context } from '@/browser/context';
 import type { ModalState } from '@/browser/tab';
 import { outputFile, resolveConfig } from '@/config';
 import { Response } from '@/response';
 import screenshotTools from '@/tools/page/screenshot';
+import { makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
 import { toolByName } from '@tests/helpers/tool';
 import { quote } from '@/utils/codegen';
 import { writeJsonReport } from '@/tools/audits/report';
@@ -38,84 +38,77 @@ function outputContext(config: Context['config'], page: Page) {
 }
 
 describe('output path rendering with real files', () => {
-  let browser: Browser;
+  const browser = useChromiumBrowser();
 
-  beforeAll(async () => {
-    browser = await chromium.launch({ headless: true, chromiumSandbox: false });
-  });
-  afterAll(async () => { await browser?.close(); });
+  async function newPage() {
+    const page = await browser.get().newPage();
+    onTestFinished(() => page.close());
+    return page;
+  }
 
   it('writes a PDF to a distinct generated filename for each call', async () => {
-    const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-pdf-output-'));
-    const page = await browser.newPage();
-    try {
-      const config = await resolveConfig({ outputDir, filePaths: 'absolute' });
-      const context = outputContext(config, page);
-      const tool = toolByName(screenshotTools, 'browser_pdf_save');
-      await page.setContent('<h1>PDF output</h1>');
+    const outputDir = await makeTempDir('mcp-pdf-output-');
+    const page = await newPage();
+    const config = await resolveConfig({ outputDir, filePaths: 'absolute' });
+    const context = outputContext(config, page);
+    const tool = toolByName(screenshotTools, 'browser_pdf_save');
+    await page.setContent('<h1>PDF output</h1>');
 
-      const results: string[] = [];
-      for (let call = 0; call < 2; call++) {
-        const response = new Response(context, tool.schema.name, {});
-        await tool.prepare({}).run(context, response);
-        results.push(response.result());
-      }
+    const results: string[] = [];
+    for (let call = 0; call < 2; call++) {
+      const response = new Response(context, tool.schema.name, {});
+      await tool.prepare({}).run(context, response);
+      results.push(response.result());
+    }
 
-      const files = await fs.readdir(outputDir);
-      expect(files).toHaveLength(2);
-      expect(results.toSorted()).toEqual(files.toSorted().map(file => `Saved page as ${path.join(outputDir, file)}`));
-      for (const file of files) {
-        expect(file).toMatch(/^page-.*-[a-f0-9]{8}\.pdf$/);
-        const content = await fs.readFile(path.join(outputDir, file));
-        expect(content.subarray(0, 5).toString()).toBe('%PDF-');
-      }
-    } finally {
-      await page.close();
-      await fs.rm(outputDir, { recursive: true, force: true });
+    const files = await fs.readdir(outputDir);
+    expect(files).toHaveLength(2);
+    expect(results.toSorted()).toEqual(files.toSorted().map(file => `Saved page as ${path.join(outputDir, file)}`));
+    for (const file of files) {
+      expect(file).toMatch(/^page-.*-[a-f0-9]{8}\.pdf$/);
+      const content = await fs.readFile(path.join(outputDir, file));
+      expect(content.subarray(0, 5).toString()).toBe('%PDF-');
     }
   });
 
   for (const filePaths of [undefined, 'relative', 'absolute'] satisfies Config['filePaths'][]) {
     it.each(['relative output directory', 'default temp directory'])('%s with policy ' + filePaths, async directory => {
       const configuredDir = directory === 'relative output directory'
-        ? await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-path #render-')) : undefined;
+        ? await makeTempDir('mcp-path #render-') : undefined;
       const config = await resolveConfig({
         filePaths,
         outputDir: configuredDir ? path.relative(process.cwd(), configuredDir) : undefined,
       });
-      const page = await browser.newPage();
-      const context = outputContext(config, page);
       const reportPath = await outputFile(config, 'report #1.json');
+      if (!configuredDir)
+        onTestFinished(() => fs.rm(path.dirname(path.resolve(reportPath)), { recursive: true, force: true }));
+      const page = await newPage();
+      const context = outputContext(config, page);
       const display = (file: string) => filePaths === 'absolute' ? path.resolve(file)
         : filePaths === 'relative' ? path.relative(process.cwd(), path.resolve(file)) : file;
-      try {
-        await page.setContent('<h1>Path rendering</h1>');
-        for (const [tool, filename] of [[toolByName(screenshotTools, 'browser_take_screenshot'), 'shot.png'], [toolByName(screenshotTools, 'browser_pdf_save'), 'page.pdf']] as const) {
-          const response = new Response(context, tool.schema.name, {});
-          await tool.prepare({ filename }).run(context, response);
-          const file = path.join(path.dirname(reportPath), filename);
-          expect(response.result()).toBe(tool.schema.name === 'browser_take_screenshot'
-            ? `Took the viewport screenshot and saved it as ${display(file)}` : `Saved page as ${display(file)}`);
-          expect(response.code()).toContain(`path: ${quote(display(file))}`);
-          expect((await fs.stat(file)).size).toBeGreaterThan(0);
-          const text = response.serialize().content.find(item => item.type === 'text');
-          expect(text).toMatchObject({ type: 'text', text: expect.stringContaining(display(file)) });
-        }
-        const response = new Response(context, 'report', {});
-        const report = { unchanged: 'report payload' };
-        const resource = await writeJsonReport(response, reportPath, report, { name: 'report', title: 'Report', description: 'Test report' });
-        expect(resource.path).toBe(display(reportPath));
-        expect(resource.uri).toBe(pathToFileURL(reportPath).href);
-        const specialPath = path.join(path.dirname(reportPath), 'space #.json');
-        const specialUri = response.addFileResourceLink(specialPath).uri;
-        expect(specialUri).toContain('space%20%23.json');
-        expect(fileURLToPath(specialUri)).toBe(path.resolve(specialPath));
-        expect(response.resourceLinks()[0].uri).toBe(resource.uri);
-        expect(JSON.parse(await fs.readFile(reportPath, 'utf8'))).toEqual(report);
-      } finally {
-        await page.close();
-        await fs.rm(path.dirname(path.resolve(reportPath)), { recursive: true, force: true });
+      await page.setContent('<h1>Path rendering</h1>');
+      for (const [tool, filename] of [[toolByName(screenshotTools, 'browser_take_screenshot'), 'shot.png'], [toolByName(screenshotTools, 'browser_pdf_save'), 'page.pdf']] as const) {
+        const response = new Response(context, tool.schema.name, {});
+        await tool.prepare({ filename }).run(context, response);
+        const file = path.join(path.dirname(reportPath), filename);
+        expect(response.result()).toBe(tool.schema.name === 'browser_take_screenshot'
+          ? `Took the viewport screenshot and saved it as ${display(file)}` : `Saved page as ${display(file)}`);
+        expect(response.code()).toContain(`path: ${quote(display(file))}`);
+        expect((await fs.stat(file)).size).toBeGreaterThan(0);
+        const text = response.serialize().content.find(item => item.type === 'text');
+        expect(text).toMatchObject({ type: 'text', text: expect.stringContaining(display(file)) });
       }
+      const response = new Response(context, 'report', {});
+      const report = { unchanged: 'report payload' };
+      const resource = await writeJsonReport(response, reportPath, report, { name: 'report', title: 'Report', description: 'Test report' });
+      expect(resource.path).toBe(display(reportPath));
+      expect(resource.uri).toBe(pathToFileURL(reportPath).href);
+      const specialPath = path.join(path.dirname(reportPath), 'space #.json');
+      const specialUri = response.addFileResourceLink(specialPath).uri;
+      expect(specialUri).toContain('space%20%23.json');
+      expect(fileURLToPath(specialUri)).toBe(path.resolve(specialPath));
+      expect(response.resourceLinks()[0].uri).toBe(resource.uri);
+      expect(JSON.parse(await fs.readFile(reportPath, 'utf8'))).toEqual(report);
     });
   }
 });

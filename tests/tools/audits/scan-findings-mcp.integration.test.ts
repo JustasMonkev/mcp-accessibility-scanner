@@ -14,19 +14,17 @@
  * limitations under the License.
  */
 
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { createConnection } from '@/index';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
 import type { AxeNode } from '@/tools/audits/axe';
+import { makeTempDir, textOf } from '@tests/helpers/fixtures';
 import { openBrowserSession } from '@tests/helpers/tool';
 
 it('pages through all 73 observed nodes after navigation, but never through a foreign or replaced scan ID', async () => {
-  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'retained-findings-'));
+  const outputDir = await makeTempDir('retained-findings-');
   const server = await createConnection({
     browser: { browserName: 'chromium', isolated: true, launchOptions: { channel: 'chromium', headless: true } },
     outputDir,
@@ -77,7 +75,9 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     expect(JSON.stringify(unknown)).not.toContain(scanId);
     await call('browser_session_close', { browserSessionId });
 
-    await call('browser_navigate', { url: 'data:text/html,<title>Different document</title>' });
+    const navigated = await call('browser_navigate', { url: 'data:text/html,<title>Different document</title>' });
+    expect(navigated.isError, textOf(navigated)).not.toBe(true);
+    expect(textOf(navigated)).toMatch(/^- Page Title: Different document$/m);
     const ordinary = await call('scan_page', scanArgs);
     expect(ordinary.isError).not.toBe(true);
     expect(ordinary.structuredContent).toBeUndefined();
@@ -109,8 +109,10 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
     expect(replacement.structuredContent).toEqual({ scanId: expect.any(String), rules: [] });
     expect(await call('get_scan_findings', args)).toEqual(unknown);
   } finally {
-    await call('browser_close');
-    await client.close();
-    await fs.rm(outputDir, { recursive: true, force: true });
+    try {
+      await call('browser_close');
+    } finally {
+      await client.close();
+    }
   }
 });

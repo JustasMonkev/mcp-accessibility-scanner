@@ -43,12 +43,7 @@ describe('VSCodeProxyBackend', () => {
   });
 
   async function makeBackend(toolName = 'tool_default') {
-    const defaults: ReturnType<typeof makeInnerBackend>[] = [];
-    const defaultTransportFactory = vi.fn(async () => {
-      const inner = makeInnerBackend(toolName);
-      defaults.push(inner);
-      return wrapInProcess(inner);
-    });
+    const { instances: defaults, connect: defaultTransportFactory } = mockProvider(toolName);
     const backend = new VSCodeProxyBackend(await resolveConfig({}), defaultTransportFactory);
     const context = { notifyToolListChanged: vi.fn(async () => undefined) };
     await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
@@ -71,6 +66,18 @@ describe('VSCodeProxyBackend', () => {
   });
 
   describe('switching the per-connection provider', () => {
+    it('keeps the switch successful when the tool-list notification fails after replacement', async () => {
+      const { backend, defaultInner, context } = await makeBackend();
+      const child = makeInnerBackend('tool_new');
+      vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => wrapInProcess(child));
+      context.notifyToolListChanged.mockRejectedValueOnce(new Error('notification failed'));
+
+      expect((await backend.callTool('browser_connect', connectArgs)).isError).not.toBe(true);
+      expect(context.notifyToolListChanged).toHaveBeenCalledOnce();
+      expect(defaultInner.closed).toBe(1);
+      expect(textOf(await backend.callTool('tool_new', {}))).toBe('tool_new');
+    });
+
     it('keeps the working provider when the replacement handshake fails', async () => {
       const { backend, defaultInner, context } = await makeBackend();
       vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => refusingTransport());
@@ -126,17 +133,13 @@ describe('VSCodeProxyBackend', () => {
 
     it('neither creates nor publishes a replacement once the connection closes', async () => {
       const { backend, defaultInner } = await makeBackend();
-      const children: ReturnType<typeof makeInnerBackend>[] = [];
-      vi.spyOn(backend as any, '_createSwitchTransport').mockImplementation(async () => {
-        const inner = makeInnerBackend('tool_child');
-        children.push(inner);
-        return wrapInProcess(inner);
-      });
+      const createSwitchTransport = vi.spyOn(backend as any, '_createSwitchTransport')
+          .mockImplementation(async () => wrapInProcess(makeInnerBackend('tool_child')));
 
       const switching = backend.callTool('browser_connect', connectArgs);
       backend.serverClosed?.();
       await expect(switching).rejects.toThrow('disposed before the replacement could be published');
-      expect(children).toHaveLength(0);
+      expect(createSwitchTransport).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(defaultInner.closed).toBe(1));
     });
   });
@@ -191,14 +194,12 @@ describe('VSCodeProxyBackend', () => {
   });
 
   it.each([{ lib: 0 }, { connectionString: 123, lib: 'playwright' }])('rejects mistyped browser_connect arguments %o without disconnecting', async args => {
-    const defaultTransportFactory = vi.fn();
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), defaultTransportFactory);
-    const close = vi.fn(async () => undefined);
-    (backend as any)._currentClient = { close };
+    const { backend, defaultInner, defaultTransportFactory } = await makeBackend();
 
     await expect(backend.callTool('browser_connect', args)).rejects.toThrow(/^Invalid input for tool "browser_connect":\n/);
-    expect(close).not.toHaveBeenCalled();
-    expect(defaultTransportFactory).not.toHaveBeenCalled();
+    expect(textOf(await backend.callTool('tool_default', {}))).toBe('tool_default');
+    expect(defaultInner.closed).toBe(0);
+    expect(defaultTransportFactory).toHaveBeenCalledTimes(1);
   });
 
   it.each<[Record<string, unknown>, string]>([

@@ -35,10 +35,12 @@ it.each(['browser_close', 'disconnect'] as const)('releases a supplied context o
       await client.connect(new InProcessTransport(server));
       const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: 'data:text/html,<h1>Supplied context</h1>' } });
       expect(navigation.isError).not.toBe(true);
-      if (action === 'browser_close')
-        await client.callTool({ name: 'browser_close', arguments: {} });
-      else
+      if (action === 'browser_close') {
+        const closed = await client.callTool({ name: 'browser_close', arguments: {} });
+        expect(closed.isError).not.toBe(true);
+      } else {
         await client.close();
+      }
       await expect.poll(() => contextClosed).toBe(true);
       expect(browser.isConnected()).toBe(true);
       expect(await siblingPage.locator('h1').textContent()).toBe('Independent sibling');

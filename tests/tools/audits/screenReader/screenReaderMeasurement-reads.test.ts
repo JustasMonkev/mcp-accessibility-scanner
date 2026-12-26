@@ -3,23 +3,15 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chromium, type Browser } from 'playwright-core';
+import { describe, expect, it } from 'vitest';
 import { readElementFacts } from '@/tools/audits/screenReaderMeasurement';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
 
 describe('screen-reader DOM reads', () => {
-  let browser: Browser;
-
-  beforeAll(async () => {
-    browser = await chromium.launch();
-  });
-
-  afterAll(async () => {
-    await browser?.close();
-  });
+  const browser = useChromiumBrowser({});
 
   it('returns facts even when the page defines Array.prototype.toJSON', async () => {
-    const page = await browser.newPage();
+    const page = await browser.get().newPage();
     try {
       await page.setContent('<button>Save</button>');
       const handles = await page.$$('button');
@@ -36,7 +28,7 @@ describe('screen-reader DOM reads', () => {
   });
 
   it('shares reads within a batch, skips irrelevant ancestor geometry, and refreshes the next batch', async () => {
-    const page = await browser.newPage();
+    const page = await browser.get().newPage();
     try {
       await page.setContent(`
         <style>main, button, span { overflow: visible; } #first { overflow: hidden; }</style>

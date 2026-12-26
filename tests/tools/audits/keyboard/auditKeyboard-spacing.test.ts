@@ -25,8 +25,8 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
     page = await browser.get().newPage();
   });
 
-  async function measure(focused: Box, neighbors: Box[], maxTargetCandidates = 2000): Promise<FocusPoint> {
-    return measureTree({ focused, buttons: neighbors }, maxTargetCandidates);
+  async function measure(focused: Box, neighbors: Box[]): Promise<FocusPoint> {
+    return measureTree({ focused, buttons: neighbors });
   }
 
   async function measureTree(tree: Tree, maxTargetCandidates = 2000, maxSpacingVisits = 50_000, beforeMeasure?: () => Promise<unknown>): Promise<FocusPoint> {
@@ -362,17 +362,15 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
           } as never;
         }
       }, layout)).then(async point => ({ point, reads: await page.evaluate(() => (window as unknown as { childReads: number }).childReads) }));
-      try {
-        for (const [layout, markup] of Object.entries(layouts)) {
+      for (const [layout, markup] of Object.entries(layouts)) {
+        try {
           const { point, reads } = await countChildReads(markup);
           expect(point, layout).toMatchObject({ isPointerTarget: true, targetSpacing: 'inconclusive' });
           expect(reads, layout).toBeLessThanOrEqual(200);
+        } finally {
           await page.close();
           page = await browser.get().newPage();
         }
-      } finally {
-        await page.close();
-        page = await browser.get().newPage();
       }
     });
   });

@@ -80,8 +80,7 @@ describe('SharedClientSlot', () => {
 
     // A replacement queued while preparation runs waits for the clear, and
     // is not erased by it.
-    let finishPrepare!: () => void;
-    const prepared = new Promise<void>(resolve => { finishPrepare = resolve; });
+    const { promise: prepared, resolve: finishPrepare } = Promise.withResolvers<void>();
     const clearing = slot.clearAfter(async () => {
       await prepared;
       return 'default';

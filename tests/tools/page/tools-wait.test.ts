@@ -76,7 +76,7 @@ describe('browser_wait_for', () => {
       controller.abort(new Error('Cancelled by caller'));
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
-    expect(await outcome).toBeInstanceOf(Error);
+    expect(await outcome).toBe(controller.signal.reason);
     expect(response.result()).toBe('');
   });
 

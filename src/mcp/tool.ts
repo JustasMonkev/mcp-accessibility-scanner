@@ -31,8 +31,17 @@ const inputSchemaJson = new WeakMap<z.Schema, string>();
 
 export function toMcpTool(tool: ToolSchema<z.Schema>): McpTool {
   let json = inputSchemaJson.get(tool.inputSchema);
-  if (json === undefined)
-    inputSchemaJson.set(tool.inputSchema, json = JSON.stringify(z.toJSONSchema(tool.inputSchema)));
+  if (json === undefined) {
+    json = JSON.stringify(z.toJSONSchema(tool.inputSchema, {
+      io: 'input',
+      override: ({ zodSchema, jsonSchema }) => {
+        // Keep ordinary objects closed to clients even though Zod strips unknown input keys.
+        if (zodSchema instanceof z.ZodObject)
+          jsonSchema.additionalProperties ??= false;
+      },
+    }));
+    inputSchemaJson.set(tool.inputSchema, json);
+  }
   const annotations: NonNullable<McpTool['annotations']> = {
     title: tool.title,
     readOnlyHint: tool.type === 'readOnly',

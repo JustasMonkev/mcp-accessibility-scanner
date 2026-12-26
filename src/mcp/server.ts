@@ -23,7 +23,7 @@ import { createUrlRedactor, redactToolResult } from '@/utils/url/urlRedaction';
 import { debug, logUnhandledError } from '@/utils/log';
 import { observations } from '@/utils/telemetry';
 
-import type { CacheHint, Server, Tool, CallToolResult, CallToolRequest, RequestId, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
+import type { Server, Tool, CallToolResult, CallToolRequest, RequestMeta, ServerNotification, Transport } from '@modelcontextprotocol/server';
 import type { SkillCatalog, SkillsExtension } from '@modelcontextprotocol/server/ext/skills';
 import type { Config } from '@root/config';
 import type { Telemetry } from '@/telemetry';
@@ -51,15 +51,15 @@ export function loadBundledSkills(): Promise<SkillCatalog> {
 
 export type ClientVersion = { name: string, version: string };
 export type CallToolRequestContext = {
-  signal: AbortSignal; requestId: RequestId; _meta?: RequestMeta;
+  signal: AbortSignal; _meta?: RequestMeta;
   sendNotification: (notification: ServerNotification) => Promise<void>;
 };
+export type ListToolsRequestContext = Partial<Pick<CallToolRequestContext, 'signal' | '_meta'>>;
 export type ServerBackendContext = { notifyToolListChanged(): Promise<void> };
 
 export interface ServerBackend {
-  readonly dynamicToolList?: boolean;
   initialize?(context: ServerBackendContext, clientVersion: ClientVersion): Promise<void>;
-  listTools(requestContext?: Partial<Pick<CallToolRequestContext, 'signal' | '_meta'>>): Promise<Tool[]>;
+  listTools(requestContext?: ListToolsRequestContext): Promise<Tool[]>;
   callTool(name: string, args: CallToolRequest['params']['arguments'], requestContext?: CallToolRequestContext): Promise<CallToolResult>;
   serverClosed?(): void;
 }
@@ -67,7 +67,7 @@ export interface ServerBackend {
 type ServerMetadata = {
   telemetry?: Telemetry; telemetrySession?: (id: string) => object | undefined;
   title?: string; instructions?: string; redactUrlParams?: readonly string[];
-  toolListCacheHint?: CacheHint; skills?: SkillsExtension;
+  skills?: SkillsExtension;
 };
 
 export type ServerBackendFactory = ServerMetadata & {
@@ -87,7 +87,6 @@ export function createServer(name: string, version: string, backend: ServerBacke
   const redactSecrets = createUrlRedactor(options?.redactUrlParams);
   const mcp = new McpServer({ name, version, title: options?.title }, {
     instructions: options?.instructions,
-    cacheHints: !backend.dynamicToolList && options?.toolListCacheHint ? { 'tools/list': options.toolListCacheHint } : undefined,
   });
   const server = mcp.server;
   server.registerCapabilities({ tools: { listChanged: true } });
@@ -131,7 +130,7 @@ export function createServer(name: string, version: string, backend: ServerBacke
       void (options?.heartbeatReady ?? Promise.resolve()).then(() => startHeartbeat(server)).catch(logUnhandledError);
     }
     const requestContext: CallToolRequestContext = {
-      signal: ctx.mcpReq.signal, requestId: ctx.mcpReq.id, _meta: ctx.mcpReq._meta,
+      signal: ctx.mcpReq.signal, _meta: ctx.mcpReq._meta,
       sendNotification: notification => ctx.mcpReq.notify(
           redactSecrets && notification.method === 'notifications/progress' && typeof notification.params?.message === 'string'
             ? { ...notification, params: { ...notification.params, message: redactSecrets(notification.params.message) } }

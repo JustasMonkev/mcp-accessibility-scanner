@@ -91,7 +91,7 @@ async function readRun(directory?: string) {
   const summary = JSON.parse(await fs.readFile(path.join(dir, 'summary.json'), 'utf8'));
   const lines = await fs.readFile(path.join(dir, 'events.jsonl'), 'utf8');
   const events = lines.trim().split('\n').map(line => JSON.parse(line));
-  return { dir, events, summary, health: summary.health };
+  return { dir, lines, events, summary, health: summary.health };
 }
 
 async function finishRun(telemetry: Telemetry) {
@@ -101,6 +101,10 @@ async function finishRun(telemetry: Telemetry) {
 
 describe('scanner telemetry', () => {
   it('is off by default, including resources, and merges each CLI layer independently', async () => {
+    for (const name of Object.keys(process.env)) {
+      if (name.startsWith('PLAYWRIGHT_MCP_'))
+        vi.stubEnv(name, undefined);
+    }
     const client = await connectClient(await createConnection({ outputDir }));
     expect((await client.listResources()).resources.some(r => r.uri.startsWith('telemetry:'))).toBe(false);
     expect(await fs.readdir(outputDir)).toEqual([]);
@@ -171,12 +175,13 @@ describe('scanner telemetry', () => {
     const timeout = new DOMException('SECRET', 'TimeoutError');
     await expect(telemetry.call(session, 'audit_site', async () => { throw timeout; })).rejects.toBe(timeout);
     await telemetry.shutdown();
-    const dirs = await runDirs();
-    expect(dirs).toHaveLength(2);
-    const text = (await Promise.all(dirs.map(dir => fs.readFile(path.join(dir, 'events.jsonl'), 'utf8')))).join('');
-    expect(text).toContain('"status":"cancelled"');
-    expect(text).toContain('"status":"timeout"');
-    expect(text).not.toContain('SECRET');
+    const runs = await Promise.all((await runDirs()).map(readRun));
+    const groups = runs.map(({ events }) => events.map(event => `${event.tool}:${event.status}`).sort());
+    expect(groups).toHaveLength(2);
+    expect(groups).toContainEqual(['scan_page:success', 'webmcp:cancelled']);
+    expect(groups).toContainEqual(['audit_site:timeout']);
+    for (const run of runs)
+      expect(run.lines).not.toContain('SECRET');
   });
 
   it('passes the signal to work without changing a resolved result on late abort', async () => {
@@ -415,6 +420,24 @@ describe('scanner telemetry', () => {
     expect(await fs.readFile(path.join(dir, screenshot), 'utf8')).toBe('PRIVATE_PNG');
   });
 
+  it('does not remove an existing screenshot when exclusive creation fails', async () => {
+    const telemetry = await start({ screenshots: 'all' });
+    const open = fs.open;
+    let existing: string | undefined;
+    vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      if (flags === 'wx' && typeof file === 'string' && file.endsWith('.png')) {
+        existing = file;
+        await fs.writeFile(file, 'original');
+      }
+      return open(file, flags, mode);
+    });
+    await telemetry.call({}, 'scan_page', async () => observations.getStore()?.page(page, false));
+    const { events } = await finishRun(telemetry);
+    expect(events[0].pages[0].screenshot).toBeUndefined();
+    expect(existing).toBeDefined();
+    expect(await fs.readFile(existing!, 'utf8')).toBe('original');
+  });
+
   it('expires only eligible files from inactive scanner-owned runs when requested', async () => {
     const old = await start();
     await old.call({}, 'scan_page', async () => observations.getStore()?.page(page, false));
@@ -614,12 +637,15 @@ describe('scanner telemetry', () => {
   });
 
   it('exports only allowlisted traces and metrics including calls interrupted during shutdown', async () => {
-    const received = new Map<string, string>();
+    const received = new Map<string, string[]>();
     const { origin } = await startHttpServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on('data', chunk => chunks.push(chunk));
       request.on('end', () => {
-        received.set(String(request.url), Buffer.concat(chunks).toString());
+        const endpoint = String(request.url);
+        const batches = received.get(endpoint) ?? [];
+        batches.push(Buffer.concat(chunks).toString());
+        received.set(endpoint, batches);
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end('{}');
       });
@@ -649,15 +675,18 @@ describe('scanner telemetry', () => {
     expect(runs.flatMap(run => run.events).filter(event => event.tool === 'browser_wait_for')).toMatchObject([
       { status: 'error', errorCategory: 'execution' },
     ]);
-    const traces = received.get('/v1/traces');
-    expect(traces).toContain('tools/call scan_page');
-    const spans = JSON.parse(String(traces)).resourceSpans[0].scopeSpans[0].spans;
-    const wait = spans.find((span: { name: string }) => span.name === 'tools/call browser_wait_for');
-    expect(wait.attributes).toEqual(expect.arrayContaining([
+    type Span = { name: string; attributes: unknown[] };
+    const spans = (received.get('/v1/traces') ?? []).flatMap(body => {
+      const { resourceSpans }: { resourceSpans: { scopeSpans: { spans: Span[] }[] }[] } = JSON.parse(body);
+      return resourceSpans.flatMap(resource => resource.scopeSpans.flatMap(scope => scope.spans));
+    });
+    expect(spans).toContainEqual(expect.objectContaining({ name: 'tools/call scan_page' }));
+    const wait = spans.find(span => span.name === 'tools/call browser_wait_for');
+    expect(wait?.attributes).toEqual(expect.arrayContaining([
       { key: 'tool.status', value: { stringValue: 'error' } },
       { key: 'error.type', value: { stringValue: 'execution' } },
     ]));
-    expect(received.get('/v1/metrics')).toContain('scanner.tool.calls');
-    expect([...received.values()].join('')).not.toMatch(/SECRET|private.test|PRIVATE_PNG|screenshots\/|baggage/);
+    expect(received.get('/v1/metrics')?.join('\n')).toContain('scanner.tool.calls');
+    expect([...received.values()].flat().join('\n')).not.toMatch(/SECRET|private.test|PRIVATE_PNG|screenshots\/|baggage/);
   });
 });

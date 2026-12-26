@@ -19,14 +19,24 @@ import { ToolRelay } from '@/mcp/toolRelay';
 import { assertToolNotBlocked, isToolBlocked } from '@/mcp/server';
 import { logUnhandledError } from '@/utils/log';
 import { ProxyClientOwner, type SharedClientSlot } from '@/mcp/sharedClientSlot';
-import type { CallToolRequestContext, ServerBackend, ClientVersion, ServerBackendContext, Tool, CallToolResult, CallToolRequest, ToolPolicy } from '@/mcp/server';
+import type { CallToolRequestContext, ListToolsRequestContext, ServerBackend, ClientVersion, ServerBackendContext, Tool, CallToolResult, CallToolRequest, ToolPolicy } from '@/mcp/server';
 import type { Client, Transport } from '@modelcontextprotocol/client';
 
 export type MCPProvider = { name: string; description: string; validate?(): void; connect(): Promise<Transport> };
 export type SharedProxySelection = { slot: SharedClientSlot; providers: MCPProvider[] };
 
+export function contextSwitchTool(providers: Pick<MCPProvider, 'name' | 'description'>[]): Tool {
+  return {
+    name: 'browser_connect',
+    description: ['Connect to a browser using one of the available methods:', ...providers.map(provider => `- "${provider.name}": ${provider.description}`)].join('\n'),
+    inputSchema: z.toJSONSchema(z.object({
+      name: z.enum(providers.map(provider => provider.name)).default(providers[0].name).describe('The method to use to connect to the browser'),
+    })) as Tool['inputSchema'],
+    annotations: { title: 'Connect to a browser context', readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  };
+}
+
 export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
-  readonly dynamicToolList = true;
   private _contextSwitchTool: Tool;
   private _backendContext: ServerBackendContext | undefined;
   private _relay = new ToolRelay(client =>
@@ -35,14 +45,7 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
 
   constructor(private readonly _mcpProviders: MCPProvider[], private readonly _sharedSelection?: SharedProxySelection, private readonly _toolPolicy: ToolPolicy = {}) {
     super();
-    this._contextSwitchTool = {
-      name: 'browser_connect',
-      description: ['Connect to a browser using one of the available methods:', ...this._mcpProviders.map(provider => `- "${provider.name}": ${provider.description}`)].join('\n'),
-      inputSchema: z.toJSONSchema(z.object({
-        name: z.enum(this._mcpProviders.map(provider => provider.name) as [string, ...string[]]).default(this._mcpProviders[0].name).describe('The method to use to connect to the browser'),
-      })) as Tool['inputSchema'],
-      annotations: { title: 'Connect to a browser context', readOnlyHint: true, openWorldHint: false },
-    };
+    this._contextSwitchTool = contextSwitchTool(_mcpProviders);
   }
 
   async initialize(context: ServerBackendContext, _clientVersion: ClientVersion): Promise<void> {
@@ -51,7 +54,7 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
       await this._setCurrentClient(() => this._connectClient(this._mcpProviders[0]), false);
   }
 
-  async listTools(requestContext?: Partial<Pick<CallToolRequestContext, 'signal' | '_meta'>>): Promise<Tool[]> {
+  async listTools(requestContext?: ListToolsRequestContext): Promise<Tool[]> {
     const client = this._client();
     const downstreamTools = await this._currentSlot.withLease(client, () => this._relay.listTools(client, requestContext));
     const tools = this._mcpProviders.length === 1 ? downstreamTools : [...downstreamTools, this._contextSwitchTool];

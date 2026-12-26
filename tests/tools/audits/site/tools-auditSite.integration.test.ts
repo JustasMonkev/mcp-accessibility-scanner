@@ -1,24 +1,19 @@
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as axe from '@/tools/audits/axe';
+import { makeTempDir } from '@tests/helpers/fixtures';
 import { createViolation, createAxeResult } from '@tests/tools/audits/axeFixtures';
 import { createHarness, parseParams, tool } from '@tests/tools/audits/site/auditSiteHarness';
 
 describe('audit_site integration', () => {
-  let tempDir: string | undefined;
-
-  afterEach(async () => {
+  afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    if (tempDir)
-      await fs.promises.rm(tempDir, { recursive: true, force: true });
-    tempDir = undefined;
   });
 
   it('writes a real JSON report with scanned pages and summary', async () => {
-    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'audit-site-it-'));
+    const tempDir = await makeTempDir('audit-site-it-');
     const reportPath = path.join(tempDir, 'audit-site-report.json');
 
     const root = 'https://example.com/';

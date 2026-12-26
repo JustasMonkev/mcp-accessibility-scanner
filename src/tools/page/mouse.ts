@@ -37,7 +37,7 @@ export default [
       name: 'browser_mouse_click_xy', title: 'Click', description: 'Click mouse button at a given position', type: 'destructive',
       inputSchema: positionSchema.extend({
         button: mouseButtonSchema,
-        clickCount: z.number().min(1).optional().describe('Number of clicks, defaults to 1'),
+        clickCount: z.number().int().min(1).max(100).optional().describe('Number of clicks (1–100), defaults to 1'),
         delay: z.number().min(0).optional().describe('Time to wait between mouse down and mouse up in milliseconds, defaults to 0'),
       }),
     },

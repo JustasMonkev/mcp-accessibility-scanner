@@ -20,35 +20,22 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { chromium } from 'playwright-core';
 import { Client } from '@modelcontextprotocol/client';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig, resolveConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
+import * as axe from '@/tools/audits/axe';
+import { closeAuditSuite, textOf as text } from '@tests/helpers/fixtures';
+import { openBrowserSession } from '@tests/helpers/tool';
 
 let nextDarkReload: ((proceed: () => void) => void) | undefined;
 let nextEvaluateRelease: ((release: () => void) => void) | undefined;
-const resizeWaiters: (() => void)[] = [];
-const darkWaiters: (() => void)[] = [];
 // The image without alt text is only rendered at narrow widths, so a variant
 // scanned at the wrong viewport changes the finding.
 const server = http.createServer((request, response) => {
-  if (request.url === '/resized') {
-    for (const wake of resizeWaiters.splice(0))
-      wake();
-    response.writeHead(204);
-    response.end();
-    return;
-  }
-  if (request.url === '/dark-applied') {
-    for (const wake of darkWaiters.splice(0))
-      wake();
-    response.writeHead(204);
-    response.end();
-    return;
-  }
   if (request.url === '/wait-evaluate-release') {
     const release = () => {
       response.writeHead(204);
@@ -78,8 +65,7 @@ const server = http.createServer((request, response) => {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.end(`<!doctype html><html lang="en"><title>Dark</title>
         <style>img { display: none } @media (prefers-color-scheme: dark) { img { display: block } }</style>
-        <main><h1>Dark</h1><img src="/missing.png" width="10" height="10"></main>
-        <script>matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => { if (event.matches) fetch('/dark-applied'); });</script></html>`);
+        <main><h1>Dark</h1><img src="/missing.png" width="10" height="10"></main></html>`);
     };
     const held = nextDarkReload;
     nextDarkReload = undefined;
@@ -109,15 +95,52 @@ const server = http.createServer((request, response) => {
   response.writeHead(200, { 'content-type': 'text/html' });
   response.end(`<!doctype html><html lang="en"><title>Matrix</title>
     <style>img { display: none } @media (max-width: 500px) { img { display: block } }</style>
-    <main><h1>Matrix</h1><img src="/missing.png" width="10" height="10"></main>
-    <script>addEventListener('resize', () => { if (innerWidth < 500) fetch('/resized'); });</script></html>`);
+    <main><h1>Matrix</h1><img src="/missing.png" width="10" height="10"></main></html>`);
 });
 let client: Client;
 let directory: string;
 let origin: string;
 
-function text(result: Awaited<ReturnType<Client['callTool']>>): string {
-  return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+// Pause immediately before the last variant's real Axe measurement. The page
+// remains responsive to a cold CDP attach, and no reload or timer is needed.
+async function duringLastVariant<T>(owner: Client, reportFile: string, variants: object[], compete: () => Promise<T>) {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const { runAxeScan } = axe;
+  const spy = vi.spyOn(axe, 'runAxeScan');
+  for (let index = 1; index < variants.length; index++)
+    spy.mockImplementationOnce(runAxeScan);
+  spy.mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await resume.promise;
+    return runAxeScan(...args);
+  });
+  const scan = owner.callTool({ name: 'scan_page_matrix', arguments: {
+    reportFile, variants, waitAfterApplyMs: 0, withRules: ['image-alt'],
+  } });
+  try {
+    const early = await Promise.race([entered.promise, scan]);
+    if (early)
+      throw new Error(`Matrix returned before measuring its last variant: ${text(early)}`);
+    return await compete();
+  } finally {
+    resume.resolve();
+    spy.mockRestore();
+    const result = await scan;
+    expect(result.isError, text(result)).not.toBe(true);
+  }
+}
+
+async function blockedDialogClient(name: string, blockedTools = ['browser_handle_dialog']) {
+  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools });
+  const blocked = new Client({ name, version: '1' });
+  onTestFinished(async () => {
+    if (!blockedTools.includes('browser_close'))
+      await blocked.callTool({ name: 'browser_close', arguments: {} }).catch(() => {});
+    await blocked.close();
+  });
+  await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  return blocked;
 }
 
 // One server, two connections: each gets its own MCP context, but both attach
@@ -163,39 +186,23 @@ beforeAll(async () => {
   expect(navigated.isError, text(navigated)).not.toBe(true);
 });
 
-afterAll(async () => {
-  try {
-    await client?.callTool({ name: 'browser_close', arguments: {} });
-  } finally {
-    await client?.close();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    if (directory)
-      await fs.rm(directory, { recursive: true, force: true });
-  }
-});
+afterAll(() => closeAuditSuite(client, server, directory));
 
 it('rejects an overlapping matrix scan so neither call measures or restores the other\'s variant', async () => {
-  const mobileApplied = new Promise<void>(resolve => resizeWaiters.push(resolve));
-  const first = client.callTool({ name: 'scan_page_matrix', arguments: {
-    reportFile: 'first.json', waitAfterApplyMs: 300, withRules: ['image-alt'],
-    variants: [{ name: 'baseline' }, { name: 'mobile', viewport: { width: 375, height: 812 } }],
-  } });
-  await mobileApplied;
+  await duringLastVariant(client, 'first.json', [
+    { name: 'baseline' }, { name: 'mobile', viewport: { width: 375, height: 812 } },
+  ], async () => {
+    // If admitted, the overlapping call would capture 375px as the original.
+    const overlapping = await client.callTool({ name: 'scan_page_matrix', arguments: {
+      reportFile: 'overlapping.json', waitAfterApplyMs: 0, withRules: ['image-alt'],
+      variants: [{ name: 'desktop', viewport: { width: 1280, height: 720 } }],
+    } });
+    expect(overlapping.isError).toBe(true);
+    expect(text(overlapping)).toContain('is busy');
+  });
 
-  // Started while the first call holds the mobile viewport: admitted, it would
-  // capture 375px as the original, switch the first call's mobile scan to
-  // 1280px, and restore 375px after the first call finished.
-  const overlapping = await client.callTool({ name: 'scan_page_matrix', arguments: {
-    reportFile: 'overlapping.json', waitAfterApplyMs: 300, withRules: ['image-alt'],
-    variants: [{ name: 'desktop', viewport: { width: 1280, height: 720 } }],
-  } });
-  expect(overlapping.isError).toBe(true);
-  expect(text(overlapping)).toContain('is busy');
-
-  const firstResult = await first;
-  expect(firstResult.isError, text(firstResult)).not.toBe(true);
   const report = JSON.parse(await fs.readFile(path.join(directory, 'first.json'), 'utf8'));
-  expect(report.variants.map((variant: { name: string, nodeCountByRuleId: Record<string, number> }) => [variant.name, variant.nodeCountByRuleId])).toEqual([
+  expect(findings(report)).toEqual([
     ['baseline', {}],
     ['mobile', { 'image-alt': 1 }],
   ]);
@@ -285,7 +292,7 @@ it('property: another client sharing the page cannot change it while a matrix sc
     const firstResult = await firstScan;
     expect(firstResult.isError, text(firstResult)).not.toBe(true);
     const report = JSON.parse(await fs.readFile(path.join(directory, 'shared-first.json'), 'utf8'));
-    expect(report.variants.map((variant: { name: string, nodeCountByRuleId: Record<string, number> }) => [variant.name, variant.nodeCountByRuleId])).toEqual([
+    expect(findings(report)).toEqual([
       ['dark', { 'image-alt': 1 }],
     ]);
 
@@ -334,7 +341,9 @@ it('refuses a matrix scan while another client\'s call is still running on the s
     } finally {
       release();
     }
-    expect(text(await waiting)).toContain('gave up');
+    const evaluated = await waiting;
+    expect(evaluated.isError, text(evaluated)).not.toBe(true);
+    expect(text(evaluated)).toMatch(/^### Result\n"gave up"$/m);
 
     // Once the other call finished, the same scan reports the dark-only image.
     const control = await first.callTool({ name: 'scan_page_matrix', arguments: {
@@ -351,135 +360,105 @@ it('checks the claim on the page a cold client\'s first navigation and an indexe
     const first = await connect('matrix-client-a');
     const navigated = await first.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dark-mode` } });
     expect(navigated.isError, text(navigated)).not.toBe(true);
-    const scanDark = (reportFile: string) => first.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile, waitAfterApplyMs: 300, withRules: ['image-alt'],
-      variants: [{ name: 'dark', media: { colorScheme: 'dark' } }],
-    } });
+    const variants = [{ name: 'dark', media: { colorScheme: 'dark' } }];
 
     // The second client has no tab when its first call is admitted; the page
     // its navigation would replace is the one under the scan.
-    let darkApplied = new Promise<void>(resolve => darkWaiters.push(resolve));
-    let scan = scanDark('cold-first.json');
-    await darkApplied;
-    const second = await connect('matrix-client-b');
-    const replaced = await second.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/` } });
-    expect(replaced.isError, text(replaced)).toBe(true);
-    expect(text(replaced)).toContain('busy because "scan_page_matrix"');
-    let result = await scan;
-    expect(result.isError, text(result)).not.toBe(true);
-    let report = JSON.parse(await fs.readFile(path.join(directory, 'cold-first.json'), 'utf8'));
+    const second = await duringLastVariant(first, 'cold-first.json', variants, async () => {
+      const cold = await connect('matrix-client-b');
+      const replaced = await cold.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/` } });
+      expect(replaced.isError, text(replaced)).toBe(true);
+      expect(text(replaced)).toContain('busy because "scan_page_matrix"');
+      return cold;
+    });
+    const report = JSON.parse(await fs.readFile(path.join(directory, 'cold-first.json'), 'utf8'));
     expect(report.metadata.url).toBe(`${origin}/dark-mode`);
     expect(findings(report)).toEqual([['dark', { 'image-alt': 1 }]]);
 
-    // From its own new tab the second client names the scanned tab by index.
-    const opened = await second.callTool({ name: 'browser_tabs', arguments: { action: 'new' } });
-    expect(opened.isError, text(opened)).not.toBe(true);
-    // A background page renders no media query changes, so bring it forward.
+    // Keep an unclaimed current tab when closing the other unclaimed tab.
+    for (let index = 1; index <= 2; index++) {
+      const opened = await second.callTool({ name: 'browser_tabs', arguments: { action: 'new' } });
+      expect(opened.isError, text(opened)).not.toBe(true);
+    }
     const selected = await first.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: 0 } });
     expect(selected.isError, text(selected)).not.toBe(true);
-    darkApplied = new Promise<void>(resolve => darkWaiters.push(resolve));
-    scan = scanDark('indexed-close.json');
-    await darkApplied;
-    const closed = await second.callTool({ name: 'browser_tabs', arguments: { action: 'close', index: 0 } });
-    expect(closed.isError, text(closed)).toBe(true);
-    expect(text(closed)).toContain('busy because "scan_page_matrix"');
-    result = await scan;
-    expect(result.isError, text(result)).not.toBe(true);
-    report = JSON.parse(await fs.readFile(path.join(directory, 'indexed-close.json'), 'utf8'));
-    expect(findings(report)).toEqual([['dark', { 'image-alt': 1 }]]);
+    await duringLastVariant(first, 'indexed-close.json', variants, async () => {
+      const closed = await second.callTool({ name: 'browser_tabs', arguments: { action: 'close', index: 0 } });
+      expect(closed.isError, text(closed)).toBe(true);
+      expect(text(closed)).toContain('busy because "scan_page_matrix"');
 
-    // Its own tab is not claimed, so it stays usable throughout.
-    const own = await second.callTool({ name: 'browser_tabs', arguments: { action: 'close', index: 1 } });
-    expect(own.isError, text(own)).not.toBe(true);
+      const own = await second.callTool({ name: 'browser_tabs', arguments: { action: 'close', index: 1 } });
+      expect(own.isError, text(own)).not.toBe(true);
+    });
+    const indexed = JSON.parse(await fs.readFile(path.join(directory, 'indexed-close.json'), 'utf8'));
+    expect(findings(indexed)).toEqual([['dark', { 'image-alt': 1 }]]);
   });
 });
 
 it('lets browser_close tear down a restore left waiting on a dialog when browser_handle_dialog is blocked', async () => {
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog'] });
-  const blocked = new Client({ name: 'scan-page-matrix-blocked-dialog-test', version: '1' });
-  await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
-  try {
-    const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dialog` } });
-    expect(navigated.isError, text(navigated)).not.toBe(true);
+  const blocked = await blockedDialogClient('scan-page-matrix-blocked-dialog-test');
+  const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dialog` } });
+  expect(navigated.isError, text(navigated)).not.toBe(true);
 
-    const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile: 'blocked-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
-      variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
-    } }, { timeout: 15_000 });
-    expect(scan.isError).toBe(true);
-    expect(text(scan)).toContain('opened a dialog during variant "narrow"');
-    // The guidance must not send the client to a tool this server rejects.
-    expect(text(scan)).toContain('would be handled by the "browser_handle_dialog" tool, but this server blocks it (blockedTools)');
-    expect(text(scan)).not.toMatch(/answer it with browser_handle_dialog|can be handled by/);
+  const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
+    reportFile: 'blocked-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
+    variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
+  } }, { timeout: 15_000 });
+  expect(scan.isError).toBe(true);
+  expect(text(scan)).toContain('opened a dialog during variant "narrow"');
+  // The guidance must not send the client to a tool this server rejects.
+  expect(text(scan)).toContain('would be handled by the "browser_handle_dialog" tool, but this server blocks it (blockedTools)');
+  expect(text(scan)).not.toMatch(/answer it with browser_handle_dialog|can be handled by/);
 
-    // Ordinary page changes still wait for the restore, but teardown cancels it.
-    const resize = await blocked.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } }, { timeout: 15_000 });
-    expect(text(resize)).toContain('busy because "scan_page_matrix" requires exclusive access');
-    const closed = await blocked.callTool({ name: 'browser_close', arguments: {} }, { timeout: 15_000 });
-    expect(closed.isError, text(closed)).not.toBe(true);
+  // Ordinary page changes still wait for the restore, but teardown cancels it.
+  const resize = await blocked.callTool({ name: 'browser_resize', arguments: { width: 900, height: 600 } }, { timeout: 15_000 });
+  expect(text(resize)).toContain('busy because "scan_page_matrix" requires exclusive access');
+  const closed = await blocked.callTool({ name: 'browser_close', arguments: {} }, { timeout: 15_000 });
+  expect(closed.isError, text(closed)).not.toBe(true);
 
-    const reopened = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/` } });
-    expect(reopened.isError, text(reopened)).not.toBe(true);
-    const state = '() => `${innerWidth}x${innerHeight} zoom=${document.documentElement.style.zoom || "none"}`';
-    expect(text(await blocked.callTool({ name: 'browser_evaluate', arguments: { function: state } }))).toContain('1280x720 zoom=none');
-  } finally {
-    await blocked.callTool({ name: 'browser_close', arguments: {} }).catch(() => {});
-    await blocked.close();
-  }
+  const reopened = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/` } });
+  expect(reopened.isError, text(reopened)).not.toBe(true);
+  const state = '() => `${innerWidth}x${innerHeight} zoom=${document.documentElement.style.zoom || "none"}`';
+  expect(text(await blocked.callTool({ name: 'browser_evaluate', arguments: { function: state } }))).toContain('1280x720 zoom=none');
 });
 
 it('reports a dialog opened while the original state is read, leaving nothing for browser_close to wait on', async () => {
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog'] });
-  const blocked = new Client({ name: 'scan-page-matrix-capture-dialog-test', version: '1' });
-  await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
-  try {
-    const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/alert-on-read` } });
-    expect(navigated.isError, text(navigated)).not.toBe(true);
+  const blocked = await blockedDialogClient('scan-page-matrix-capture-dialog-test');
+  const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/alert-on-read` } });
+  expect(navigated.isError, text(navigated)).not.toBe(true);
 
-    const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
-      reportFile: 'capture-dialog.json', withRules: ['image-alt'],
-      variants: [{ name: 'baseline' }, { name: 'dark', media: { colorScheme: 'dark' } }],
-    } }, { timeout: 15_000 });
-    expect(scan.isError).toBe(true);
-    expect(text(scan)).toContain('opened a dialog while the matrix scan was reading its original viewport, media and zoom');
-    expect(text(scan)).toContain('media read');
-    expect(text(scan)).not.toContain('attempt to restore');
-    await expect(fs.access(path.join(directory, 'capture-dialog.json'))).rejects.toThrow();
+  const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
+    reportFile: 'capture-dialog.json', withRules: ['image-alt'],
+    variants: [{ name: 'baseline' }, { name: 'dark', media: { colorScheme: 'dark' } }],
+  } }, { timeout: 15_000 });
+  expect(scan.isError).toBe(true);
+  expect(text(scan)).toContain('opened a dialog while the matrix scan was reading its original viewport, media and zoom');
+  expect(text(scan)).toContain('media read');
+  expect(text(scan)).not.toContain('attempt to restore');
+  await expect(fs.access(path.join(directory, 'capture-dialog.json'))).rejects.toThrow();
 
-    const closed = await blocked.callTool({ name: 'browser_close', arguments: {} }, { timeout: 15_000 });
-    expect(closed.isError, text(closed)).not.toBe(true);
-  } finally {
-    await blocked.callTool({ name: 'browser_close', arguments: {} }).catch(() => {});
-    await blocked.close();
-  }
+  const closed = await blocked.callTool({ name: 'browser_close', arguments: {} }, { timeout: 15_000 });
+  expect(closed.isError, text(closed)).not.toBe(true);
 });
 
 it('lets browser_session_close close a session whose restore waits on a dialog nothing can answer', async () => {
-  const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720', blockedTools: ['browser_handle_dialog', 'browser_close'] });
-  const blocked = new Client({ name: 'scan-page-matrix-session-close-test', version: '1' });
-  await blocked.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
-  try {
-    const opened = await blocked.callTool({ name: 'browser_session_open', arguments: {} });
-    expect(opened.isError, text(opened)).not.toBe(true);
-    const browserSessionId = (opened.structuredContent as { browserSessionId: string }).browserSessionId;
-    const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dialog`, browserSessionId } });
-    expect(navigated.isError, text(navigated)).not.toBe(true);
+  const blocked = await blockedDialogClient('scan-page-matrix-session-close-test', ['browser_handle_dialog', 'browser_close']);
+  const browserSessionId = await openBrowserSession(blocked);
+  const navigated = await blocked.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/dialog`, browserSessionId } });
+  expect(navigated.isError, text(navigated)).not.toBe(true);
 
-    const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
-      browserSessionId, reportFile: 'session-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
-      variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
-    } }, { timeout: 15_000 });
-    expect(scan.isError).toBe(true);
-    expect(text(scan)).toContain('opened a dialog during variant "narrow"');
+  const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
+    browserSessionId, reportFile: 'session-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
+    variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
+  } }, { timeout: 15_000 });
+  expect(scan.isError).toBe(true);
+  expect(text(scan)).toContain('opened a dialog during variant "narrow"');
 
-    // Only the background restore remains, and closing the session cancels it.
-    const closed = await blocked.callTool({ name: 'browser_session_close', arguments: { browserSessionId } }, { timeout: 15_000 });
-    expect(closed.isError, text(closed)).not.toBe(true);
-    const after = await blocked.callTool({ name: 'browser_tabs', arguments: { action: 'list', browserSessionId } });
-    expect(text(after)).toContain('Unknown browserSessionId');
-  } finally {
-    await blocked.close();
-  }
+  // Only the background restore remains, and closing the session cancels it.
+  const closed = await blocked.callTool({ name: 'browser_session_close', arguments: { browserSessionId } }, { timeout: 15_000 });
+  expect(closed.isError, text(closed)).not.toBe(true);
+  const after = await blocked.callTool({ name: 'browser_tabs', arguments: { action: 'list', browserSessionId } });
+  expect(text(after)).toContain('Unknown browserSessionId');
 });
 
 it('does not report resolved violations when the mobile layout navigates to a different URL', async () => {

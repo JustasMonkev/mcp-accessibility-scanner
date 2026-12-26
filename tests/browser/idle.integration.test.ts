@@ -25,6 +25,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
+import { readDevToolsPort } from '@tests/helpers/fixtures';
 
 it('reopens an idle owned context and reports recovery exactly once under each screenshot output policy', async () => {
   const browser = await chromium.launch();
@@ -68,6 +69,7 @@ async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'on
     if (imageResponses === 'only')
       expect(resumed.content).not.toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('Took the') }));
     const next = await backend.callTool('browser_snapshot', {});
+    expect(next.isError).not.toBe(true);
     expect(next.content).not.toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('released after inactivity') }));
     await new Promise<void>(resolve => contexts[1].once('close', () => resolve()));
     const opened = await backend.callTool('browser_session_open', {});
@@ -91,13 +93,7 @@ it('disconnects an idle CDP client while preserving the external page and reconn
   try {
     const page = external.pages()[0];
     await page.setContent('<title>External page</title><button>Still here</button>');
-    // The browser may not have written its port yet, so read until one is there.
-    let port = '';
-    await expect.poll(async () => {
-      port = await fs.readFile(path.join(directory, 'DevToolsActivePort'), 'utf8')
-          .then(text => text.split('\n')[0].trim(), () => '');
-      return /^\d+$/.test(port);
-    }, { timeout: 10_000 }).toBe(true);
+    const port = await readDevToolsPort(directory, expect.poll);
     const config = await resolveConfig({ browser: { cdpEndpoint: `http://127.0.0.1:${port}` }, timeouts: { idle: 50, settle: 0 } });
     const factory = contextFactory(config);
     const backend = new BrowserServerBackend(config, {

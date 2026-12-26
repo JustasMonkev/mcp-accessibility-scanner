@@ -16,11 +16,20 @@ describe('collectElementFacts in a real page', () => {
     sharedPage = undefined;
   });
 
+  async function resolveElements(page: Page, selectors: string[]) {
+    return Promise.all(selectors.map(async selector => {
+      const handle = await page.$(selector);
+      if (!handle)
+        throw new Error(`Missing fixture element: ${selector}`);
+      return handle;
+    }));
+  }
+
   async function readFacts(html: string, selectors: string[]) {
     sharedPage ??= await browser.get().newPage();
     await sharedPage.setContent(html);
-    const handles = await Promise.all(selectors.map(selector => sharedPage!.$(selector)));
-    return await readElementFacts(sharedPage, handles as any);
+    const elements = await resolveElements(sharedPage, selectors);
+    return await readElementFacts(sharedPage, { elements, measureNames: true });
   }
 
   async function measureVisibleText(html: string, selectors: string[]) {
@@ -171,10 +180,10 @@ describe('collectElementFacts in a real page', () => {
       <a id="empty" href="/x"><svg aria-hidden="true"></svg></a>`);
     const controls = parseAriaSnapshot(await page.ariaSnapshot({ mode: 'ai' }))
         .filter(entry => entry.role === 'link' || entry.role === 'button');
-    const handles = await Promise.all(['#docs', '#save', '#empty'].map(selector => page.$(selector)));
-    const bare = await readElementFacts(page, handles as any);
+    const elements = await resolveElements(page, ['#docs', '#save', '#empty']);
+    const bare = await readElementFacts(page, { elements, measureNames: true });
     await injectAxeForNames(page.mainFrame());
-    const facts = await readElementFacts(page, handles as any);
+    const facts = await readElementFacts(page, { elements, measureNames: true });
 
     expect(controls.map(entry => entry.name)).toEqual([null, 'Save', null]);
     expect(bare.map(fact => [fact.accessibleName, fact.nameMeasured])).toEqual([[null, false], [null, false], [null, false]]);
@@ -188,19 +197,19 @@ describe('collectElementFacts in a real page', () => {
   it('leaves the page\'s own window.axe alone and keeps its copy to itself', async () => {
     const page = await browser.newPage();
     await page.setContent(`<a id="docs" href="/docs"><strong>Docs</strong></a>`);
-    const handle = await page.$('#docs');
+    const elements = await resolveElements(page, ['#docs']);
 
     expect(await injectAxeForNames(page.mainFrame())).toBe(true);
     expect(await page.evaluate(() => 'axe' in window)).toBe(false);
-    expect(await page.evaluate(() => typeof (window as any).__mcpAccessibilityScannerAxe)).toBe('object');
+    expect(await page.evaluate(() => typeof window.__mcpAccessibilityScannerAxe)).toBe('object');
 
-    await page.evaluate(() => { (window as any).axe = { theirs: true }; });
+    await page.evaluate(() => { Object.assign(window, { axe: { theirs: true } }); });
     expect(await injectAxeForNames(page.mainFrame())).toBe(true);
-    expect(await page.evaluate(() => (window as any).axe)).toEqual({ theirs: true });
-    const [facts] = await readElementFacts(page, [handle] as any);
+    expect(await page.evaluate(() => window.axe)).toEqual({ theirs: true });
+    const [facts] = await readElementFacts(page, { elements, measureNames: true });
     expect(facts.accessibleName).toBe('Docs');
 
-    const [unmeasured] = await readElementFacts(page, { elements: [handle], measureNames: false } as any);
+    const [unmeasured] = await readElementFacts(page, { elements, measureNames: false });
     expect([unmeasured.accessibleName, unmeasured.nameMeasured]).toEqual([null, false]);
   });
 
@@ -208,11 +217,11 @@ describe('collectElementFacts in a real page', () => {
     const page = await browser.newPage();
     await page.setContent('<button id="control">First name</button>');
     expect(await injectAxeForNames(page.mainFrame())).toBe(true);
-    const control = (await page.$('#control'))!;
+    const elements = await resolveElements(page, ['#control']);
 
-    const [first] = await readElementFacts(page, [control]);
-    await control.evaluate(element => { element.textContent = 'Updated name'; });
-    const [second] = await readElementFacts(page, [control]);
+    const [first] = await readElementFacts(page, { elements, measureNames: true });
+    await elements[0].evaluate(element => { element.textContent = 'Updated name'; });
+    const [second] = await readElementFacts(page, { elements, measureNames: true });
 
     expect([first.accessibleName, first.nameMeasured]).toEqual(['First name', true]);
     expect([second.accessibleName, second.nameMeasured]).toEqual(['Updated name', true]);
@@ -224,11 +233,11 @@ describe('collectElementFacts in a real page', () => {
     await page.evaluate(() => {
       Object.defineProperty(window, 'axe', { value: { theirs: true }, writable: false, configurable: true });
     });
-    const handle = await page.$('#docs');
+    const elements = await resolveElements(page, ['#docs']);
 
     expect(await injectAxeForNames(page.mainFrame())).toBe(false);
-    expect(await page.evaluate(() => [(window as any).axe, typeof (window as any).__mcpAccessibilityScannerAxe])).toEqual([{ theirs: true }, 'undefined']);
-    const [facts] = await readElementFacts(page, [handle] as any);
+    expect(await page.evaluate(() => [window.axe, typeof window.__mcpAccessibilityScannerAxe])).toEqual([{ theirs: true }, 'undefined']);
+    const [facts] = await readElementFacts(page, { elements, measureNames: true });
     expect([facts.accessibleName, facts.nameMeasured]).toEqual([null, false]);
   });
 
@@ -237,9 +246,9 @@ describe('collectElementFacts in a real page', () => {
     await page.setContent(`<div id="b" role="button" tabindex="0" aria-labelledby="l"><h2 id="l">Read more</h2><span>Pricing</span></div>`);
     const snapshot = parseAriaSnapshot(await page.ariaSnapshot({ mode: 'ai' }));
     const button = snapshot.findIndex(entry => entry.role === 'button');
-    const handle = await page.$('#b');
+    const elements = await resolveElements(page, ['#b']);
     await injectAxeForNames(page.mainFrame());
-    const [facts] = await readElementFacts(page, [handle] as any);
+    const [facts] = await readElementFacts(page, { elements, measureNames: true });
 
     expect(snapshot[button].name).toBeNull();
     const childCount = snapshot.filter(entry => entry.parent === button).length;
@@ -269,11 +278,9 @@ describe('collectElementFacts in a real page', () => {
           }
         });
       </script>`);
-    const hostHandle = await page.$('#host');
-    const inner = await hostHandle!.evaluateHandle(host => host.shadowRoot!.getElementById('inner'));
-    const handles = [...await Promise.all(['#labelled', '#attr', '#dangling'].map(selector => page.$(selector))), inner];
+    const elements = await resolveElements(page, ['#labelled', '#attr', '#dangling', '#host #inner']);
     await injectAxeForNames(page.mainFrame());
-    const facts = await readElementFacts(page, handles as any);
+    const facts = await readElementFacts(page, { elements, measureNames: true });
 
     expect(facts.map(fact => fact.accessibleName)).toEqual(['Read more soon', 'Filter typed', 'Save', 'Shadow name']);
   });
@@ -460,8 +467,8 @@ describe('collectElementFacts in a real page', () => {
         <a id="nohref">Help</a>`,
     }));
     await page.goto('https://example.com/docs/');
-    const handles = await Promise.all(['#relative', '#absolute', '#other', '#nohref'].map(selector => page.$(selector)));
-    const facts = await readElementFacts(page, handles as any);
+    const elements = await resolveElements(page, ['#relative', '#absolute', '#other', '#nohref']);
+    const facts = await readElementFacts(page, { elements, measureNames: true });
 
     expect(facts[0].href).toBe(facts[1].href);
     expect(facts[2].href).not.toBe(facts[0].href);

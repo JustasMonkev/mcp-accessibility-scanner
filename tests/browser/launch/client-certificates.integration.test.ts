@@ -15,9 +15,9 @@
  */
 
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { afterEach, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright-core';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { runClientCertificateProxyProbe } from './client-certificate-proxy-probe.mjs';
@@ -26,7 +26,6 @@ const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
 if (!['chromium', 'firefox'].includes(browserName))
   throw new Error(`MCP_TEST_BROWSER_NAME must be chromium or firefox for this loopback certificate fixture; got ${JSON.stringify(browserName)}`);
 const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
-const require = createRequire(import.meta.url);
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -36,7 +35,7 @@ it.skipIf(!canRun)(`preserves mTLS and proxy routing or rejects unsupported pers
   const results = await runClientCertificateProxyProbe({ contextFactory, resolveConfig, browserName });
   process.stdout.write(JSON.stringify({
     node: process.version, platform: process.platform,
-    playwrightCore: require('playwright-core/package.json').version,
+    playwrightCore: playwrightCorePackage.version,
     results,
   }) + '\n');
   expect(results.filter(result => 'clientCertificateVerified' in result)).toHaveLength(browserName === 'firefox' ? 13 : 16);

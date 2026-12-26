@@ -39,10 +39,15 @@ import type { CLIOptions, FullConfig } from '@/config';
 
 export type ProgramOptions = CLIOptions & { connectTool?: boolean; vscode?: boolean };
 
-async function resolveProgramContext(options: ProgramOptions, extensionProviderReachable?: boolean) {
+const defaultProvider = { name: 'default', description: 'Starts standalone browser' };
+const extensionProvider = { name: 'extension', description: 'Connect to a browser using the Playwright MCP extension' };
+
+async function resolveProgramContext(options: ProgramOptions, interactive = false) {
+  if (!interactive && options.vscode && options.extension)
+    throw new Error('--extension cannot be combined with --vscode. Choose one browser provider.');
   const config = await resolveCLIConfig(options);
   assertNetworkPolicySupported(config, !options.extension);
-  const reachable = extensionProviderReachable ?? Boolean(options.extension || (options.connectTool && !options.vscode));
+  const reachable = options.extension || (!interactive && options.connectTool && !options.vscode);
   const assertExtensionOptionReachable = (name: string) => {
     if (!reachable)
       throw new Error(`${name} is only supported in extension mode (--extension or --connect-tool).`);
@@ -99,9 +104,9 @@ export async function runServer(options: ProgramOptions): Promise<void> {
       const connect = (contextFactory: typeof browserContextFactory | typeof extensionContextFactory) =>
         () => mcpServer.wrapInProcess(new BrowserServerBackend(config, contextFactory, sessionRegistry, { ephemeralDefaultContext }));
       return [
-        { name: 'default', description: 'Starts standalone browser', connect: connect(browserContextFactory) },
+        { ...defaultProvider, connect: connect(browserContextFactory) },
         {
-          name: 'extension', description: 'Connect to a browser using the Playwright MCP extension',
+          ...extensionProvider,
           validate: () => {
             assertNetworkPolicySupported(config, false);
             assertStorageStateSupported(config, extensionContextFactory, 'The "extension" method works through the browser you are already running and uses the context it already has. Stay on the "default" method, or restart without the storage state and sign in in that browser.');
@@ -134,10 +139,17 @@ export async function listTools(parentOptions: ProgramOptions): Promise<void> {
   const { config } = await resolveProgramContext(parentOptions);
   for (const tool of filteredTools(config))
     printToStdout(`${tool.schema.name}  ${tool.schema.description}`);
+  let switchTool: mcpServer.Tool | undefined;
+  if (parentOptions.vscode)
+    switchTool = (await import('@/vscode/host')).contextSwitchTool;
+  else if (parentOptions.connectTool)
+    switchTool = (await import('@/mcp/proxyBackend')).contextSwitchTool([defaultProvider, extensionProvider]);
+  if (switchTool && !mcpServer.isToolBlocked(config, switchTool.name))
+    printToStdout(`${switchTool.name}  ${switchTool.description}`);
 }
 
 export async function runInteractive(parentOptions: ProgramOptions): Promise<void> {
-  const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(parentOptions, Boolean(parentOptions.extension));
+  const { config, browserContextFactory, extensionContextFactory } = await resolveProgramContext(parentOptions, true);
   if (config.imageResponses === 'only')
     throw new Error('Interactive mode prints text only. Use --image-responses allow or omit instead of only.');
   const backend = new BrowserServerBackend(config, parentOptions.extension ? extensionContextFactory : browserContextFactory);

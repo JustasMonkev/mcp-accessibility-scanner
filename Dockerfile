@@ -21,8 +21,7 @@ COPY . .
 # `bun install --production` leaves installed devDependencies in place, so remove them first.
 RUN bun run build \
   && rm -rf node_modules \
-  && bun install --frozen-lockfile --production \
-  && bun pm cache rm
+  && bun install --frozen-lockfile --production
 
 FROM node:24-bookworm-slim AS runtime
 

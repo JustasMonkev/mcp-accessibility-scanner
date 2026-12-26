@@ -64,12 +64,6 @@ describe('Context', () => {
 
     beforeEach(() => {
       mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-      mockBrowserContext.newPage = vi.fn().mockImplementation(async () => {
-        const page = createMockPage();
-        page.bringToFront = vi.fn().mockResolvedValue(undefined);
-        mockBrowserContext.emit('page', page);
-        return page;
-      });
     });
 
     it.each(['before', 'after'] as const)('keeps surviving session logging after sibling closes (page emitted %s sibling joined)', async order => {
@@ -98,14 +92,20 @@ describe('Context', () => {
       const page = emitPage();
       const sink = getSink();
 
+      const click = () => sink.actionAdded(page, { action: { name: 'click', button: 'left' } }, 'await page.click();');
       const endToolCall = context1.beginToolCall('browser_click');
-      sink.actionAdded(page, { action: { name: 'click' } }, 'await page.click();');
+      click();
       expect(log1.logUserAction).not.toHaveBeenCalled();
       expect(log2.logUserAction).not.toHaveBeenCalled();
 
       endToolCall();
-      await vi.advanceTimersByTimeAsync(501);
-      sink.actionAdded(page, { action: { name: 'click' } }, 'await page.click();');
+      await vi.advanceTimersByTimeAsync(499);
+      click();
+      expect(log1.logUserAction).not.toHaveBeenCalled();
+      expect(log2.logUserAction).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(2);
+      click();
       expect(log1.logUserAction).toHaveBeenCalledTimes(1);
       expect(log2.logUserAction).toHaveBeenCalledTimes(1);
     });
@@ -277,6 +277,31 @@ describe('Context', () => {
       expect(sessionLog.logUserAction).toHaveBeenLastCalledWith(updated, expect.anything(), "await page.locator('#query').fill('answer');", true);
     });
 
+    it('starts a new row for a continued fill, not a prior signal or a suppressed sibling edit', async () => {
+      vi.useFakeTimers();
+      const context = makeContext(createMockSessionLog());
+      const sibling = makeContext();
+      await startWithTimers(context);
+      await sibling.newTab();
+      const page = emitPage();
+      const sink = getSink();
+      const fill = { name: 'fill', selector: '#name', text: 'old' };
+      sink.actionAdded(page, fill, 'old');
+      expect(await stopWithTimers(context)).toEqual(['old']);
+
+      mockBrowserContext.pages.mockReturnValue([createMockPage(), page]);
+      await startWithTimers(context);
+      sink.signalAdded(page, { name: 'popup' }, 'stale popup');
+      sink.actionUpdated(page, { ...fill, text: 'n' }, "await page1.fill('#name', 'n');");
+      sink.actionUpdated(page, { ...fill, text: 'new' }, "await page1.fill('#name', 'new');");
+      const release = sibling.beginToolCall('browser_fill_form');
+      sink.actionAdded(page, { ...fill, selector: '#other' }, 'sibling');
+      release();
+      await vi.advanceTimersByTimeAsync(501);
+      sink.actionUpdated(page, { ...fill, selector: '#other' }, 'late sibling edit');
+      expect(await stopWithTimers(context)).toEqual(['const page1 = context.pages()[1];', "await page1.fill('#name', 'new');"]);
+    });
+
     it('restarts cleanly after stop, re-arms for a session logger, and returns actions if standby fails', async () => {
       vi.useFakeTimers();
       const context = makeContext();
@@ -290,15 +315,14 @@ describe('Context', () => {
       expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(2);
       expect(mockBrowserContext._stopRecording).toHaveBeenCalledTimes(2);
 
-      // Re-arms idle hub when a session logger joins.
-      await makeContext(createMockSessionLog()).newTab();
-      expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(3);
-
-      // Returns captured actions even when _stopRecording rejects.
-      mockBrowserContext._stopRecording = vi.fn().mockRejectedValue(new Error('browser disconnected'));
+      mockBrowserContext._stopRecording.mockRejectedValueOnce(new Error('browser disconnected'));
       await startWithTimers(context);
       getSink().actionAdded({} as any, { name: 'press', signals: [] }, "await page.press('Enter');");
       await expect(stopWithTimers(context)).resolves.toEqual(["await page.press('Enter');"]);
+      expect(mockBrowserContext._stopRecording).toHaveBeenCalledTimes(3);
+
+      await makeContext(createMockSessionLog()).newTab();
+      expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(4);
     });
 
     it('re-arms only after an idle recorder has reached standby and drops pre-start buffered actions', async () => {
@@ -333,11 +357,7 @@ describe('Context', () => {
     it('declares recorded aliases from their original page indices and replays wrapped assertions after an earlier tab closes', async () => {
       vi.useFakeTimers();
       await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 20 }), fc.string({ maxLength: 12 }), async (index, suffix, title) => {
-        const pages = Array.from({ length: index + 1 }, () => {
-          const page = createMockPage();
-          page.bringToFront = async () => {};
-          return page;
-        });
+        const pages = Array.from({ length: index + 1 }, createMockPage);
         mockBrowserContext.pages.mockReturnValue(pages);
         mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
         const context = makeContext();
@@ -402,7 +422,6 @@ describe('Context', () => {
     it.each(['lastTabClose', 'explicitClose'] as const)('waits for an in-flight stop before closing context (%s)', async trigger => {
       vi.useFakeTimers();
       const page = createMockPage();
-      page.bringToFront = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.pages.mockReturnValue([page]);
       const close = vi.fn().mockResolvedValue(undefined);
       vi.mocked(mockBrowserContextFactory.createContext).mockResolvedValue({ browserContext: mockBrowserContext, close });
@@ -429,7 +448,6 @@ describe('Context', () => {
 
     it('closes a last-tab context when recorder startup fails', async () => {
       const page = createMockPage();
-      page.bringToFront = vi.fn().mockResolvedValue(undefined);
       mockBrowserContext.pages.mockReturnValue([page]);
       const enable = Promise.withResolvers<void>();
       mockBrowserContext._startRecording = vi.fn(() => enable.promise);
@@ -468,13 +486,13 @@ describe('Context', () => {
       // Focus failure releases the reservation so subsequent starts succeed.
       ensureTab
           .mockResolvedValueOnce({ page: { bringToFront: vi.fn().mockRejectedValue(new Error('page closed')) } } as any)
-          .mockResolvedValueOnce({ page: { bringToFront: vi.fn().mockResolvedValue(undefined) } } as any);
+          .mockResolvedValueOnce({ page: createMockPage() } as any);
       const failingStart = context.startRecordingOnCurrentTab();
       const failingStop = context.stopRecording();
       await expect(failingStart).rejects.toThrow('page closed');
       await expect(failingStop).resolves.toBeUndefined();
       await startWithTimers(context);
-      await stopWithTimers(context);
+      await expect(stopWithTimers(context)).resolves.toEqual([]);
     });
 
     it('flushes only buffered clicks, closes and navigations during the final recorder window', async () => {

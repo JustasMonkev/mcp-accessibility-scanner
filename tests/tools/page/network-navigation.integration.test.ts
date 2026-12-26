@@ -29,7 +29,7 @@ async function openPage() {
   });
   const page = await browser.newPage();
   const config = await resolveConfig({ outputDir: await makeTempDir(), timeouts: { settle: 0 } });
-  const { callText } = await connectInProcessClient(new BrowserServerBackend(config, {
+  const { callOkText: callText } = await connectInProcessClient(new BrowserServerBackend(config, {
     createContext: async () => ({ browserContext: page.context(), close: () => page.close() }),
   }));
   const requests = async (all = false) => (await callText('browser_network_requests', { all }))

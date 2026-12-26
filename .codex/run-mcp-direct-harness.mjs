@@ -19,24 +19,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const projectRoot = path.resolve(scriptDir, '..');
+const projectRoot = path.resolve(import.meta.dirname, '..');
 
 const options = parseArgs(process.argv.slice(2));
-
-const runId = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
-const resultsDir = path.join(path.resolve(process.env.MCP_HARNESS_RESULTS_DIR || path.join(projectRoot, 'test-results')), 'mcp-direct-harness-results', runId);
-fs.mkdirSync(resultsDir, { recursive: true });
-
-const uploadFile = path.join(resultsDir, 'mcp-upload.txt');
-fs.writeFileSync(uploadFile, 'mcp upload fixture\n');
-
-const summaryPath = path.join(resultsDir, 'summary.tsv');
-fs.writeFileSync(summaryPath, 'tool\tstatus\tdetail\tlog\n');
 
 const connectOnly = options.only === 'browser_connect';
 const capabilities = [
@@ -82,38 +70,34 @@ const tests = [
   test('browser_find', async () => {
     await navigate('<title>Find</title><main><h1>Find MCP</h1><p>Needle text</p></main>');
     const result = await callTool('browser_find', { text: 'Needle' });
-    assertText(result, /Found 1 match|Needle text/);
+    const found = section(result, 'Result');
+    assert.match(found, /^Found 1 match for "Needle":/);
+    assert.match(found, /Needle text/);
   }),
 
   test('browser_evaluate', async () => {
     const snapshot = await navigate('<title>Evaluate</title><h1 id="answer">OK</h1>');
-    const result = await callTool('browser_evaluate', { function: '() => 2 + 2' });
-    assertText(result, /\b4\b/);
+    assert.equal(await evaluate('() => 2 + 2'), 4);
     // Bare expressions are wrapped into a function, on the page and on an element.
-    assertText(await callTool('browser_evaluate', { function: 'document.title' }), /Evaluate/);
-    assertText(await callTool('browser_evaluate', { function: '{ id: document.getElementById("answer").id }' }), /"id":\s*"answer"/);
+    assert.equal(await evaluate('document.title'), 'Evaluate');
+    assert.deepEqual(await evaluate('{ id: document.getElementById("answer").id }'), { id: 'answer' });
     const ref = refFor(snapshot, 'OK');
-    assertText(await callTool('browser_evaluate', { function: 'element.textContent', element: 'Answer heading', ref }), /OK/);
+    assert.equal(await evaluate('element.textContent', { element: 'Answer heading', ref }), 'OK');
   }),
 
   test('browser_resize', async () => {
     await navigate('<title>Resize</title><h1>Resize</h1>');
     await callTool('browser_resize', { width: 640, height: 480 });
-    const result = await callTool('browser_evaluate', {
-      function: '() => ({ width: window.innerWidth, height: window.innerHeight })',
-    });
-    assertText(result, /"width":\s*640|"height":\s*480/);
+    const value = await evaluate('() => ({ width: window.innerWidth, height: window.innerHeight })');
+    assert.deepEqual(value, { width: 640, height: 480 });
   }),
 
   test('browser_emulate_media', async () => {
     await navigate('<title>Media</title><h1>Media</h1>');
     try {
       await callTool('browser_emulate_media', { colorScheme: 'dark', reducedMotion: 'reduce' });
-      const result = await callTool('browser_evaluate', {
-        function: '() => ({ dark: matchMedia("(prefers-color-scheme: dark)").matches, reduced: matchMedia("(prefers-reduced-motion: reduce)").matches })',
-      });
-      assertText(result, /"dark":\s*true/);
-      assertText(result, /"reduced":\s*true/);
+      const value = await evaluate('() => ({ dark: matchMedia("(prefers-color-scheme: dark)").matches, reduced: matchMedia("(prefers-reduced-motion: reduce)").matches })');
+      assert.deepEqual(value, { dark: true, reduced: true });
     } finally {
       await callTool('browser_emulate_media', { colorScheme: 'light', reducedMotion: 'no-preference' });
     }
@@ -141,8 +125,7 @@ const tests = [
     const ref = refFor(snapshot, 'Upload');
     await callTool('browser_click', { element: 'Upload file input', ref });
     await callTool('browser_file_upload', { paths: [uploadFile] });
-    const result = await callTool('browser_evaluate', { function: '() => document.body.dataset.file' });
-    assertText(result, /mcp-upload\.txt/);
+    assert.equal(await evaluate('() => document.body.dataset.file'), 'mcp-upload.txt');
   }),
 
   test('browser_fill_form', async () => {
@@ -162,42 +145,37 @@ const tests = [
         { name: 'Choice', type: 'combobox', ref: choiceRef, value: 'Two' },
       ],
     });
-    const result = await callTool('browser_evaluate', {
-      function: '() => ({ name: document.querySelector("input[aria-label=Name]").value, subscribed: document.querySelector("input[aria-label=Subscribe]").checked, choice: document.querySelector("select").value })',
-    });
-    assertText(result, /"name":\s*"Ada"/);
-    assertText(result, /"subscribed":\s*true/);
-    assertText(result, /"choice":\s*"Two"/);
+    const value = await evaluate('() => ({ name: document.querySelector("input[aria-label=Name]").value, subscribed: document.querySelector("input[aria-label=Subscribe]").checked, choice: document.querySelector("select").value })');
+    assert.deepEqual(value, { name: 'Ada', subscribed: true, choice: 'Two' });
   }),
 
   test('browser_press_key', async () => {
     await navigate('<title>Press</title><input aria-label="Key target" autofocus onkeydown="document.body.dataset.key=event.key">');
     await callTool('browser_press_key', { key: 'A' });
-    const result = await callTool('browser_evaluate', { function: '() => document.body.dataset.key' });
-    assertText(result, /A|a/);
+    assert.match(await evaluate('() => document.body.dataset.key'), /^a$/i);
   }),
 
   test('browser_type', async () => {
     const snapshot = await navigate('<title>Type</title><label>Message <input aria-label="Message"></label>');
     const ref = refFor(snapshot, 'Message');
     await callTool('browser_type', { element: 'Message input', ref, text: 'typed text' });
-    const result = await callTool('browser_evaluate', { function: '() => document.querySelector("input").value' });
-    assertText(result, /typed text/);
+    assert.equal(await evaluate('() => document.querySelector("input").value'), 'typed text');
   }),
 
   test('browser_navigate_back', async () => {
     await navigate('<title>First</title><h1>First</h1>');
     await navigate('<title>Second</title><h1>Second</h1>');
     await callTool('browser_navigate_back', {});
-    const result = await callTool('browser_evaluate', { function: '() => document.title' });
-    assertText(result, /First/);
+    assert.equal(await evaluate('() => document.title'), 'First');
   }),
 
   test('browser_network_requests', async () => {
-    await callTool('browser_navigate', { url: `${state.fixtureOrigin}/network-json` });
+    const url = `${state.fixtureOrigin}/network-json`;
+    await callTool('browser_navigate', { url });
     const result = await callTool('browser_network_requests', {});
-    assertText(result, /network-json/);
-    assertText(result, /^\[1\] \[GET\]/m);
+    const index = indexFor(resultText(result), new RegExp(`^\\[[1-9]\\d*\\] \\[GET\\] ${RegExp.escape(url)}(?: => |$)`));
+    if (options.only)
+      assert.equal(index, 1);
   }),
 
   test('browser_network_request', async () => {
@@ -235,15 +213,18 @@ const tests = [
       filename: 'mcp-direct-harness-screenshot.png',
       fullPage: false,
     });
-    assertText(result, /screenshot/i);
+    const saved = section(result, 'Result').match(/^Took the viewport screenshot and saved it as (.+)$/);
+    assert.ok(saved, 'Expected a saved viewport screenshot');
+    assert.equal(path.basename(saved[1]), 'mcp-direct-harness-screenshot.png');
+    const image = result.content.find(item => item.type === 'image' && item.mimeType === 'image/png');
+    assert.ok(image && Buffer.from(image.data, 'base64').length, 'Expected a nonempty PNG image');
   }),
 
   test('browser_click', async () => {
     const snapshot = await navigate('<title>Click</title><button onclick="document.body.dataset.clicked=\'yes\'">Click me</button>');
     const ref = refFor(snapshot, 'Click me');
     await callTool('browser_click', { element: 'Click me button', ref });
-    const result = await callTool('browser_evaluate', { function: '() => document.body.dataset.clicked' });
-    assertText(result, /yes/);
+    assert.equal(await evaluate('() => document.body.dataset.clicked'), 'yes');
   }),
 
   test('browser_drag', async () => {
@@ -261,6 +242,7 @@ const tests = [
       endElement: 'Drop target',
       endRef,
     });
+    assert.equal(await evaluate('() => document.body.dataset.dropped'), 'yes', 'Expected the drag to deliver a drop');
   }),
 
   test('browser_drop', async () => {
@@ -276,8 +258,7 @@ const tests = [
       ref,
       data: { 'text/plain': 'dropped-payload' },
     });
-    const result = await callTool('browser_evaluate', { function: '() => document.body.dataset.dropped' });
-    assertText(result, /dropped-payload/);
+    assert.equal(await evaluate('() => document.body.dataset.dropped'), 'dropped-payload');
 
     // Neither paths nor data means there is nothing to drop.
     await assertToolError('browser_drop', { element: 'Drop zone', ref }, /Provide "paths", "data" or both/);
@@ -287,16 +268,14 @@ const tests = [
     const snapshot = await navigate('<title>Hover</title><button onmouseover="document.body.dataset.hovered=\'yes\'">Hover me</button>');
     const ref = refFor(snapshot, 'Hover me');
     await callTool('browser_hover', { element: 'Hover me button', ref });
-    const result = await callTool('browser_evaluate', { function: '() => document.body.dataset.hovered' });
-    assertText(result, /yes/);
+    assert.equal(await evaluate('() => document.body.dataset.hovered'), 'yes');
   }),
 
   test('browser_select_option', async () => {
     const snapshot = await navigate('<title>Select</title><label>Choice <select aria-label="Choice"><option value="one">One</option><option value="two">Two</option></select></label>');
     const ref = refFor(snapshot, 'Choice');
     await callTool('browser_select_option', { element: 'Choice combobox', ref, values: ['two'] });
-    const result = await callTool('browser_evaluate', { function: '() => document.querySelector("select").value' });
-    assertText(result, /two/);
+    assert.equal(await evaluate('() => document.querySelector("select").value'), 'two');
   }),
 
   test('get_scan_findings', async () => {
@@ -384,8 +363,9 @@ const tests = [
 
     const annotated = await callTool('scan_page', { violationsTag: ['wcag2a', 'wcag2aa'], annotateScreenshot: true });
     const annotatedText = resultText(annotated);
-    assertText(annotatedText, /Annotated screenshot: .+\.png/);
-    const screenshotPath = annotatedText.match(/Annotated screenshot: (.+\.png)/)[1];
+    const screenshot = annotatedText.match(/Annotated screenshot: (.+\.png)/);
+    assert.ok(screenshot, `Expected an annotated screenshot in result:\n${annotatedText.slice(0, 4000)}`);
+    const screenshotPath = screenshot[1];
     const screenshotSize = fs.statSync(screenshotPath).size;
     if (screenshotSize < 1000)
       throw new Error(`Annotated screenshot looks empty (${screenshotSize} bytes): ${screenshotPath}`);
@@ -393,11 +373,8 @@ const tests = [
     if (!marked || Number(marked[1]) < 1)
       throw new Error(`Expected at least one marked node in result:\n${annotatedText.slice(0, 4000)}`);
 
-    const leftovers = await callTool('browser_evaluate', {
-      function: '() => ({ layers: document.querySelectorAll("#mcp-a11y-annotation-layer").length, idInHtml: document.documentElement.innerHTML.includes("mcp-a11y-annotation-layer") })',
-    });
-    assertText(leftovers, /"layers":\s*0/);
-    assertText(leftovers, /"idInHtml":\s*false/);
+    const value = await evaluate('() => ({ layers: document.querySelectorAll("#mcp-a11y-annotation-layer").length, idInHtml: document.documentElement.innerHTML.includes("mcp-a11y-annotation-layer") })');
+    assert.deepEqual(value, { layers: 0, idInHtml: false });
 
     // Rule-level control: two images with no alt (image-alt) plus a form input
     // with no label (label), so each rule filter has a different rule to move.
@@ -451,11 +428,13 @@ const tests = [
   }),
 
   test('browser_tabs', async () => {
-    await callTool('browser_tabs', { action: 'list' });
-    await callTool('browser_tabs', { action: 'new' });
-    await callTool('browser_tabs', { action: 'list' });
-    await callTool('browser_tabs', { action: 'select', index: 0 });
+    await navigate('<title>Original tab</title><h1>Original tab</h1>');
+    assertTabs(await callTool('browser_tabs', { action: 'list' }), 1, 0);
+    assertTabs(await callTool('browser_tabs', { action: 'new' }), 2, 1);
+    assertTabs(await callTool('browser_tabs', { action: 'list' }), 2, 1);
+    assertTabs(await callTool('browser_tabs', { action: 'select', index: 0 }), 2, 0);
     await callTool('browser_tabs', { action: 'close', index: 1 });
+    assertTabs(await callTool('browser_tabs', { action: 'list' }), 1, 0);
   }),
 
   test('browser_session_open', async () => {
@@ -500,7 +479,9 @@ const tests = [
   test('browser_wait_for', async () => {
     await navigate('<title>Wait</title><script>setTimeout(() => { const p = document.createElement("p"); p.textContent = "Ready Text"; document.body.appendChild(p); }, 100)</script><h1>Waiting</h1>');
     const result = await callTool('browser_wait_for', { text: 'Ready Text' });
-    assertText(result, /Ready Text|Waited for Ready Text/);
+    assert.equal(section(result, 'Result'), 'Waited for Ready Text');
+    const snapshot = section(result, 'Page state').match(/- Page Snapshot:\n```yaml\n([\s\S]*?)\n```/);
+    assert.match(snapshot?.[1] ?? '', /Ready Text/);
   }),
 
   test('audit_site', async () => {
@@ -523,7 +504,9 @@ const tests = [
       ...auditSiteDefaults,
       urls: [`${state.fixtureOrigin}/audit-site`],
     });
-    assertText(result, /JSON report:|scanned/i);
+    assert.equal(result.structuredContent?.totals?.scannedPages, 1);
+    assert.equal(result.structuredContent?.totals?.erroredPages, 0);
+    assertText(result, /JSON report:/);
 
     const routes = ['1?a=b%3Dc', '2?a=b%3Dc', '3?a%3Db=c', ':id?a=b%3Dc', '/4?a=b%3Dc', '5/?a=b%3Dc']
         .map(route => '/routes/' + route);
@@ -542,18 +525,14 @@ const tests = [
     // Link discovery must not hang off the scan succeeding: the gate page fails
     // its scoped scan, and the child is reachable only through it.
     const throughErroredPage = await callTool('audit_site', {
+      ...auditSiteDefaults,
       strategy: 'links',
       startUrl: `${state.fixtureOrigin}/audit-gate`,
       maxPages: 5,
       maxDepth: 1,
-      sameOriginOnly: true,
-      includeSubdomains: false,
       excludePathPatterns: [],
       ignoreQueryParams: [],
-      violationsTag: ['wcag2a', 'wcag2aa'],
       includeIncomplete: false,
-      maxNodesPerViolation: 5,
-      waitAfterNavigationMs: 50,
       includeSelectors: ['#only-on-child'],
     });
     assertText(throughErroredPage, /Errored pages: 1/);
@@ -661,10 +640,7 @@ const tests = [
       result.structuredContent?.variants?.map(v => v?.name),
       ['baseline', 'mobile'],
     );
-    const viewport = await callTool('browser_evaluate', {
-      function: '() => window.innerWidth + "x" + window.innerHeight',
-    });
-    assertText(viewport, /^"1280x720"$/m);
+    assert.equal(await evaluate('() => window.innerWidth + "x" + window.innerHeight'), '1280x720');
   }),
 
   test('audit_keyboard', async () => {
@@ -867,8 +843,7 @@ const tests = [
       if (text.includes(`"${label}`))
         throw new Error(`Correct markup was flagged: ${label}\n${text.slice(0, 4000)}`);
     }
-    const restored = resultText(await callTool('browser_evaluate', { function: '() => document.adoptedStyleSheets.length' }));
-    assertText(restored, /\b0\b/);
+    assert.equal(await evaluate('() => document.adoptedStyleSheets.length'), 0);
   }),
 
   test('audit_keyboard_operation', async () => {
@@ -912,7 +887,7 @@ const tests = [
     if (result.structuredContent?.outcome !== 'completed' || result.structuredContent.interactionMode !== 'keyboard' || result.structuredContent.summary.findingCount !== 0)
       throw new Error('Form validation did not recognize the associated error.');
     assertText(result, /JSON report:/);
-    assertText(await callTool('browser_evaluate', { function: '() => document.getElementById("email").value' }), /invalid-email/);
+    assert.equal(await evaluate('() => document.getElementById("email").value'), 'invalid-email');
   }),
   ...(connectOnly ? [test('browser_connect', async () => {
     assertText(await callTool('browser_connect', { name: 'default' }), /Successfully changed connection method/);
@@ -939,8 +914,9 @@ const tests = [
     }),
     test('browser_start_recording', async () => {
       await navigate('<button>Record</button>');
-      await callTool('browser_start_recording', {});
+      const result = await callTool('browser_start_recording', {});
       await callTool('browser_stop_recording', {});
+      assert.match(section(result, 'Result'), /^Recording started\./);
     }),
     test('browser_stop_recording', async () => {
       await navigate('<button>Record</button>');
@@ -959,7 +935,8 @@ const tests = [
 
   test('browser_close', async () => {
     await navigate('<title>Close</title><h1>Close target</h1>');
-    await callTool('browser_close', {});
+    const result = await callTool('browser_close', {});
+    assert.match(section(result, 'Open tabs'), /^No open tabs\./);
   }),
 ];
 
@@ -969,13 +946,24 @@ if (options.list) {
   process.exit(0);
 }
 
+const runId = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
+const resultsRoot = path.join(path.resolve(process.env.MCP_HARNESS_RESULTS_DIR || path.join(projectRoot, 'test-results')), 'mcp-direct-harness-results');
+fs.mkdirSync(resultsRoot, { recursive: true });
+const resultsDir = fs.mkdtempSync(path.join(resultsRoot, `${runId}-`));
+
+const uploadFile = path.join(resultsDir, 'mcp-upload.txt');
+fs.writeFileSync(uploadFile, 'mcp upload fixture\n');
+
+const summaryPath = path.join(resultsDir, 'summary.tsv');
+fs.writeFileSync(summaryPath, 'tool\tstatus\tdetail\tlog\n');
+
 let closeFixtureServer;
 try {
   closeFixtureServer = await startFixtureServer();
   await client.connect(transport);
   const { tools } = await client.listTools();
   state.toolNames = tools.map(t => t.name);
-  await verifyCoverage(tests.filter(t => options.includeInstall || t.name !== 'browser_install'), state.toolNames);
+  verifyCoverage(tests.filter(t => options.includeInstall || t.name !== 'browser_install'), state.toolNames);
   await runTests();
 } finally {
   await closeFixtureServer?.().catch(() => undefined);
@@ -987,56 +975,37 @@ async function runTests() {
   if (selected.length === 0)
     throw new Error(`No test matched --only ${options.only}`);
 
-  let passed = 0;
-  let failed = 0;
-  let skipped = 0;
+  const counts = { PASS: 0, SKIP: 0, FAIL: 0 };
 
   for (const [index, t] of selected.entries()) {
     const logPath = path.join(resultsDir, `${String(index + 1).padStart(2, '0')}-${t.name}.json`);
     const startedAt = new Date().toISOString();
     process.stdout.write(`[${index + 1}/${selected.length}] ${t.name} ... `);
+    let outcome = { status: 'PASS' };
     try {
       await t.fn();
-      const entry = { tool: t.name, status: 'PASS', startedAt, finishedAt: new Date().toISOString() };
-      fs.writeFileSync(logPath, JSON.stringify(entry, null, 2));
-      appendSummary(t.name, 'PASS', '', logPath);
-      passed++;
-      console.log('PASS');
     } catch (error) {
-      if (error instanceof SkipError) {
-        const entry = { tool: t.name, status: 'SKIP', reason: error.message, startedAt, finishedAt: new Date().toISOString() };
-        fs.writeFileSync(logPath, JSON.stringify(entry, null, 2));
-        appendSummary(t.name, 'SKIP', error.message, logPath);
-        skipped++;
-        console.log('SKIP');
-        continue;
-      }
-      const detail = error?.message || String(error);
-      const entry = {
-        tool: t.name,
-        status: 'FAIL',
-        detail,
-        stack: error?.stack,
-        startedAt,
-        finishedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(logPath, JSON.stringify(entry, null, 2));
-      appendSummary(t.name, 'FAIL', detail, logPath);
-      failed++;
-      console.log('FAIL');
-      if (!options.keepGoing)
-        break;
+      outcome = error instanceof SkipError
+        ? { status: 'SKIP', reason: error.message }
+        : { status: 'FAIL', detail: error?.message || String(error), stack: error?.stack };
     }
+    const entry = { tool: t.name, ...outcome, startedAt, finishedAt: new Date().toISOString() };
+    fs.writeFileSync(logPath, JSON.stringify(entry, null, 2));
+    appendSummary(t.name, outcome.status, outcome.reason ?? outcome.detail, logPath);
+    counts[outcome.status]++;
+    console.log(outcome.status);
+    if (outcome.status === 'FAIL' && !options.keepGoing)
+      break;
   }
 
   console.log('');
   console.log(`Results directory: ${resultsDir}`);
   console.log(`Summary: ${summaryPath}`);
-  console.log(`Passed: ${passed}`);
-  console.log(`Skipped: ${skipped}`);
-  console.log(`Failed: ${failed}`);
+  console.log(`Passed: ${counts.PASS}`);
+  console.log(`Skipped: ${counts.SKIP}`);
+  console.log(`Failed: ${counts.FAIL}`);
 
-  if (failed > 0)
+  if (counts.FAIL > 0)
     process.exitCode = 1;
 }
 
@@ -1085,6 +1054,27 @@ function resultText(result) {
       .filter(item => item.type === 'text')
       .map(item => item.text || '')
       .join('\n');
+}
+
+function section(result, title) {
+  const text = resultText(result);
+  const block = text.split(/^### /m).slice(1).find(part => part.startsWith(`${title}\n`));
+  assert.ok(block, `Expected ### ${title} in result:\n${text.slice(0, 4000)}`);
+  return block.slice(title.length + 1).trimEnd();
+}
+
+async function evaluate(expression, target) {
+  const result = await callTool('browser_evaluate', { function: expression, ...target });
+  const value = section(result, 'Result');
+  return value === 'undefined' ? undefined : JSON.parse(value);
+}
+
+function assertTabs(result, count, current) {
+  const tabs = section(result, 'Open tabs').split('\n');
+  assert.equal(tabs.length, count);
+  assert.match(tabs[0], /\[Original tab\]/);
+  for (const [index, tab] of tabs.entries())
+    assert.ok(tab.startsWith(`- ${index}:${index === current ? ' (current)' : ''} [`), `Unexpected tab: ${tab}`);
 }
 
 function assertText(result, pattern) {
@@ -1150,7 +1140,7 @@ function appendSummary(tool, status, detail, logPath) {
   fs.appendFileSync(summaryPath, `${tool}\t${status}\t${cleanDetail}\t${logPath}\n`);
 }
 
-async function verifyCoverage(testCases, toolNames) {
+function verifyCoverage(testCases, toolNames) {
   const exposed = new Set(toolNames);
   const covered = new Set(testCases.map(t => t.name));
   const missing = [...exposed].filter(name => !covered.has(name));
@@ -1297,7 +1287,9 @@ function parseArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--only') {
-      parsed.only = args[++i] || '';
+      parsed.only = args[++i]?.trim();
+      if (!parsed.only || parsed.only.startsWith('-'))
+        throw new Error('--only needs a tool name.');
     } else if (arg === '--include-optional') {
       parsed.includeOptional = true;
     } else if (arg === '--include-install') {

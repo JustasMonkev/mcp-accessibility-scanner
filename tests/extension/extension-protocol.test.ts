@@ -67,7 +67,37 @@ async function openSocket(url: string) {
   return ws;
 }
 
+function attemptUpgrade(endpoint: string, headers: Record<string, string>) {
+  return new Promise<{ opened: boolean; statusCode?: number }>((resolve, reject) => {
+    const ws = new WebSocket(endpoint, { headers });
+    ws.once('open', () => { ws.close(); resolve({ opened: true }); });
+    ws.once('unexpected-response', (_req, res) => {
+      res.resume();
+      resolve({ opened: false, statusCode: res.statusCode });
+      ws.terminate();
+    });
+    ws.once('error', reject);
+  });
+}
+
 const prefsJson = (record: unknown) => JSON.stringify({ extensions: { settings: { [EXTENSION_ID]: record } } });
+
+function makeRecordingHandler(sendCommand: ConstructorParameters<typeof ExtensionProtocolV2>[0]): { handler: ExtensionProtocolV2; messages: CDPMessage[] } {
+  const messages: CDPMessage[] = [];
+  const handler = new ExtensionProtocolV2(sendCommand);
+  handler.connectOverCDP(message => messages.push(message));
+  return { handler, messages };
+}
+
+function detachOnFirstTargetInfo(tab: Tab) {
+  return (call: number, _tabId: number, drop: () => void) => {
+    if (call === 1) {
+      drop();
+      throw new Error('Detached while handling command.');
+    }
+    return { targetInfo: { targetId: `target-${tab.id}`, type: 'page', url: tab.url } };
+  };
+}
 
 function makeDebuggerDriver(opts: {
   onAttach?: (call: number) => Promise<void> | void;
@@ -111,7 +141,10 @@ function makeDebuggerDriver(opts: {
   };
 }
 
-beforeEach(() => vi.mocked(spawn).mockClear());
+beforeEach(() => {
+  vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION', undefined);
+  vi.mocked(spawn).mockClear();
+});
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
@@ -131,9 +164,7 @@ describe('extension protocol v2', () => {
         return { targetInfo: { targetId: `target-${params[0].tabId}`, type: 'page', url: tabs.get(params[0].tabId)?.url } };
       return {};
     });
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
+    const { handler, messages } = makeRecordingHandler(sendCommand);
 
     expect(VERSION).toBe(2);
     expect(EXTENSION_ID).toBe('mmlmfjhmonkocbjadbfplnigmagldckm');
@@ -195,7 +226,7 @@ describe('extension protocol v2', () => {
       const seed = `${prefix}&client=current`;
       const url = 'https://example.test';
       const removed: number[] = [];
-      const handler = new ExtensionProtocolV2(async (method: string, params) => {
+      const handler = new ExtensionProtocolV2(async (method: string, params: any[]) => {
         if (method === 'chrome.tabs.create')
           return { id: 100, url };
         if (method === 'chrome.tabs.remove') {
@@ -240,12 +271,35 @@ describe('extension protocol v2', () => {
     expect(callsFor(sendCommand, 'chrome.debugger.attach')).toHaveLength(2);
   });
 
+  it('drains successful detaches before a queued enable even if another detach fails', async () => {
+    const detach = Promise.withResolvers<void>();
+    const attached: number[] = [];
+    const handler = new ExtensionProtocolV2(async (method: string, params: any[]) => {
+      const { tabId } = params[0];
+      if (method === 'chrome.debugger.attach')
+        attached.push(tabId);
+      if (method === 'chrome.debugger.detach') {
+        if (tabId === 7)
+          throw new Error('detach failed');
+        await detach.promise;
+      }
+    });
+    for (const id of [7, 8])
+      handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(id)]);
+    const toggle = (autoAttach: boolean) => handler.handleCDPCommand('Target.setAutoAttach', { autoAttach }, undefined);
+    await toggle(true);
+    const disabling = expect(toggle(false)).rejects.toThrow('detach failed');
+    const enabling = toggle(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    detach.resolve();
+    await Promise.all([disabling, enabling]);
+    expect(attached).toEqual([7, 8, 8]);
+  });
+
   it('handles involuntary detach, forgets detached tabs across toggles, and re-attaches only when announced again', async () => {
     const tab = makeTab(7);
     const { sendCommand, setAttached } = makeDebuggerDriver();
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
+    const { handler, messages } = makeRecordingHandler(sendCommand);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
     await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
 
@@ -254,7 +308,6 @@ describe('extension protocol v2', () => {
     expect(messages.at(-1)).toMatchObject({ method: 'Target.detachedFromTarget', params: { sessionId: 'pw-tab-1', targetId: 'target-7' } });
     await expect(handler.forwardToExtension('Page.enable', undefined, 'pw-tab-1')).rejects.toThrow('No tab found for sessionId: pw-tab-1');
 
-    // Toggling auto-attach does not re-attach a detached tab until announced again.
     await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: false }, undefined);
     sendCommand.mockClear();
     await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
@@ -302,17 +355,9 @@ describe('extension protocol v2', () => {
           if (call === 1)
             await undoGate.promise;
         },
-        onGetTargetInfo: (call, _tabId, drop) => {
-          if (call === 1) {
-            drop();
-            throw new Error('Detached while handling command.');
-          }
-          return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
-        },
+        onGetTargetInfo: detachOnFirstTargetInfo(tab),
       });
-      const messages: CDPMessage[] = [];
-      const handler = new ExtensionProtocolV2(sendCommand);
-      handler.connectOverCDP(message => messages.push(message));
+      const { handler, messages } = makeRecordingHandler(sendCommand);
       handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
       const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
       await vi.waitFor(() => expect(counts().detachCalls).toBe(1));
@@ -435,9 +480,7 @@ describe('extension protocol v2', () => {
       const { sendCommand, setAttached, counts } = makeDebuggerDriver({
         onGetTargetInfo: call => call === 1 ? firstTargetInfo.promise : { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } },
       });
-      const messages: CDPMessage[] = [];
-      const handler = new ExtensionProtocolV2(sendCommand);
-      handler.connectOverCDP(message => messages.push(message));
+      const { handler, messages } = makeRecordingHandler(sendCommand);
       handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
       const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
       await vi.waitFor(() => expect(counts().targetInfoCalls).toBe(1));
@@ -468,17 +511,9 @@ describe('extension protocol v2', () => {
         if (call === 2)
           await secondAttach.promise;
       },
-      onGetTargetInfo: (call, _tabId, drop) => {
-        if (call === 1) {
-          drop();
-          throw new Error('Detached while handling command.');
-        }
-        return { targetInfo: { targetId: 'target-7', type: 'page', url: tab.url } };
-      },
+      onGetTargetInfo: detachOnFirstTargetInfo(tab),
     });
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
+    const { handler, messages } = makeRecordingHandler(sendCommand);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [tab]);
     const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
     await vi.waitFor(() => expect(counts().attachCalls).toBe(2));
@@ -510,7 +545,6 @@ describe('extension protocol v2', () => {
         return {};
       });
       const handler = new ExtensionProtocolV2(sendCommand);
-      handler.connectOverCDP(() => {});
       handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
       const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
       await vi.waitFor(() => expect(targetInfoCalls).toBe(1));
@@ -541,9 +575,7 @@ describe('extension protocol v2', () => {
         return ++targetInfoCalls === 1 ? await firstTargetInfo.promise : { targetInfo: { targetId: 'target-8', type: 'page' } };
       return {};
     });
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
+    const { handler, messages } = makeRecordingHandler(sendCommand);
 
     const created = handler.handleCDPCommand('Target.createTarget', { url: 'https://example.com' }, undefined);
     await vi.waitFor(() => expect(targetInfoCalls).toBe(1));
@@ -575,9 +607,7 @@ describe('extension protocol v2', () => {
         }
         return {};
       });
-      const messages: CDPMessage[] = [];
-      const handler = new ExtensionProtocolV2(sendCommand);
-      handler.connectOverCDP(message => messages.push(message));
+      const { handler, messages } = makeRecordingHandler(sendCommand);
       handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
 
       await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined)).resolves.toEqual({ result: {} });
@@ -603,9 +633,7 @@ describe('extension protocol v2', () => {
           return { targetInfo: { targetId: 'target-7', type: 'page' } };
         return {};
       });
-      const messages: CDPMessage[] = [];
-      const handler = new ExtensionProtocolV2(sendCommand);
-      handler.connectOverCDP(message => messages.push(message));
+      const { handler, messages } = makeRecordingHandler(sendCommand);
       handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
 
       for (const expectedDetaches of [1, secondCalls]) {
@@ -629,7 +657,6 @@ describe('extension protocol v2', () => {
         return {};
       });
       const handler = new ExtensionProtocolV2(sendCommand);
-      handler.connectOverCDP(() => {});
 
       for (const [idx, tabId] of [7, 8].entries()) {
         handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(tabId)]);
@@ -650,9 +677,7 @@ describe('extension protocol v2', () => {
       method === 'chrome.debugger.sendCommand' && params[1] === 'Target.getTargetInfo'
         ? { targetInfo: { targetId: `target-${params[0].tabId}`, type: 'page' } }
         : {});
-    const messages: CDPMessage[] = [];
-    const handler = new ExtensionProtocolV2(sendCommand);
-    handler.connectOverCDP(message => messages.push(message));
+    const { handler, messages } = makeRecordingHandler(sendCommand);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(8, 'https://example.org', 1)]);
 
@@ -687,13 +712,12 @@ describe('extension protocol v2', () => {
   });
 
   it('accepts a replacement extension connection after disconnect', async () => {
-    const { relay } = await createRelay();
-    let connection = await openSocket(relay.extensionEndpoint());
-    connection.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
-    await relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal());
-
-    let launches = 0;
     await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 3 }), async reconnects => {
+      vi.mocked(spawn).mockClear();
+      const { relay, close } = await createRelay();
+      let connection = await openSocket(relay.extensionEndpoint());
+      connection.send(JSON.stringify({ method: 'extension.initialized', params: [] }));
+      await relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal());
       for (let i = 0; i < reconnects; i++) {
         connection.close();
         await once(connection, 'close');
@@ -702,7 +726,7 @@ describe('extension protocol v2', () => {
         const reconnecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal());
         let reconnected = false;
         void reconnecting.then(() => reconnected = true, () => {});
-        expect(spawn).toHaveBeenCalledTimes(++launches);
+        expect(spawn).toHaveBeenCalledTimes(i + 1);
         const second = await openSocket(relay.extensionEndpoint());
         await Promise.resolve();
         expect(reconnected).toBe(false);
@@ -711,6 +735,7 @@ describe('extension protocol v2', () => {
         expect(second.readyState).toBe(WebSocket.OPEN);
         connection = second;
       }
+      await close();
     }), { numRuns: 4, examples: [[1]] });
   });
 
@@ -782,15 +807,12 @@ describe('extension protocol v2', () => {
           await failure;
         }
         expect(vi.getTimerCount()).toBe(0);
-        relay.stop();
-        await vi.advanceTimersByTimeAsync(0);
         expect(addListener).toHaveBeenCalledTimes(2);
         expect(removeListener.mock.calls).toEqual(addListener.mock.calls.map(([type, listener]) => [type, listener]));
       } finally {
         vi.useRealTimers();
         await close();
         vi.restoreAllMocks();
-        vi.unstubAllEnvs();
       }
     }), {
       numRuns: 8,
@@ -895,24 +917,27 @@ describe('extension protocol v2', () => {
     const cdpEndpoint = relay.cdpEndpoint();
     const cdpPath = cdpEndpoint.slice(0, cdpEndpoint.indexOf('?token='));
     const cdpToken = new URL(cdpEndpoint).searchParams.get('token')!;
-    const rejectedStatus = (url: string) => new Promise<number | undefined>((resolve, reject) => {
-      const socket = new WebSocket(url);
-      socket.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode); socket.terminate(); });
-      socket.once('error', reject);
-      socket.once('open', () => { socket.close(); reject(new Error('Expected the CDP upgrade to be rejected')); });
-    });
 
     expect(cdpToken).toBeTruthy();
     expect(cdpToken).not.toBe(extensionToken);
     expect(relay.cdpEndpoint()).toBe(cdpEndpoint);
     for (const bad of [cdpPath, `${cdpPath}?token=wrong`, `${cdpPath}?token=${'0'.repeat(cdpToken.length)}`, ...(extensionToken ? [`${cdpPath}?token=${extensionToken}`] : [])])
-      expect(await rejectedStatus(bad)).toBe(401);
+      expect(await attemptUpgrade(bad, {})).toEqual({ opened: false, statusCode: 401 });
     const authorized = await openSocket(cdpEndpoint);
     authorized.close();
     await once(authorized, 'close');
   });
 
   describe('profile discovery and selection', () => {
+    async function launchAndCancel(relay: CDPRelayServer) {
+      const controller = new AbortController();
+      const connecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, controller.signal);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+      controller.abort(new Error('done asserting'));
+      await expect(connecting).rejects.toThrow('done asserting');
+      return vi.mocked(spawn).mock.calls[0][1];
+    }
+
     it('selects a last-used profile only when its packed or unpacked registration is still enabled and installed', async () => {
       const userDataDir = await makeTempDir('mcp-extension-catalog-');
       const profile = path.join(userDataDir, 'Profile 2');
@@ -979,13 +1004,9 @@ describe('extension protocol v2', () => {
       await fs.writeFile(path.join(userDataDir, 'Local State'), JSON.stringify({ profile: { last_used: 'Default' } }));
       const { relay } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
 
-      const controller = new AbortController();
-      const connecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, controller.signal);
-      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
-      controller.abort(new Error('done asserting'));
-      await expect(connecting).rejects.toThrow('done asserting');
-      expect(vi.mocked(spawn).mock.calls[0][1]).toContain('--profile-directory=Profile 1');
-      expect(vi.mocked(spawn).mock.calls[0][1]).not.toContain('--profile-directory=Default');
+      const args = await launchAndCancel(relay);
+      expect(args).toContain('--profile-directory=Profile 1');
+      expect(args).not.toContain('--profile-directory=Default');
     });
 
     it.each<[string, Record<string, string>]>([
@@ -1028,12 +1049,8 @@ describe('extension protocol v2', () => {
       await fs.mkdir(path.join(userDataDir, 'Default'));
       await fs.writeFile(path.join(userDataDir, 'Default', 'Preferences'), prefsJson(await makeRecord(userDataDir)));
       const { relay } = await createRelay({ browserChannel: 'chrome', userDataDir, executablePath: '/tmp/chrome' });
-      const controller = new AbortController();
-      const connecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, controller.signal);
-      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
-      expect(vi.mocked(spawn).mock.calls[0][1].some(arg => /^--profile-directory=/.test(arg))).toBe(false);
-      controller.abort(new Error('done asserting'));
-      await expect(connecting).rejects.toThrow('done asserting');
+      const args = await launchAndCancel(relay);
+      expect(args.some(arg => /^--profile-directory=/.test(arg))).toBe(false);
     });
 
     it('does not launch Chrome when cancelled during profile discovery', async () => {
@@ -1041,6 +1058,7 @@ describe('extension protocol v2', () => {
       const readdir = vi.spyOn(fs, 'readdir').mockImplementationOnce(async () => { await scan.promise; return []; });
       onTestFinished(() => readdir.mockRestore());
       const { relay } = await createRelay({ browserChannel: 'chrome', userDataDir: '/tmp/profile', executablePath: '/tmp/chrome' });
+      const launch = vi.spyOn(relay as unknown as { _connectBrowser(): Promise<void> }, '_connectBrowser');
       const controller = new AbortController();
       const connecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, controller.signal);
       await vi.waitFor(() => expect(readdir).toHaveBeenCalled());
@@ -1049,26 +1067,18 @@ describe('extension protocol v2', () => {
       await expect(connecting).rejects.toThrow('cancelled during profile discovery');
       expect(spawn).not.toHaveBeenCalled();
       scan.resolve();
-      await Promise.resolve();
+      await expect(launch.mock.results[0].value).rejects.toThrow('cancelled during profile discovery');
       expect(spawn).not.toHaveBeenCalled();
     });
   });
 });
 
 describe('cdp relay upgrade hardening', () => {
-  function attemptUpgrade(endpoint: string, headers: Record<string, string>) {
-    return new Promise<{ opened: boolean; statusCode?: number }>((resolve, reject) => {
-      const ws = new WebSocket(endpoint, { headers });
-      ws.on('open', () => { ws.close(); resolve({ opened: true }); });
-      ws.on('unexpected-response', (_req, res) => { ws.terminate(); resolve({ opened: false, statusCode: res.statusCode }); });
-      ws.on('error', reject);
-    });
-  }
-
   it.each([
     { label: 'rejects non-loopback Host', headers: (port: number) => ({ host: `evil.example:${port}` }), expected: { opened: false, statusCode: 403 } },
     { label: 'rejects LAN IP Host', headers: (port: number) => ({ host: `192.168.1.10:${port}` }), expected: { opened: false, statusCode: 403 } },
     { label: 'rejects web-page Origin', headers: (port: number) => ({ host: `127.0.0.1:${port}`, origin: 'https://evil.example' }), expected: { opened: false, statusCode: 403 } },
+    { label: 'rejects malformed Origin', headers: () => ({ origin: 'not a URL' }), expected: { opened: false, statusCode: 400 } },
     { label: 'accepts chrome-extension Origin', headers: () => ({ origin: `chrome-extension://${EXTENSION_ID}` }), expected: { opened: true } },
   ])('$label', async ({ headers, expected }) => {
     const { relay, port } = await createRelay();

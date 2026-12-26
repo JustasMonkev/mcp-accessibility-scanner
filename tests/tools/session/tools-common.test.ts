@@ -37,13 +37,11 @@ describe('Common Tools', () => {
 
   beforeEach(() => {
     mockPage = {
-      url: () => 'https://example.com',
       setViewportSize: vi.fn().mockResolvedValue(undefined),
       emulateMedia: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
     };
     mockTab = { page: mockPage, modalStates: vi.fn().mockReturnValue([]), waitForCompletion: vi.fn(async cb => await cb()) } as any;
-    mockContext = { currentTabOrDie: () => mockTab, currentTab: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
+    mockContext = { currentTabOrDie: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
     response = new Response(mockContext, 'test_tool', {});
   });
 
@@ -64,7 +62,7 @@ describe('Common Tools', () => {
 
     expect(emulateMediaTool.schema.idempotent).toBe(true);
     const mediaResp = new Response(mockContext, 'browser_emulate_media', {});
-    await emulateMediaTool.handle(mockContext, { colorScheme: 'dark', reducedMotion: 'reduce', browserSessionId: 'bs_test' } as any, mediaResp);
+    await emulateMediaTool.handle(mockContext, { colorScheme: 'dark', reducedMotion: 'reduce' }, mediaResp);
     expect(mockPage.emulateMedia).toHaveBeenCalledWith({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(mediaResp.code()).toContain('page.emulateMedia');
 
