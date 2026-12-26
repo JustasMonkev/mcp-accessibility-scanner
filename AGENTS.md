@@ -34,6 +34,7 @@
 - Reuse existing helpers before introducing new abstractions.
 - Prefer targeted validation first, then broader checks if needed.
 - Run only one full test suite at a time on a computer, across all worktrees and agents. On macOS use `lockf -k /tmp/mcp-a11y-full-tests.lock bun run test`, which waits for its turn. Run it in the background if your shell has a short command timeout.
+- For a quiet run on macOS (efficiency cores, one browser suite at a time): `taskpolicy -b bunx vitest run --maxWorkers=1 --maxConcurrency=2 --expect.poll.timeout=10000 <test files>`. It is slower, so pass only the files you need.
 - When touching build, lint, or test behavior, run the relevant package script before finalizing.
 - Before committing or pushing, self-review your diff against `.codex/skills/pre-push-review/SKILL.md` — a checklist of the recurring defect patterns automated PR review keeps finding in this repo.
 - Before opening a PR, run the `/trim-diff` skill (`~/.claude/skills/trim-diff/SKILL.md`) on the whole branch diff against `origin/main`, then commit the cuts that pass its retest. If it is not installed, remove redundant checks, one-use helpers and duplicate tests yourself, then rerun the affected checks.

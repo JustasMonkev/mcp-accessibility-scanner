@@ -133,7 +133,7 @@ bun run build   # tsc + import alias rewrite — required before test:mcp, which
 
 Run only one full suite at a time on a computer (see `AGENTS.md`). On macOS, run the test line as `lockf -k /tmp/mcp-a11y-full-tests.lock bun run test`, which waits for any other full suite to finish.
 
-When the diff changes only Markdown files, skip the three commands and run just the tests that read them. CI runs the full gate on the pull request:
+When the diff changes only Markdown files and the pull request goes into `main` or `codex/issue-*`, skip the three commands and run just the tests that read them. CI runs the full gate there:
 
 ```bash
 bun run test tests/tools/readme-tools.test.ts tests/tools/audits/tools-axe.test.ts tests/mcp-skills.test.ts
