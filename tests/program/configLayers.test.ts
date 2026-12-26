@@ -93,10 +93,11 @@ it('rejects unknown browser names without falling back or rejecting overridden v
 it('overrides bypass on the selected proxy without transferring credentials to a replacement', async () => {
   const proxyBypass = 'private.test';
   await expect(resolveCLIConfig({ proxyBypass })).rejects.toThrow('--proxy-bypass requires a proxy server');
-  const proxy = { server: 'http://file.test', username: 'file', password: 'pass' };
+  const proxy = { server: 'http://file.test', username: 'file', password: 'pass', bypass: 'file.test' };
   const config = await configFile({ browser: { launchOptions: { proxy } } });
   vi.stubEnv('PLAYWRIGHT_MCP_PROXY_BYPASS', 'env.test');
   expect((await resolveCLIConfig({ config })).browser.launchOptions.proxy).toEqual({ ...proxy, bypass: 'env.test' });
+  expect((await resolveCLIConfig({ config, proxyBypass: '' })).browser.launchOptions.proxy).toEqual({ ...proxy, bypass: '' });
   vi.stubEnv('PLAYWRIGHT_MCP_PROXY_SERVER', 'http://user:secret@proxy.test');
   expect((await resolveCLIConfig({ config, proxyBypass })).browser.launchOptions.proxy).toEqual({
     server: 'http://proxy.test', username: 'user', password: 'secret', bypass: proxyBypass,

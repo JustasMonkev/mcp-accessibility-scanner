@@ -104,11 +104,10 @@ export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConf
     throw new Error('Device emulation is not supported with cdpEndpoint or cdpLaunch when reusing a browser context. Add --isolated to create a fresh context.');
   // Replacing a server replaces its credentials and bypass list as a unit.
   const bypass = cliOptions.proxyBypass ?? (cliOptions.proxyServer ? undefined : envOptions.proxyBypass);
-  if (bypass) {
-    if (!launchOptions.proxy?.server)
-      throw new Error('--proxy-bypass requires a proxy server. Set --proxy-server, PLAYWRIGHT_MCP_PROXY_SERVER or browser.launchOptions.proxy.server.');
+  if (bypass && !launchOptions.proxy?.server)
+    throw new Error('--proxy-bypass requires a proxy server. Set --proxy-server, PLAYWRIGHT_MCP_PROXY_SERVER or browser.launchOptions.proxy.server.');
+  if (bypass !== undefined && launchOptions.proxy)
     launchOptions.proxy = { ...launchOptions.proxy, bypass };
-  }
   return validateResolvedConfig(resolved);
 }
 
