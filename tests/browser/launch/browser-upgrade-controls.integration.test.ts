@@ -205,10 +205,10 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
               await fresh.goto(origin + target, { waitUntil: 'domcontentloaded', timeout: 3000 });
             } catch (error) {
               // #42957's abort-before-request order was protocol-confirmed on
-              // Linux WebKit with 1.63.0 and still reproduces with 1.65.0. Only its
+              // Linux WebKit with 1.63.0 and still reproduces with 1.66.0. Only its
               // served-but-uncommitted signature may time out; a containing fix
               // must deliver cancellation promptly.
-              const knownTimeout = knownOn('1.65.0') && process.platform === 'linux' && error instanceof playwright.errors.TimeoutError;
+              const knownTimeout = knownOn('1.65.0', '1.66.0') && process.platform === 'linux' && error instanceof playwright.errors.TimeoutError;
               const deliveredAbort = error instanceof Error && error.message.startsWith('page.goto: Load request cancelled');
               if (!knownTimeout && !deliveredAbort)
                 throw error;
@@ -230,6 +230,7 @@ it.skipIf(knownPageSetupFailure)('delivers navigation errors, bounds stalled loa
       };
       await Promise.all(Array.from({ length: concurrency }, runWorker));
       process.stdout.write(JSON.stringify({ webkitFreshNavigations: totalRounds, successfulFirstNavigations: totalRounds - lostAborts - deliveredAborts, lostAborts, deliveredAborts }) + '\n');
+      expect(lostAborts).toBeLessThanOrEqual(10);
     }
   } finally {
     server.closeAllConnections();
