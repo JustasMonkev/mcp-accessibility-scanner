@@ -635,11 +635,11 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
 
     const timedOut = await busyPageCdpFixture([{ targetId: 'busy', url: 'https://example.test/busy', busy: true }]);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const handled = connectOverCDP(timedOut.ws, { timeout: 100, maxPageAttachTime: 500, noDefaults: true }).catch((error: unknown) => error);
+    const handled = connectOverCDP(timedOut.ws, { timeout: 5000, maxPageAttachTime: 10_000, noDefaults: true }).catch((error: unknown) => error);
     await expect.poll(() => timedOut.commands.some(c => c.method === 'Page.enable')).toBe(true);
-    await vi.advanceTimersByTimeAsync(150);
+    await vi.advanceTimersByTimeAsync(5000);
     expect(await handled).toMatchObject({ name: 'TimeoutError' });
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(timedOut.commands.some(c => c.method === 'Target.detachFromTarget')).toBe(false);
   });
 });
