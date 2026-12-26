@@ -142,14 +142,15 @@ describe('Context', () => {
     });
 
     it('keeps generated assertions executable and updates session-log actions with signal-generated code', async () => {
+      vi.useFakeTimers();
       const sessionLog = createMockSessionLog();
       const context = makeContext(sessionLog);
-      await context.startRecordingOnCurrentTab();
+      await startWithTimers(context);
       const page = emitPage();
       const sink = getSink();
 
       sink.actionAdded(page, { name: 'assertVisible', selector: 'text=Done', signals: [] }, "// await expect(page.getByText('Done')).toBeVisible();");
-      expect(await context.stopRecording()).toEqual([
+      expect(await stopWithTimers(context)).toEqual([
         "const { expect } = require('playwright/test');",
         "await expect(page.getByText('Done')).toBeVisible();",
       ]);
@@ -277,14 +278,15 @@ describe('Context', () => {
     });
 
     it('restarts cleanly after stop, re-arms for a session logger, and returns actions if standby fails', async () => {
+      vi.useFakeTimers();
       const context = makeContext();
-      await context.startRecordingOnCurrentTab();
+      await startWithTimers(context);
       getSink().actionAdded({} as any, { action: { name: 'click' } }, 'old code');
-      expect(await context.stopRecording()).toEqual(['old code']);
+      expect(await stopWithTimers(context)).toEqual(['old code']);
 
-      await context.startRecordingOnCurrentTab();
+      await startWithTimers(context);
       getSink().actionAdded({} as any, { action: { name: 'fill' } }, 'new code');
-      expect(await context.stopRecording()).toEqual(['new code']);
+      expect(await stopWithTimers(context)).toEqual(['new code']);
       expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(2);
       expect(mockBrowserContext._stopRecording).toHaveBeenCalledTimes(2);
 
@@ -294,9 +296,9 @@ describe('Context', () => {
 
       // Returns captured actions even when _stopRecording rejects.
       mockBrowserContext._stopRecording = vi.fn().mockRejectedValue(new Error('browser disconnected'));
-      await context.startRecordingOnCurrentTab();
+      await startWithTimers(context);
       getSink().actionAdded({} as any, { name: 'press', signals: [] }, "await page.press('Enter');");
-      await expect(context.stopRecording()).resolves.toEqual(["await page.press('Enter');"]);
+      await expect(stopWithTimers(context)).resolves.toEqual(["await page.press('Enter');"]);
     });
 
     it('re-arms only after an idle recorder has reached standby and drops pre-start buffered actions', async () => {
@@ -471,7 +473,8 @@ describe('Context', () => {
       const failingStop = context.stopRecording();
       await expect(failingStart).rejects.toThrow('page closed');
       await expect(failingStop).resolves.toBeUndefined();
-      await expect(startWithTimers(context)).resolves.toBeUndefined();
+      await startWithTimers(context);
+      await stopWithTimers(context);
     });
 
     it('flushes only buffered clicks, closes and navigations during the final recorder window', async () => {

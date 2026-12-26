@@ -10,6 +10,7 @@
     "lib/",
     "coverage/",
     "/fast-axe/",
+    "/fast-re2/",
     "/sites/axe-timing-explainer/",
     "tools/oxlint/anti-slop/"
   ],

@@ -43,7 +43,9 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
   const client = new Client({ name: 'wait-cancellation-test', version: '1' });
   try {
     await client.connect(await wrapInProcess(backend));
-    for (const conditions of [{ time: 5 }, { time: 5, text: 'Ready', textGone: 'Loading' }]) {
+    // Closing also tears down Chromium. Give that time on a busy runner, but
+    // never enough for an uncancelled wait to finish on its own.
+    for (const conditions of [{ time: 30 }, { time: 30, text: 'Ready', textGone: 'Loading' }]) {
       const browserSessionId = await openBrowserSession(client);
       const navigate = await client.callTool({ name: 'browser_navigate', arguments: {
         browserSessionId, url: 'data:text/html,<p>Loading</p>',
@@ -59,7 +61,7 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
       await expect.poll(async () => {
         const closed = await client.callTool({ name: 'browser_session_close', arguments: { browserSessionId } });
         return closed.isError === true;
-      }, { timeout: 2000 }).toBe(false);
+      }, { timeout: 10_000 }).toBe(false);
     }
   } finally {
     await client.close();
