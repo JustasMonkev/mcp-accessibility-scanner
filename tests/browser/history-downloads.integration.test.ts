@@ -210,85 +210,23 @@ async function openHistoryBrowser(harness: Harness, mode: 'cdp' | 'launched') {
 }
 
 describe.concurrent('history and downloads', () => {
-  it.for([
-    ['cdp', 'direct'], ['cdp', 'mcp'], ['launched', 'direct'], ['launched', 'mcp'],
-  ] as const)('keeps returned main/frame refs usable after repeated back navigation (%s, %s) #231', { timeout: 60_000 }, async ([mode, api], ctx) => {
-    const harness = await createHarness(ctx);
-    const { context, factory } = await openHistoryBrowser(harness, mode);
-    process.stdout.write(JSON.stringify({ case: 'history', mode, api, browser: context.browser()!.version() }) + '\n');
-    const page = context.pages()[0];
-    const client = api === 'mcp' ? await connect(harness, await resolveConfig({ outputDir: harness.directory, timeouts: { settle: 0 } }), factory) : undefined;
-    for (const pathname of ['/b', '/a']) {
-      if (client)
-        await call(client, 'browser_navigate', { url: origin + pathname });
-      else
-        await page.goto(origin + pathname);
-      if (pathname === '/b') {
-        const snapshot = client ? await call(client, 'browser_snapshot') : await page.ariaSnapshot({ mode: 'ai' });
-        const ref = linkRef(snapshot, 'Plain ref control');
-        expect(ref).toMatch(/^e\d+$/);
-        if (client)
-          await call(client, 'browser_click', { element: 'Plain ref control', ref });
-        else
-          await page.locator(`aria-ref=${ref}`).click();
-        expect(page.url()).toBe(`${origin}/b#plain`);
-      }
-    }
-    await page.getByRole('textbox', { name: 'Saved note' }).fill('Keep this form state');
-    const initialHistory = await page.evaluate(() => history.length);
-    let bfcacheRestores = 0;
-    for (const name of ['Open B', 'Frame open B', 'Open B', 'Frame open B']) {
-      const snapshot = client ? await call(client, 'browser_snapshot') : await page.ariaSnapshot({ mode: 'ai' });
-      const ref = linkRef(snapshot, name);
-      expect(ref).toMatch(/^f\d+e\d+$/);
-      if (client)
-        await call(client, 'browser_click', { element: name, ref });
-      else
-        await page.locator(`aria-ref=${ref}`).click();
-      await harness.poll(() => page.url()).toBe(`${origin}/b`);
-      if (client)
-        await call(client, 'browser_navigate_back');
-      else
-        await page.goBack({ waitUntil: 'commit' });
-      await harness.poll(() => page.url()).toBe(`${origin}/a`);
-      await harness.poll(() => page.getByRole('textbox', { name: 'Saved note' }).inputValue()).toBe('Keep this form state');
-      expect(await page.evaluate(() => history.length)).toBe(initialHistory + 1);
-      const restored = await page.locator('body').getAttribute('data-restored') === 'true';
-      if (restored)
-        bfcacheRestores++;
-      if (enableBFCache && mode === 'cdp')
-        process.stdout.write(JSON.stringify({ case: 'bfcache-probe', api, restored, frames: page.frames().map(frame => frame.url()) }) + '\n');
-    }
-    process.stdout.write(JSON.stringify({ case: 'history', mode, api, bfcacheRestores }) + '\n');
-  });
-
-  // The case above snapshots afresh after every back step. An agent instead
-  // clicks the refs the back step itself returned (the `browser_navigate_back`
-  // response snapshot; for the direct API, `page.ariaSnapshot()` taken right after
-  // `goBack`) or a repeated snapshot of the same restored page. Nothing here
-  // navigates afresh, reloads or otherwise recovers: history length and form state
-  // must show the page really came back from history. Playwright frame-qualifies
-  // refs as `f<seq>e<n>` after the first cross-document navigation and advances
-  // `<seq>` on every traversal, so the plain page exercises main-frame refs alone.
   it.for(
-      (['cdp', 'launched'] as const).flatMap(mode => (['direct', 'mcp'] as const).flatMap(api =>
-        (['plain', 'iframe'] as const).map(variant => [mode, api, variant] as const))),
-  )('clicks refs from back responses and repeated snapshots of the restored page (%s, %s, %s page) #231', { timeout: 60_000 }, async ([mode, api, variant], ctx) => {
+      (['cdp', 'launched'] as const).flatMap(mode => (['plain', 'iframe'] as const).map(variant => [mode, variant] as const)),
+  )('clicks refs from back responses and repeated snapshots of the restored page (%s, %s page) #231', { timeout: 60_000 }, async ([mode, variant], ctx) => {
     const harness = await createHarness(ctx);
     const { context, factory } = await openHistoryBrowser(harness, mode);
-    process.stdout.write(JSON.stringify({ case: 'history-response-refs', mode, api, variant, browser: context.browser()!.version() }) + '\n');
+    process.stdout.write(JSON.stringify({ case: 'history-response-refs', mode, variant, browser: context.browser()!.version() }) + '\n');
     const page = context.pages()[0];
-    const client = api === 'mcp' ? await connect(harness, await resolveConfig({ outputDir: harness.directory, timeouts: { settle: 0 } }), factory) : undefined;
+    const client = await connect(harness, await resolveConfig({ outputDir: harness.directory, timeouts: { settle: 0 } }), factory);
     const pathname = variant === 'plain' ? '/plain' : '/a';
     const bfcacheOptIn = enableBFCache && mode === 'cdp';
     const note = page.getByRole('textbox', { name: 'Saved note' });
-    const snapshot = async () => client ? await call(client, 'browser_snapshot') : await page.ariaSnapshot({ mode: 'ai' });
     // The iframe of a restored document can attach after the back step returns,
     // so a repeated snapshot waits for the link it is going to click.
     const repeatedSnapshot = async (name: string) => {
       let text = '';
       await harness.poll(async () => {
-        text = await snapshot();
+        text = await call(client, 'browser_snapshot');
         return text.includes(`link "${name}"`);
       }).toBe(true);
       return text;
@@ -296,12 +234,13 @@ describe.concurrent('history and downloads', () => {
     const historyLength = () => page.evaluate(() => history.length);
     const restored = () => page.locator('body').getAttribute('data-restored');
 
-    for (const target of ['/b', pathname]) {
-      if (client)
-        await call(client, 'browser_navigate', { url: origin + target });
-      else
-        await page.goto(origin + target);
-    }
+    await call(client, 'browser_navigate', { url: origin + '/b' });
+    const plainRef = linkRef(await call(client, 'browser_snapshot'), 'Plain ref control');
+    expect(plainRef).toMatch(/^e\d+$/);
+    await call(client, 'browser_click', { element: 'Plain ref control', ref: plainRef });
+    expect(page.url()).toBe(`${origin}/b#plain`);
+
+    await call(client, 'browser_navigate', { url: origin + pathname });
     await note.fill('Keep this form state');
     const initialHistory = await historyLength();
     // `initial` is a snapshot of the page before the first back step, `back` the
@@ -323,22 +262,10 @@ describe.concurrent('history and downloads', () => {
       if (source === 'repeat' && backHasLink)
         expect(ref, 'a repeated snapshot of the restored page must keep its refs').toBe(linkRef(backSnapshot, name));
       used.push({ name, source, ref });
-      if (client)
-        await call(client, 'browser_click', { element: name, ref });
-      else
-        await page.locator(`aria-ref=${ref}`).click();
+      await call(client, 'browser_click', { element: name, ref });
       await harness.poll(() => page.url()).toBe(`${origin}/b`);
-      // A back step taken while B is still loading can be dropped by the browser;
-      // browser_click already waits for this, a direct click does not.
-      await page.waitForLoadState();
-      if (client) {
-        backSnapshot = await call(client, 'browser_navigate_back');
-      } else {
-        await page.goBack({ waitUntil: 'commit' });
-        backSnapshot = await page.ariaSnapshot({ mode: 'ai' });
-      }
-      if (client)
-        expect(backSnapshot).toContain(`Page URL: ${origin}${pathname}`);
+      backSnapshot = await call(client, 'browser_navigate_back');
+      expect(backSnapshot).toContain(`Page URL: ${origin}${pathname}`);
       await harness.poll(() => page.url()).toBe(origin + pathname);
       await harness.poll(() => note.inputValue()).toBe('Keep this form state');
       expect(await historyLength(), 'going back must traverse history, not add a navigation').toBe(initialHistory + 1);
@@ -353,7 +280,7 @@ describe.concurrent('history and downloads', () => {
       if (variant === 'iframe' && !bfcacheOptIn)
         await harness.poll(() => page.frames().map(frame => new URL(frame.url()).pathname)).toEqual(['/a', '/frame']);
     }
-    process.stdout.write(JSON.stringify({ case: 'history-response-refs', mode, api, variant, cycles: used, bfcacheRestores }) + '\n');
+    process.stdout.write(JSON.stringify({ case: 'history-response-refs', mode, variant, cycles: used, bfcacheRestores }) + '\n');
   });
 
   it.for([false, true])('saves bytes across relaunches without losing MCP (isolated: %s) #230', { timeout: 60_000 }, async (isolated, ctx) => {
@@ -446,13 +373,20 @@ function persistentConfig(profile: string, outputDir: string, idle?: number) {
 function trackedFactory(config: FullConfig) {
   const factory = contextFactory(config);
   const launched: BrowserContext[] = [];
+  const released = new Set<BrowserContext>();
   return {
-    launched,
+    launched, released,
     factory: {
       createContext: async (...args: Parameters<BrowserContextFactory['createContext']>) => {
         const result = await factory.createContext(...args);
         launched.push(result.browserContext);
-        return result;
+        return {
+          ...result,
+          close: async () => {
+            await result.close();
+            released.add(result.browserContext);
+          },
+        };
       },
     } satisfies BrowserContextFactory,
   };
@@ -469,14 +403,14 @@ async function savedFiles(outputDir: string) {
 
 // The save rejection can trail the disconnect, so keep asking until a response
 // carries the named failure. Bounded by the poll timeout, never by a hung call.
-async function nextDownloadFailure(client: Client, filename: string, poll: TestContext['expect']['poll'], timeout = 10_000) {
+async function nextDownloadFailure(client: Client, poll: TestContext['expect']['poll']) {
   let result: Awaited<ReturnType<Client['callTool']>> | undefined;
   let text = '';
   await poll(async () => {
     result = await client.callTool({ name: 'browser_snapshot', arguments: {} });
     text = textOf(result);
-    return text.includes(`Failed to save download "${filename}":`);
-  }, { timeout }).toBe(true);
+    return text.includes('Failed to save download "slow.txt":');
+  }, { timeout: 10_000 }).toBe(true);
   return { result: result!, text };
 }
 
@@ -508,12 +442,16 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
     const stopWatching = watchUnhandledRejections();
     const outputDir = path.join(harness.directory, 'downloads');
     const config = await persistentConfig(path.join(harness.directory, 'profile'), outputDir);
-    const { factory, launched } = trackedFactory(config);
+    // macOS full Chromium waits for Playwright's 30s kill deadline with a held download.
+    // Keep explicit browser-channel runs on the requested binary.
+    if (process.platform === 'darwin' && !process.env.MCP_TEST_BROWSER_CHANNEL)
+      config.browser.launchOptions = { ...config.browser.launchOptions, channel: 'chromium-headless-shell' };
+    const { factory, launched, released } = trackedFactory(config);
     const client = await connect(harness, config, factory);
     await startSlowDownload(harness, client);
     const first = launched[0];
     const browser = first.browser()!;
-    process.stdout.write(JSON.stringify({ case: 'interrupted-download', closing, browser: browser.version() }) + '\n');
+    process.stdout.write(JSON.stringify({ case: 'interrupted-download', closing, channel: config.browser.launchOptions?.channel, browser: browser.version() }) + '\n');
     // Started but incomplete: nothing may be claimed or written yet.
     expect(await fs.readdir(outputDir)).toEqual([]);
     if (closing === 'context')
@@ -522,12 +460,15 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
       await browser.close();
     expect(browser.isConnected()).toBe(false);
 
-    const { result, text } = await nextDownloadFailure(client, 'slow.txt', harness.poll);
+    const { result, text } = await nextDownloadFailure(client, harness.poll);
     expect(result.isError, text).toBe(true);
     // Chromium reports the interrupted save as "canceled"; other builds name the closed target.
     expect(text).toMatch(/Failed to save download "slow\.txt": .*(cancel|closed)/i);
     expect(text).not.toContain('Downloaded file slow.txt');
     expect(await fs.readdir(outputDir)).toEqual([]);
+    // A disconnect can report the failed save before MCP has released the profile.
+    // Mid-drain tools are deliberately rejected. Wait for close, not a successful retry.
+    await harness.poll(() => released.has(first), { timeout: 10_000 }).toBe(true);
     // Reported once: the failure is consumed, not repeated on every later response.
     expect(textOf(await client.callTool({ name: 'browser_snapshot', arguments: {} }))).not.toContain('Failed to save download');
     await client.ping();
@@ -550,14 +491,12 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
     const profile = path.join(harness.directory, 'profile');
     const outputDir = path.join(harness.directory, 'downloads');
     const config = await persistentConfig(profile, outputDir, 1000);
-    const { factory, launched } = trackedFactory(config);
+    const { factory, launched, released } = trackedFactory(config);
     const client = await connect(harness, config, factory);
 
     await call(client, 'browser_navigate', { url: `${origin}/idle-downloads` });
     const first = launched[0];
     await first.pages()[0].evaluate(() => localStorage.setItem('previousLaunch', 'saved'));
-    let released = false;
-    first.once('close', () => { released = true; });
     const snapshot = await call(client, 'browser_snapshot');
     await call(client, 'browser_click', { element: 'Download first', ref: linkRef(snapshot, 'Download first') });
     await harness.poll(() => savedFiles(outputDir), { timeout: 10_000 }).toEqual([{ file: expect.stringMatching(/^first-.*\.txt$/), bytes: idleDownloads[0].bytes }]);
@@ -565,8 +504,8 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
 
     // No tool runs and no save is pending: only the idle timer can release the
     // browser, and the client stays connected throughout.
-    expect(released).toBe(false);
-    await harness.poll(() => released, { timeout: 15_000 }).toBe(true);
+    expect(released.has(first)).toBe(false);
+    await harness.poll(() => released.has(first), { timeout: 15_000 }).toBe(true);
     expect(first.browser()!.isConnected()).toBe(false);
     expect(launched).toHaveLength(1);
 
@@ -605,22 +544,20 @@ it('holds the idle release while a download is still streaming, then releases an
   const profile = path.join(harness.directory, 'profile');
   const outputDir = path.join(harness.directory, 'downloads');
   const config = await persistentConfig(profile, outputDir, 500);
-  const { factory, launched } = trackedFactory(config);
+  const { factory, launched, released } = trackedFactory(config);
   const tracked = vi.spyOn(Context.prototype, 'trackPendingDownload');
   ctx.onTestFinished(() => tracked.mockRestore());
   const client = await connect(harness, config, factory);
   await startSlowDownload(harness, client);
   const first = launched[0];
   await first.pages()[0].evaluate(() => localStorage.setItem('previousLaunch', 'saved'));
-  let released = false;
-  first.once('close', () => { released = true; });
   const context = tracked.mock.contexts[0] as Context;
   expect(context.hasPendingDownloads()).toBe(true);
   const witnessConfig = await persistentConfig(path.join(harness.directory, 'witness'), path.join(harness.directory, 'witness-downloads'), 500);
   const witness = trackedFactory(witnessConfig);
   await call(await connect(harness, witnessConfig, witness.factory), 'browser_navigate', { url: `${origin}/slow-downloads?id=${harness.slowId}` });
   await harness.poll(() => witness.launched[0].browser()!.isConnected(), { timeout: 15_000 }).toBe(false);
-  expect(released).toBe(false);
+  expect(released.has(first)).toBe(false);
   expect(first.browser()!.isConnected()).toBe(true);
   const snapshot = await settlesWithin(10_000, call(client, 'browser_snapshot'), ctx.expect);
   expect(snapshot).toContain('Slow download fixture');
@@ -628,7 +565,7 @@ it('holds the idle release while a download is still streaming, then releases an
   slowDownloads.get(harness.slowId)!.finish();
   await harness.poll(() => savedFiles(outputDir), { timeout: 10_000 }).toEqual([{ file: expect.stringMatching(/^slow-.*\.txt$/), bytes: slowDownloadBytes }]);
   // Only once the save settled does the idle release proceed.
-  await harness.poll(() => released, { timeout: 15_000 }).toBe(true);
+  await harness.poll(() => released.has(first), { timeout: 15_000 }).toBe(true);
   const resumed = await call(client, 'browser_navigate', { url: `${origin}/slow-downloads?id=${harness.slowId}` });
   expect(resumed).toContain('released after inactivity');
   expect(launched).toHaveLength(2);

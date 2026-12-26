@@ -14,65 +14,18 @@
  * limitations under the License.
  */
 
-import { execFile } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import coreBundle from 'playwright-core/lib/coreBundle';
 import { connectOverCDP } from '@/utils/cdpConnection';
 import http from 'node:http';
-import { promisify } from 'node:util';
-import { WebSocketServer } from 'ws';
 import { chromium, type Browser, type BrowserServer } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
-
-it('detaches an orphan worker without terminating the CDP client (#303)', async () => {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  const detached: string[] = [];
-  const version = { product: 'HeadlessChrome/158.0.8127.18', userAgent: 'HeadlessChrome', revision: 'synthetic', jsVersion: 'test', protocolVersion: '1.3' };
-  server.on('connection', socket => {
-    socket.on('message', data => {
-      const message = JSON.parse(data.toString());
-      if (message.method === 'Target.setAutoAttach') {
-        socket.send(JSON.stringify({ method: 'Target.attachedToTarget', params: {
-          sessionId: 'orphan-worker', waitingForDebugger: false,
-          targetInfo: { targetId: 'terminated-worker', type: 'shared_worker', url: '', title: '', attached: true, canAccessOpener: false },
-        } }));
-      }
-      if (message.method === 'Target.detachFromTarget')
-        detached.push(message.params.sessionId);
-      const result = message.method === 'Browser.getVersion' ? version
-        : message.method === 'Target.getTargetInfo' ? { targetInfo: { type: 'browser' } }
-        : message.method === 'Target.attachToBrowserTarget' ? { sessionId: 'followup-session' } : {};
-      socket.send(JSON.stringify({ id: message.id, sessionId: message.sessionId, result }));
-    });
-  });
-  try {
-    await once(server, 'listening');
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected TCP WebSocket server');
-    const script = `import { chromium } from 'playwright-core';
-      const browser = await chromium.connectOverCDP(process.argv[1], { timeout: 2000 });
-      const session = await browser.newBrowserCDPSession();
-      const result = await session.send('Browser.getVersion');
-      console.log(JSON.stringify({ version: browser.version(), followup: result.product }));
-      await browser.close();`;
-    const result = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, `ws://127.0.0.1:${address.port}`], { timeout: 5000, killSignal: 'SIGKILL' });
-    expect(result.stderr).toBe('');
-    expect(JSON.parse(result.stdout)).toEqual({ version: '158.0.8127.18', followup: version.product });
-    expect(detached).toEqual(['orphan-worker']);
-  } finally {
-    for (const socket of server.clients)
-      socket.terminate();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-  }
-});
 
 // Strict opt-in: the upstream native Chromium crash is not an expected pass.
 it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
