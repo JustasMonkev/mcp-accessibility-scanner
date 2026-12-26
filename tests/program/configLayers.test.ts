@@ -58,6 +58,14 @@ it.each([{ cdpEndpoint }, { cdpLaunch }])('requires a new context for named devi
   expect((await resolveCLIConfig({ config, device, isolated: true })).browser.contextOptions.isMobile).toBe(true);
 });
 
+it('trims padding only on launch commands from the environment', async () => {
+  const command = ' /opt/app with spaces/bin/app ';
+  const config = await configFile({ browser: { cdpLaunch: { command } } });
+  expect((await resolveCLIConfig({ config })).browser.cdpLaunch?.command).toBe(command);
+  vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND', command);
+  expect((await resolveCLIConfig({ config })).browser.cdpLaunch?.command).toBe('/opt/app with spaces/bin/app');
+});
+
 it('validates only the winning launch command and preserves its spelling', async () => {
   const config = await configFile({ browser: { cdpLaunch: { command: '', port: 9222 } } });
   await expect(resolveCLIConfig({ config })).rejects.toThrow('browser.cdpLaunch.command');

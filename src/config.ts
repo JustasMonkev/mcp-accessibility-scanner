@@ -330,10 +330,12 @@ const envParserGroups: [readonly (keyof CLIOptions)[], (value: string | undefine
 
 function cliOptionsFromEnv(): CLIOptions {
   const cdpHeaders = process.env.PLAYWRIGHT_MCP_CDP_HEADERS?.split('\n').map(line => line.trim()).filter(Boolean);
+  const launchCommand = process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND;
   const options: CLIOptions = {
     allowedUploadDirs: uploadDirectoryList(process.env.PLAYWRIGHT_MCP_ALLOWED_UPLOAD_DIRS),
     authToken: process.env.PLAYWRIGHT_MCP_AUTH_TOKEN,
-    cdpLaunchCommand: process.env.PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND || undefined,
+    // Keep whitespace-only input for validation if this layer wins.
+    cdpLaunchCommand: envToString(launchCommand) || launchCommand,
     cdpHeader: cdpHeaders?.length ? cdpHeaders : undefined,
     profileDirName: envToString(process.env.PLAYWRIGHT_MCP_PROFILE_DIR_NAME) || undefined,
   };
