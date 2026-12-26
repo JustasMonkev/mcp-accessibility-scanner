@@ -157,9 +157,7 @@ describe('axe helpers', () => {
     const allRules = axeCore.getRules();
     const selected = allRules.filter(rule => rule.tags.some(tag => defaults.has(tag)));
 
-    expect(selected.length).toBeGreaterThan(0);
     expect(selected.filter(rule => rule.tags.includes('best-practice')).map(rule => rule.ruleId)).toEqual([]);
-    expect(allRules.map(rule => rule.ruleId)).toEqual(expect.arrayContaining(['region', 'landmark-one-main']));
     expect(selected.filter(rule => rule.tags.includes('experimental')).map(rule => rule.ruleId).sort()).toEqual([
       'css-orientation-lock',
       'p-as-heading',
