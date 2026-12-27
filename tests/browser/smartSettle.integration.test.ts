@@ -207,6 +207,28 @@ describe('smart settle', () => {
     expect(reported).toBe(true);
   });
 
+  it('tracks only the requested page across navigations and leaves sibling tabs alone', async ({ onTestFinished }) => {
+    const context = await browser.get().newContext();
+    onTestFinished(() => context.close());
+    const page = await context.newPage();
+    const sibling = await context.newPage();
+    await installSettleTracker(page);
+    await page.goto('data:text/html,first');
+    await sibling.goto('data:text/html,other');
+    expect(await isPageIdle(sibling, 500)).toBe(false);
+    expect(await isPageIdle(page, 1500)).toBe(true);
+    await page.goto('data:text/html,second');
+    expect(await isPageIdle(page, 1500)).toBe(true);
+  });
+
+  it('reuses an installed tracker rather than wrapping page APIs twice', async ({ onTestFinished }) => {
+    const page = await open('', '');
+    onTestFinished(() => page.context().close());
+    const install = vi.spyOn(page, 'addInitScript');
+    await installSettleTracker(page);
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it('does not trust an idle answer from a page it did not instrument', async () => {
     const context = await browser.get().newContext();
     const page = await context.newPage();

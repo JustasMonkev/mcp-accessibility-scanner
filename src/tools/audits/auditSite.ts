@@ -65,6 +65,7 @@ type SessionLoss = { url: string; cookies: string[]; concurrentUrls?: string[] }
 
 const impactPriority: Record<string, number> = { critical: 0, serious: 1, moderate: 2, minor: 3, unknown: 4 };
 const progressVerbs: Record<PageScanStatus, string> = { scanned: 'Scanned', error: 'Failed', skipped: 'Skipped' };
+const defaultSettleMs = 250;
 
 const auditSiteSchema = z.object({
   startUrl: z.string().optional().describe('URL to start the crawl from. Defaults to the current tab URL.'),
@@ -80,7 +81,7 @@ const auditSiteSchema = z.object({
   ignoreQueryParams: z.array(z.string()).default(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid']).describe('Query parameters dropped during URL normalization.'),
   includeIncomplete: z.boolean().default(true).describe('Also collect Axe "incomplete" results — checks Axe could not decide automatically. They are reported separately from violations.'),
   waitUntil: navigationWaitUntil,
-  waitAfterNavigationMs: z.number().int().min(0).max(5000).default(250).describe('Extra wait after navigation before scanning.'),
+  waitAfterNavigationMs: z.number().int().min(0).max(5000).optional().describe('Fixed wait before discovering links and scanning. Omit to wait up to 250 ms, finishing early when a server-launched crawl tab is idle. Set 250 for the full delay or 0 to skip it.'),
   concurrency: z.number().int().min(1).max(8).default(4).describe('Pages audited at the same time, each in its own temporary tab. Discovered links are queued in visit order, so the same pages are chosen as with 1. Use 1 when pages depend on sessionStorage set by earlier crawled pages, or to pin a lost session cookie on exactly one page.'),
   ...axeScanSchema.shape,
 }).superRefine((value, ctx) => {
@@ -90,7 +91,7 @@ const auditSiteSchema = z.object({
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['pageSelection'], message: 'pageSelection="representative" requires strategy="sitemap" or strategy="provided"' });
 });
 
-type AuditSiteParams = z.output<typeof auditSiteSchema>;
+type AuditSiteParams = z.output<typeof auditSiteSchema> & { waitAfterNavigationMs: number; smartSettle: boolean };
 
 function resolveStartUrl(params: AuditSiteParams, activeTabUrl: string): URL {
   if (params.startUrl === undefined && params.strategy === 'provided') {
@@ -322,7 +323,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   }, { exposeFunctions: true });
 
   return {
-    ready: () => Promise.race([initScript.then(() => { navMayHaveStarted = true; }), failed]),
+    ready: (tracking?: Promise<void>) => Promise.race([Promise.all([initScript, tracking]).then(() => { navMayHaveStarted = true; }), failed]),
     guard: <T>(work: Promise<T>): Promise<T> => Promise.race([work, failed]),
     fired: () => fired,
     raisedByOutgoingDocument: () => raisedByOutgoing,
@@ -424,16 +425,17 @@ async function scanCrawledPage(
   signal?: AbortSignal
 ) {
   const { tab, item, report, dialogWatch } = visit;
-  signal?.throwIfAborted();
-  await rejectOnAbort(() => dialogWatch.ready(), signal);
+  await rejectOnAbort(() => dialogWatch.ready(params.smartSettle ? tab.trackPendingWork() : undefined), signal);
   const outcome = await rejectOnAbort(() => dialogWatch.guard(measure('page.navigate', () => tab.navigate(item.url, { waitUntil: params.waitUntil }))), signal);
   if (outcome === 'download') {
     report.status = 'skipped';
     report.skipReason = 'The URL started a file download instead of loading a document, so there was no page to audit.';
     return null;
   }
-  if (params.waitAfterNavigationMs > 0)
-    await rejectOnAbort(() => dialogWatch.guard(measure('page.ready', () => tab.waitForTimeout(params.waitAfterNavigationMs), true)), signal);
+  if (params.waitAfterNavigationMs > 0) {
+    const settle = () => params.smartSettle ? tab.waitForIdle(params.waitAfterNavigationMs) : tab.waitForTimeout(params.waitAfterNavigationMs);
+    await rejectOnAbort(() => dialogWatch.guard(measure('page.ready', settle, true)), signal);
+  }
 
   const reachedUrl = tab.url();
   if (!scope.admit(reachedUrl))
@@ -630,10 +632,15 @@ const auditSite = defineTabTool({
     inputSchema: auditSiteSchema,
     type: 'destructive',
   },
-  handle: async (tab, params, response, signal) => {
+  handle: async (tab, input, response, signal) => {
     signal?.throwIfAborted();
-    assertRuleOptionsValid(axeScanOptions(params));
     const context = response.context;
+    const params = {
+      ...input,
+      waitAfterNavigationMs: input.waitAfterNavigationMs ?? defaultSettleMs,
+      smartSettle: input.waitAfterNavigationMs === undefined && context.ownsBrowser,
+    };
+    assertRuleOptionsValid(axeScanOptions(params));
     const reportPath = await reserveReportPath(context, response, params.reportFile, 'audit-site');
     const scanStartedAt = Date.now();
     const startUrl = resolveStartUrl(params, tab.url());
@@ -685,6 +692,7 @@ const auditSite = defineTabTool({
           ...axeReportOptions(params),
           waitUntil: params.waitUntil,
           waitAfterNavigationMs: params.waitAfterNavigationMs,
+          smartSettle: params.smartSettle,
           concurrency: params.concurrency,
         },
         startedAt: new Date(scanStartedAt).toISOString(),

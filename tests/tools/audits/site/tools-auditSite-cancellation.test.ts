@@ -50,9 +50,9 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
   });
 
   it('cancels pending work at any crawl step without closing caller tabs or publishing a report', async () => {
-    const step = fc.constantFrom('init', 'cookie', 'navigate', 'settle', 'read', 'axe');
+    const step = fc.constantFrom('init', 'cookie', 'track', 'navigate', 'settle', 'idle', 'read', 'axe');
     await fc.assert(fc.asyncProperty(step, fc.nat(4), async (stage, siblings) => {
-      const { context, response, crawlTab, cookiesMock } = createHarness({});
+      const { context, response, crawlTab, cookiesMock } = createHarness({}, { ownsBrowser: stage === 'track' || stage === 'idle' });
       const tabs = context.tabs();
       const caller = context.currentTabOrDie();
       tabs.unshift(...Array.from({ length: siblings }, () => ({ page: { url: () => 'about:blank' } })));
@@ -65,17 +65,17 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
       const scan = mockCleanScan();
       scan.mockClear();
       const stages = { init: crawlTab.page.addInitScript, cookie: cookiesMock, navigate: crawlTab.navigate,
-        settle: crawlTab.waitForTimeout, read: crawlTab.page.evaluate, axe: scan };
+        track: crawlTab.trackPendingWork, settle: crawlTab.waitForTimeout, idle: crawlTab.waitForIdle, read: crawlTab.page.evaluate, axe: scan };
       stages[stage].mockImplementationOnce(stop);
       await expect(auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal))
           .rejects.toThrow('cancel crawl');
       expect(scan).toHaveBeenCalledTimes(stage === 'axe' ? 1 : 0);
-      if (stage === 'init')
+      if (stage === 'init' || stage === 'track')
         expect(crawlTab.navigate).not.toHaveBeenCalled();
       expect(context.tabs()).toEqual(original);
       expect(context.selectTab).toHaveBeenLastCalledWith(original.indexOf(caller));
       expect(writeFileSpy).not.toHaveBeenCalled();
-    }), { examples: [['init', 0], ['cookie', 2], ['navigate', 0], ['settle', 0], ['read', 1], ['axe', 3]], numRuns: 24 });
+    }), { examples: [['init', 0], ['cookie', 2], ['track', 0], ['navigate', 0], ['settle', 0], ['idle', 1], ['read', 1], ['axe', 3]], numRuns: 24 });
   });
 
   it('reserves an explicit report before opening the crawl tab', async () => {

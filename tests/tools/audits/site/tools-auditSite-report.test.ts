@@ -67,14 +67,36 @@ describe('audit_site scan results and report', () => {
     expect(report.metadata.options.disableRules).toEqual(['color-contrast']);
   });
 
+  it.each([
+    { ownsBrowser: true, waitAfterNavigationMs: undefined, smartSettle: true },
+    { ownsBrowser: true, waitAfterNavigationMs: 250, smartSettle: false },
+    { ownsBrowser: false, waitAfterNavigationMs: undefined, smartSettle: false },
+  ])('selects the crawl wait for %o', async ({ ownsBrowser, waitAfterNavigationMs, smartSettle }) => {
+    mockCleanScan();
+    const { crawlTab, report } = await runReport({}, { waitAfterNavigationMs }, { ownsBrowser });
+    expect(report.metadata.options).toMatchObject({ waitAfterNavigationMs: 250, smartSettle });
+    if (smartSettle) {
+      expect(crawlTab.trackPendingWork).toHaveBeenCalledBefore(crawlTab.navigate);
+      expect(crawlTab.waitForIdle).toHaveBeenCalledWith(250);
+      expect(crawlTab.waitForIdle).toHaveBeenCalledBefore(crawlTab.page.evaluate);
+      expect(crawlTab.waitForTimeout).not.toHaveBeenCalled();
+    } else {
+      expect(crawlTab.trackPendingWork).not.toHaveBeenCalled();
+      expect(crawlTab.waitForIdle).not.toHaveBeenCalled();
+      expect(crawlTab.waitForTimeout).toHaveBeenCalledWith(250);
+    }
+  });
+
   it('records early navigation on every page and does not schedule a zero-length delay', async () => {
     mockCleanScan();
     const root = 'https://example.com/';
     const { crawlTab, report, response } = await runReport({ [root]: [root + 'about'] }, {
       waitUntil: 'domcontentloaded', waitAfterNavigationMs: 0, maxDepth: 1, maxPages: 2,
-    });
+    }, { ownsBrowser: true });
     expect(crawlTab.navigate.mock.calls).toEqual([root, root + 'about'].map(url => [url, { waitUntil: 'domcontentloaded' }]));
     expect(crawlTab.waitForTimeout).not.toHaveBeenCalled();
+    expect(crawlTab.trackPendingWork).not.toHaveBeenCalled();
+    expect(crawlTab.waitForIdle).not.toHaveBeenCalled();
     expect(response.result()).toContain('Late content and links may be missing');
     expect(report.metadata.options).toMatchObject({ waitUntil: 'domcontentloaded', waitAfterNavigationMs: 0 });
   });

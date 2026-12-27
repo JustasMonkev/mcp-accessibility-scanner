@@ -225,6 +225,7 @@ export class Context {
   hasPendingDownloads(): boolean { return this._pendingDownloads.size > 0; }
   hasTool(name: string): boolean { return this.tools.some(tool => tool.schema.name === name); }
   disconnectsOnClose(): boolean { return !!this._browserContextFactory.disconnectsOnClose; }
+  get ownsBrowser(): boolean { return this._browserContextFactory.ownsBrowser === true; }
   sharesExternalBrowserContext(): boolean { return !!this._browserContextFactory.sharedContext; }
   private _answersDialog(name: string): boolean { return this.modalStateTools.some(tool => tool.schema.name === name && tool.clearsModalState === 'dialog'); }
 
@@ -735,8 +736,8 @@ export class Context {
   private async _setupBrowserContext(): Promise<ContextHandle> {
     if (this._closeBrowserContextPromise)
       throw new Error('Another browser context is being closed.');
-    assertNetworkPolicySupported(this.config, this._browserContextFactory.ownsBrowser === true);
-    if (this.config.timeouts.smartSettle && !this._browserContextFactory.ownsBrowser)
+    assertNetworkPolicySupported(this.config, this.ownsBrowser);
+    if (this.config.timeouts.smartSettle && !this.ownsBrowser)
       throw new Error(smartSettleUnsupported);
     const result = await measure('browser.initialize', () => this._browserContextFactory.createContext(this._clientInfo, this._abortController.signal, { browserSession: this.options.browserSession }));
     const closingGroup = idleGroups.get(result.browserContext)?.closing;

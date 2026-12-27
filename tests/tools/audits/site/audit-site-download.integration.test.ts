@@ -28,6 +28,15 @@ import { closeAuditSuite, textOf } from '@tests/helpers/fixtures';
 
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+  if (pathname === '/late') {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><title>Late content</title><main></main><script>
+      onload = () => setTimeout(() => {
+        document.querySelector('main').innerHTML = '<button></button><a href="/landing">Continue</a>';
+      }, 120);
+    </script>`);
+    return;
+  }
   if (pathname === '/export.csv') {
     response.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="export.csv"' });
     response.end('a,b\n1,2\n');
@@ -69,6 +78,20 @@ async function auditProvided(urls: string[], reportFile: string) {
   expect(textOf(result)).not.toContain('Current tab was closed:');
   return JSON.parse(await fs.readFile(path.join(directory, reportFile), 'utf8'));
 }
+
+it('waits for a post-load timer before reading links and auditing the page by default', async () => {
+  const startUrl = `${origin}/late`;
+  const result = await client.callTool({ name: 'audit_site', arguments: {
+    startUrl, maxPages: 2, concurrency: 1, reportFile: 'late.json',
+  } });
+  expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  const report = JSON.parse(await fs.readFile(path.join(directory, 'late.json'), 'utf8'));
+  expect(report.metadata.options).toMatchObject({ smartSettle: true, waitAfterNavigationMs: 250 });
+  expect(report.pages).toMatchObject([
+    { auditedUrl: startUrl, summary: { byRuleId: { 'button-name': 1 } } },
+    { auditedUrl: `${origin}/landing`, discoveredFrom: startUrl },
+  ]);
+});
 
 it('skips a download on a reused crawl tab instead of auditing the previous document as that URL', async () => {
   const page = `${origin}/page`;

@@ -30,7 +30,7 @@ declare global {
 
 const frameChanges = ['frameattached', 'framedetached', 'framenavigated'] as const;
 // `key` names the tracker in the page. It is random, so a page the server did not instrument cannot pose as an idle one.
-const trackedContexts = new WeakMap<BrowserContext, { installed: Promise<void>; key: SettleTrackerKey; requests: Set<Request> }>();
+const trackers = new WeakMap<BrowserContext | Page, { installed: Promise<void>; key: SettleTrackerKey; requests: Set<Request> }>();
 // One action checks a frame at most twice at the same time. More unanswered checks mean the frame is stuck.
 const maxUnansweredChecks = 2;
 const unansweredChecks = new WeakMap<Frame, number>();
@@ -232,18 +232,18 @@ function trackPendingWork(key: string) {
   }) });
 }
 
-/** Must finish before the first page loads. Documents that already exist stay untracked and get the full delay. */
-export function installSettleTracker(browserContext: BrowserContext): Promise<void> {
-  let tracked = trackedContexts.get(browserContext);
+/** Install before navigation. A context-wide tracker already covers temporary crawl tabs. */
+export function installSettleTracker(target: BrowserContext | Page): Promise<void> {
+  let tracked = trackers.get(target) ?? ('context' in target ? trackers.get(target.context()) : undefined);
   if (!tracked) {
     const key: SettleTrackerKey = `__mcpAccessibilityScannerSettle_${randomUUID()}`;
     const requests = new Set<Request>();
     const finish = (request: Request) => { requests.delete(request); };
-    browserContext.on('request', request => { requests.add(request); });
-    browserContext.on('requestfinished', finish);
-    browserContext.on('requestfailed', finish);
-    tracked = { installed: browserContext.addInitScript(trackPendingWork, key).then(() => {}), key, requests };
-    trackedContexts.set(browserContext, tracked);
+    target.on('request', request => { requests.add(request); });
+    target.on('requestfinished', finish);
+    target.on('requestfailed', finish);
+    tracked = { installed: target.addInitScript(trackPendingWork, key).then(() => {}), key, requests };
+    trackers.set(target, tracked);
   }
   return tracked.installed;
 }
@@ -271,7 +271,7 @@ async function checkFrame(frame: Frame, key: SettleTrackerKey, budgetMs: number)
  * no request is pending, including requests that started before the current action.
  */
 export async function isPageIdle(page: Page, budgetMs: number): Promise<boolean> {
-  const tracked = trackedContexts.get(page.context());
+  const tracked = trackers.get(page) ?? trackers.get(page.context());
   if (!tracked)
     return false;
   const { key, requests } = tracked;
