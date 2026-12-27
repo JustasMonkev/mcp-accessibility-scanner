@@ -17,7 +17,7 @@
         "@rubensworks/saxes": "6.0.1",
         "axe-core": "4.14.0",
         "commander": "15.0.0",
-        "fast-re2": "2.0.0",
+        "fast-re2": "2.1.0",
         "playwright-core": "1.66.0",
         "ws": "8.23.0",
         "zod": "4.6.7",
@@ -458,7 +458,7 @@
 
     "fast-levenshtein": ["fast-levenshtein@2.0.6", "", {}, "sha512-DCXu6Ifhqcks7TZKY3Hxp3y6qphY5SJZmrWMDrKcERSOXWQdMhU9Ig/PYrzyw/ul9jOIyh0N4M0tbC5hodg8dw=="],
 
-    "fast-re2": ["fast-re2@2.0.0", "", {}, "sha512-R8B3rdzAWt66y4GZ4dgxCOGw/H1iJzIGyPsifkga/+gebaNOgWAF9y9LE2IL9qf+GaW8oTbasEI4IxShdB/ryQ=="],
+    "fast-re2": ["fast-re2@2.1.0", "", {}, "sha512-UtiB+UNd+3Y2kFHXOBb0meSnYZV0xfqd0c8fxgyvnFndJ9DcY8567xS02YKh18w3R1w8kgIysGjyk8Tbh4iPnQ=="],
 
     "fd-package-json": ["fd-package-json@2.0.0", "", { "dependencies": { "walk-up-path": "^4.0.0" } }, "sha512-jKmm9YtsNXN789RS/0mSzOC1NUq9mkVd65vbSSVsKdjGvYXBuE4oWe2QOEoFeRmJg+lPuZxpmrfFclNhoRMneQ=="],
 
