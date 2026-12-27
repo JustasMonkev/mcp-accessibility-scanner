@@ -303,18 +303,27 @@ async function injectAxeIntoFrames(page: Page, include: readonly string[], exclu
 async function runAxeInPage({ context, options }: { context: axe.ElementContext | null; options: axe.RunOptions }) {
   if (!window.axe)
     throw new Error('axe-core is not loaded in this frame.');
+  // Axe otherwise keeps only the first incomplete node, hiding additional frame failures.
+  const includeIncomplete = options.resultTypes?.includes('incomplete');
+  if (!includeIncomplete && window.frames.length)
+    options.resultTypes = ['violations', 'incomplete'];
   const results = await window.axe.run(context ?? document, options);
+  // Only execution errors carry check data. Installation misses are already reported by URL.
+  const failedFrames = results.incomplete.find(rule => rule.id === 'frame-tested')?.nodes
+      .filter(node => node.all.some(check => check.id === 'frame-tested' && check.data))
+      .map(node => node.target);
   const stringify = window.JSON?.stringify;
   const useJson = !('toJSON' in Array.prototype) && typeof stringify === 'function'
     && /^function stringify\(\)\s*\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(stringify));
-  const findings = (rules: axe.Result[]) => rules.map(({ id, impact, tags, help, helpUrl, description, nodes }) => {
-    const projected: AxeNode[] = nodes.map(({ target, html, failureSummary }) => ({ target, html, failureSummary: failureSummary ?? null }));
+  const findings = (rules: axe.Result[], details = true) => rules.map(({ id, impact, tags, help, helpUrl, description, nodes }) => {
+    const projected: AxeNode[] = details ? nodes.map(({ target, html, failureSummary }) => ({ target, html, failureSummary: failureSummary ?? null })) : [];
     return { id, impact, tags, help, helpUrl, description, nodes: useJson ? stringify(projected) : projected };
   });
   return {
     url: results.url,
+    failedFrames,
     violations: findings(results.violations),
-    incomplete: findings(results.incomplete),
+    incomplete: findings(results.incomplete, includeIncomplete),
     passes: results.passes.length,
     inapplicable: results.inapplicable.length,
   };
@@ -336,7 +345,9 @@ export async function runAxeScan(page: Page, options: AxeScanOptions = {}): Prom
 
   const context = include.length || exclude.length ? { include: [...include], exclude: [...exclude] } : null;
   const unscannedFrames = await measure('axe.inject', () => injectAxeIntoFrames(page, include, exclude), true);
-  const results = await measure('axe.execute', () => page.evaluate(runAxeInPage, { context, options: axeOptions }), true);
+  const { failedFrames, ...results } = await measure('axe.execute', () => page.evaluate(runAxeInPage, { context, options: axeOptions }), true);
+  for (const target of failedFrames ?? [])
+    unscannedFrames.push(`Axe execution failed at ${truncateDataUrls(JSON.stringify(target)).slice(0, 2048)}`);
   const decode = (list: typeof results.violations): AxeViolation[] =>
     list.map(rule => ({ ...rule, nodes: typeof rule.nodes === 'string' ? JSON.parse(rule.nodes) as AxeNode[] : rule.nodes }));
   const ruleWarning = !rules.length && !results.violations.length && !results.incomplete.length && !results.passes && !results.inapplicable
@@ -351,8 +362,8 @@ export function unscannedFrameLines(frames: readonly string[], options: { unit?:
   return [
     ...(options.unit ? [] : ['']),
     options.unit
-      ? `WARNING: Axe could not be installed in frames on ${frames.length} ${options.unit}; their contents were not scanned and contribute no findings below.`
-      : `WARNING: Axe could not be installed in ${frames.length} frame(s), whose contents were not scanned and contribute no findings above:`,
+      ? `WARNING: Axe could not scan frames on ${frames.length} ${options.unit}; their contents contribute no findings below.`
+      : `WARNING: Axe could not scan ${frames.length} frame(s); their contents contribute no findings above:`,
     ...frames.slice(0, options.maxEntries ?? frames.length).map(frame => `- ${frame}`),
     ...(options.trailingLines ?? ['A frame that is still loading may succeed on a re-run; one that consistently fails must be audited on its own.']),
   ];

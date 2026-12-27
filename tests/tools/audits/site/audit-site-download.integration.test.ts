@@ -28,6 +28,18 @@ import { closeAuditSuite, textOf } from '@tests/helpers/fixtures';
 
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+  if (pathname === '/frame-timeout') {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    // Accept Axe's ping, drop its start message, and shorten only the frame response deadline.
+    const child = `<script>addEventListener('message', event => {
+      if (String(event.data).includes('axe.start')) event.stopImmediatePropagation();
+    });</script>`;
+    response.end(`<!doctype html><title>Frame timeout</title><script>
+      const schedule = window.setTimeout;
+      window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 60000 ? 0 : delay, ...args);
+    </script><iframe id="first" srcdoc="${child}"></iframe><iframe id="second" srcdoc="${child}"></iframe>`);
+    return;
+  }
   if (pathname === '/late') {
     response.writeHead(200, { 'content-type': 'text/html' });
     response.end(`<!doctype html><title>Late content</title><main></main><script>
@@ -91,6 +103,19 @@ it('waits for a post-load timer before reading links and auditing the page by de
     { auditedUrl: startUrl, summary: { byRuleId: { 'button-name': 1 } } },
     { auditedUrl: `${origin}/landing`, discoveredFrom: startUrl },
   ]);
+});
+
+it('reports every timed-out child frame even when incomplete findings are suppressed', async () => {
+  const url = `${origin}/frame-timeout`;
+  const result = await client.callTool({ name: 'audit_site', arguments: {
+    strategy: 'provided', urls: [url], violationsTag: ['best-practice'], includeIncomplete: false, reportFile: 'frames.json',
+  } });
+  expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+  const report = JSON.parse(await fs.readFile(path.join(directory, 'frames.json'), 'utf8'));
+  const unscannedFrames = ['Axe execution failed at ["#first"]', 'Axe execution failed at ["#second"]'];
+  expect(report.pages[0]).toMatchObject({ status: 'scanned', incomplete: [], unscannedFrames });
+  expect(result.structuredContent).toMatchObject({ pagesWithUnscannedFrames: [{ url, unscannedFrames }] });
+  expect(textOf(result)).toContain('WARNING: Axe could not scan frames on 1 page(s)');
 });
 
 it('skips a download on a reused crawl tab instead of auditing the previous document as that URL', async () => {

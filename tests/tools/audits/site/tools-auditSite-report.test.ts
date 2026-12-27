@@ -31,14 +31,14 @@ describe('audit_site scan results and report', () => {
       unscannedFrames: page.url() === 'https://example.com/embedded' ? ['https://widget.example/embed'] : [],
     }));
     const partial = await runReport({ 'https://example.com/': ['https://example.com/embedded'], 'https://example.com/embedded': [] }, { maxPages: 5, maxDepth: 1, sameOriginOnly: false });
-    expect(partial.response.result()).toContain('WARNING: Axe could not be installed in frames on 1 page(s)');
+    expect(partial.response.result()).toContain('WARNING: Axe could not scan frames on 1 page(s)');
     expect(partial.response.result()).toContain('- https://example.com/embedded: https://widget.example/embed');
     expect(partial.report.pages.find((page: any) => page.url === 'https://example.com/embedded').unscannedFrames).toEqual(['https://widget.example/embed']);
     expect(partial.response.structuredContent()!.pagesWithUnscannedFrames).toEqual([{ url: 'https://example.com/embedded', unscannedFrames: ['https://widget.example/embed'] }]);
 
     mockCleanScan();
     const clean = await runReport({ 'https://example.com/': [] });
-    expect(clean.response.result()).not.toContain('could not be installed');
+    expect(clean.response.result()).not.toContain('could not scan');
     expect(clean.response.structuredContent()!.pagesWithUnscannedFrames).toEqual([]);
   });
 
