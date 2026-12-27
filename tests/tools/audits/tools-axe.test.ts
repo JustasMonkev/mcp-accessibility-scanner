@@ -242,12 +242,13 @@ describe('axe helpers', () => {
     await expect(runAxeScan(untouched, { rules: ['nope'], include: ['#content'] })).rejects.toThrow(/Unknown Axe rule id/);
   });
 
-  it('pins axe-core version and documents matching Playwright codegen pin', async () => {
+  it('pins the fast-axe-core alias and documents matching Playwright codegen pin', async () => {
     const [ownPackage, installedAxeCore] = await Promise.all([
       import('../../../package.json', { with: { type: 'json' } }),
       import('axe-core/package.json', { with: { type: 'json' } }),
     ]);
-    expect(ownPackage.default.dependencies['axe-core']).toBe(installedAxeCore.default.version);
+    expect(installedAxeCore.default.name).toBe('@justasmonkev/fast-axe-core');
+    expect(ownPackage.default.dependencies['axe-core']).toBe(`npm:${installedAxeCore.default.name}@${installedAxeCore.default.version}`);
 
     const playwrightPin = ownPackage.default.dependencies['playwright-core'];
     for (const file of ['../../../README.md', '../../../SKILL.md']) {

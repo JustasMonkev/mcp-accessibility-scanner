@@ -21,7 +21,7 @@ import { errorMessage, logUnhandledError } from '@/utils/log';
 import { isToolBlocked } from '@/mcp/server';
 import { truncateDataUrls } from '@/utils/dataUrl';
 import { safeIsoTimestampForFileName, truncateToUtf8Bytes, truncateWithMarker } from '@/utils/fileUtils';
-import { isPageIdle } from '@/browser/smartSettle';
+import { installSettleTracker, isPageIdle } from '@/browser/smartSettle';
 import { rejectAfterTimeout, settleWithin, sleep } from '@/utils/timeout';
 import type { FullConfig } from '@/config';
 
@@ -598,6 +598,19 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     ++this._ariaSnapshotGeneration;
     this._lastAriaSnapshot = snapshot;
     return snapshot;
+  }
+
+  async trackPendingWork() {
+    await installSettleTracker(this.page).catch(logUnhandledError);
+  }
+
+  async waitForIdle(budgetMs: number) {
+    const deadline = performance.now() + budgetMs;
+    if (await isPageIdle(this.page, budgetMs))
+      return;
+    const remaining = deadline - performance.now();
+    if (remaining > 0)
+      await this.waitForTimeout(remaining);
   }
 
   async waitForTimeout(time: number) {

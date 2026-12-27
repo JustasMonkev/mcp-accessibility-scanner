@@ -34,6 +34,7 @@ export function createHarness(
     remoteEndpoint?: string;
     cdpEndpoint?: string;
     sharedContext?: boolean;
+    ownsBrowser?: boolean;
     requestContext?: any;
     cookiesForUrl?: (url: string) => FixtureCookie[];
     navigationFailsFor?: (url: string) => boolean;
@@ -114,6 +115,8 @@ export function createHarness(
         throw new Error(`Timeout 60000ms exceeded navigating to ${url}`);
     }),
     waitForTimeout: vi.fn(async () => undefined),
+    trackPendingWork: vi.fn(async () => undefined),
+    waitForIdle: vi.fn(async () => undefined),
     modalStates: vi.fn(() => []),
     on: vi.fn(modalEvents.on.bind(modalEvents)),
     off: vi.fn(modalEvents.off.bind(modalEvents)),
@@ -140,6 +143,7 @@ export function createHarness(
 
   const tabs: any[] = [originalTab];
   const context = {
+    ownsBrowser: options?.ownsBrowser ?? false,
     currentTabOrDie: vi.fn(() => originalTab),
     tabs: vi.fn(() => tabs),
     _tabs: tabs,

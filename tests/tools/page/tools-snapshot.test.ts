@@ -428,12 +428,12 @@ describe('Snapshot Tools', () => {
         ...scanResult([]), unscannedFrames: ['https://widget.example/embed', 'about:blank (name="promo")'],
       });
       const warned = await scanText();
-      expect(warned).toContain('WARNING: Axe could not be installed in 2 frame(s)');
+      expect(warned).toContain('WARNING: Axe could not scan 2 frame(s)');
       expect(warned).toContain('- https://widget.example/embed');
       expect(warned).toContain('- about:blank (name="promo")');
 
       spy.mockResolvedValue(scanResult([]));
-      expect(await scanText()).not.toContain('could not be installed');
+      expect(await scanText()).not.toContain('could not scan');
     });
 
     it('reports rule ids, truncated node notices, and includeIncomplete handling', async () => {
