@@ -153,9 +153,11 @@ async function drawAnnotations(page: Page, layerId: string, marks: AnnotationMar
 }
 
 function compileRegex(source: string): { regex: RE2; display: string } {
-  const literal = /^\/(.*)\/([a-z]*)$/.exec(source);
-  const pattern = literal ? literal[1] : source;
-  const flags = literal ? literal[2].replace(/g/g, '') : '';
+  // RE2 ignores flags it does not know, so check them here: in a path such as /api/users the last segment is not flags.
+  const literal = /^\/(.*)\/([dgimsuy]*)$/.exec(source);
+  const isLiteral = literal && new Set(literal[2]).size === literal[2].length;
+  const pattern = isLiteral ? literal[1] : source;
+  const flags = isLiteral ? literal[2].replace('g', '') : '';
   return { regex: new RE2(pattern, flags), display: `/${pattern}/${flags}` };
 }
 
