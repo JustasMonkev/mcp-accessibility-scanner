@@ -214,6 +214,16 @@ describe('Snapshot Tools', () => {
         expected: 'Found 3 matches for /-/y:\n\n- main:\n  - link\n- button\n- link',
       },
       {
+        name: 'searches for a whole path whose last segment is not a set of flags',
+        snapshot: ['- link "/api/users"', '- link "/api/orders"'], params: { regex: '/api/users' },
+        expected: 'Found 1 match for //api/users/:\n\n- link "/api/users"\n- link "/api/orders"',
+      },
+      {
+        name: 'does not read repeated flag letters as flags',
+        snapshot: ['- link "/api/miss"', '- link "/api/orders"'], params: { regex: '/api/miss' },
+        expected: 'Found 1 match for //api/miss/:\n\n- link "/api/miss"\n- link "/api/orders"',
+      },
+      {
         name: 'keeps singular match message unchanged with limit',
         snapshot: ['- button "Submit"'], params: { text: 'Submit', maxResults: 1 },
         expected: 'Found 1 match for "Submit":\n\n- button "Submit"',
