@@ -28,7 +28,17 @@ export default [
     handle: async (tab, params, response) => {
       response.setIncludeSnapshot();
       response.addCode(`await page.keyboard.press(${javascript.quote(params.key)});`);
-      await tab.waitForCompletion(() => tab.page.keyboard.press(params.key));
+      await tab.waitForCompletion(async () => {
+        const { keyboard } = tab.page;
+        try {
+          await keyboard.press(params.key);
+        } catch (error) {
+          // Playwright before 1.67 leaves the keys ahead of an unknown key held down (microsoft/playwright#45030).
+          for (const heldKey of params.key.split('+').slice(0, -1).reverse())
+            await keyboard.up(heldKey).catch(() => {});
+          throw error;
+        }
+      });
     },
   }),
   defineTabTool({

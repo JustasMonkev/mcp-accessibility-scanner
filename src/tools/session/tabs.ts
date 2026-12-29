@@ -53,7 +53,7 @@ export default [
       if (params.isolatedContext !== undefined && params.isolatedContext !== 'default')
         throw new Error(`isolatedContext "${params.isolatedContext}" is not supported. Call browser_session_open and pass the returned browserSessionId to browser_tabs and every later browser tool call to use a separate browser context.`);
       if (params.action === 'list' || params.action === 'new') {
-        await (params.action === 'list' ? context.ensureTab(signal) : context.newTab());
+        await (params.action === 'list' ? context.attachForTabListing(signal) : context.newTab());
         response.setIncludeTabs();
         return;
       }

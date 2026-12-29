@@ -95,3 +95,27 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
   }
   expect(found).toEqual([]);
 });
+
+it(`releases the keys of a shortcut that ends in an unknown key (${browserName}, #503)`, async () => {
+  const browser = await playwright[browserName].launch();
+  onTestFinished(() => browser.close());
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.setContent(`<input><script>
+    window.recorded = [];
+    addEventListener('keydown', event => window.recorded.push([event.key, event.shiftKey, event.altKey]));
+  </script>`);
+  await page.focus('input');
+  const backend = new BrowserServerBackend(await resolveConfig({ timeouts: { settle: 50 } }), {
+    createContext: async () => ({ browserContext: context, close: async () => context.close() }),
+  });
+  onTestFinished(() => backend.serverClosed());
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  await backend.callTool('browser_tabs', { action: 'list' });
+
+  const failed = await backend.callTool('browser_press_key', { key: 'Shift+Alt+NotARealKey' });
+  expect(failed.isError).toBe(true);
+  expect(JSON.stringify(failed.content)).toContain('Unknown key');
+  await backend.callTool('browser_press_key', { key: 'a' });
+  expect((await page.evaluate(() => (window as any).recorded)).at(-1)).toEqual(['a', false, false]);
+});
