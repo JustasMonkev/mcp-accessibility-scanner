@@ -66,6 +66,7 @@ const defaultNavigationTimeoutMs = 60000;
 const errorPageCommitTimeoutMs = 250;
 const fallbackOperationTimeoutMs = 5000;
 const pageDefaultTimeouts = new WeakMap<Page, number>();
+const maxSnapshotTimeoutReserveMs = 500;
 const maxRetainedRequests = 200;
 const maxCurrentPageRequests = 200;
 const maxRetainedConsoleMessages = 200;
@@ -592,7 +593,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   private async _captureAriaSnapshot(capture = { valid: true }, boxes?: boolean): Promise<string> {
     const pageGeneration = this._pageGeneration;
-    const snapshot = await this.page.ariaSnapshot({ mode: 'ai', boxes });
+    // A lazy iframe that has not started loading blocks Playwright 1.66 until its timeout, which then returns the rest of the page.
+    // Time out before captureSnapshot() gives up, so that this partial snapshot is not lost.
+    const budgetMs = this.operationTimeout();
+    const timeout = budgetMs - Math.min(maxSnapshotTimeoutReserveMs, budgetMs / 10);
+    const snapshot = await this.page.ariaSnapshot({ mode: 'ai', boxes, timeout });
     if (!capture.valid || pageGeneration !== this._pageGeneration)
       throw new StaleAriaSnapshotError(staleSnapshotMessage);
     ++this._ariaSnapshotGeneration;

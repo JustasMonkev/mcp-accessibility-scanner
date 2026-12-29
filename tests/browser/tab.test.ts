@@ -518,7 +518,7 @@ describe('Tab', () => {
 
       const first = await tab.captureSnapshot(boxes);
       expect(first).toMatchObject({ url: 'https://example.com', title: 'Example Page', ariaSnapshot: aria });
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes });
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes, timeout: 5500 });
       expect(first.consoleMessages).toHaveLength(1);
       expect((await tab.captureSnapshot()).consoleMessages).toHaveLength(0);
     });
@@ -678,7 +678,7 @@ describe('Tab', () => {
       expect(locators).toHaveLength(2);
       expect(mockPage.locator).toHaveBeenCalledWith('aria-ref=1');
       expect(mockPage.locator).toHaveBeenCalledWith('aria-ref=2');
-      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined });
+      expect(mockPage.ariaSnapshot).toHaveBeenCalledWith({ mode: 'ai', boxes: undefined, timeout: 5500 });
     });
 
     it.each([
