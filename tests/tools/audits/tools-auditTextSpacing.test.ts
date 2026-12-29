@@ -387,6 +387,14 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
         }), { numRuns: 7, examples: [['auto', 24], ['max-height', 40], ['height', 30]] });
   });
 
+  it('measures and names clipped text in an attached Chromium without checkVisibility and Map.groupBy', async () => {
+    const { result, page } = await measure('<script>delete Element.prototype.checkVisibility; delete Map.groupBy;</script>' +
+      '<p>one</p><p style="visibility:hidden">hidden</p><p style="width:80px;height:18px;overflow:hidden">Clipped words here for sure</p>', { keepPage: true });
+    onTestFinished(() => page.close());
+    expect(result.measured).toBe(2);
+    expect(result.clipped.map(clip => clip.selector)).toEqual(['body > p:nth-of-type(3)']);
+  });
+
   it('counts all overlaps but only materializes the requested number of details per frame', async () => {
     const { result } = await measure('<style>span { position:absolute; top:0; font:20px/1 monospace }</style>' +
       '<span style="left:0">XXXXXXXXXX</span><span style="left:10ch">XXXXXXXXXX</span><span style="left:20ch">XXXXXXXXXX</span>', { maxOverlaps: 1 });
