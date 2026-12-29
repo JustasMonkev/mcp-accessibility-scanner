@@ -468,13 +468,13 @@ function parseArgs(argv) {
   return parsed;
 }
 
-// A missing or non-numeric count would otherwise reach the sampling loop as NaN,
+// A non-numeric count would otherwise reach the sampling loop as NaN,
 // collect no samples, and crash while formatting undefined statistics - after
 // the fixture server and the browser have already started.
 function wholeNumber(value, flag, minimum) {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < minimum)
-    throw new Error(`${flag} needs an integer >= ${minimum}, got: ${value ?? '(nothing)'}`);
+    throw new Error(`${flag} needs an integer >= ${minimum}, got: ${value}`);
   return parsed;
 }
 

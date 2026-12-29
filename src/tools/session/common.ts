@@ -59,8 +59,7 @@ export default [
       }),
     },
     handle: async (tab, params, response) => {
-      const { colorScheme, contrast, forcedColors, media, reducedMotion } = params;
-      const options: EmulateMediaOptions = Object.fromEntries(Object.entries({ colorScheme, contrast, forcedColors, media, reducedMotion }).filter(([, value]) => value !== undefined));
+      const options: EmulateMediaOptions = Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
       if (!Object.keys(options).length) {
         response.addError('Specify at least one media feature to emulate.');
         return;

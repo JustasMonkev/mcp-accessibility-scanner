@@ -64,7 +64,7 @@ const defaultConfig: FullConfig = {
     launchOptions: { channel: 'chrome', headless: os.platform() === 'linux' && !process.env.DISPLAY },
     contextOptions: { viewport: null },
   },
-  network: { allowedOrigins: undefined, blockedOrigins: undefined },
+  network: {},
   server: {},
   saveTrace: false,
   tabGroup: true,

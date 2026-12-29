@@ -106,7 +106,7 @@ export default [
       })),
     },
     handle: async (tab, params, response) => {
-      const { locator, code: locatorSource } = await resolveLocator(tab, { ref: params.ref, element: params.element });
+      const { locator, code: locatorSource } = await resolveLocator(tab, params);
       const isCheckable = params.type === 'checkbox' || params.type === 'radio';
       const value = isCheckable ? await locator.isChecked() : await locator.inputValue();
       const expected = isCheckable ? params.value === 'true' : params.value;

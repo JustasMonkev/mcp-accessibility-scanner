@@ -158,10 +158,10 @@ export const pages = new Map([
 ]);
 
 /** A string with many embedded data URLs, for the string-processing micro benchmark. */
-export function dataUrlHeavyText(repeat = 400) {
+export function dataUrlHeavyText() {
   const payload = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'.repeat(4);
   const lines = [];
-  for (let index = 0; index < repeat; index++) {
+  for (let index = 0; index < 400; index++) {
     lines.push(`- img "Thumb ${index}" [ref=e${index}]:`);
     lines.push(`  - /url: data:image/gif;base64,${payload}`);
     lines.push(`- text: plain aria node ${index} with no url at all`);
@@ -172,9 +172,9 @@ export function dataUrlHeavyText(repeat = 400) {
 }
 
 /** A large aria snapshot with no data URLs at all - the common case. */
-export function plainSnapshotText(repeat = 2000) {
+export function plainSnapshotText() {
   const lines = [];
-  for (let index = 0; index < repeat; index++) {
+  for (let index = 0; index < 2000; index++) {
     lines.push(`- listitem [ref=e${index}]:`);
     lines.push(`  - link "Item ${index} link" [ref=e${index}a]: /page-${index % 12}.html`);
     lines.push(`  - button "Action ${index}" [ref=e${index}b]`);

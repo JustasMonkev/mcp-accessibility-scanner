@@ -31,7 +31,6 @@ declare module 'playwright-core/lib/coreBundle' {
     onclose?: (reason?: string) => void;
     send(message: object): void;
     close(): void;
-    closeAndWait(): Promise<void>;
   }
   interface CoreBundle {
     getUserAgent(): string;

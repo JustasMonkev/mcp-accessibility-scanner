@@ -106,7 +106,7 @@ export class Response {
   }
 
   addFileResourceLink(filePath: string, options?: { name?: string; title?: string; description?: string; mimeType?: string }) {
-    const link: ResourceLink = { type: 'resource_link', uri: pathToFileURL(filePath).toString(), name: options?.name ?? basename(filePath), ...options };
+    const link: ResourceLink = { type: 'resource_link', uri: pathToFileURL(filePath).toString(), name: basename(filePath), ...options };
     this._resourceLinks.push(link);
     return link;
   }

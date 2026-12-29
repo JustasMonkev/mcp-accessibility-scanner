@@ -548,6 +548,6 @@ export class WebMCPObserver {
 
   private _schedule(): void {
     if (!this._controller.signal.aborted)
-      (this._timer = setTimeout(() => void this.refresh(), this._intervalMs)).unref?.();
+      (this._timer = setTimeout(() => void this.refresh(), this._intervalMs)).unref();
   }
 }
