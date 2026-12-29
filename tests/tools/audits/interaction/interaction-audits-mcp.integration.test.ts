@@ -24,7 +24,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
-import { closeAuditSuite, textOf } from '@tests/helpers/fixtures';
+import { closeAuditSuite, listenOnLoopback, textOf } from '@tests/helpers/fixtures';
 import { openBrowserSession } from '@tests/helpers/tool';
 
 const fixtureEvents = new Map<string, () => void>();
@@ -66,11 +66,7 @@ function waitForFixtureEvent(name: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Expected a TCP fixture server');
-  url = `http://127.0.0.1:${address.port}`;
+  url = `http://127.0.0.1:${await listenOnLoopback(server)}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'interaction-audits-mcp-'));
   const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
   client = new Client({ name: 'interaction-audits-test', version: '1' });

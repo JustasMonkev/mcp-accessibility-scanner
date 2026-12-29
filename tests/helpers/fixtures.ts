@@ -27,11 +27,15 @@ export async function makeTempDir(prefix = 'mcp-test-'): Promise<string> {
   return dir;
 }
 
-export async function startHttpServer(handler: http.RequestListener): Promise<{ server: http.Server; origin: string; port: number; close: () => Promise<void> }> {
-  const server = http.createServer(handler);
+export async function listenOnLoopback(server: http.Server): Promise<number> {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const { port } = server.address() as AddressInfo;
+  return (server.address() as AddressInfo).port;
+}
+
+export async function startHttpServer(handler: http.RequestListener): Promise<{ server: http.Server; origin: string; port: number; close: () => Promise<void> }> {
+  const server = http.createServer(handler);
+  const port = await listenOnLoopback(server);
   let closed = false;
   const close = async () => {
     if (closed)
