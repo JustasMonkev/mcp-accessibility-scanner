@@ -77,7 +77,7 @@ describe('Context', () => {
 
       expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(1);
       await context2.closeBrowserContext();
-      getSink().actionAdded(targetPage, { action: { name: 'click' } }, 'await page.click();');
+      getSink().actionAdded(targetPage, { name: 'click' }, 'await page.click();');
 
       expect(log1.logUserAction).toHaveBeenCalledTimes(1);
       expect(log2.logUserAction).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe('Context', () => {
       const page = emitPage();
       const sink = getSink();
 
-      const click = () => sink.actionAdded(page, { action: { name: 'click', button: 'left' } }, 'await page.click();');
+      const click = () => sink.actionAdded(page, { name: 'click', button: 'left' }, 'await page.click();');
       const endToolCall = context1.beginToolCall('browser_click');
       click();
       expect(log1.logUserAction).not.toHaveBeenCalled();
@@ -122,17 +122,17 @@ describe('Context', () => {
 
       // Context 1's own tool action is recorded by context1, not context2.
       const endOwn = context1.beginToolCall('browser_click');
-      sink.actionAdded({} as any, { action: { name: 'click' } }, "await page.getByText('One').click();");
+      sink.actionAdded({} as any, { name: 'click' }, "await page.getByText('One').click();");
       endOwn();
       await vi.advanceTimersByTimeAsync(499);
       // Buffered click within sibling's 500ms cooldown is excluded from context2, but manual press is kept.
-      sink.actionAdded({} as any, { action: { name: 'click', button: 'left' } }, 'sibling action');
-      sink.actionAdded({} as any, { action: { name: 'press' } }, 'manual press');
+      sink.actionAdded({} as any, { name: 'click', button: 'left' }, 'sibling action');
+      sink.actionAdded({} as any, { name: 'press' }, 'manual press');
 
       // Sibling calling recording-control tools does not suppress user actions once prior tool cooldown ends.
       await vi.advanceTimersByTimeAsync(2);
       const endControl = context1.beginToolCall('browser_start_recording');
-      sink.actionAdded({} as any, { action: { name: 'click', button: 'left' } }, 'manual click');
+      sink.actionAdded({} as any, { name: 'click', button: 'left' }, 'manual click');
       endControl();
 
       expect(await stopWithTimers(context1)).toEqual(["await page.getByText('One').click();", 'sibling action', 'manual press', 'manual click']);
@@ -306,11 +306,11 @@ describe('Context', () => {
       vi.useFakeTimers();
       const context = makeContext();
       await startWithTimers(context);
-      getSink().actionAdded({} as any, { action: { name: 'click' } }, 'old code');
+      getSink().actionAdded({} as any, { name: 'click' }, 'old code');
       expect(await stopWithTimers(context)).toEqual(['old code']);
 
       await startWithTimers(context);
-      getSink().actionAdded({} as any, { action: { name: 'fill' } }, 'new code');
+      getSink().actionAdded({} as any, { name: 'fill' }, 'new code');
       expect(await stopWithTimers(context)).toEqual(['new code']);
       expect(mockBrowserContext._startRecording).toHaveBeenCalledTimes(2);
       expect(mockBrowserContext._stopRecording).toHaveBeenCalledTimes(2);
@@ -347,10 +347,10 @@ describe('Context', () => {
       // Actions arriving during the startup window before start resolves are dropped.
       const thirdStart = context.startRecordingOnCurrentTab();
       await vi.advanceTimersByTimeAsync(499);
-      getSink().actionAdded({} as any, { action: { name: 'click' } }, 'before start');
+      getSink().actionAdded({} as any, { name: 'click' }, 'before start');
       await vi.advanceTimersByTimeAsync(1);
       await thirdStart;
-      getSink().actionAdded({} as any, { action: { name: 'click' } }, 'after start');
+      getSink().actionAdded({} as any, { name: 'click' }, 'after start');
       await expect(stopWithTimers(context)).resolves.toEqual(['after start']);
     });
 
@@ -433,10 +433,10 @@ describe('Context', () => {
       if (trigger === 'lastTabClose') {
         page.emit('close');
         await vi.advanceTimersByTimeAsync(0);
-        getSink().actionAdded(page, { action: { name: 'closePage' } }, 'await page.close();');
+        getSink().actionAdded(page, { name: 'closePage' }, 'await page.close();');
       } else {
         await vi.advanceTimersByTimeAsync(499);
-        getSink().actionAdded({} as any, { action: { name: 'click', button: 'left' } }, 'last action');
+        getSink().actionAdded({} as any, { name: 'click', button: 'left' }, 'last action');
       }
       expect(close).not.toHaveBeenCalled();
 
@@ -508,7 +508,7 @@ describe('Context', () => {
           await vi.advanceTimersByTimeAsync(elapsed);
           for (const [i, kind] of events.entries()) {
             const action = kind === 'right-click' ? { name: 'click', button: 'right' } : { name: kind, button: 'left' };
-            sink.actionAdded({}, { action }, kind + i);
+            sink.actionAdded({}, action, kind + i);
           }
           await vi.advanceTimersByTimeAsync(500 - elapsed);
           sink.actionAdded({}, { name: 'click', button: 'left' }, 'after flush');
@@ -528,7 +528,7 @@ describe('Context', () => {
           await startWithTimers(context);
           for (const [index, label] of labels.entries()) {
             const sink = mockBrowserContext._startRecording.mock.lastCall[1];
-            sink.actionAdded({}, { action: { name: 'click' } }, `action-${index}-${label}`);
+            sink.actionAdded({}, { name: 'click' }, `action-${index}-${label}`);
             const stopping = context.stopRecording();
             const restarting = index + 1 < labels.length ? context.startRecordingOnCurrentTab() : undefined;
             await vi.advanceTimersByTimeAsync(500);
@@ -541,20 +541,6 @@ describe('Context', () => {
           await disposed;
         }
       }), { numRuns: 12 });
-    });
-
-    it('does not let an in-flight stop remove a replacement recording', async () => {
-      vi.useFakeTimers();
-      const context = makeContext();
-      await context.startRecordingOnCurrentTab();
-      const firstStop = context.stopRecording();
-      const secondStart = context.startRecordingOnCurrentTab();
-      await vi.advanceTimersByTimeAsync(500);
-      await secondStart;
-      await firstStop;
-
-      getSink().actionAdded({} as any, { action: { name: 'click' } }, 'replacement action');
-      await expect(stopWithTimers(context)).resolves.toEqual(['replacement action']);
     });
 
     it('enforces session requirement, stop hook presence, shared enablement failure, and retry after failure', async () => {

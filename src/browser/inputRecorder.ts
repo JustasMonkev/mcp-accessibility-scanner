@@ -38,9 +38,9 @@ type RecorderHost = {
 };
 
 type RecorderSink = {
-  actionAdded: (page: Page, data: actions.Action | actions.ActionInContext, code: string) => void;
-  actionUpdated: (page: Page, data: actions.Action | actions.ActionInContext, code: string) => void;
-  signalAdded: (page: Page, data: actions.Signal | actions.SignalInContext, code: string) => void;
+  actionAdded: (page: Page, action: actions.Action, code: string) => void;
+  actionUpdated: (page: Page, action: actions.Action, code: string) => void;
+  signalAdded: (page: Page, signal: actions.Signal, code: string) => void;
 };
 
 type PlaywrightRecorderControl = {
@@ -134,10 +134,9 @@ class RecorderHub {
   }
 
   private readonly _sink: RecorderSink = {
-    actionAdded: (page, data, code) => {
+    actionAdded: (page, action, code) => {
       const sequence = ++this._actionSequence;
       this._lastActionSequence.set(page, sequence);
-      const action = 'action' in data ? data.action : data;
       const isAssertion = action.name.startsWith('assert');
       if (isAssertion)
         code = code.replace(/^(\s*)\/\/ ?/gm, '$1');
@@ -150,11 +149,10 @@ class RecorderHub {
             this._appendAction(target, page, code, sequence);
           });
     },
-    actionUpdated: (page, data, code) => {
+    actionUpdated: (page, action, code) => {
       const sequence = this._lastActionSequence.get(page);
       if (sequence === undefined)
         return;
-      const action = 'action' in data ? data.action : data;
       this._dispatch(true, true, recorder => recorder.logActionUpdated(page, action, code, sequence), (target, startSequence) => {
         const recorded = target.actions.findLast(candidate => candidate.sequence === sequence);
         if (recorded)
@@ -165,9 +163,8 @@ class RecorderHub {
           this._appendAction(target, page, code, sequence);
       });
     },
-    signalAdded: (page, data, code) => {
+    signalAdded: (page, signal, code) => {
       const sequence = this._lastActionSequence.get(page);
-      const signal = 'signal' in data ? data.signal : data;
       this._dispatch(true, true, recorder => recorder.logSignalAdded(page, signal, code, sequence), target => {
         const recorded = sequence === undefined ? undefined : target.actions.findLast(candidate => candidate.sequence === sequence);
         if (recorded && code)

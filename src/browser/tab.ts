@@ -40,8 +40,7 @@ export type TabOwner = {
   trackPendingDownload(promise: Promise<unknown>, filename?: string): void;
 };
 
-export const TabEvents = { modalState: 'modalState' } as const;
-type TabEventsInterface = { [TabEvents.modalState]: [modalState: ModalState] };
+type TabEventsInterface = { modalState: [modalState: ModalState] };
 export type ConsoleMessage = { type: ReturnType<PlaywrightConsoleMessage['type']> | undefined; text: string; toString(): string };
 
 type NavigationOptions = { returnOnDialog?: boolean; waitUntil?: 'load' | 'domcontentloaded' };
@@ -229,7 +228,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   setModalState(modalState: ModalState) {
     this._modalStates.push(modalState);
-    this.emit(TabEvents.modalState, modalState);
+    this.emit('modalState', modalState);
   }
 
   clearModalState(modalState: ModalState) {
@@ -546,11 +545,11 @@ export class Tab extends EventEmitter<TabEventsInterface> {
   private async _raceAgainstNewModalState(action: () => Promise<unknown>): Promise<ModalState[]> {
     const { promise, resolve } = Promise.withResolvers<ModalState[]>();
     const listener = (modalState: ModalState) => resolve([modalState]);
-    this.once(TabEvents.modalState, listener);
+    this.once('modalState', listener);
     try {
       return await Promise.race([action().then(() => []), promise]);
     } finally {
-      this.off(TabEvents.modalState, listener);
+      this.off('modalState', listener);
     }
   }
 
@@ -635,8 +634,6 @@ export function renderModalStates(context: Pick<TabOwner, 'config' | 'modalState
   return result;
 }
 
-const targetClosedMessage = /Target (?:page, context or browser has been closed|page closed|closed)/i;
-
 export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, requestedSettleMs?: number): Promise<R> {
   const settleMs = requestedSettleMs ?? tab.context.config.timeouts.settle ?? 500;
   const inFlight = new Set<Request>();
@@ -701,7 +698,7 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
         else
           fullDelay.catch(logUnhandledError);
       } catch (error) {
-        if (!(tab.page.isClosed() && error instanceof Error && targetClosedMessage.test(error.message)))
+        if (!(tab.page.isClosed() && error instanceof Error && error.message.includes('Target page, context or browser has been closed')))
           throw error;
       }
     }

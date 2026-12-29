@@ -22,7 +22,7 @@ const ALLOWED_LIBS = new Set(['playwright', 'playwright-core']);
 const EXPECTED_LIB = 'expected one of "playwright", "playwright-core".';
 
 function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
+  const normalized = hostname.replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
   if (normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1')
     return true;
   const v4Mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
@@ -30,17 +30,7 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 export function validateBrowserConnectLib(lib: unknown): string | undefined {
-  if (typeof lib !== 'string' || !lib)
-    return `Invalid \`lib\`: ${EXPECTED_LIB}`;
-  if (lib.includes('\0'))
-    return 'Invalid `lib`: null bytes are not allowed.';
-  if (lib.includes('/') || lib.includes('\\'))
-    return `Invalid \`lib\`: path separators are not allowed, ${EXPECTED_LIB}`;
-  if (lib.includes(':'))
-    return `Invalid \`lib\`: URL schemes are not allowed, ${EXPECTED_LIB}`;
-  if (lib.startsWith('.'))
-    return `Invalid \`lib\`: relative paths are not allowed, ${EXPECTED_LIB}`;
-  if (!ALLOWED_LIBS.has(lib))
+  if (!ALLOWED_LIBS.has(lib as string))
     return `Invalid \`lib\`: ${EXPECTED_LIB}`;
 }
 
@@ -56,8 +46,6 @@ export function validateBrowserConnectConnectionString(connectionString: unknown
     return `Invalid \`connectionString\`: only ws: and wss: URLs are allowed (got "${url.protocol}").`;
   if (url.username || url.password)
     return 'Invalid `connectionString`: credentials (userinfo) are not allowed.';
-  if (!url.hostname)
-    return 'Invalid `connectionString`: missing hostname.';
   const loopback = isLoopbackHostname(url.hostname);
   const remoteAllowed = /^(1|true|yes)$/i.test(process.env.PLAYWRIGHT_MCP_VSCODE_ALLOW_REMOTE?.trim() ?? '');
   if (!remoteAllowed && !loopback)

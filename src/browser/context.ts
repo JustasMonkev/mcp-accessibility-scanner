@@ -659,7 +659,7 @@ export class Context {
         ctx._idleClosePromise = group.closing;
       void group.closing.catch(logUnhandledError);
     }, Math.max(0, deadline - Date.now()));
-    group.timer.unref?.();
+    group.timer.unref();
   }
 
   private async _closeBrowserContextImpl() {

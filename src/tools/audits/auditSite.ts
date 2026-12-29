@@ -5,7 +5,7 @@ import type { Cookie, Page, Request, Response } from 'playwright-core';
 import type { FullConfig } from '@/config';
 import type { Response as ToolResponse } from '@/response';
 import type { Context } from '@/browser/context';
-import { TabEvents, type Tab } from '@/browser/tab';
+import type { Tab } from '@/browser/tab';
 import { observations, measure } from '@/utils/telemetry';
 import { rejectOnAbort } from '@/utils/timeout';
 import { truncateDataUrls } from '@/utils/dataUrl';
@@ -309,7 +309,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   if (present)
     listener(present);
   else
-    tab.on(TabEvents.modalState, listener);
+    tab.on('modalState', listener);
   failed.catch(() => {});
 
   const initScript = page.addInitScript(({ onNewDocument }) => {
@@ -334,7 +334,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
       }
       page.off('response', onResponse);
       if (!present)
-        tab.off(TabEvents.modalState, listener);
+        tab.off('modalState', listener);
     },
   };
 }
