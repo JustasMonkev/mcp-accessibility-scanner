@@ -38,6 +38,3 @@ export type Signal =
   | { name: 'popup' }
   | { name: 'download'; downloadAlias: string }
   | { name: 'dialog'; dialogAlias: string };
-
-export type ActionInContext = { action: Action };
-export type SignalInContext = { signal: Signal };

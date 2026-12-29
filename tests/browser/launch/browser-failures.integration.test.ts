@@ -15,7 +15,6 @@
  */
 
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -23,7 +22,7 @@ import { chromium, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
-import { textOf } from '@tests/helpers/fixtures';
+import { readDevToolsPort, startHttpServer, textOf } from '@tests/helpers/fixtures';
 
 describe('pinned browser failure regressions (#224, #226)', () => {
   let context: BrowserContext | undefined;
@@ -99,7 +98,7 @@ describe('pinned browser failure regressions (#224, #226)', () => {
 
   it('rejects storage imports before worker execution or IndexedDB Map/Set loss, while allowing isolated import', async () => {
     directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-storage-failure-'));
-    const server = http.createServer((request, response) => {
+    const { origin } = await startHttpServer((request, response) => {
       if (request.url === '/sw.js') {
         response.writeHead(200, { 'content-type': 'application/javascript' });
         response.end(`
@@ -114,11 +113,6 @@ describe('pinned browser failure regressions (#224, #226)', () => {
         response.end('<title>Storage fixture</title>');
       }
     });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string')
-      throw new Error('Expected a TCP fixture server');
-    const origin = `http://127.0.0.1:${address.port}`;
     let isolated: Awaited<ReturnType<ReturnType<typeof contextFactory>['createContext']>> | undefined;
     try {
       context = await chromium.launchPersistentContext(directory, { headless: true, args: ['--remote-debugging-port=0'] });
@@ -144,7 +138,7 @@ describe('pinned browser failure regressions (#224, #226)', () => {
         await controlled;
       });
       await page.goto('about:blank');
-      const port = (await fs.readFile(path.join(directory, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
+      const port = await readDevToolsPort(directory, expect.poll);
       const storageState = { cookies: [], origins: [{
         origin,
         localStorage: [{ name: 'imported', value: 'yes' }],
@@ -198,7 +192,6 @@ describe('pinned browser failure regressions (#224, #226)', () => {
     } finally {
       await isolated?.close();
       await context?.close();
-      await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
 });

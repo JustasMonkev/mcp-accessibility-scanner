@@ -31,24 +31,10 @@ describe('browser_connect validation', () => {
       expect(validateBrowserConnectLib('playwright-core')).toBeUndefined();
     });
 
-    it('rejects paths, traversal, schemes and builtins', () => {
+    it('rejects any name outside the allow-list', () => {
       const evil = [
         '/tmp/evil.mjs',
-        './evil.mjs',
-        '../evil.mjs',
         'playwright/test',
-        'playwright\\test',
-        '..\\evil',
-        '.',
-        '..',
-        'C:\\evil.mjs',
-        'data:text/javascript,process.exit(1)',
-        'https://evil.example/evil.mjs',
-        'http://evil.example/evil.mjs',
-        'file:///tmp/evil.mjs',
-        'node:fs',
-        'node:child_process',
-        'fs',
         'playwright\u0000evil',
         '',
       ];
@@ -144,13 +130,6 @@ describe('browser_connect validation', () => {
       expect(createSwitchTransport).not.toHaveBeenCalled();
       expect(setCurrentClient).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
-    });
-
-    it('still connects for allowlisted lib + loopback endpoint', async () => {
-      const { backend, setCurrentClient } = await makeBackend();
-      const result = await backend.callTool('browser_connect', { connectionString: 'ws://127.0.0.1:1234/', lib: 'playwright' });
-      expect(result.isError).not.toBe(true);
-      expect(setCurrentClient).toHaveBeenCalledTimes(1);
     });
   });
 

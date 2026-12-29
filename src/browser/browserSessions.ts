@@ -35,8 +35,7 @@ export class BrowserSessionRegistry {
 
   constructor(private _ttlMs = browserSessionTtlMs()) {}
 
-  open(createContext: (id: string) => Context, sessionsUnsupportedReason?: string): string {
-    BrowserSessionRegistry.checkSessionsSupported(sessionsUnsupportedReason);
+  open(createContext: (id: string) => Context): string {
     const id = `bs_${crypto.randomUUID()}`;
     this._sessions.set(id, { context: createContext(id), lastUsedAt: Date.now() });
     if (!this._reaper && this._ttlMs > 0) {

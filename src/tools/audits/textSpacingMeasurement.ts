@@ -64,6 +64,7 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
       const parent = composedParent(el);
       return !parent || isVisible(parent, false);
     }
+    // Attached applications can run Chromium 99-104, which has cascade layers but not checkVisibility.
     return typeof el.checkVisibility === 'function'
       ? el.checkVisibility({ opacityProperty: true, visibilityProperty: checkVis, contentVisibilityAuto: true })
       : (!checkVis || style.visibility !== 'hidden') && style.display !== 'none';
@@ -236,7 +237,16 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
       }
       const parent = cur.parentNode;
       if (parent && !siblingPositions.has(cur)) {
-        for (const siblings of Map.groupBy(Array.from(parent.children), child => child.localName).values())
+        // Map.groupBy needs Chromium 117.
+        const siblingsByName = new Map<string, Element[]>();
+        for (const child of Array.from(parent.children)) {
+          const siblings = siblingsByName.get(child.localName);
+          if (siblings)
+            siblings.push(child);
+          else
+            siblingsByName.set(child.localName, [child]);
+        }
+        for (const siblings of siblingsByName.values())
           siblings.forEach((sibling, i) => siblingPositions.set(sibling, siblings.length > 1 ? i + 1 : 0));
       }
       const pos = siblingPositions.get(cur);
@@ -439,27 +449,19 @@ export function applyTextSpacing(css: string): void {
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
 }
 
-export function removeTextSpacing(layerName: string): number {
-  let removed = 0;
+export function removeTextSpacing(layerName: string): void {
   const isOurs = (sheet: CSSStyleSheet) => {
-    try {
-      const first = sheet.cssRules[0];
-      return typeof CSSLayerBlockRule !== 'undefined' && first instanceof CSSLayerBlockRule && first.name === layerName;
-    } catch {
-      return false;
-    }
+    const first = sheet.cssRules[0];
+    return first instanceof CSSLayerBlockRule && first.name === layerName;
   };
   const roots: (Document | ShadowRoot)[] = [document];
   for (const root of roots) {
     const kept = root.adoptedStyleSheets.filter(sheet => !isOurs(sheet));
-    if (kept.length !== root.adoptedStyleSheets.length) {
-      removed += root.adoptedStyleSheets.length - kept.length;
+    if (kept.length !== root.adoptedStyleSheets.length)
       root.adoptedStyleSheets = kept;
-    }
     for (const el of root.querySelectorAll('*')) {
       if (el.shadowRoot)
         roots.push(el.shadowRoot);
     }
   }
-  return removed;
 }

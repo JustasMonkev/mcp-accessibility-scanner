@@ -11,7 +11,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/client';
 import type { CallToolResult } from '@modelcontextprotocol/server';
-import { afterAll, beforeAll, beforeEach, expect, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { chromium, type Browser, type LaunchOptions, type Page } from 'playwright-core';
 import { wrapInProcess, type ServerBackend } from '@/mcp/server';
 
@@ -27,11 +27,28 @@ export async function makeTempDir(prefix = 'mcp-test-'): Promise<string> {
   return dir;
 }
 
-export async function startHttpServer(handler: http.RequestListener): Promise<{ server: http.Server; origin: string; port: number; close: () => Promise<void> }> {
-  const server = http.createServer(handler);
+export async function writeConfigFile(config: unknown): Promise<string> {
+  const file = path.join(await makeTempDir(), 'config.json');
+  await fs.promises.writeFile(file, JSON.stringify(config));
+  return file;
+}
+
+export function clearMcpEnv() {
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('PLAYWRIGHT_MCP_'))
+      vi.stubEnv(name, undefined);
+  }
+}
+
+export async function listenOnLoopback(server: http.Server): Promise<number> {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const { port } = server.address() as AddressInfo;
+  return (server.address() as AddressInfo).port;
+}
+
+export async function startHttpServer(handler: http.RequestListener): Promise<{ server: http.Server; origin: string; port: number; close: () => Promise<void> }> {
+  const server = http.createServer(handler);
+  const port = await listenOnLoopback(server);
   let closed = false;
   const close = async () => {
     if (closed)

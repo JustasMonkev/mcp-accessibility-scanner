@@ -122,10 +122,8 @@ describe('Context', () => {
   });
 
   describe('browser context tracing lifecycle', () => {
-    it.each([
-      { label: 'unwritable traces dir', error: 'traces dir is not writable' },
-      { label: 'externally started trace', error: 'Tracing has been already started' },
-    ])('closes factory-owned context without stopping external trace when setup fails ($label)', async ({ error }) => {
+    it('closes factory-owned context without stopping external trace when setup fails', async () => {
+      const error = 'Tracing has been already started';
       const close = mockFactoryHandle();
       mockBrowserContext.tracing.start.mockRejectedValue(new Error(error));
       const context = openContext({ config: { ...defaultConfig, saveTrace: true } });

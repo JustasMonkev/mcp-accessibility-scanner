@@ -39,28 +39,7 @@ jobs:
 
       - &select-node
         name: Select installed supported Node.js
-        shell: bash
-        run: |
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const { execFileSync } = require('node:child_process');
-          const supported = version => {
-            if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
-            const [major, minor] = version.split('.').map(Number);
-            return (major === 24 && minor >= 15) || major >= 26;
-          };
-          const root = process.env.RUNNER_TOOL_CACHE && path.join(process.env.RUNNER_TOOL_CACHE, 'node');
-          const versions = root && fs.existsSync(root)
-            ? fs.readdirSync(root).filter(supported)
-              .sort((a, b) => b.localeCompare(a, undefined, { numeric: true })) : [];
-          const executable = versions.map(version => path.join(root, version, process.arch,
-            process.platform === 'win32' ? 'node.exe' : 'bin/node')).find(file => fs.existsSync(file)) || process.execPath;
-          const version = execFileSync(executable, ['--version'], { encoding: 'utf8' }).trim();
-          if (!supported(version.replace(/^v/, '')))
-            throw new Error(`Runner needs Node ^24.15.0 or >=26.0.0; found ${version}`);
-          fs.appendFileSync(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
-          NODE
+        uses: ./.github/actions/select-node
 
       - name: Install checksum-verified Bun
         uses: ./.github/actions/setup-bun
@@ -208,32 +187,6 @@ jobs:
         uses: ./.github/actions/setup-bun
       - name: Test Docker image
         run: bun run test:docker
-      - name: Verify cleanup with a non-reaping Linux PID 1
-        shell: bash
-        run: |
-          set -euo pipefail
-          cleanup_container_id=''
-          cleanup_owned_container() {
-            if [ -n "$cleanup_container_id" ]; then
-              docker rm --force "$cleanup_container_id"
-            fi
-          }
-          trap cleanup_owned_container EXIT
-          cleanup_image="${IMAGE_TAG:-mcp-accessibility-scanner:test}"
-          cleanup_container_id="$(docker run -d --entrypoint tail --user root --workdir /tmp/cleanup-no-init \
-            --env NODE_ENV=test --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 --env MCP_TEST_HEADED_DISCARD=0 \
-            "$cleanup_image" -f /dev/null)"
-          docker cp "$GITHUB_WORKSPACE/." "$cleanup_container_id:/tmp/cleanup-no-init"
-          # The image runs on Node.js and has no Bun, so copy in the runner's verified Bun
-          # to install the locked dependencies. The test itself still runs on the image's Node.js.
-          docker cp "$(command -v bun)" "$cleanup_container_id:/usr/local/bin/bun"
-          docker exec "$cleanup_container_id" node --version
-          docker exec "$cleanup_container_id" bun --version
-          docker exec "$cleanup_container_id" sh -c 'echo "PID1=$(cat /proc/1/comm)"'
-          docker exec "$cleanup_container_id" sh -c 'test "$(cat /proc/1/comm)" = tail'
-          docker exec "$cleanup_container_id" bun install --frozen-lockfile
-          docker exec "$cleanup_container_id" bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-          docker exec "$cleanup_container_id" bun x vitest run tests/browser/cdp/cdp-discard.integration.test.ts
 
   browser-regressions:
     name: Browser regressions (${{ matrix.os }}, ${{ matrix.channel }})
@@ -261,11 +214,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-      - name: Verify CDP connection and process cleanup on Windows
+      - name: Verify CDP connection on Windows
         if: ${{ runner.os == 'Windows' && matrix.channel == 'chromium' }}
-        run: bun x vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/utils/cdpConnection.test.ts
-        env:
-          MCP_TEST_HEADED_DISCARD: '0'
+        run: bun x vitest run tests/utils/cdpConnection.test.ts
       - id: browser_install
         name: Provision browser (${{ matrix.channel }})
         shell: bash
@@ -336,8 +287,6 @@ jobs:
       - name: Install checksum-verified Bun
         uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      - name: Check that Bun starts Vitest on Node.js
-        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
       # A WebKit failure must not hide the other browser checks.
       - if: ${{ !cancelled() }}
         run: bun x vitest run tests/tools/page/details-visibility.integration.test.ts

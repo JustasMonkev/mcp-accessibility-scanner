@@ -33,7 +33,7 @@ export class ExtensionProtocolV2 extends ExtensionProtocolBase {
   private _detachSupported = true;
   private _nextSessionId = 1;
 
-  constructor(private readonly _sendToExtension: SendCommand, private _connectPagePrefix?: string) {
+  constructor(private readonly _sendToExtension: SendCommand, private _connectPagePrefix: string) {
     super();
   }
 
@@ -147,16 +147,14 @@ export class ExtensionProtocolV2 extends ExtensionProtocolBase {
     this._knownTabs.set(tab.id, tab);
     const tabSession = await this._attachTabWithRetry(tab.id, false);
     const prefix = this._connectPagePrefix;
-    if (prefix) {
-      const connectTabIds = this._knownTabs.entries()
-          .filter(([tabId, knownTab]) => tabId !== tab.id && knownTab.url?.startsWith(prefix))
-          .map(([tabId]) => tabId).toArray();
-      await Promise.allSettled(connectTabIds.map(async tabId => {
-        const info = await this._sendDebuggerCommand({ tabId }, 'Target.getTargetInfo', undefined);
-        if (info?.targetInfo?.url?.startsWith(prefix))
-          await this._sendToExtension('chrome.tabs.remove', [tabId]);
-      }));
-    }
+    const connectTabIds = this._knownTabs.entries()
+        .filter(([tabId, knownTab]) => tabId !== tab.id && knownTab.url?.startsWith(prefix))
+        .map(([tabId]) => tabId).toArray();
+    await Promise.allSettled(connectTabIds.map(async tabId => {
+      const info = await this._sendDebuggerCommand({ tabId }, 'Target.getTargetInfo', undefined);
+      if (info?.targetInfo?.url?.startsWith(prefix))
+        await this._sendToExtension('chrome.tabs.remove', [tabId]);
+    }));
     return { targetId: tabSession?.targetInfo?.targetId };
   }
 

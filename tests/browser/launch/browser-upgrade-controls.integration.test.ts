@@ -23,19 +23,14 @@ import type { Browser, Page } from 'playwright-core';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
-import { startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
-const browserName = process.env.MCP_TEST_BROWSER_NAME || 'chromium';
-if (browserName !== 'chromium' && browserName !== 'firefox' && browserName !== 'webkit')
-  throw new Error(`Unsupported MCP_TEST_BROWSER_NAME: ${browserName}`);
+const browserName = testBrowserName();
 const browserType = playwright[browserName];
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL;
 if (channel && browserName !== 'chromium')
   throw new Error('MCP_TEST_BROWSER_CHANNEL requires chromium');
-const versions = {
-  playwrightCore: playwrightCorePackage.version,
-};
 let browser: Browser | undefined;
 let backend: BrowserServerBackend | undefined;
 let directory: string | undefined;
@@ -62,7 +57,7 @@ async function setup() {
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'upgrade-controls', version: '1' });
   const snapshot = await backend.callTool('browser_snapshot', {});
   expect(snapshot.isError, JSON.stringify(snapshot.content)).not.toBe(true);
-  process.stdout.write(JSON.stringify({ browserName, channel: channel || 'bundled', browserVersion: browser.version(), platform: process.platform, arch: process.arch, ...versions }) + '\n');
+  process.stdout.write(JSON.stringify({ browserName, channel: channel || 'bundled', browserVersion: browser.version(), platform: process.platform, arch: process.arch, playwrightCore: playwrightCorePackage.version }) + '\n');
   return { page, backend };
 }
 

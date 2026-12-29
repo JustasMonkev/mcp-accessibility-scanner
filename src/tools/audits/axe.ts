@@ -65,8 +65,6 @@ export const axeScanOptions = (params: ScanParams): AxeScanOptions =>
 let knownRuleIds: Set<string> | undefined;
 
 export function assertRuleOptionsValid(options: Pick<AxeScanOptions, 'rules' | 'disableRules'>): string[] {
-  if (options.rules && !options.rules.length)
-    throw new Error('withRules is an empty list, which would silently fall back to scanning the full tag set. Omit withRules to scan by tags, or name at least one rule id.');
   for (const [label, ids] of [['withRules', options.rules ?? []], ['disableRules', options.disableRules ?? []]] as const) {
     if (!ids.length)
       continue;
@@ -180,10 +178,8 @@ function inspectFrameScope(frameElement: Element, scope: { include: string[]; ex
     }
   }
   const isVisibleOnTop = (root: Document | ShadowRoot, modal: Element) => {
-    const style = getComputedStyle(modal);
     const rect = modal.getBoundingClientRect();
-    const visible = modal.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true })
-      ?? (style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility) && style.opacity !== '0');
+    const visible = modal.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
     return visible && rect.width > 0 && rect.height > 0 && root.elementsFromPoint(rect.left + 1, rect.top + 1).includes(modal);
   };
   const hidesItsSubtree = (el: Element): boolean => {
@@ -372,7 +368,7 @@ export function unscannedFrameLines(frames: readonly string[], options: { unit?:
 function dedupeAxeNodes(nodes: AxeNode[]): AxeNode[] {
   const seen = new Set<string>();
   return nodes.filter(node => {
-    const key = `${JSON.stringify(node.target ?? [])}|${node.html ?? ''}`;
+    const key = `${JSON.stringify(node.target)}|${node.html}`;
     return !seen.has(key) && !!seen.add(key);
   });
 }

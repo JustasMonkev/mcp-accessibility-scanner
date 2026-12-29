@@ -4,9 +4,6 @@ import { defineTabTool } from '@/tools/tool';
 import { measureScreenReaderElements, type ElementFacts, type Rect } from '@/tools/audits/screenReaderMeasurement';
 import { renderCheckSummaryTable, reserveReportPath, writeJsonReport } from '@/tools/audits/report';
 
-/** @public */
-export type { ElementFacts, Rect } from '@/tools/audits/screenReaderMeasurement';
-
 type AriaTreeNode = { role: string; name: string | null; level: number | null; ref: string | null; parent: number | null };
 
 /** @public */

@@ -13,21 +13,6 @@ function leftmostIdentifier(node: ESTree.TSQualifiedName): ESTree.IdentifierRefe
 	return current.type === "Identifier" ? current : null;
 }
 
-function qualifiedName(node: ESTree.TSImportTypeQualifier): string {
-	if (node.type === "Identifier") return node.name;
-	return `${qualifiedName(node.left)}.${node.right.name}`;
-}
-
-function qualifiedTail(node: ESTree.TSQualifiedName): string {
-	const parts: string[] = [node.right.name];
-	let current: ESTree.TSTypeName = node.left;
-	while (current.type === "TSQualifiedName") {
-		parts.push(current.right.name);
-		current = current.left;
-	}
-	return parts.reverse().join(".");
-}
-
 /** Ban namespace-qualified Playwright types (e.g. `playwright.Page`) in favor of named type imports. */
 export const noPlaywrightNamespaceTypesRule = defineRule({
 	meta: {
@@ -69,7 +54,7 @@ export const noPlaywrightNamespaceTypesRule = defineRule({
 					data: {
 						source,
 						namespace: root.name,
-						typeName: qualifiedTail(node),
+						typeName: context.sourceCode.getText(node).slice(root.name.length + 1),
 					},
 				});
 			},
@@ -80,7 +65,7 @@ export const noPlaywrightNamespaceTypesRule = defineRule({
 				context.report({
 					node,
 					messageId: "inlineImportType",
-					data: { source, typeName: qualifiedName(node.qualifier) },
+					data: { source, typeName: context.sourceCode.getText(node.qualifier) },
 				});
 			},
 		};

@@ -270,17 +270,10 @@ class SessionStore {
       }
     };
     await this._runTransport(transport, req, res, parsedBody, async () => {
-      try {
-        await mcpServer.connect(this._factory, transport, true, heartbeatReady);
-        await transport.handleRequest(req, res, parsedBody);
-        if (!transport.sessionId) {
-          idleExpiry.dispose();
-          await transport.close();
-        }
-      } catch (error) {
-        idleExpiry.dispose();
-        throw error;
-      }
+      await mcpServer.connect(this._factory, transport, true, heartbeatReady);
+      await transport.handleRequest(req, res, parsedBody);
+      if (!transport.sessionId)
+        await transport.close();
     });
   }
 }

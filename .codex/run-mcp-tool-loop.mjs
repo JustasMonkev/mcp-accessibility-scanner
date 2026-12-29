@@ -175,7 +175,7 @@ function parseArgs(args) {
      else if (arg === '--limit')
       parsed.limit = positiveInteger(args[++i], '--limit');
      else if (arg === '--timeout')
-      parsed.timeoutSeconds = positiveNumber(args[++i], '--timeout');
+      parsed.timeoutSeconds = Number(args[++i]);
      else if (arg === '--fail-fast')
       parsed.failFast = true;
      else if (arg === '-h' || arg === '--help')
@@ -203,13 +203,6 @@ function positiveInteger(value, flag) {
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number <= 0)
     fail(`${flag} must be a positive integer.`);
-  return number;
-}
-
-function positiveNumber(value, flag) {
-  const number = Number(value);
-  if (!Number.isFinite(number) || number <= 0)
-    fail(`${flag} must be a positive number.`);
   return number;
 }
 
@@ -281,19 +274,13 @@ async function startFixtureServer() {
   const listening = once(server, 'listening');
   server.listen(0, '127.0.0.1');
   await listening;
-  const address = server.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Fixture server did not expose a TCP port.');
-  return { url: `http://127.0.0.1:${address.port}/audit-site`, close: () => closeFixtureServer(server) };
-}
-
-function closeFixtureServer(server) {
-  if (!server.listening)
-    return Promise.resolve();
-  return new Promise(resolve => {
-    server.close(resolve);
-    server.closeAllConnections?.();
-  });
+  return {
+    url: `http://127.0.0.1:${server.address().port}/audit-site`,
+    close: () => new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    }),
+  };
 }
 
 async function runCodex(command, prompt, paths) {

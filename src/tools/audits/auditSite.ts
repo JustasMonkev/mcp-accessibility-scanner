@@ -5,7 +5,7 @@ import type { Cookie, Page, Request, Response } from 'playwright-core';
 import type { FullConfig } from '@/config';
 import type { Response as ToolResponse } from '@/response';
 import type { Context } from '@/browser/context';
-import { TabEvents, type Tab } from '@/browser/tab';
+import type { Tab } from '@/browser/tab';
 import { observations, measure } from '@/utils/telemetry';
 import { rejectOnAbort } from '@/utils/timeout';
 import { truncateDataUrls } from '@/utils/dataUrl';
@@ -226,12 +226,12 @@ function aggregateIntoSummary(summaryByRuleId: Map<string, ViolationAggregate>, 
     summary.pagesAffected.add(pageUrl);
     summary.totalOccurrences += nodes.length;
     for (const node of nodes) {
-      const normalizedHtml = (node.html ?? '').replace(/\s+/g, ' ').trim();
+      const normalizedHtml = node.html.replace(/\s+/g, ' ').trim();
       const fingerprint = createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64');
       if (summary.fingerprints.has(fingerprint))
         continue;
       summary.fingerprints.add(fingerprint);
-      summary.patterns.add(normalizedHtml, { pageUrl, target: [...(node.target ?? [])], html: node.html ?? '', failureSummary: node.failureSummary ?? null });
+      summary.patterns.add(normalizedHtml, { pageUrl, target: [...node.target], html: node.html, failureSummary: node.failureSummary });
     }
   }
 }
@@ -249,7 +249,7 @@ function toSortedSummaryViolations(summaryByRuleId: Map<string, ViolationAggrega
       sampleNodes: patterns.samples,
     };
   }).sort((a, b) =>
-    (impactPriority[a.impact ?? 'unknown'] ?? impactPriority.unknown) - (impactPriority[b.impact ?? 'unknown'] ?? impactPriority.unknown)
+    impactPriority[a.impact ?? 'unknown'] - impactPriority[b.impact ?? 'unknown']
     || b.pagesAffected.length - a.pagesAffected.length);
 }
 
@@ -309,7 +309,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
   if (present)
     listener(present);
   else
-    tab.on(TabEvents.modalState, listener);
+    tab.on('modalState', listener);
   failed.catch(() => {});
 
   const initScript = page.addInitScript(({ onNewDocument }) => {
@@ -334,7 +334,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
       }
       page.off('response', onResponse);
       if (!present)
-        tab.off(TabEvents.modalState, listener);
+        tab.off('modalState', listener);
     },
   };
 }

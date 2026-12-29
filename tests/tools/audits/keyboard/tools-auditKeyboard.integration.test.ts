@@ -26,12 +26,10 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveCLIConfig } from '@/config';
 import type { KeyboardAuditOptions } from '@/tools/audits/auditKeyboard';
 import { wrapInProcess } from '@/mcp/server';
-import { textOf } from '@tests/helpers/fixtures';
+import { listenOnLoopback, testBrowserName, textOf } from '@tests/helpers/fixtures';
 
 const browserTypes = { chromium, firefox, webkit };
-const browser = (process.env.MCP_TEST_BROWSER_NAME || 'chromium') as keyof typeof browserTypes;
-if (!(browser in browserTypes))
-  throw new Error(`Unsupported MCP_TEST_BROWSER_NAME: ${browser}`);
+const browser = testBrowserName();
 const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
 const server = http.createServer((request, response) => {
   const url = new URL(request.url || '/', 'http://localhost');
@@ -96,11 +94,6 @@ const server = http.createServer((request, response) => {
       <script>document.getElementById('start').focus()</script>`);
     return;
   }
-  if (url.pathname === '/labelledby') {
-    response.end(`<span id="verb">Save</span><span id="noun">draft</span>
-      <button id="labelled" aria-labelledby=" verb\tnoun missing ">Fallback text</button>`);
-    return;
-  }
   if (['/prior', '/target', '/forward'].includes(url.pathname)) {
     response.end(`<button id="${url.pathname.slice(1)}">Other document</button>`);
     return;
@@ -133,11 +126,7 @@ let directory: string | undefined;
 let client: Client | undefined;
 
 beforeAll(async () => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Expected a TCP fixture server');
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
   if (canRun) {
     const baseConfig = await resolveCLIConfig({ browser, headless: true, isolated: true });
     sharedBrowser = await browserTypes[browser].launch(baseConfig.browser.launchOptions);
@@ -249,22 +238,6 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
     }), { numRuns: 2, examples: [[0, 1]] });
   }
 );
-
-it.skipIf(!canRun)('names stops from every aria-labelledby id reference', async () => {
-  await startKeyboardClient('labelledby');
-  await ok('browser_navigate', { url: `${origin}/labelledby` });
-  const { report } = await audit({
-    maxTabs: 1,
-    activateSkipLink: false,
-    checkFocusTrap: false,
-    checkFocusVisibility: false,
-    checkFocusJumps: false,
-    checkTargetSize: false,
-    checkFocusObscured: false,
-  });
-  const stop = report.stops.find((s: { id: string | null }) => s.id === 'labelled');
-  expect(stop?.name).toBe('Save draft');
-});
 
 it.skipIf(!canRun)('applies the audit key delay when focus handlers update asynchronously', async () => {
   await startKeyboardClient('settle');

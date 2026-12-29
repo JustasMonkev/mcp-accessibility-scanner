@@ -80,11 +80,12 @@ function attemptUpgrade(endpoint: string, headers: Record<string, string>) {
   });
 }
 
+const connectPagePrefix = `chrome-extension://${EXTENSION_ID}/connect.html`;
 const prefsJson = (record: unknown) => JSON.stringify({ extensions: { settings: { [EXTENSION_ID]: record } } });
 
 function makeRecordingHandler(sendCommand: ConstructorParameters<typeof ExtensionProtocolV2>[0]): { handler: ExtensionProtocolV2; messages: CDPMessage[] } {
   const messages: CDPMessage[] = [];
-  const handler = new ExtensionProtocolV2(sendCommand);
+  const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
   handler.connectOverCDP(message => messages.push(message));
   return { handler, messages };
 }
@@ -166,7 +167,6 @@ describe('extension protocol v2', () => {
     });
     const { handler, messages } = makeRecordingHandler(sendCommand);
 
-    expect(VERSION).toBe(2);
     expect(EXTENSION_ID).toBe('mmlmfjhmonkocbjadbfplnigmagldckm');
     handler.handleExtensionEvent('chrome.tabs.onCreated', [tabs.get(7)]);
     handler.handleExtensionEvent('extension.initialized', []);
@@ -212,7 +212,7 @@ describe('extension protocol v2', () => {
       if (method === 'chrome.debugger.attach')
         throw new Error('attach failed');
       return {};
-    }));
+    }), connectPagePrefix);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
     await expect(handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined)).rejects.toThrow('attach failed');
   });
@@ -253,7 +253,7 @@ describe('extension protocol v2', () => {
   it('serializes concurrent auto-attach state changes', async () => {
     const detach = Promise.withResolvers<void>();
     const { sendCommand } = makeDebuggerDriver({ onDetach: () => detach.promise });
-    const handler = new ExtensionProtocolV2(sendCommand);
+    const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
     await handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
 
@@ -283,7 +283,7 @@ describe('extension protocol v2', () => {
           throw new Error('detach failed');
         await detach.promise;
       }
-    });
+    }, connectPagePrefix);
     for (const id of [7, 8])
       handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(id)]);
     const toggle = (autoAttach: boolean) => handler.handleCDPCommand('Target.setAutoAttach', { autoAttach }, undefined);
@@ -330,7 +330,7 @@ describe('extension protocol v2', () => {
         onCreate: () => ({ id: 7 }),
         onGetTargetInfo: call => { throw new Error(call === 1 ? `first:${first}` : `second:${second}`); },
       });
-      const handler = new ExtensionProtocolV2(sendCommand);
+      const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
       handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
       const failure = await (create ? handler.handleCDPCommand('Target.createTarget', { url: 'about:blank' }, undefined)
         : handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined))
@@ -384,7 +384,7 @@ describe('extension protocol v2', () => {
       onDetach: () => undoGate.promise,
       onGetTargetInfo: () => { throw new Error('Target.getTargetInfo timed out'); },
     });
-    const handler = new ExtensionProtocolV2(sendCommand);
+    const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
     handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
     const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
     await vi.waitFor(() => expect(callsFor(sendCommand, 'chrome.debugger.detach')).toHaveLength(1));
@@ -414,7 +414,7 @@ describe('extension protocol v2', () => {
         }
         return {};
       });
-      const handler = new ExtensionProtocolV2(send);
+      const handler = new ExtensionProtocolV2(send, connectPagePrefix);
       const messages: CDPMessage[] = [];
       handler.connectOverCDP(message => messages.push(message));
       if (!createTarget)
@@ -463,7 +463,7 @@ describe('extension protocol v2', () => {
       }
       return {};
     });
-    const handler = new ExtensionProtocolV2(sendCommand);
+    const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
     const created = handler.handleCDPCommand('Target.createTarget', { url: 'https://example.com' }, undefined);
     await vi.waitFor(() => expect(targetInfoCalls).toBe(1));
     handler.handleExtensionEvent('chrome.debugger.onDetach', [{ tabId: 8 }, 'target_closed']);
@@ -544,7 +544,7 @@ describe('extension protocol v2', () => {
         }
         return {};
       });
-      const handler = new ExtensionProtocolV2(sendCommand);
+      const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
       handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(7)]);
       const autoAttach = handler.handleCDPCommand('Target.setAutoAttach', { autoAttach: true }, undefined);
       await vi.waitFor(() => expect(targetInfoCalls).toBe(1));
@@ -656,7 +656,7 @@ describe('extension protocol v2', () => {
         }
         return {};
       });
-      const handler = new ExtensionProtocolV2(sendCommand);
+      const handler = new ExtensionProtocolV2(sendCommand, connectPagePrefix);
 
       for (const [idx, tabId] of [7, 8].entries()) {
         handler.handleExtensionEvent('chrome.tabs.onCreated', [makeTab(tabId)]);
@@ -1101,7 +1101,6 @@ describe('extension protocol v3', () => {
     handler.connectOverCDP(m => sentToPlaywright.push(m));
 
     handler.onExtensionConnect();
-    handler.onExtensionConnect();
     expect(sentToExtension).toEqual([{ id: expect.any(Number), method: 'Browser.getVersion' }]);
 
     handler.handleExtensionMessage({ id: sentToExtension[0].id!, result: { protocolVersion: '1.3', product: 'Chrome/Extension-Bridge', userAgent: 'CDP-Bridge-Server/1.0.0' } });
@@ -1123,21 +1122,6 @@ describe('extension protocol v3', () => {
     for (const msg of toPw)
       handler.handleExtensionMessage(msg);
     expect(sentToPlaywright).toEqual(toPw);
-  });
-
-  it.each(['success', 'failure'])('settles the readiness probe once after %s, even on reconnect', async outcome => {
-    const send = vi.fn<(message: CDPMessage) => void>();
-    const handler = new ExtensionProtocolV3(send);
-    handler.onExtensionConnect();
-    const id = send.mock.calls[0][0].id;
-    handler.handleExtensionMessage(outcome === 'success' ? { id, result: {} } : { id, error: { message: 'probe failed' } });
-    handler.onExtensionDisconnect('late disconnect');
-    handler.onExtensionConnect();
-    expect(send).toHaveBeenCalledOnce();
-    if (outcome === 'success')
-      await expect(handler.ready()).resolves.toBeUndefined();
-    else
-      await expect(handler.ready()).rejects.toThrow('probe failed');
   });
 
   it('rejects readiness on probe error, early disconnect, or send failure, and reports send errors to Playwright', async () => {

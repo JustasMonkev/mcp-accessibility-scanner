@@ -8,6 +8,8 @@ on:
       - 'src/browser/browserContextFactory.ts'
       - 'tests/browser/launch/windows-architecture.integration.test.ts'
       - 'tests/browser/launch/native-chrome.integration.test.ts'
+      - 'tests/browser/launch/fixtures.ts'
+      - 'tests/helpers/fixtures.ts'
       - 'package.json'
       - 'bun.lock'
       - '.github/actions/setup-bun/**'

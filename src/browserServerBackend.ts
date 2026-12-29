@@ -72,7 +72,7 @@ export class BrowserServerBackend implements ServerBackend {
         open: async () => {
           BrowserSessionRegistry.checkSessionsSupported(this._browserContextFactory.sessionsUnsupportedReason);
           await this._ensureSessionLog();
-          return registry.open(id => createContext(true, id), this._browserContextFactory.sessionsUnsupportedReason);
+          return registry.open(id => createContext(true, id));
         },
         close: id => registry.close(id),
       },

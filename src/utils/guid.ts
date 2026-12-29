@@ -16,19 +16,6 @@
 
 import crypto from 'node:crypto';
 
-const randomPool = Buffer.allocUnsafeSlow(4096);
-let randomOffset = randomPool.length;
-
-function randomHex(bytes: number): string {
-  if (randomOffset + bytes > randomPool.length) {
-    crypto.randomFillSync(randomPool);
-    randomOffset = 0;
-  }
-  const start = randomOffset;
-  randomOffset += bytes;
-  return randomPool.toString('hex', start, randomOffset);
-}
-
-export const createGuid = (): string => randomHex(16);
-export const createShortGuid = (): string => randomHex(4);
+export const createGuid = (): string => crypto.randomBytes(16).toString('hex');
+export const createShortGuid = (): string => crypto.randomBytes(4).toString('hex');
 export const createHash = (data: string): string => crypto.hash('sha256', data).slice(0, 7);

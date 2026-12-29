@@ -28,7 +28,7 @@ import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig, resolveConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
 import * as axe from '@/tools/audits/axe';
-import { closeAuditSuite, textOf as text } from '@tests/helpers/fixtures';
+import { closeAuditSuite, listenOnLoopback, textOf as text } from '@tests/helpers/fixtures';
 import { openBrowserSession } from '@tests/helpers/tool';
 
 let nextDarkReload: ((proceed: () => void) => void) | undefined;
@@ -173,11 +173,7 @@ function findings(report: { variants: { name: string, nodeCountByRuleId: Record<
 }
 
 beforeAll(async () => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Expected a TCP fixture server');
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scan-page-matrix-admission-'));
   const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, timeoutSettle: 0, outputDir: directory, viewportSize: '1280,720' });
   client = new Client({ name: 'scan-page-matrix-admission-test', version: '1' });

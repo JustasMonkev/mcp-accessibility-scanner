@@ -75,7 +75,7 @@ export class ProxyBackend extends ProxyClientOwner implements ServerBackend {
     return this._currentClient;
   }
 
-  serverClosed?(): void {
+  serverClosed(): void {
     if (this._closed)
       return;
     this._relay.close();

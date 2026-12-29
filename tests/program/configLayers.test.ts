@@ -14,37 +14,24 @@
  * limitations under the License.
  */
 
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { resolveCLIConfig, resolveConfig } from '@/config';
 import { listTools } from '@/programRuntime';
 import * as terminal from '@/utils/terminal';
-import { makeTempDir } from '@tests/helpers/fixtures';
+import { clearMcpEnv, writeConfigFile } from '@tests/helpers/fixtures';
 
-beforeEach(() => {
-  for (const name of Object.keys(process.env)) {
-    if (name.startsWith('PLAYWRIGHT_MCP_'))
-      vi.stubEnv(name, undefined);
-  }
-});
+beforeEach(clearMcpEnv);
 
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
-async function configFile(settings: unknown): Promise<string> {
-  const file = path.join(await makeTempDir(), 'config.json');
-  await writeFile(file, JSON.stringify(settings));
-  return file;
-}
-
 const cdpEndpoint = 'http://localhost:9222';
 const cdpLaunch = { command: './app' };
 
 it('rejects CDP launch and attach even when supplied by different layers', async () => {
-  const config = await configFile({ browser: { cdpLaunch } });
+  const config = await writeConfigFile({ browser: { cdpLaunch } });
   await expect(resolveCLIConfig({ config, cdpEndpoint })).rejects.toThrow('CDP launch is not supported with cdpEndpoint');
   vi.stubEnv('PLAYWRIGHT_MCP_CDP_ENDPOINT', cdpEndpoint);
   await expect(resolveCLIConfig({ cdpLaunchCommand: 'app' })).rejects.toThrow('CDP launch is not supported with cdpEndpoint');
@@ -52,7 +39,7 @@ it('rejects CDP launch and attach even when supplied by different layers', async
 });
 
 it.each([{ cdpEndpoint }, { cdpLaunch }])('requires a new context for named devices with %o', async browser => {
-  const config = await configFile({ browser });
+  const config = await writeConfigFile({ browser });
   const device = 'iPhone 15';
   await expect(resolveCLIConfig({ config, device })).rejects.toThrow(/Device emulation.*--isolated/);
   expect((await resolveCLIConfig({ config, device, isolated: true })).browser.contextOptions.isMobile).toBe(true);
@@ -60,17 +47,17 @@ it.each([{ cdpEndpoint }, { cdpLaunch }])('requires a new context for named devi
 
 it('trims padding only on launch commands from the environment', async () => {
   const command = ' /opt/app with spaces/bin/app ';
-  const config = await configFile({ browser: { cdpLaunch: { command } } });
+  const config = await writeConfigFile({ browser: { cdpLaunch: { command } } });
   expect((await resolveCLIConfig({ config })).browser.cdpLaunch?.command).toBe(command);
   vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND', command);
   expect((await resolveCLIConfig({ config })).browser.cdpLaunch?.command).toBe('/opt/app with spaces/bin/app');
 });
 
 it('validates only the winning launch command and preserves its spelling', async () => {
-  const config = await configFile({ browser: { cdpLaunch: { command: '', port: 9222 } } });
+  const config = await writeConfigFile({ browser: { cdpLaunch: { command: '', port: 9222 } } });
   await expect(resolveCLIConfig({ config })).rejects.toThrow('browser.cdpLaunch.command');
   await expect(resolveCLIConfig({ cdpLaunchCommand: '   ' })).rejects.toThrow('browser.cdpLaunch.command');
-  await expect(resolveCLIConfig({ config: await configFile({ browser: { cdpLaunch: { command: 42 } } }) })).rejects.toThrow('browser.cdpLaunch.command');
+  await expect(resolveCLIConfig({ config: await writeConfigFile({ browser: { cdpLaunch: { command: 42 } } }) })).rejects.toThrow('browser.cdpLaunch.command');
   vi.stubEnv('PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND', '   ');
   await expect(resolveCLIConfig({})).rejects.toThrow('browser.cdpLaunch.command');
   const command = './app with spaces ';
@@ -78,7 +65,7 @@ it('validates only the winning launch command and preserves its spelling', async
 });
 
 it('rejects unknown browser names without falling back or rejecting overridden values', async () => {
-  const config = await configFile({ browser: { browserName: 'firefoxx' } });
+  const config = await writeConfigFile({ browser: { browserName: 'firefoxx' } });
   await expect(resolveCLIConfig({ config })).rejects.toThrow(/Unknown browser "firefoxx".*firefox/);
   vi.stubEnv('PLAYWRIGHT_MCP_BROWSER', 'msedge-beta');
   expect((await resolveCLIConfig({ config })).browser).toMatchObject({ browserName: 'chromium', launchOptions: { channel: 'msedge-beta' } });
@@ -94,7 +81,7 @@ it('overrides bypass on the selected proxy without transferring credentials to a
   const proxyBypass = 'private.test';
   await expect(resolveCLIConfig({ proxyBypass })).rejects.toThrow('--proxy-bypass requires a proxy server');
   const proxy = { server: 'http://file.test', username: 'file', password: 'pass', bypass: 'file.test' };
-  const config = await configFile({ browser: { launchOptions: { proxy } } });
+  const config = await writeConfigFile({ browser: { launchOptions: { proxy } } });
   vi.stubEnv('PLAYWRIGHT_MCP_PROXY_BYPASS', 'env.test');
   expect((await resolveCLIConfig({ config })).browser.launchOptions.proxy).toEqual({ ...proxy, bypass: 'env.test' });
   expect((await resolveCLIConfig({ config, proxyBypass: '' })).browser.launchOptions.proxy).toEqual({ ...proxy, bypass: '' });
@@ -108,7 +95,7 @@ it('overrides bypass on the selected proxy without transferring credentials to a
 
 it('explicit false environment flags override file settings but not CLI flags', async () => {
   const contextOptions = { ignoreHTTPSErrors: true, serviceWorkers: 'block' };
-  const config = await configFile({ browser: { contextOptions } });
+  const config = await writeConfigFile({ browser: { contextOptions } });
   expect((await resolveCLIConfig({ config })).browser.contextOptions).toMatchObject(contextOptions);
   vi.stubEnv('PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS', 'false');
   vi.stubEnv('PLAYWRIGHT_MCP_BLOCK_SERVICE_WORKERS', '0');
@@ -117,8 +104,8 @@ it('explicit false environment flags override file settings but not CLI flags', 
 });
 
 it('validates the final image policy and keeps the auto alias and empty environment semantics', async () => {
-  const config = await configFile({ imageResponses: 'omit' });
-  await expect(resolveCLIConfig({ config: await configFile({ imageResponses: 'omti' }) })).rejects.toThrow('imageResponses');
+  const config = await writeConfigFile({ imageResponses: 'omit' });
+  await expect(resolveCLIConfig({ config: await writeConfigFile({ imageResponses: 'omti' }) })).rejects.toThrow('imageResponses');
   vi.stubEnv('PLAYWRIGHT_MCP_IMAGE_RESPONSES', 'omti');
   await expect(resolveCLIConfig({ config })).rejects.toThrow('imageResponses');
   expect((await resolveCLIConfig({ config, imageResponses: 'auto' })).imageResponses).toBe('auto');

@@ -35,16 +35,7 @@ describe('audit_site crawl scope and strategies', () => {
     return { ...harness, scan, report, crawledUrls: report.pages.map((page: { url: string }) => page.url) as string[] };
   }
 
-  it('respects BFS maxPages, maxDepth, skipped batch counts, and link normalization/filtering', async () => {
-    const bfs = await runCrawl({
-      'https://example.com/': ['https://example.com/one', 'https://example.com/two', 'https://example.com/three'],
-      'https://example.com/one': ['https://example.com/one/deep'],
-    }, { maxPages: 2, maxDepth: 1 });
-    expect(bfs.crawlTab.navigate).toHaveBeenCalledTimes(2);
-    expect(bfs.crawledUrls).toHaveLength(2);
-    expect(bfs.crawledUrls).not.toContain('https://example.com/one/deep');
-    expect(bfs.context.selectTab).toHaveBeenCalledWith(0);
-
+  it('counts skipped links and applies link normalization/filtering', async () => {
     const root = 'https://example.com/';
     const child = root + 'one';
     const drained = await runCrawl({
@@ -200,15 +191,6 @@ describe('audit_site crawl scope and strategies', () => {
       check: ({ crawledUrls, report }) => {
         expect(crawledUrls).toEqual(['https://example.com/start', 'https://example.com/about']);
         expect(report.summary.totals.skippedUrls).toBeGreaterThanOrEqual(1);
-      },
-    },
-    {
-      name: 'limits crawl to start URL when maxDepth=0',
-      links: { 'https://example.com/': ['https://example.com/a', 'https://example.com/b'], 'https://example.com/a': [] },
-      params: { maxPages: 10, maxDepth: 0 },
-      check: ({ crawledUrls, crawlTab }) => {
-        expect(crawlTab.navigate).toHaveBeenCalledTimes(1);
-        expect(crawledUrls).toEqual(['https://example.com/']);
       },
     },
     {

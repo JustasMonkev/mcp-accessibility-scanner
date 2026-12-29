@@ -62,7 +62,6 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
   async function call(instance: BrowserServerBackend, name: string, args = {}) {
     const result = await instance.callTool(name, args);
     expect(result.isError, resultText(result)).not.toBe(true);
-    expect(result.content).toBeInstanceOf(Array);
     return result;
   }
 

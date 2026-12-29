@@ -26,14 +26,13 @@ import { SessionLog } from '@/browser/sessionLog';
 import { allTools } from '@/tools';
 import { createMockPage as makePage, mockContextHandle } from '@tests/browser/contextHarness';
 import { makeTempDirSync, textOf } from '@tests/helpers/fixtures';
-import { toolByName } from '@tests/helpers/tool';
+import { openedSessionId, toolByName } from '@tests/helpers/tool';
 
 const TTL_MS = 30 * 60 * 1000;
 
 type FakeBrowserContext = {
   browserContext: any;
   close: ReturnType<typeof vi.fn>;
-  newPage: ReturnType<typeof vi.fn>;
 };
 
 function makeFactory() {
@@ -41,9 +40,8 @@ function makeFactory() {
   const createContext = vi.fn(async (..._args: any[]) => {
     const browserContext = mockContextHandle();
     browserContext._startRecording = vi.fn().mockResolvedValue(undefined);
-    const { newPage } = browserContext;
     const close = vi.fn().mockResolvedValue(undefined);
-    created.push({ browserContext, close, newPage });
+    created.push({ browserContext, close });
     return { browserContext, close };
   });
   return { factory: { createContext } as any, createContext, created };
@@ -51,7 +49,7 @@ function makeFactory() {
 
 function deferNewPage(fake: FakeBrowserContext) {
   const gate = Promise.withResolvers<any>();
-  fake.newPage.mockImplementationOnce(() => gate.promise);
+  fake.browserContext.newPage.mockImplementationOnce(() => gate.promise);
   return () => {
     const page = makePage();
     fake.browserContext.emit('page', page);
@@ -74,11 +72,7 @@ async function makeBackend(
 }
 
 async function openSession(backend: BrowserServerBackend): Promise<string> {
-  const result = await backend.callTool('browser_session_open', {});
-  expect(result.isError).not.toBe(true);
-  const id = (result.structuredContent as any)?.browserSessionId;
-  expect(typeof id).toBe('string');
-  return id;
+  return openedSessionId(await backend.callTool('browser_session_open', {}));
 }
 
 describe('browser sessions', () => {
@@ -255,7 +249,9 @@ describe('browser sessions', () => {
       await listOnly.listTools();
 
       const opener = await makeBackend(factory, { config, registry });
-      expect((await opener.callTool('browser_session_open', {})).isError).toBe(true);
+      const blocked = await opener.callTool('browser_session_open', {});
+      expect(blocked.isError).toBe(true);
+      expect(textOf(blocked)).toContain(outputDir);
 
       // Clear obstruction: opener retries instead of memoizing the rejection.
       fs.rmSync(outputDir);
@@ -382,13 +378,13 @@ describe('browser sessions', () => {
     const id = await openSession(backend);
     await backend.callTool('browser_tabs', { action: 'list', browserSessionId: id });
 
-    created[0].newPage.mockClear();
+    created[0].browserContext.newPage.mockClear();
     const releaseFirst = deferNewPage(created[0]);
     const releaseSecond = deferNewPage(created[0]);
     const first = backend.callTool('browser_tabs', { action: 'new', browserSessionId: id });
-    await vi.waitFor(() => expect(created[0].newPage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(created[0].browserContext.newPage).toHaveBeenCalledTimes(1));
     const second = backend.callTool('browser_tabs', { action: 'new', browserSessionId: id });
-    await vi.waitFor(() => expect(created[0].newPage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(created[0].browserContext.newPage).toHaveBeenCalledTimes(2));
 
     // First completes; second still runs -> close is refused and TTL does not reap.
     releaseFirst();
@@ -439,10 +435,7 @@ describe('browser sessions', () => {
     });
   });
 
-  it.each([
-    { label: 'holds while download is pending then reaps when finished', settles: true, holdMs: TTL_MS + 60_000, reapMs: 60_000 },
-    { label: 'reaps a stalled download once the bounded grace period lapses', settles: false, holdMs: TTL_MS + TTL_MS / 2, reapMs: TTL_MS / 2 + 60_000 },
-  ])('$label', async ({ settles, holdMs, reapMs }) => {
+  it('holds while download is pending then reaps when finished', async () => {
     vi.useFakeTimers();
     let pendingDownload = true;
     const context = {
@@ -453,11 +446,10 @@ describe('browser sessions', () => {
     } as unknown as Context;
     new BrowserSessionRegistry(TTL_MS).open(() => context);
 
-    await vi.advanceTimersByTimeAsync(holdMs);
+    await vi.advanceTimersByTimeAsync(TTL_MS + 60_000);
     expect(context.dispose).not.toHaveBeenCalled();
-    if (settles)
-      pendingDownload = false;
-    await vi.advanceTimersByTimeAsync(reapMs);
+    pendingDownload = false;
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(context.dispose).toHaveBeenCalled();
   });
 

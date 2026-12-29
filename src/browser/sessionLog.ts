@@ -26,18 +26,6 @@ import type { FullConfig } from '@/config';
 import type * as actions from '@/browser/actions';
 import type { Tab, TabOwner, TabSnapshot } from '@/browser/tab';
 
-export interface IFileStorage {
-  readFile(filePath: string): Promise<string>;
-  writeFile(filePath: string, content: string): Promise<void>;
-  appendFile(filePath: string, content: string): Promise<void>;
-}
-
-const nodeFileStorage: IFileStorage = {
-  readFile: filePath => fs.promises.readFile(filePath, 'utf-8'),
-  writeFile: (filePath, content) => fs.promises.writeFile(filePath, content),
-  appendFile: (filePath, content) => fs.promises.appendFile(filePath, content),
-};
-
 type LoggedToolCall = {
   readonly toolName: string;
   readonly toolArgs: Record<string, unknown>;
@@ -93,7 +81,7 @@ export class SessionLog {
   private _lastFlushedAction = new WeakMap<Tab, FlushedAction>();
   private _redactSecrets: ((text: string) => string) | undefined;
 
-  constructor(private _folder: string, private _storage: IFileStorage = nodeFileStorage, redactUrlParams?: readonly string[]) {
+  constructor(private _folder: string, redactUrlParams?: readonly string[]) {
     this._file = path.join(this._folder, 'session.md');
     this._redactSecrets = createUrlRedactor(redactUrlParams);
   }
@@ -102,7 +90,7 @@ export class SessionLog {
     const sessionFolder = await outputFile(config, `session-${Date.now()}-${createShortGuid()}`);
     await fs.promises.mkdir(sessionFolder, { recursive: true });
     printToStderr(`Session: ${sessionFolder}`);
-    return new SessionLog(sessionFolder, nodeFileStorage, config.redactUrlParams);
+    return new SessionLog(sessionFolder, config.redactUrlParams);
   }
 
   logResponse(response: LoggedToolCall, meta?: Record<string, unknown>) {
@@ -152,7 +140,7 @@ export class SessionLog {
 
   private async _rewriteAction(flushed: FlushedAction, update: ActionUpdate) {
     let content: string;
-    try { content = await this._storage.readFile(this._file); } finally { flushed.pending = undefined; }
+    try { content = await fs.promises.readFile(this._file, 'utf-8'); } finally { flushed.pending = undefined; }
     const markerIndex = content.indexOf(flushed.marker);
     if (markerIndex === -1)
       return;
@@ -161,7 +149,7 @@ export class SessionLog {
     if (blockIndex === -1)
       return;
     const newBlock = this._redact(renderUserAction(update.action, flushed.browserSessionId, update.code).join('\n'));
-    await this._storage.writeFile(this._file, content.slice(0, blockIndex) + newBlock + content.slice(blockIndex + oldBlock.length));
+    await fs.promises.writeFile(this._file, content.slice(0, blockIndex) + newBlock + content.slice(blockIndex + oldBlock.length));
     flushed.action = update.action;
     flushed.code = update.code;
   }
@@ -233,7 +221,7 @@ export class SessionLog {
           lines.push(...fencedSection('- Code', entry.code, 'js'));
         if (entry.tabSnapshot) {
           const fileName = `${ordinal}.snapshot.yml`;
-          void this._track(this._storage.writeFile(path.join(this._folder, fileName), this._redactSecrets?.(entry.tabSnapshot.ariaSnapshot) ?? entry.tabSnapshot.ariaSnapshot).catch(logUnhandledError));
+          void this._track(fs.promises.writeFile(path.join(this._folder, fileName), this._redactSecrets?.(entry.tabSnapshot.ariaSnapshot) ?? entry.tabSnapshot.ariaSnapshot).catch(logUnhandledError));
           const marker = `- Snapshot: ${fileName}`;
           lines.push(marker);
           if (entry.userAction && entry.tab)
@@ -241,7 +229,7 @@ export class SessionLog {
         }
         lines.push('', '');
       }
-      this._queueSessionWrite(() => this._storage.appendFile(this._file, this._redact(lines.join('\n'))));
+      this._queueSessionWrite(() => fs.promises.appendFile(this._file, this._redact(lines.join('\n'))));
     } catch (error) {
       logUnhandledError(error);
     }

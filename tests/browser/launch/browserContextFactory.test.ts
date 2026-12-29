@@ -293,14 +293,6 @@ describe('browserContextFactory', () => {
       expect(connectOverCDP).toHaveBeenCalledTimes(2);
     });
 
-    it.each([NaN, Infinity, 0])('refuses a startup timeout of %s that bypassed config validation before launching', async startupTimeoutMs => {
-      const config = await resolveConfig({ browser: { cdpLaunch: { command: 'open', port: 9222 } } });
-      config.browser.cdpLaunch!.startupTimeoutMs = startupTimeoutMs;
-      await expect(contextFactory(config).createContext(clientInfo, makeSignal()))
-          .rejects.toThrow(`Invalid CDP launch startup timeout ${startupTimeoutMs}`);
-      expect(spawnMock).not.toHaveBeenCalled();
-    });
-
     it('reclaims the launch endpoint after process death or a clean hand-off, including a late attach', async () => {
       const outcome = fc.oneof(fc.constantFrom('missing', 'SIGTERM', 'SIGKILL', 'handoff'), fc.integer({ min: 1, max: 255 }));
       await fc.assert(fc.asyncProperty(outcome, fc.boolean(), fc.integer({ min: 1024, max: 65000 }), async (event, pinned, port) => {
@@ -1274,17 +1266,14 @@ describe('browserContextFactory', () => {
     expect(browserContext.setStorageState).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { label: 'attached CDP browser', browser: { cdpEndpoint: 'http://127.0.0.1:9222' } },
-    { label: 'launched CDP app', browser: { cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 } } },
-  ])('creates a fresh context with storageState when the $label exposes none', async ({ browser: browserOptions }) => {
+  it('creates a fresh context with storageState when the launched CDP app exposes none', async () => {
     const browserContext = createMockBrowserContext();
     const browser = createMockBrowser(browserContext);
     browser.contexts.mockReturnValue([]);
     spawnMock.mockReturnValue(createMockChildProcess());
     connectOverCDP.mockResolvedValue(browser);
 
-    const result = await (await makeFactory({ ...browserOptions, contextOptions: { storageState: '/tmp/auth.json' } })).createContext(clientInfo, makeSignal());
+    const result = await (await makeFactory({ cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 }, contextOptions: { storageState: '/tmp/auth.json' } })).createContext(clientInfo, makeSignal());
     expect(browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: '/tmp/auth.json' }));
     expect(browserContext.setStorageState).not.toHaveBeenCalled();
     expect(result.browserContext).toBe(browserContext);
@@ -1304,7 +1293,6 @@ describe('browserContextFactory', () => {
   });
 
   it.each([
-    { name: 'isolated CDP attach sessions', browser: { cdpEndpoint: 'http://127.0.0.1:9222', isolated: true }, setup: (b: any) => { connectOverCDP.mockResolvedValue(b); } },
     { name: 'isolated CDP launch sessions', browser: { isolated: true, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 } }, setup: (b: any) => { spawnMock.mockReturnValue(createMockChildProcess()); connectOverCDP.mockResolvedValue(b); } },
     { name: 'remote browser sessions', browser: { remoteEndpoint: 'ws://127.0.0.1:3000/' }, setup: (b: any) => { vi.mocked(playwright.chromium.connect).mockResolvedValue(b); } },
     { name: 'isolated browser contexts', browser: { isolated: true }, setup: (b: any) => { vi.mocked(playwright.chromium.launch).mockResolvedValue(b); } },

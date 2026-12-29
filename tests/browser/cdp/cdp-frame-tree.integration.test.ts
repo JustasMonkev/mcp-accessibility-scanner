@@ -25,7 +25,7 @@ import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { runAxeScan } from '@/tools/audits/axe';
 import { forwarder } from '@tests/browser/cdp/fixtures';
-import { startHttpServer } from '@tests/helpers/fixtures';
+import { readDevToolsPort, startHttpServer } from '@tests/helpers/fixtures';
 
 it.each(['endpoint', 'launch'] as const)('characterizes the top document when attaching through %s to a preloaded frame tree (#42955)', async mode => {
   let ready = false;
@@ -65,7 +65,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
     onTestFinished(() => { child?.kill('SIGKILL'); });
     await once(child, 'spawn');
     await expect.poll(() => ready, { timeout: 15000 }).toBe(true);
-    const port = Number((await fs.readFile(path.join(directory, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+    const port = await readDevToolsPort(directory, expect.poll);
     const endpoint = `http://127.0.0.1:${port}`;
     const targets = await (await fetch(`${endpoint}/json/list`, { signal: AbortSignal.timeout(3000) })).json();
     expect(targets).toEqual(expect.arrayContaining([
@@ -76,7 +76,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
     // The factory owns the forwarder; only this test owns the browser process.
     const config = await resolveConfig({ browser: mode === 'endpoint'
       ? { cdpEndpoint: endpoint, cdpTimeout: 5000 }
-      : { cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', String(port)], startupTimeoutMs: 10000 }, cdpTimeout: 5000 },
+      : { cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', port], startupTimeoutMs: 10000 }, cdpTimeout: 5000 },
     });
     attached = await contextFactory(config).createContext({}, new AbortController().signal);
     const context = attached.browserContext;

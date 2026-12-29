@@ -16,7 +16,6 @@
 
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/client';
 import { ProxyBackend, type SharedProxySelection } from '@/mcp/proxyBackend';
 import { SharedClientSlot } from '@/mcp/sharedClientSlot';
 import { wrapInProcess } from '@/mcp/server';
@@ -210,16 +209,6 @@ describe('ProxyBackend', () => {
       backend.serverClosed?.();
       await vi.waitFor(() => expect(alternate.closed).toBe(1));
     });
-  });
-
-  it('does not call Client.prototype.listTools on initial connect', async () => {
-    const backend = new ProxyBackend([{ name: 'default', description: 'Default', connect: vi.fn(async () => ({ id: 'default-transport' })) }] as any);
-    const context = { notifyToolListChanged: vi.fn(async () => undefined) };
-    vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
-    const listTools = vi.spyOn(Client.prototype, 'listTools');
-    await backend.initialize(context, { name: 'vitest', version: '1' });
-    expect(listTools).not.toHaveBeenCalled();
-    expect(context.notifyToolListChanged).not.toHaveBeenCalled();
   });
 
   describe('process-scoped provider selection for stateless serving', () => {

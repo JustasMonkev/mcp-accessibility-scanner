@@ -69,7 +69,6 @@ export function validateToolPolicy(config: ToolPolicy): void {
 }
 
 export function filteredTools(config: FullConfig) {
-  validateToolPolicy(config);
   return allTools.filter(tool => !isToolBlocked(config, tool.schema.name) && (
     tool.capability.startsWith('core')
     || config.capabilities?.includes(tool.capability)

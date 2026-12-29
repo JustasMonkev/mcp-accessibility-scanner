@@ -1,9 +1,9 @@
 // DEPS.list format (Playwright's): the nearest DEPS.list at or above a file governs it. `[*]` lists what every file
-// may import, `[name.ts]` adds entries for one file. `dir/` allows the files directly in it, `dir/**` its subtree,
-// `***` anything. Same-directory imports and `import type` declarations are always allowed.
+// may import, `[name.ts]` adds entries for one file. `dir/` allows the files directly in it, `dir/**` its subtree.
+// Same-directory imports and `import type` declarations are always allowed.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { readImportAliases, resolveImportAlias } from './importAliases.mjs';
+import { readImportAliases, resolveImportAlias, show } from './importAliases.mjs';
 import { listImports } from './sourceImports.mjs';
 
 const sourceRoot = resolve('src');
@@ -78,12 +78,8 @@ function parseDepsList(file) {
     }
     if (!section)
       throw new Error(`${show(file)}: entry ${text} comes before any [section]`);
-    if (text.startsWith('"') || text.startsWith('node_modules/') || text.startsWith('@'))
+    if (text.startsWith('"') || text.startsWith('node_modules/') || text.startsWith('@') || text === '***')
       throw new Error(`${show(file)}: ${text} is a Playwright DEPS.list directive this checker does not support`);
-    if (text === '***') {
-      section.push({ text, kind: 'any' });
-      continue;
-    }
     const subtree = text.endsWith('**');
     const path = resolve(directory, subtree ? text.slice(0, -2) : text);
     if (!existsSync(path) && !existsSync(path.replace(/\.js$/, '.ts')))
@@ -96,8 +92,7 @@ function parseDepsList(file) {
 function isAllowed(from, to, entries) {
   if (dirname(from) === dirname(to))
     return true;
-  return entries.some(entry => entry.kind === 'any'
-    || (entry.kind === 'directory' && dirname(to) === entry.path)
+  return entries.some(entry => (entry.kind === 'directory' && dirname(to) === entry.path)
     || (entry.kind === 'subtree' && to.startsWith(entry.path + sep))
     || (entry.kind === 'file' && to === entry.path));
 }
@@ -109,8 +104,4 @@ function resolveSourceFile(path) {
       return candidate;
   }
   return undefined;
-}
-
-function show(path) {
-  return relative('.', path).split(sep).join('/');
 }

@@ -20,28 +20,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveConfig } from '@/config';
-import { type IFileStorage, SessionLog } from '@/browser/sessionLog';
+import { SessionLog } from '@/browser/sessionLog';
 import { makeTempDir, makeTempDirSync } from '@tests/helpers/fixtures';
 
 const handle = (n: number) => `bs_${n.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const label = (value: string) => `bs_redacted_${createHash('sha256').update(value).digest('hex').slice(0, 8)}`;
 
-function createMockStorage() {
+type FileOperation<T> = (file: string, content: string) => Promise<T>;
+
+function mockFiles({ readFile = async () => '', writeFile = async () => {}, appendFile = async () => {} }: { readFile?: FileOperation<string>; writeFile?: FileOperation<void>; appendFile?: FileOperation<void> } = {}) {
   return {
-    readFile: vi.fn<IFileStorage['readFile']>().mockResolvedValue(''),
-    writeFile: vi.fn<IFileStorage['writeFile']>().mockResolvedValue(undefined),
-    appendFile: vi.fn<IFileStorage['appendFile']>().mockResolvedValue(undefined),
+    writeFile: vi.spyOn(fs.promises, 'writeFile').mockImplementation(writeFile as typeof fs.promises.writeFile),
+    appendFile: vi.spyOn(fs.promises, 'appendFile').mockImplementation(appendFile as typeof fs.promises.appendFile),
+    readFile: vi.spyOn(fs.promises, 'readFile').mockImplementation(readFile as typeof fs.promises.readFile),
   };
 }
 
-function createMemoryStorage() {
+function mockMemoryFiles() {
   const files = new Map<string, string>();
-  const storage: IFileStorage = {
+  mockFiles({
     readFile: async file => files.get(file) ?? '',
     writeFile: async (file, content) => { files.set(file, content); },
     appendFile: async (file, content) => { files.set(file, (files.get(file) ?? '') + content); },
-  };
-  return { files, storage };
+  });
+  return files;
 }
 
 const makeTab = (url: string, browserSessionId?: string) => ({
@@ -81,8 +83,8 @@ describe('session log folders', () => {
   });
 
   it('scopes user-action merging per context and tab, tags session handles, and keeps return navigations', async () => {
-    const storage = createMockStorage();
-    const log = new SessionLog('/unused', storage);
+    const storage = mockFiles();
+    const log = new SessionLog('/unused');
     const sessionTab = makeTab('https://session.example/', handle(1));
     const defaultTab = makeTab('https://a.example/');
     const secondTab = makeTab('https://second.example/');
@@ -161,7 +163,8 @@ describe('session log folders', () => {
         fill('during-read');
       return content;
     });
-    const log = new SessionLog('/unused', {
+    const log = new SessionLog('/unused');
+    mockFiles({
       readFile,
       appendFile: async (_file, text) => { content += text; },
       writeFile: async (file, text) => {
@@ -195,8 +198,8 @@ describe('session log folders', () => {
   it('keeps each session’s latest action update on its original tab on either side of a log flush', async () => {
     const operation = fc.record({ tab: fc.integer({ min: 0, max: 2 }), flush: fc.boolean(), update: fc.boolean() });
     await fc.assert(fc.asyncProperty(fc.array(operation, { minLength: 1, maxLength: 24 }), fc.uuid(), async (operations, id) => {
-      const { files, storage } = createMemoryStorage();
-      const log = new SessionLog('/unused', storage);
+      const files = mockMemoryFiles();
+      const log = new SessionLog('/unused');
       const tabs = Array.from({ length: 3 }, (_, i) => makeTab('about:blank', 'bs_' + id.slice(0, -1) + i));
       const expected: number[] = [];
       const latest = new Map<number, number>();
@@ -222,8 +225,8 @@ describe('session log folders', () => {
 
   it.each([false, true])('renders snapshots and coalesced recorder rewrites without changing the recorded action (enabled: %s)', async enabled => {
     const tab = makeTab('https://fixture.test/');
-    const { files, storage } = createMemoryStorage();
-    const log = new SessionLog('/unused', storage, enabled ? ['code'] : []);
+    const files = mockMemoryFiles();
+    const log = new SessionLog('/unused', enabled ? ['code'] : []);
     const initial = { name: 'fill', selector: 'input', signals: [], text: 'https://fixture.test/?code=synthetic-recorded-secret&state=old', ariaSnapshot: '- link "Next":\n  - /url: /next?code=synthetic-snapshot-secret\n- text: bs_00000001-0000-4000-8000-000000000000' } as const;
     const initialAction = { ...initial, signals: [] };
     log.logUserAction(initialAction, tab, `await page.fill('input', '${initialAction.text}');`, false);
@@ -253,8 +256,8 @@ describe('session log folders', () => {
   });
 
   it('redacts live handles into stable labels and keeps routing metadata separate from tool-owned args', async () => {
-    const { files, storage } = createMemoryStorage();
-    const log = new SessionLog('/unused', storage);
+    const files = mockMemoryFiles();
+    const log = new SessionLog('/unused');
     const scanId = handle(5).replace('bs_', 'scan_');
     log.logResponse(makeResponse('get_scan_findings', { scanId }, { result: JSON.stringify({ scanId }) }));
     log.logResponse(makeResponse('browser_session_open', {}, { result: `Opened browser session ${handle(3)}.` }));
@@ -293,18 +296,18 @@ describe('session log folders', () => {
 
     it('flushes every batch and all entries arriving during shutdown in original order', async () => {
       await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 105 }), fc.integer({ min: 1, max: 70 }), async (before, during) => {
-        const { files, storage } = createMemoryStorage();
+        const files = mockMemoryFiles();
+        const appendFile = vi.mocked(fs.promises.appendFile);
+        const append = appendFile.getMockImplementation()!;
         let injected = false;
-        const log = new SessionLog('/unused', {
-          ...storage,
-          appendFile: async (file, value) => {
-            if (!injected) {
-              injected = true;
-              for (let i = 0; i < during; i++)
-                log.logResponse(response(before + i));
-            }
-            await storage.appendFile(file, value);
-          },
+        const log = new SessionLog('/unused');
+        appendFile.mockImplementation(async (file, value) => {
+          if (!injected) {
+            injected = true;
+            for (let i = 0; i < during; i++)
+              log.logResponse(response(before + i));
+          }
+          await append(file, value);
         });
         for (let i = 0; i < before; i++)
           log.logResponse(response(i));
@@ -322,13 +325,13 @@ describe('session log folders', () => {
       await fc.assert(fc.asyncProperty(fc.array(batch, { minLength: 1, maxLength: 10 }), async batches => {
         const stored: string[] = [];
         let failWrite = false;
-        const log = new SessionLog('/unused', {
+        const log = new SessionLog('/unused');
+        mockFiles({
           appendFile: async (_file, text) => {
             if (failWrite)
               throw new Error('temporary write failure');
             stored.push(text);
           },
-          readFile: async () => '', writeFile: async () => {},
         });
         let id = 0;
         const expected: number[] = [];
@@ -348,8 +351,8 @@ describe('session log folders', () => {
 
     it('flushes within max age under continuous traffic and immediately when a batch fills', async () => {
       vi.useFakeTimers();
-      const storage = createMockStorage();
-      const log = new SessionLog('/unused', storage);
+      const storage = mockFiles();
+      const log = new SessionLog('/unused');
       let firstWriteAt: number | undefined;
       for (let i = 0; i < 24; i++) {
         log.logResponse(response(i));
@@ -363,13 +366,13 @@ describe('session log folders', () => {
       expect(storage.appendFile.mock.calls.map(([, c]) => c).join('').match(/### Tool call: browser_snapshot/g)).toHaveLength(24);
       expect(storage.writeFile).toHaveBeenCalledTimes(24);
 
-      const fullStorage = createMockStorage();
-      const fullLog = new SessionLog('/unused', fullStorage);
+      storage.appendFile.mockClear();
+      const fullLog = new SessionLog('/unused');
       for (let i = 0; i < 50; i++)
         fullLog.logResponse(response(i));
       await vi.advanceTimersByTimeAsync(0);
-      expect(fullStorage.appendFile).toHaveBeenCalledTimes(1);
-      expect(fullStorage.appendFile.mock.calls[0][1].match(/### Tool call/g)).toHaveLength(50);
+      expect(storage.appendFile).toHaveBeenCalledTimes(1);
+      expect(String(storage.appendFile.mock.calls[0][1]).match(/### Tool call/g)).toHaveLength(50);
     });
 
     it('persists final snapshots and entries appended while shutdown flushes', async () => {
@@ -377,17 +380,16 @@ describe('session log folders', () => {
       const writesHeld = Promise.withResolvers<void>();
       const slowly = <T>(write: () => Promise<T>) => writesHeld.promise.then(write);
       let injected = false;
-      const log = new SessionLog(folder, {
-        readFile: file => fs.promises.readFile(file, 'utf-8'),
-        writeFile: (file, content) => slowly(() => fs.promises.writeFile(file, content)),
-        appendFile: (file, content) => slowly(async () => {
-          if (!injected) {
-            injected = true;
-            log.logResponse(response(2, '- text: late snapshot'));
-          }
-          await fs.promises.appendFile(file, content);
-        }),
-      });
+      const { writeFile, appendFile } = fs.promises;
+      const log = new SessionLog(folder);
+      vi.spyOn(fs.promises, 'writeFile').mockImplementation((file, content) => slowly(() => writeFile(file, content)));
+      vi.spyOn(fs.promises, 'appendFile').mockImplementation((file, content) => slowly(async () => {
+        if (!injected) {
+          injected = true;
+          log.logResponse(response(2, '- text: late snapshot'));
+        }
+        await appendFile(file, content);
+      }));
       log.logResponse(response(1, '- text: final snapshot'));
       let flushed = false;
       const flushing = SessionLog.flushAll().then(() => { flushed = true; });

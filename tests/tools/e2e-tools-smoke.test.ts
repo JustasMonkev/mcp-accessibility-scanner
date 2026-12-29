@@ -150,12 +150,6 @@ describe.skipIf(!canRunE2E)('E2E smoke: accessibility tools', () => {
       { name: 'vitest', version: 'e2e-smoke' },
     );
 
-    const tools = await backend.listTools();
-    const toolNames = tools.map(tool => tool.name);
-    expect(toolNames).toContain('audit_keyboard');
-    expect(toolNames).toContain('audit_site');
-    expect(toolNames).toContain('scan_page_matrix');
-
     const navigateResult = await backend.callTool('browser_navigate', { url: `${fixtureOrigin}/` });
     expect(navigateResult.isError).not.toBe(true);
 

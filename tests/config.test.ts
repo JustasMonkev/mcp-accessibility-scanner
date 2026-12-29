@@ -23,23 +23,11 @@ import { resolveConfig, resolveCLIConfig, outputFile, parseCdpHeaders, resolveOu
 import { uploadDirectoryList } from '@/optionLists';
 import type { Config } from '@root/config';
 import { contextFactory } from '@/browser/browserContextFactory';
-import { makeTempDir } from '@tests/helpers/fixtures';
-
-async function writeConfigFile(config: Config): Promise<string> {
-  const dir = await makeTempDir('mcp-config-test-');
-  const configFile = path.join(dir, 'config.json');
-  await fs.promises.writeFile(configFile, JSON.stringify(config), 'utf-8');
-  return configFile;
-}
+import { clearMcpEnv, makeTempDir, writeConfigFile } from '@tests/helpers/fixtures';
 
 describe('Config', () => {
   // Start each precedence test without settings inherited from the developer's shell.
-  beforeEach(() => {
-    for (const name of Object.keys(process.env)) {
-      if (name.startsWith('PLAYWRIGHT_MCP_'))
-        vi.stubEnv(name, undefined);
-    }
-  });
+  beforeEach(clearMcpEnv);
   afterEach(() => vi.unstubAllEnvs());
 
   describe('config-file filesystem paths', () => {

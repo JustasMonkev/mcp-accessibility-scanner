@@ -23,34 +23,20 @@ const INIT_PROBE_ID = 2_147_483_647;
 
 /** Protocol v3: flat-session CDP transport handled directly by the extension. */
 export class ExtensionProtocolV3 extends ExtensionProtocolBase {
-  private _probe: 'initial' | 'pending' | 'done' = 'initial';
-
   constructor(private readonly _sendToExtension: (message: CDPMessage) => void) {
     super();
   }
 
   override onExtensionConnect(): void {
-    if (this._probe !== 'initial')
-      return;
-    this._probe = 'pending';
     try {
       this._sendToExtension({ id: INIT_PROBE_ID, method: 'Browser.getVersion' });
     } catch (error) {
-      this._probe = 'done';
       this._ready.reject(error instanceof Error ? error : new Error(errorMessage(error)));
     }
   }
 
-  override onExtensionDisconnect(reason: string): void {
-    if (this._probe === 'done')
-      return;
-    this._probe = 'done';
-    super.onExtensionDisconnect(reason);
-  }
-
   handleExtensionMessage(message: CDPMessage): void {
-    if (this._probe === 'pending' && message.id === INIT_PROBE_ID) {
-      this._probe = 'done';
+    if (message.id === INIT_PROBE_ID) {
       if (message.error)
         this._ready.reject(new Error(message.error.message || 'Extension failed to initialize'));
       else

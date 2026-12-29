@@ -37,5 +37,5 @@ export function warnOnce(reason: string) {
   if (warned.has(reason))
     return;
   warned.add(reason);
-  try { printToStderr(`[telemetry] ${reason}`); } catch {}
+  printToStderr(`[telemetry] ${reason}`);
 }

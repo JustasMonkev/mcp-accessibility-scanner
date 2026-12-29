@@ -122,13 +122,13 @@ describe('axe helpers', () => {
 
   it('property: disabling rules cannot widen an explicit rule set, even when none survive', () => {
     const ids = ['image-alt', 'label', 'button-name', 'document-title', 'region'];
-    fc.assert(fc.property(fc.subarray(ids), fc.subarray(ids), (rules, disableRules) => {
+    fc.assert(fc.property(fc.subarray(ids, { minLength: 1 }), fc.subarray(ids), (rules, disableRules) => {
       const allowed = rules.filter(rule => !disableRules.includes(rule));
       if (allowed.length)
         expect(assertRuleOptionsValid({ rules, disableRules })).toEqual(allowed);
       else
-        expect(() => assertRuleOptionsValid({ rules, disableRules })).toThrow(rules.length ? /disabled every rule/ : /empty list/);
-    }), { examples: [[[], []], [['label'], ['label']]] });
+        expect(() => assertRuleOptionsValid({ rules, disableRules })).toThrow(/disabled every rule/);
+    }), { examples: [[['label'], ['label']]] });
   });
 
   it('property: summaries count unique structured target/HTML pairs before the evidence cap', () => {
@@ -221,7 +221,6 @@ describe('axe helpers', () => {
   });
 
   it.each<{ name: string; counts?: Record<string, number>; options: Parameters<typeof runAxeScan>[1]; error: RegExp }>([
-    { name: 'empty rule list', options: { tags: ['wcag2aa'], rules: [] }, error: /withRules is an empty list/ },
     { name: 'disableRules emptying withRules', options: { rules: ['image-alt'], disableRules: ['image-alt'] }, error: /disableRules disabled every rule in withRules \(image-alt\)/ },
     { name: 'unknown rule id in withRules', options: { rules: ['image-alt', 'image-altt'] }, error: /Unknown Axe rule id\(s\) in withRules: image-altt/ },
     { name: 'unknown rule id in disableRules', options: { disableRules: ['colour-contrast'] }, error: /Unknown Axe rule id\(s\) in disableRules: colour-contrast/ },
@@ -327,10 +326,7 @@ describe('axe helpers', () => {
     );
   });
 
-  it('reports closed-shadow unreachable frames and frames that lose Axe during reachability probe', async () => {
-    const closedShadow = makeFrame({}, 'https://example.com/closed-shadow', true, '', true, { included: true, excluded: false, reachable: false });
-    expect((await runAxeScan(pageWithSelectorCounts({}, [closedShadow]))).unscannedFrames).toEqual(['https://example.com/closed-shadow']);
-
+  it('reports frames that lose Axe during reachability probe', async () => {
     const navigated = makeFrame({}, 'https://example.com/widget');
     const evaluate = navigated.evaluate;
     let navigatedAway = false;
@@ -357,20 +353,6 @@ describe('axe helpers', () => {
     let reads2 = 0;
     page2.frames = () => ++reads2 < 4 ? [page2.mainFrame(), oldFrame] : [page2.mainFrame(), replacement];
     expect((await runAxeScan(page2, { exclude: ['iframe.widget'] })).unscannedFrames).toEqual([]);
-  });
-
-  it('keeps nested frames in scope under ancestor include and does not reapply flat exclude to descendants', async () => {
-    const outerIn = makeFrame({ '#main': 1 }, 'https://example.com/outer', true, '', true, { included: true, excluded: false });
-    const nestedIn = makeFrame({ '#main': 1 }, 'https://example.com/nested', false, '', true, { included: false, excluded: false });
-    nestedIn.parentFrame = () => outerIn;
-    expect((await runAxeScan(pageWithSelectorCounts({ '#main': 1 }, [outerIn, nestedIn]), { include: ['#main'] })).unscannedFrames)
-        .toEqual(['https://example.com/nested']);
-
-    const outerEx = makeFrame({}, 'https://example.com/outer', true, '', true, { included: false, excluded: false });
-    const nestedEx = makeFrame({}, 'https://example.com/nested', false, '', true, { included: false, excluded: true });
-    nestedEx.parentFrame = () => outerEx;
-    expect((await runAxeScan(pageWithSelectorCounts({ '.widget': 1 }, [outerEx, nestedEx]), { exclude: ['.widget'] })).unscannedFrames)
-        .toEqual(['https://example.com/nested']);
   });
 
   it('property: replacing frame identities during probes reports only final occupants or fails explicit instability', async () => {

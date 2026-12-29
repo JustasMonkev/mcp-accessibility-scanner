@@ -24,7 +24,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
-import { closeAuditSuite, textOf } from '@tests/helpers/fixtures';
+import { closeAuditSuite, listenOnLoopback, textOf } from '@tests/helpers/fixtures';
 
 const server = http.createServer((request, response) => {
   const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
@@ -67,11 +67,7 @@ let directory: string;
 let origin: string;
 
 beforeAll(async () => {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (!address || typeof address === 'string')
-    throw new Error('Expected a TCP fixture server');
-  origin = `http://127.0.0.1:${address.port}`;
+  origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-site-download-'));
   const config = await resolveCLIConfig({ browser: 'chromium', headless: true, isolated: true, outputDir: directory });
   client = new Client({ name: 'audit-site-download-test', version: '1' });

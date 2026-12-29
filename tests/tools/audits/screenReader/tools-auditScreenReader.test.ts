@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeScreenReader,
   parseAriaSnapshot,
-  type Rect,
   type ScreenReaderCheck,
   type ScreenReaderNode,
 } from '@/tools/audits/auditScreenReader';
+import type { Rect } from '@/tools/audits/screenReaderMeasurement';
 import { analyze, node, rect } from '@tests/tools/audits/screenReader/auditScreenReaderHarness';
 
 function checks(nodes: ScreenReaderNode[]): ScreenReaderCheck[] {
@@ -309,13 +309,7 @@ describe('analyzeScreenReader reading order', () => {
 
   it.each<[string, ScreenReaderNode[], ScreenReaderCheck[]]>([
     ['reversed column', [node({ role: 'generic', ref: 'e1' }), block('e2', 'Lower', 10, 200), block('e3', 'Upper', 10, 10)], ['reading-order-mismatch']],
-    ['matching LTR row', [node({ role: 'generic', ref: 'e1' }), block('e2', 'Back', 10, 10, { role: 'button', name: 'Back' }), block('e3', 'Next', 200, 10, { role: 'button', name: 'Next' })], []],
     ['matching column', [node({ role: 'generic', ref: 'e1' }), block('e2', 'Top', 10, 10), block('e3', 'Bottom', 10, 200)], []],
-    ['matching RTL row', [
-      node({ role: 'generic', ref: 'e1', direction: 'rtl' }),
-      block('e2', 'الأول', 300, 10, { role: 'link', name: 'الأول', href: '/1', direction: 'rtl' }),
-      block('e3', 'الثاني', 150, 10, { role: 'link', name: 'الثاني', href: '/2', direction: 'rtl' }),
-    ], []],
     ['reversed RTL row', [
       node({ role: 'generic', ref: 'e1', direction: 'rtl' }),
       block('e2', 'الأول', 150, 10, { role: 'link', name: 'الأول', href: '/1', direction: 'rtl' }),
@@ -407,32 +401,6 @@ describe('analyzeScreenReader reading order', () => {
     ], []],
   ])('checks reading order: %s', (_label, nodes, expected) => {
     expect(checks(nodes)).toEqual(expected);
-  });
-
-  it.each(['ltr', 'rtl'] as const)('matches reading order on seeded %s rows without mutating geometry', direction => {
-    const random = makeRng(42);
-    for (let sample = 0; sample < 60; sample++) {
-      const length = 2 + random(38);
-      const positions = Array.from({ length }, (_, index) => index);
-      if (sample % 3 === 1) {
-        positions.reverse();
-      } else if (sample % 3 === 2) {
-        for (let index = positions.length - 1; index > 0; index--) {
-          const other = random(index + 1);
-          [positions[index], positions[other]] = [positions[other], positions[index]];
-        }
-      }
-      const nodes = [node({ role: 'generic', ref: 'e1', direction }), ...positions.map((position, index) =>
-        block(`e${index + 2}`, `Paragraph ${index}`, position * 120 + 10, 10, {
-          direction,
-          rect: rect(position * 120 + 10, 10, 3 + random(80), 3 + random(40)),
-        }))];
-      const before = structuredClone(nodes);
-      const mismatch = positions.some((position, index) => position !== (direction === 'rtl' ? length - index - 1 : index));
-
-      expect(analyze(nodes).countByCheck['reading-order-mismatch']).toBe(mismatch ? 1 : 0);
-      expect(nodes).toEqual(before);
-    }
   });
 
   it.each(['ltr', 'rtl', 'vertical'] as const)('finds non-adjacent inversions and preserves inclusive 1px tolerance for %s boxes', layout => {

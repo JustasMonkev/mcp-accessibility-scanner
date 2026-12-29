@@ -31,6 +31,7 @@ import type { ServerBackendContext } from '@/mcp/server';
 import { allTools, filteredTools, serverInstructions } from '@/tools';
 import { VSCodeProxyBackend } from '@/vscode/host';
 import { connectInProcessClient } from '@tests/helpers/fixtures';
+import { openedSessionId } from '@tests/helpers/tool';
 
 // A built-in that the proxy tests treat as the tool a downstream provider lists.
 const hiddenTool = 'browser_take_screenshot';
@@ -85,8 +86,6 @@ describe('exact-name tool policy', () => {
       const pageTool = `webmcp_${name}_${suffix}`;
       await expect(resolveConfig({ [option]: [pageTool] })).rejects.toThrow(`Unknown tool in ${option}: ${pageTool}. Page-registered WebMCP tool names are generated for each server run and registration`);
       await expect(resolveConfig({ [option]: ['browser_navigate', pageTool] })).rejects.toThrow(/cannot be configured ahead of time/);
-      expect(() => filteredTools({ [option]: [pageTool] } as any)).toThrow(/Unknown tool/);
-      expect(() => new BrowserServerBackend({ [option]: [pageTool] } as any, unusedFactory)).toThrow(/Unknown tool/);
     }), { numRuns: 12, examples: [['prepare', '0123456789abcdef0123']] });
   });
 });
@@ -227,11 +226,7 @@ it('names the real handler for every modal even when the catalog blocks it', asy
     const backend = new BrowserServerBackend(await resolveConfig({ blockedTools }), unusedFactory, registry);
     try {
       await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'test', version: '1' });
-      const opened = await backend.callTool('browser_session_open', {});
-      const details = opened.structuredContent;
-      if (!details || typeof details !== 'object' || !('browserSessionId' in details))
-        throw new Error('Expected browser_session_open to return a browserSessionId');
-      const context = registry.resolve(String(details.browserSessionId));
+      const context = registry.resolve(openedSessionId(await backend.callTool('browser_session_open', {})));
       const states = dialogs.map((dialog, i) => dialog
         ? { type: 'dialog' as const, description: `event-${i}`, dialog: {} as Dialog }
         : { type: 'fileChooser' as const, description: `event-${i}`, fileChooser: {} as FileChooser });

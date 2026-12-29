@@ -8,7 +8,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { decode, encode } from '@jridgewell/sourcemap-codec';
-import { findAliasedImports, readImportAliases } from './importAliases.mjs';
+import { findAliasedImports, readImportAliases, show } from './importAliases.mjs';
 
 const { values: flags } = parseArgs({ options: { outDir: { type: 'string' }, watch: { type: 'boolean' } } });
 const configPath = resolve('tsconfig.json');
@@ -88,8 +88,4 @@ async function rewrite() {
   if (count.files > 0)
     console.log(`Rewrote ${count.imports} aliased imports in ${count.files} files under ${show(outDir)}/.`);
   return true;
-}
-
-function show(path) {
-  return relative('.', path).split(sep).join('/');
 }

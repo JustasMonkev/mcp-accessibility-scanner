@@ -3,7 +3,7 @@
 // all resolve aliases here. This uses TypeScript's async API because it also runs on Bun, where `bun run test:bun`
 // builds with it; the sync API needs Node.js.
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { SyntaxKind } from 'typescript/ast';
 import { isCallExpression, isExportDeclaration, isImportDeclaration, isNoSubstitutionTemplateLiteral, isStringLiteral } from 'typescript/ast/is';
 import { API } from 'typescript/async';
@@ -76,4 +76,8 @@ export async function findAliasedImports(aliases, files) {
   } finally {
     await api.close();
   }
+}
+
+export function show(path) {
+  return relative('.', path).split(sep).join('/');
 }

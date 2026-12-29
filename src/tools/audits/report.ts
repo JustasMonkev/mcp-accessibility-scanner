@@ -9,8 +9,8 @@ export type JsonReportResource = {
   path: string;
   uri: string;
   name: string;
-  title: string | null;
-  mimeType: string | null;
+  title: string;
+  mimeType: string;
 };
 
 export async function reserveReportPath(context: Pick<TabOwner, 'outputFile'>, response: Response, reportFile: string | undefined, defaultPrefix: string): Promise<string> {
@@ -27,7 +27,7 @@ export function fileResource(
   resource: { name: string; title: string; description: string; mimeType: string }
 ): JsonReportResource {
   const link = response.addFileResourceLink(path, resource);
-  return { path: response.formatFilePath(path), uri: link.uri, name: link.name, title: link.title ?? null, mimeType: link.mimeType ?? null };
+  return { path: response.formatFilePath(path), uri: link.uri, name: link.name, title: resource.title, mimeType: resource.mimeType };
 }
 
 export async function writeJsonReport(

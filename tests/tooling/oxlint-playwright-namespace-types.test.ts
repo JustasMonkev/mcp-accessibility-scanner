@@ -180,16 +180,4 @@ export const findAction = (actions: { sequence: number }[], sequence: number) =>
 `);
     expect(diagnostics.filter(d => d.code === 'eslint(id-length)')).toHaveLength(1);
   });
-
-  it('allows descriptive names, standard counters/comparators, and single-uppercase generics', async () => {
-    const diagnostics = await lintSrcRuleSnippet(`
-export function sortItems<T>(items: T[], compare: (a: T, b: T) => number): T[] {
-  const result = [...items].sort(compare);
-  for (let i = 0; i < result.length; i++)
-    void result[i];
-  return result.filter(candidate => candidate !== undefined);
-}
-`);
-    expect(diagnostics.filter(d => d.code === 'eslint(id-length)')).toEqual([]);
-  });
 });

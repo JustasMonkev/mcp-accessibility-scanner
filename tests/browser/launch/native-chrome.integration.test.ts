@@ -14,19 +14,17 @@
  * limitations under the License.
  */
 
-import { once } from 'node:events';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/client';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
-import { wrapInProcess } from '@/mcp/server';
+import { trackBrowserVersion } from '@tests/browser/launch/fixtures';
+import { connectInProcessClient, makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
 
 const executablePath = process.env.MCP_TEST_NATIVE_CHROME_PATH;
 
@@ -40,63 +38,33 @@ it.skipIf(process.platform !== 'win32' || !executablePath)(
       expect(executable.subarray(peOffset, peOffset + 4)).toEqual(Buffer.from('PE\0\0'));
       const machine = executable.readUInt16LE(peOffset + 4);
       expect(machine, 'Chrome PE machine must be ARM64, not emulated x64').toBe(0xaa64);
-      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-native-chrome-'));
-      const server = http.createServer((request, response) => {
+      const directory = await makeTempDir('mcp-native-chrome-');
+      const { origin } = await startHttpServer((_request, response) => {
         response.setHeader('Content-Type', 'text/html');
         response.end('<!doctype html><html lang="en"><title>Native Chrome fixture</title><main><h1>Native ARM64 Chrome</h1><img id="missing-alt" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></main></html>');
       });
-      const client = new Client({ name: 'native-chrome-test', version: '1' });
       const config = await resolveConfig({
         browser: { browserName: 'chromium', isolated: true, launchOptions: { executablePath, headless: true } },
         outputDir: path.join(directory, 'output'),
         timeouts: { navigationTimeout: 10000, defaultTimeout: 10000, settle: 0 },
       });
       const factory = contextFactory(config);
-      const createContext = factory.createContext.bind(factory);
-      let browserVersion: string | undefined;
-      factory.createContext = async (...args) => {
-        const handle = await createContext(...args);
-        browserVersion = handle.browserContext.browser()?.version();
-        return handle;
-      };
-      const backend = new BrowserServerBackend(config, factory);
-      try {
-        server.listen(0, '127.0.0.1');
-        await once(server, 'listening');
-        const address = server.address();
-        if (!address || typeof address === 'string')
-          throw new Error('Fixture did not receive a TCP port');
-        const url = `http://127.0.0.1:${address.port}/native-chrome`;
-        await client.connect(await wrapInProcess(backend));
-        const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url } }, { timeout: 15000 });
-        expect(navigation.isError, JSON.stringify(navigation.content)).not.toBe(true);
-        expect(JSON.stringify(navigation.content)).toContain('Native ARM64 Chrome');
-        const scan = await client.callTool({ name: 'scan_page', arguments: { withRules: ['image-alt'] } }, { timeout: 15000 });
-        const text = JSON.stringify(scan.content);
-        expect(scan.isError, text).not.toBe(true);
-        expect(text).toContain('Violations: 1');
-        expect(text).toContain('Violation rule: image-alt');
-        expect(text).toContain('missing-alt');
-        expect(browserVersion).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
-        await client.ping({ timeout: 2000 });
-        process.stdout.write(JSON.stringify({ scenario: 'native-chrome-mcp-navigation-and-axe', platform: process.platform,
-          release: os.release(), machine: os.machine(), node: process.version, nodeArchitecture: process.arch,
-          playwrightCore: playwrightCorePackage.version,
-          executablePath, chromePEMachine: `0x${machine.toString(16)}`, browserVersion, axeRule: 'image-alt', violations: 1 }) + '\n');
-      } finally {
-        try {
-          await client.close();
-        } finally {
-          backend.serverClosed();
-          try {
-            await Context.disposeAll();
-          } finally {
-            if (server.listening) {
-              server.closeAllConnections();
-              await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-            }
-            await fs.rm(directory, { recursive: true, force: true });
-          }
-        }
-      }
+      const browserVersion = trackBrowserVersion(factory);
+      onTestFinished(() => Context.disposeAll());
+      const { client } = await connectInProcessClient(new BrowserServerBackend(config, factory));
+      const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: `${origin}/native-chrome` } }, { timeout: 15000 });
+      expect(navigation.isError, JSON.stringify(navigation.content)).not.toBe(true);
+      expect(JSON.stringify(navigation.content)).toContain('Native ARM64 Chrome');
+      const scan = await client.callTool({ name: 'scan_page', arguments: { withRules: ['image-alt'] } }, { timeout: 15000 });
+      const text = JSON.stringify(scan.content);
+      expect(scan.isError, text).not.toBe(true);
+      expect(text).toContain('Violations: 1');
+      expect(text).toContain('Violation rule: image-alt');
+      expect(text).toContain('missing-alt');
+      expect(browserVersion()).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+      await client.ping({ timeout: 2000 });
+      process.stdout.write(JSON.stringify({ scenario: 'native-chrome-mcp-navigation-and-axe', platform: process.platform,
+        release: os.release(), machine: os.machine(), node: process.version, nodeArchitecture: process.arch,
+        playwrightCore: playwrightCorePackage.version,
+        executablePath, chromePEMachine: `0x${machine.toString(16)}`, browserVersion: browserVersion(), axeRule: 'image-alt', violations: 1 }) + '\n');
     }, 45000);

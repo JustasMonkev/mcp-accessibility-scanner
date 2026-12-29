@@ -18,13 +18,8 @@ import type { BrowserContextOptions, LaunchOptions } from 'playwright-core';
 
 export type ToolCapability =
   | 'core'
-  | 'tabs'
   | 'pdf'
-  | 'history'
-  | 'wait'
-  | 'files'
   | 'install'
-  | 'testing'
   | 'core-install' // Deprecated alias for 'install'; requires explicit opt-in.
   | 'core-tabs'
   | 'devtools'
@@ -64,8 +59,6 @@ export type Config = {
   closeTabsOnDisconnect?: boolean;
 
   browser?: {
-    browserAgent?: string;
-
     browserName?: 'chromium' | 'firefox' | 'webkit';
 
     /**
@@ -184,8 +177,6 @@ export type Config = {
   blockedTools?: string[];
 
   redactUrlParams?: string[];
-
-  vision?: boolean;
 
   /**
    * Whether to save the Playwright trace of the session into the output directory.

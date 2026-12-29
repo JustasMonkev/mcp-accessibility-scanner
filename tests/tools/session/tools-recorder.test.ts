@@ -15,6 +15,7 @@
  */
 
 import fc from 'fast-check';
+import fs from 'node:fs';
 import vm from 'node:vm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InputRecorder } from '@/browser/inputRecorder';
@@ -67,14 +68,15 @@ describe('Recorder tools', () => {
       context.stopRecording.mockResolvedValue(["await page.getByRole('button').click();"]);
       const response = new Response(context, stopTool.schema.name, {});
       await stopTool.handle(context, {}, response);
-      const storage = { readFile: vi.fn(), writeFile: vi.fn().mockResolvedValue(undefined), appendFile: vi.fn().mockResolvedValue(undefined) };
-      new SessionLog('/unused', storage).logResponse(response);
+      const appendFile = vi.spyOn(fs.promises, 'appendFile').mockResolvedValue(undefined);
+      new SessionLog('/unused').logResponse(response);
       await vi.advanceTimersByTimeAsync(1000);
-      const entry = storage.appendFile.mock.calls[0][1];
+      const entry = String(appendFile.mock.calls[0][1]);
       expect(entry).toContain("- Result\n```\nRecording stopped. Recorded actions:\n\n~~~js\nawait page.getByRole('button').click();\n~~~\n```");
       expect(entry.match(/```/g)).toHaveLength(4);
       expect(entry).not.toContain('\n```js\n');
     } finally {
+      vi.restoreAllMocks();
       vi.useRealTimers();
     }
   });
