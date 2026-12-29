@@ -21,13 +21,10 @@ async function raceTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout: (r
   }
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const timer = setTimeout(() => onTimeout(resolve, reject), timeoutMs);
-  timer.unref?.();
+  timer.unref();
   const onAbort = signal ? () => reject(signal.reason) : undefined;
-  if (signal && onAbort) {
+  if (signal && onAbort)
     signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted)
-      onAbort();
-  }
   try {
     return await Promise.race([work, promise]);
   } finally {

@@ -43,6 +43,8 @@ declare module 'playwright-core/lib/coreBundle' {
     readonly iso: {
       urlMatches(baseURL: string | undefined, urlString: string, match: string): boolean;
       getMimeTypeForPath(path: string): string | null;
+      escapeWithQuotes(text: string): string;
+      formatObject(value: unknown): string;
     };
     readonly registry: {
       readonly registryDirectory: string;

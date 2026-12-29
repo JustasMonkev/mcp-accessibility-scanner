@@ -24,9 +24,7 @@ export function sanitizeForFilePath(value: string) {
 }
 
 export function safeIsoTimestampForFileName(): string {
-  const timestamp = new Date().toISOString();
-  const safe = timestamp.length === 24 ? timestamp.replaceAll(':', '-') : sanitizeForFilePath(timestamp);
-  return `${safe}-${createShortGuid()}`;
+  return `${new Date().toISOString().replaceAll(':', '-')}-${createShortGuid()}`;
 }
 
 const utf8Encoder = new TextEncoder();

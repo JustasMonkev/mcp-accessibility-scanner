@@ -14,17 +14,6 @@
  * limitations under the License.
  */
 
-export const quote = (text: string): string =>
-  `'${JSON.stringify(text).slice(1, -1).replace(/\\"/g, '"').replace(/'/g, "\\'")}'`;
+import coreBundle from 'playwright-core/lib/coreBundle';
 
-export function formatObject(value: unknown): string {
-  if (typeof value === 'string')
-    return quote(value);
-  if (Array.isArray(value))
-    return `[${value.map(formatObject).join(', ')}]`;
-  if (typeof value === 'object' && value !== null) {
-    const entries = Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a < b ? -1 : 1);
-    return entries.length ? `{\n  ${entries.map(([key, item]) => `${key}: ${formatObject(item)}`).join(',\n  ')}\n}` : '{}';
-  }
-  return String(value);
-}
+export const { escapeWithQuotes: quote, formatObject } = coreBundle.iso;
