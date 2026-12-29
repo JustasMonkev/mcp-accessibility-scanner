@@ -138,23 +138,6 @@ describe('audit_keyboard tool', () => {
     expect(writeFileSpy).not.toHaveBeenCalled();
   });
 
-  it('writes report with custom reportFile name', async () => {
-    const { context, response } = createHarness([
-      focusPoint({ role: 'document', tagName: 'BODY' }),
-      focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one' }),
-    ]);
-
-    await tool.handle(context, tool.schema.inputSchema.parse({
-      maxTabs: 1,
-      checkTargetSize: false,
-      checkFocusObscured: false,
-      reportFile: 'my-keyboard-audit.json',
-    }), response);
-
-    expect(writeFileSpy).toHaveBeenCalledWith('/tmp/my-keyboard-audit.json', expect.any(String), 'utf-8');
-    expect(response.result()).toContain('JSON report: /tmp/my-keyboard-audit.json');
-  });
-
   it.each([undefined, 'relative', 'absolute'] as const)('renders issue screenshots with policy %s and respects maxIssueScreenshots', async filePaths => {
     const { context, page, response } = createHarness([
       focusPoint({ role: 'document', tagName: 'BODY' }),

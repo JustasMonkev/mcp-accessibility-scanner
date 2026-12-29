@@ -175,23 +175,12 @@ describe('audit_site concurrent crawl', () => {
           expect(report.pages).toMatchObject(queue.map(({ id, depth, from }) => ({
             url: urls[id], discoveredFrom: from, depth, status: 'scanned',
           })));
+          expect(report.metadata).toMatchObject({ strategy: 'links', options: { concurrency } });
           expect(harness.maxNavigating()).toBeLessThanOrEqual(concurrency);
           expect(harness.context.newTab.mock.calls.length).toBeLessThanOrEqual(Math.min(concurrency, queue.length));
           expect(harness.tabs).toEqual([harness.originalTab]);
           expect(harness.context.selectTab).toHaveBeenLastCalledWith(0);
         }), { examples: [[[[1, 2], [3], [0, 1, 4], [], []], 4, 2, 3]], numRuns: 28 });
-  });
-
-  it('opens no more tabs than there are pages', async () => {
-    const harness = createConcurrentHarness({});
-    await auditSiteTool.handle(harness.context, auditSiteTool.schema.inputSchema.parse({
-      strategy: 'provided', urls: ['https://example.com/a', 'https://example.com/b'], waitAfterNavigationMs: 0, concurrency: 8,
-    }), harness.response);
-
-    expect(harness.context.newTab).toHaveBeenCalledTimes(2);
-    const report = JSON.parse(writeFileSpy.mock.calls[0][1] as string);
-    expect(report.summary.totals.scannedPages).toBe(2);
-    expect(report.metadata.options.concurrency).toBe(8);
   });
 
   it('names the pages loading at the same time when a session cookie disappears', async () => {

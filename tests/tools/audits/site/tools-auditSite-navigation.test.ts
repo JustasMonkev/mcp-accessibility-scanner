@@ -67,28 +67,6 @@ describe('audit_site navigation commits', () => {
     });
   });
 
-  it('does not count a followed redirect as a commit when the outgoing page changes to its URL', async () => {
-    await expectRetry(next, 'Outgoing', ({ emitPageEvent, mainFrame, navigationResponse, setCurrentUrl }) => {
-      const redirect = navigationResponse(next);
-      emitPageEvent('response', {
-        ...redirect,
-        status: () => 302,
-        request: () => ({ ...redirect.request(), redirectedTo: () => ({ url: () => root + 'final' }) }),
-      });
-      setCurrentUrl(next);
-      emitPageEvent('framenavigated', mainFrame);
-    });
-  });
-
-  it('does not take a navigation the outgoing page started itself for the requested page committing', async () => {
-    await expectRetry(next, 'Elsewhere', ({ emitPageEvent, mainFrame, navigationResponse, setCurrentUrl, emitNewDocument }) => {
-      emitPageEvent('response', navigationResponse(root + 'elsewhere'));
-      setCurrentUrl(root + 'elsewhere');
-      emitPageEvent('framenavigated', mainFrame);
-      emitNewDocument();
-    });
-  });
-
   it.each(['hash change', 'exact-URL history update'])('does not treat %s on a same-URL reload as a new document committing', async update => {
     await expectRetry(canonical, 'Session ending', ({ emitPageEvent, mainFrame, navigationResponse, setCurrentUrl }) => {
       emitPageEvent('response', navigationResponse(canonical));

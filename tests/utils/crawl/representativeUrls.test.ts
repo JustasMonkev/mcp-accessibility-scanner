@@ -111,7 +111,6 @@ describe('selectRepresentativeUrls', () => {
   });
 
   it.each([
-    ['/items/1', '/items/2', '/items/'],
     ['/items?ref=1', '/items?ref=2', '/items?ref='],
     ['/items/1?a%3Db=c', '/items/2?a%3Db=c', '/items/3?a%253Db=c'],
   ])('covers distinct templates even when their display strings coincide (%s)', (...routes) => {

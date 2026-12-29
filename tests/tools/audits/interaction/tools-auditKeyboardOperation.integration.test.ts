@@ -90,12 +90,13 @@ it('property: typing stops at the first identity or editability change and never
           { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
         ] });
         expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['incomplete', 'not-run']);
+        expect(response.isError()).toBe(true);
         expect(await page.locator('body').getAttribute('data-typed')).toBe(text.slice(0, cut));
         expect(await page.locator('#other').inputValue()).toBe('');
         if (interruption === 'replace')
           expect(await page.locator('#field').inputValue()).toBe('');
         expect(JSON.stringify([report, response.serialize()])).not.toContain('private-');
-      }), { numRuns: 12, examples: [[1, 'a', 'replace'], [2, 'é', 'focus']] });
+      }), { numRuns: 12, examples: [[1, 'a', 'replace'], [2, 'é', 'focus'], [1, 'a', 'readonly'], [1, 'a', 'disabled']] });
 });
 
 it('operates a button, menu, and native dialog with real keys and verifies focus restoration', async () => {
@@ -279,27 +280,6 @@ const interruptedTyping = { reportFile: 'report.json', timeoutMs: 0, steps: [
   { text: 'secret', expect: [{ selector: '#field', value: 'secret' }] },
   { key: 'Tab', expect: [{ selector: '#other', focused: true }] },
 ] };
-
-it.each(['focus-theft', 'replacement', 'readonly', 'disabled'])('stops typing into the original identity on %s', async interruption => {
-  const change = {
-    'focus-theft': "document.getElementById('other').focus()",
-    'replacement': 'const replacement = field.cloneNode(); field.replaceWith(replacement); replacement.focus()',
-    'readonly': 'field.readOnly = true',
-    'disabled': 'field.disabled = true',
-  }[interruption];
-  await page.setContent(`<input id="field"><input id="other"><script>
-    const field = document.getElementById('field');
-    field.addEventListener('input', () => { document.body.dataset.typed = field.value; ${change}; }, { once: true });
-  </script>`);
-  const { report, response } = await audit(interruptedTyping);
-  expect(report.status).toBe('incomplete');
-  expect(response.isError()).toBe(true);
-  expect(report.steps.map((step: { status: string }) => step.status)).toEqual(['passed', 'incomplete', 'not-run']);
-  expect(await page.locator('body').getAttribute('data-typed')).toBe('s');
-  expect(await page.locator('#field').inputValue()).toBe('s');
-  expect(await page.locator('#other').inputValue()).toBe('');
-  expect(JSON.stringify([report, response.serialize()])).not.toContain('secret');
-});
 
 it.each(['cancel', 'modal'])('stops text input on %s before later characters or steps', async interruption => {
   await page.setContent('<input id="field"><input id="other">');

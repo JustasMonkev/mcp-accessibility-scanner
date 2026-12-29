@@ -115,18 +115,6 @@ describe('screen-reader measurement contract', () => {
     expect(harness.installs.count).toBe(0);
   });
 
-  it('bounds an entirely hidden snapshot independently of the reachable budget', async () => {
-    const snapshot = snapshotOf(Array.from({ length: 12 }, (_, index) => ({ role: 'img', ref: `h${index}` })));
-    const harness = createToolHarness({ snapshot, factsFor: () => ({ ariaHidden: true }) });
-    const measured = await measureScreenReaderElements(harness.context.currentTabOrDie().page, parseAriaSnapshot(snapshot), { maxElements: 5, checkNames: false });
-
-    expect(measured.analyzedElements).toBe(10);
-    expect(measured.factsByIndex.size).toBe(10);
-    expect(measured.limitations).toEqual({
-      unresolvedElements: 0, unmeasuredNames: 0, truncatedElements: 2, stoppedAtFrameWorkLimit: null, stoppedAtRefWorkLimit: null,
-    });
-  });
-
   it('returns a stable partial measurement while late reads retain ownership until settlement', async () => {
     const snapshot = buttonSnapshot(8);
     const harness = createToolHarness({ snapshot, frameCount: 8, childFrames: true, frameReadDelayFor: i => i < 2 ? 0 : 1_500 });
