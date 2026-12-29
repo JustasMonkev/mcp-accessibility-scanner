@@ -16,13 +16,11 @@
 
 import { expect, it, onTestFinished } from 'vitest';
 import * as playwright from 'playwright-core';
-import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { testBrowserName } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
 
 const browserName = testBrowserName();
-const playwrightCoreVersion = playwrightCorePackage.version;
 
 // Playwright's US layout: unshifted numpad keys act with NumLock off, Shift
 // yields the digit or decimal point, and every event is at the numpad location.
@@ -62,7 +60,6 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
   expect(JSON.stringify(snapshot.content)).toContain('Numpad target');
 
   const found: string[] = [];
-  const observed: Record<string, { events: RecordedEvent[], typed: string }> = {};
   for (const expected of presses) {
     await page.evaluate(() => {
       (window as any).recorded = [];
@@ -72,7 +69,6 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
     expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
     const events = (await page.evaluate(() => (window as any).recorded) as RecordedEvent[]).filter(event => event.key !== 'Shift');
     const typed = await page.locator('textarea').inputValue();
-    observed[expected.press] = { events, typed };
     for (const type of ['keydown', 'keyup']) {
       const event = events.find(event => event.type === type);
       if (!event) {
@@ -97,8 +93,5 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
     if (typed !== expectedText)
       found.push(`${expected.press} typed ${JSON.stringify(typed)}`);
   }
-  const pin = `${playwrightCoreVersion}/${browserName}`;
-  const browserVersion = browser.version();
-  process.stdout.write(JSON.stringify({ pin, playwrightCoreVersion, browserVersion, platform: process.platform, found, observed }) + '\n');
   expect(found).toEqual([]);
 });

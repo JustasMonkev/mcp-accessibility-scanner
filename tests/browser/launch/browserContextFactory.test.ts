@@ -576,6 +576,14 @@ describe('browserContextFactory', () => {
     await failure;
   });
 
+  it('reports an unusable proxy server at once instead of a locked profile', async () => {
+    const factory = await makeFactory({ browserName: 'firefox', userDataDir: temporaryProfiles() });
+    const launch = vi.mocked(playwright.firefox.launchPersistentContext).mockRejectedValue(new Error('browserType.launchPersistentContext: Invalid URL'));
+    onTestFinished(() => { launch.mockReset(); });
+    await expect(factory.createContext(clientInfo, makeSignal())).rejects.toThrow('Invalid URL');
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
   it('falls back to the generic not-installed message when no executable path is present', async () => {
     vi.mocked(playwright.chromium.launchPersistentContext).mockRejectedValue(new Error(`Executable doesn't exist`));
     await expect((await makeFactory()).createContext(clientInfo, makeSignal()))
