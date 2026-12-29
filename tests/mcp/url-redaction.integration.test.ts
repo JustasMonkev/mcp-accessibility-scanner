@@ -268,19 +268,11 @@ it('keeps a promoted tab unreported when the response that used it dropped its t
 });
 
 it('bounds each queued closure URL before redaction without exposing a cut secret', async () => {
-  const browserContext = await browser.get().newContext();
-  onTestFinished(() => browserContext.close().catch(() => {}));
-  const survivor = await browserContext.newPage();
-  const closing = await browserContext.newPage();
+  const { pages: [survivor, closing], tabs, closures } = await closureFixture(2, { redactUrlParams: ['code'] });
   await closing.goto(`about:blank?pad=${'p'.repeat(1970)}&code=synthetic-cut-secret-${'s'.repeat(5000)}`);
-  const server = await createConnection({ redactUrlParams: ['code'], timeouts: { settle: 0 } }, async () => browserContext);
-  const client = new Client({ name: 'long-closure-url-fixture', version: '1' });
-  onTestFinished(() => client.close().catch(() => {}));
-  await client.connect(new InProcessTransport(server));
-
-  await client.callTool({ name: 'browser_tabs', arguments: { action: 'select', index: browserContext.pages().indexOf(closing) } });
+  await tabs('select', 1);
   await closing.close();
-  const [notice] = textOf(await client.callTool({ name: 'browser_tabs', arguments: { action: 'list' } })).match(/Current tab was closed: .*/g)!;
+  const [notice] = closures(await tabs('list'))!;
   expect(notice).toContain('[truncated]');
   expect(notice.length).toBeLessThan(2100);
   expect(notice).not.toContain('synthetic-cut-secret');

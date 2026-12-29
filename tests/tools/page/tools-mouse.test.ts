@@ -62,7 +62,7 @@ describe('Mouse Tools', () => {
           const options = Object.fromEntries(Object.entries({ button, clickCount, delay }).filter(([, value]) => value !== undefined));
           expect(click.mock.calls).toEqual([Object.keys(options).length ? [x, y, options] : [x, y]]);
           expect(mockClick).toHaveBeenCalledExactlyOnceWith(x, y, { button, clickCount, delay });
-        }));
+        }), { examples: [[undefined, undefined, 10, 20, undefined]] });
   });
 
   it('performs a default left click without emitting options', async () => {

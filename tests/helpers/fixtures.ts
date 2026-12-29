@@ -11,7 +11,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { Client } from '@modelcontextprotocol/client';
 import type { CallToolResult } from '@modelcontextprotocol/server';
-import { afterAll, beforeAll, beforeEach, expect, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { chromium, type Browser, type LaunchOptions, type Page } from 'playwright-core';
 import { wrapInProcess, type ServerBackend } from '@/mcp/server';
 
@@ -25,6 +25,19 @@ export async function makeTempDir(prefix = 'mcp-test-'): Promise<string> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
   onTestFinished(() => fs.promises.rm(dir, { recursive: true, force: true }));
   return dir;
+}
+
+export async function writeConfigFile(config: unknown): Promise<string> {
+  const file = path.join(await makeTempDir(), 'config.json');
+  await fs.promises.writeFile(file, JSON.stringify(config));
+  return file;
+}
+
+export function clearMcpEnv() {
+  for (const name of Object.keys(process.env)) {
+    if (name.startsWith('PLAYWRIGHT_MCP_'))
+      vi.stubEnv(name, undefined);
+  }
 }
 
 export async function listenOnLoopback(server: http.Server): Promise<number> {

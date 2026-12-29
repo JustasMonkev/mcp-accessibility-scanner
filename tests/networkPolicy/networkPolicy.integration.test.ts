@@ -19,14 +19,13 @@ import { Client } from '@modelcontextprotocol/client';
 import { createConnection } from '@/index';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
 import { once } from 'node:events';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type LaunchOptions } from 'playwright-core';
 import { WebSocketServer } from 'ws';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 import { resolveConfig } from '@/config';
 import { makeTempDir } from '@tests/helpers/fixtures';
 import { ensureNetworkPolicyRoutes } from '@/networkPolicy';
 
-let browser: Browser;
 let allowed: string;
 let blocked: string;
 let middleHits = 0;
@@ -76,7 +75,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await browser?.close();
   for (const server of [sockets, allowedSockets]) {
     for (const socket of server.clients)
       socket.terminate();
@@ -88,56 +86,56 @@ afterAll(async () => {
   })));
 });
 
+async function launchBrowser(options?: LaunchOptions) {
+  const browser = await chromium.launch(options);
+  onTestFinished(() => browser.close());
+  return browser;
+}
+
 it.each(['allowlist', 'blocklist'] as const)('enforces %s across redirect hops, frames, popups and page WebSockets', async policy => {
-  browser = await chromium.launch();
-  const context = await browser.newContext();
-  try {
-    const config = await resolveConfig({ browser: { browserName: 'chromium', isolated: true }, network: policy === 'allowlist' ? { allowedOrigins: [new URL(allowed).host] } : { blockedOrigins: [new URL(blocked).host] } });
-    await ensureNetworkPolicyRoutes(config, context);
-    hits.length = 0;
-    for (const url of [`${blocked}/direct`, `${allowed}/redirect`]) {
-      const target = await context.newPage();
-      await target.goto(url).catch(() => {});
-      await target.close();
-    }
-    expect(hits).toEqual([]);
-    const page = await context.newPage();
-    await page.goto(allowed);
-    await page.evaluate(async url => {
-      await Promise.all([
-        fetch(`${url}/redirect`).catch(() => {}),
-        new Promise<void>(resolve => {
-          const frame = document.createElement('iframe');
-          frame.onload = () => resolve();
-          frame.src = `${url}/redirect`;
-          document.body.append(frame);
-        }),
-      ]);
-    }, allowed);
-    const popupPromise = context.waitForEvent('page');
-    await page.evaluate(url => window.open(url), `${allowed}/redirect`);
-    const popup = await popupPromise;
-    await popup.waitForLoadState().catch(() => {});
-    await popup.close();
-    const opened = await page.evaluate(url => new Promise<boolean>(resolve => {
-      const socket = new WebSocket(url.replace('http:', 'ws:'));
-      socket.onopen = () => { socket.close(); resolve(true); };
-      socket.onerror = () => resolve(false);
-      socket.onclose = () => resolve(false);
-    }), blocked);
-    expect(opened).toBe(false);
-    expect(hits).toEqual([]);
-    const echoed = await page.evaluate(async url => {
-      const response = await fetch(`${url}/post`, { method: 'POST', body: 'keep=this', credentials: 'include' });
-      return { url: response.url, data: await response.json() };
-    }, allowed);
-    expect(echoed).toEqual({ url: `${allowed}/echo`, data: { method: 'POST', body: 'keep=this', cookie: 'redirect=preserved' } });
-    await page.goto(`${allowed}/post`);
-    expect(page.url()).toBe(`${allowed}/echo`);
-  } finally {
-    await context.close();
-    await browser.close();
+  const context = await (await launchBrowser()).newContext();
+  const config = await resolveConfig({ browser: { browserName: 'chromium', isolated: true }, network: policy === 'allowlist' ? { allowedOrigins: [new URL(allowed).host] } : { blockedOrigins: [new URL(blocked).host] } });
+  await ensureNetworkPolicyRoutes(config, context);
+  hits.length = 0;
+  for (const url of [`${blocked}/direct`, `${allowed}/redirect`]) {
+    const target = await context.newPage();
+    await target.goto(url).catch(() => {});
+    await target.close();
   }
+  expect(hits).toEqual([]);
+  const page = await context.newPage();
+  await page.goto(allowed);
+  await page.evaluate(async url => {
+    await Promise.all([
+      fetch(`${url}/redirect`).catch(() => {}),
+      new Promise<void>(resolve => {
+        const frame = document.createElement('iframe');
+        frame.onload = () => resolve();
+        frame.src = `${url}/redirect`;
+        document.body.append(frame);
+      }),
+    ]);
+  }, allowed);
+  const popupPromise = context.waitForEvent('page');
+  await page.evaluate(url => window.open(url), `${allowed}/redirect`);
+  const popup = await popupPromise;
+  await popup.waitForLoadState().catch(() => {});
+  await popup.close();
+  const opened = await page.evaluate(url => new Promise<boolean>(resolve => {
+    const socket = new WebSocket(url.replace('http:', 'ws:'));
+    socket.onopen = () => { socket.close(); resolve(true); };
+    socket.onerror = () => resolve(false);
+    socket.onclose = () => resolve(false);
+  }), blocked);
+  expect(opened).toBe(false);
+  expect(hits).toEqual([]);
+  const echoed = await page.evaluate(async url => {
+    const response = await fetch(`${url}/post`, { method: 'POST', body: 'keep=this', credentials: 'include' });
+    return { url: response.url, data: await response.json() };
+  }, allowed);
+  expect(echoed).toEqual({ url: `${allowed}/echo`, data: { method: 'POST', body: 'keep=this', cookie: 'redirect=preserved' } });
+  await page.goto(`${allowed}/post`);
+  expect(page.url()).toBe(`${allowed}/echo`);
 });
 
 async function createPolicyClient(isolated: boolean) {
@@ -168,81 +166,64 @@ it.each([true, false])('enforces redirect restrictions through MCP with isolated
 });
 
 it('characterizes the documented worker-WebSocket limitation of page routing', async () => {
-  browser = await chromium.launch();
-  const context = await browser.newContext();
-  try {
-    await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } }), context);
-    const page = await context.newPage();
-    await page.goto(allowed);
-    hits.length = 0;
-    const result = await page.evaluate(url => new Promise<string>((resolve, reject) => {
-      const source = `const socket = new WebSocket(${JSON.stringify(url.replace('http:', 'ws:'))}); socket.onopen = () => { postMessage('opened'); socket.close(); }; socket.onerror = () => postMessage('error');`;
-      const objectURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-      const worker = new Worker(objectURL);
-      worker.onmessage = event => { worker.terminate(); URL.revokeObjectURL(objectURL); resolve(event.data); };
-      worker.onerror = event => { worker.terminate(); URL.revokeObjectURL(objectURL); reject(new Error(event.message)); };
-    }), blocked);
-    expect(result).toBe('opened');
-    expect(hits).toEqual(['websocket']);
-  } finally {
-    await context.close();
-    await browser.close();
-  }
+  const context = await (await launchBrowser()).newContext();
+  await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } }), context);
+  const page = await context.newPage();
+  await page.goto(allowed);
+  hits.length = 0;
+  const result = await page.evaluate(url => new Promise<string>((resolve, reject) => {
+    const source = `const socket = new WebSocket(${JSON.stringify(url.replace('http:', 'ws:'))}); socket.onopen = () => { postMessage('opened'); socket.close(); }; socket.onerror = () => postMessage('error');`;
+    const objectURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    const worker = new Worker(objectURL);
+    worker.onmessage = event => { worker.terminate(); URL.revokeObjectURL(objectURL); resolve(event.data); };
+    worker.onerror = event => { worker.terminate(); URL.revokeObjectURL(objectURL); reject(new Error(event.message)); };
+  }), blocked);
+  expect(result).toBe('opened');
+  expect(hits).toEqual(['websocket']);
 });
 
 it('blocks page socket handshakes while preserving allowed socket messages', async () => {
-  browser = await chromium.launch();
-  const context = await browser.newContext();
-  try {
-    await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } }), context);
-    const page = await context.newPage();
-    await page.goto(allowed);
-    hits.length = 0;
-    const result = await page.evaluate(async urls => {
-      const exchange = (url: string) => new Promise<string>(resolve => {
-        const socket = new WebSocket(url.replace('http:', 'ws:'));
-        socket.onopen = () => socket.send('unchanged message');
-        socket.onmessage = event => { resolve(event.data); socket.close(); };
-        socket.onclose = () => resolve('closed');
-        socket.onerror = () => resolve('error');
-      });
-      return Promise.all(urls.map(exchange));
-    }, [allowed, blocked]);
-    expect(result[0]).toBe('unchanged message');
-    expect(['closed', 'error']).toContain(result[1]);
-    expect(hits).toEqual([]);
-  } finally {
-    await context.close();
-    await browser.close();
-  }
+  const context = await (await launchBrowser()).newContext();
+  await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } }), context);
+  const page = await context.newPage();
+  await page.goto(allowed);
+  hits.length = 0;
+  const result = await page.evaluate(async urls => {
+    const exchange = (url: string) => new Promise<string>(resolve => {
+      const socket = new WebSocket(url.replace('http:', 'ws:'));
+      socket.onopen = () => socket.send('unchanged message');
+      socket.onmessage = event => { resolve(event.data); socket.close(); };
+      socket.onclose = () => resolve('closed');
+      socket.onerror = () => resolve('error');
+    });
+    return Promise.all(urls.map(exchange));
+  }, [allowed, blocked]);
+  expect(result[0]).toBe('unchanged message');
+  expect(['closed', 'error']).toContain(result[1]);
+  expect(hits).toEqual([]);
 });
 
 it('filters redirect destinations from a verified out-of-process iframe', async () => {
-  browser = await chromium.launch({ args: ['--site-per-process'] });
+  const browser = await launchBrowser({ args: ['--site-per-process'] });
   const context = await browser.newContext();
-  try {
-    await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } }), context);
-    const page = await context.newPage();
-    await page.goto(allowed);
-    const childOrigin = allowed.replace('127.0.0.1', 'localhost');
-    await page.evaluate(url => new Promise<void>(resolve => {
-      const frame = document.createElement('iframe');
-      frame.onload = () => resolve();
-      frame.src = url;
-      document.body.append(frame);
-    }), childOrigin);
-    const session = await browser.newBrowserCDPSession();
-    const targets = await session.send('Target.getTargets');
-    expect(targets.targetInfos.some(target => target.type === 'iframe' && target.url.startsWith(childOrigin))).toBe(true);
-    await session.detach();
-    const frame = page.frames().find(frame => frame.url() === `${childOrigin}/`)!;
-    hits.length = 0;
-    await frame.evaluate(url => fetch(`${url}/redirect`).catch(() => {}), childOrigin);
-    expect(hits).toEqual([]);
-  } finally {
-    await context.close();
-    await browser.close();
-  }
+  await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } }), context);
+  const page = await context.newPage();
+  await page.goto(allowed);
+  const childOrigin = allowed.replace('127.0.0.1', 'localhost');
+  await page.evaluate(url => new Promise<void>(resolve => {
+    const frame = document.createElement('iframe');
+    frame.onload = () => resolve();
+    frame.src = url;
+    document.body.append(frame);
+  }), childOrigin);
+  const session = await browser.newBrowserCDPSession();
+  const targets = await session.send('Target.getTargets');
+  expect(targets.targetInfos.some(target => target.type === 'iframe' && target.url.startsWith(childOrigin))).toBe(true);
+  await session.detach();
+  const frame = page.frames().find(frame => frame.url() === `${childOrigin}/`)!;
+  hits.length = 0;
+  await frame.evaluate(url => fetch(`${url}/redirect`).catch(() => {}), childOrigin);
+  expect(hits).toEqual([]);
 });
 
 it.each([true, false])('blocks existing-page HTTP requests through MCP with isolated=%s', async isolated => {
@@ -265,42 +246,36 @@ it.each([true, false])('blocks existing-page HTTP requests through MCP with isol
 
 
 it.each(['allowlist', 'blocklist'] as const)('enforces %s when attaching to loaded pages, sharing a browser and recreating contexts', async policy => {
-  browser = await chromium.launch();
+  const browser = await launchBrowser();
   const contexts = await Promise.all([browser.newContext({ serviceWorkers: 'block' }), browser.newContext({ serviceWorkers: 'block' })]);
-  try {
-    const pages = await Promise.all(contexts.map(context => context.newPage()));
+  const pages = await Promise.all(contexts.map(context => context.newPage()));
+  hits.length = 0;
+  await pages[0].goto(`${blocked}/positive-control`);
+  expect(hits).toContain('/positive-control');
+  await Promise.all(pages.map(page => page.goto(allowed)));
+  const config = await resolveConfig({ network: policy === 'allowlist' ? { allowedOrigins: [new URL(allowed).host] } : { blockedOrigins: [new URL(blocked).host] } });
+  await Promise.all(contexts.flatMap(context => [ensureNetworkPolicyRoutes(config, context), ensureNetworkPolicyRoutes(config, context)]));
+  for (const [index, page] of pages.entries()) {
     hits.length = 0;
-    await pages[0].goto(`${blocked}/positive-control`);
-    expect(hits).toContain('/positive-control');
-    await Promise.all(pages.map(page => page.goto(allowed)));
-    const config = await resolveConfig({ network: policy === 'allowlist' ? { allowedOrigins: [new URL(allowed).host] } : { blockedOrigins: [new URL(blocked).host] } });
-    await Promise.all(contexts.flatMap(context => [ensureNetworkPolicyRoutes(config, context), ensureNetworkPolicyRoutes(config, context)]));
-    for (const [index, page] of pages.entries()) {
-      hits.length = 0;
-      await page.evaluate(async urls => {
-        const response = await fetch(urls[0]);
-        if (!response.ok)
-          throw new Error('Allowed control failed');
-        for (const url of urls.slice(1))
-          await fetch(url).catch(() => {});
-      }, [`${allowed}/echo`, `${blocked}/existing-${index}`, `${allowed}/redirect`]);
-      expect(hits).toEqual([]);
-      await contexts[index].close();
-    }
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const context = await browser.newContext({ serviceWorkers: 'block' });
-      contexts.push(context);
-      await ensureNetworkPolicyRoutes(config, context);
-      const page = await context.newPage();
-      await page.goto(allowed);
-      hits.length = 0;
-      await page.evaluate(async url => { await fetch(url).catch(() => {}); }, `${allowed}/redirect`);
-      expect(hits).toEqual([]);
-      await context.close();
-    }
-  } finally {
-    await Promise.all(contexts.map(context => context.close()));
-    await browser.close();
+    await page.evaluate(async urls => {
+      const response = await fetch(urls[0]);
+      if (!response.ok)
+        throw new Error('Allowed control failed');
+      for (const url of urls.slice(1))
+        await fetch(url).catch(() => {});
+    }, [`${allowed}/echo`, `${blocked}/existing-${index}`, `${allowed}/redirect`]);
+    expect(hits).toEqual([]);
+    await contexts[index].close();
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    await ensureNetworkPolicyRoutes(config, context);
+    const page = await context.newPage();
+    await page.goto(allowed);
+    hits.length = 0;
+    await page.evaluate(async url => { await fetch(url).catch(() => {}); }, `${allowed}/redirect`);
+    expect(hits).toEqual([]);
+    await context.close();
   }
 });
 
@@ -308,29 +283,23 @@ it.each([
   ['a nondefault port', (port: string) => `http://blocked.test:${port}/port`],
   ['a trailing-dot host', (port: string) => `http://blocked.test.:${port}/dot`],
 ])('blocks a portless blocklist entry reached through %s', async (_label, target) => {
-  browser = await chromium.launch({ args: ['--host-resolver-rules=MAP blocked.test 127.0.0.1, MAP blocked.test. 127.0.0.1'] });
-  const context = await browser.newContext();
-  try {
-    const url = target(new URL(blocked).port);
-    // Without a policy the mapped host reaches the blocked server, so the
-    // assertions below fail for the policy and not for name resolution.
-    const control = await context.newPage();
-    hits.length = 0;
-    await control.goto(url);
-    await control.close();
-    expect(hits).toHaveLength(1);
+  const context = await (await launchBrowser({ args: ['--host-resolver-rules=MAP blocked.test 127.0.0.1, MAP blocked.test. 127.0.0.1'] })).newContext();
+  const url = target(new URL(blocked).port);
+  // Without a policy the mapped host reaches the blocked server, so the
+  // assertions below fail for the policy and not for name resolution.
+  const control = await context.newPage();
+  hits.length = 0;
+  await control.goto(url);
+  await control.close();
+  expect(hits).toHaveLength(1);
 
-    await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: ['blocked.test'] } }), context);
-    const page = await context.newPage();
-    await page.goto(allowed);
-    hits.length = 0;
-    const fetched = await page.evaluate(url => fetch(url, { mode: 'no-cors' }).then(() => true, () => false), url);
-    const navigation = await page.goto(url).then(() => undefined, (error: Error) => error.message);
-    expect(fetched).toBe(false);
-    expect(navigation).toContain('ERR_BLOCKED_BY_CLIENT');
-    expect(hits).toEqual([]);
-  } finally {
-    await context.close();
-    await browser.close();
-  }
+  await ensureNetworkPolicyRoutes(await resolveConfig({ network: { blockedOrigins: ['blocked.test'] } }), context);
+  const page = await context.newPage();
+  await page.goto(allowed);
+  hits.length = 0;
+  const fetched = await page.evaluate(url => fetch(url, { mode: 'no-cors' }).then(() => true, () => false), url);
+  const navigation = await page.goto(url).then(() => undefined, (error: Error) => error.message);
+  expect(fetched).toBe(false);
+  expect(navigation).toContain('ERR_BLOCKED_BY_CLIENT');
+  expect(hits).toEqual([]);
 });

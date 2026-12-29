@@ -21,7 +21,7 @@ import { chromium } from 'playwright-core';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
+import { clearMcpEnv, makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
 import { resolveCLIConfig, resolveConfig } from '@/config';
 import { createConnection } from '@/index';
 import { createServer, type Server } from '@/mcp/server';
@@ -101,10 +101,7 @@ async function finishRun(telemetry: Telemetry) {
 
 describe('scanner telemetry', () => {
   it('is off by default, including resources, and merges each CLI layer independently', async () => {
-    for (const name of Object.keys(process.env)) {
-      if (name.startsWith('PLAYWRIGHT_MCP_'))
-        vi.stubEnv(name, undefined);
-    }
+    clearMcpEnv();
     const client = await connectClient(await createConnection({ outputDir }));
     expect((await client.listResources()).resources.some(r => r.uri.startsWith('telemetry:'))).toBe(false);
     expect(await fs.readdir(outputDir)).toEqual([]);
