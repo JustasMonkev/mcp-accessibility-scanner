@@ -21,14 +21,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
-import { Client } from '@modelcontextprotocol/client';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
-import { wrapInProcess } from '@/mcp/server';
+import { connectInProcessClient, makeTempDir } from '@tests/helpers/fixtures';
 
 const expectedNativeMachine = process.env.MCP_TEST_EXPECT_NATIVE_MACHINE;
 const enabled = process.platform === 'win32' && !!expectedNativeMachine;
@@ -38,8 +37,8 @@ it.skipIf(!enabled).each(['chrome', 'chrome-beta'])(
       expect(expectedNativeMachine).toMatch(/^(ARM64|X64)$/);
       if (process.env.MCP_TEST_EXPECT_NODE_ARCH)
         expect(process.arch).toBe(process.env.MCP_TEST_EXPECT_NODE_ARCH);
-      const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-native-architecture-'));
-      const client = new Client({ name: 'windows-architecture-test', version: '1' });
+      const directory = await makeTempDir('mcp-native-architecture-');
+      onTestFinished(() => Context.disposeAll());
       const config = await resolveConfig({
         capabilities: ['install'],
         browser: { browserName: 'chromium', isolated: true, launchOptions: { channel } },
@@ -61,7 +60,7 @@ it.skipIf(!enabled).each(['chrome', 'chrome-beta'])(
         process.chdir(directory);
         const decoy = await promisify(childProcess.execFile)('powershell.exe', ['--version'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
         expect(decoy.stdout.trim()).toBe(process.version);
-        await client.connect(await wrapInProcess(backend));
+        const { client } = await connectInProcessClient(backend);
         const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 125000 });
         const text = JSON.stringify(result.content);
         process.stdout.write(JSON.stringify({ scenario: 'real-windows-native-architecture', channel,
@@ -86,15 +85,5 @@ it.skipIf(!enabled).each(['chrome', 'chrome-beta'])(
         vi.unstubAllEnvs();
         fork.mockRestore();
         syncBuiltinESMExports();
-        try {
-          await client.close();
-        } finally {
-          backend.serverClosed();
-          try {
-            await Context.disposeAll();
-          } finally {
-            await fs.rm(directory, { recursive: true, force: true });
-          }
-        }
       }
     }, 180000);

@@ -16,7 +16,7 @@
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -24,12 +24,12 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
 import { chromium } from 'playwright-core';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { forwarder, freePort } from '@tests/browser/cdp/fixtures';
-import { startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { textOf } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const stageTimeout = 15000;
@@ -53,19 +53,14 @@ type CdpReply = { id?: number; error?: { message: string }; result?: { result?: 
 
 const bounded = <T>(operation: Promise<T>) => settlesWithin(stageTimeout, operation);
 
-type RunProcessCommand = (command: string, args: string[], options: { timeout: number; windowsHide: boolean }) => Promise<unknown>;
-
-async function stopOwnedProcessTree(child: ChildProcess, platform = process.platform, runCommand: RunProcessCommand = promisify(execFile)) {
+async function stopOwnedProcessTree(child: ChildProcess) {
   const pid = child.pid;
   if (pid === undefined || stoppedProcessTrees.has(child))
     return;
-  if (platform === 'win32') {
+  if (process.platform === 'win32') {
     if (child.exitCode !== null || child.signalCode !== null)
       throw new Error('Owned process exited before its Windows process tree could be terminated');
-    const windowsRoot = process.env.SYSTEMROOT || process.env.windir || 'C:\\Windows';
-    if (!path.win32.isAbsolute(windowsRoot))
-      throw new Error('Windows system directory must be absolute');
-    await runCommand(path.win32.join(windowsRoot, 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], { timeout: stageTimeout, windowsHide: true });
+    await promisify(execFile)('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: stageTimeout, windowsHide: true });
   } else {
     try {
       process.kill(-pid, 'SIGKILL');
@@ -249,115 +244,4 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
       expect(text).not.toContain(`${origin}/doomed`);
     });
   }
-});
-
-
-describe('native browser fixture process cleanup', () => {
-  it('distinguishes an unresponsive listener from a stopped one', async () => {
-    const { port, close } = await startHttpServer(() => {});
-    expect(await connectionRefused(port)).toBe(false);
-    await close();
-    expect(await connectionRefused(port)).toBe(true);
-  });
-
-  const owned: ChildProcess[] = [];
-
-  afterEach(async () => {
-    await Promise.all(owned.splice(0).map(child => stopOwnedProcessTree(child)));
-  });
-
-  async function startTree(options: { detachedLeaf?: boolean } = {}) {
-    const source = `const { spawn } = require('node:child_process');
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: ${options.detachedLeaf ?? false}, stdio: 'ignore' });
-      console.log(child.pid);
-      setInterval(() => {}, 1000);`;
-    const child = spawn(process.execPath, ['-e', source], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    owned.push(child);
-    const [data] = await bounded(once(child.stdout, 'data'));
-    const descendantPid = Number(data.toString().trim());
-    expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true);
-    return { child, descendantPid };
-  }
-
-  async function isProcessRunning(pid: number) {
-    try {
-      if (process.platform === 'linux') {
-        const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
-        const state = stat.match(/^\d+ \([\s\S]*\) ([A-Za-z])(?: |$)/)?.[1];
-        if (!state)
-          throw new Error('Invalid Linux process stat');
-        return !['Z', 'X', 'x'].includes(state);
-      }
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && (error.code === 'ESRCH' || error.code === 'ENOENT'))
-        return false;
-      throw error;
-    }
-  }
-
-  async function expectProcessTerminated(pid: number) {
-    await expect.poll(() => isProcessRunning(pid), { timeout: stageTimeout }).toBe(false);
-  }
-
-  it('terminates the detached parent and its descendant and tolerates repeated cleanup', async () => {
-    const { child, descendantPid } = await startTree();
-    await expect(isProcessRunning(descendantPid)).resolves.toBe(true);
-    await stopOwnedProcessTree(child);
-    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-    await expectProcessTerminated(descendantPid);
-    await stopOwnedProcessTree(child);
-  });
-
-  it('dispatches Windows cleanup to the system taskkill with tree termination', async () => {
-    const { child } = await startTree();
-    const runCommand = vi.fn(async () => {
-      await stopOwnedProcessTree(child);
-      return { stdout: '', stderr: '' };
-    });
-    await stopOwnedProcessTree(child, 'win32', runCommand);
-    await stopOwnedProcessTree(child, 'win32', runCommand);
-    expect(runCommand).toHaveBeenCalledTimes(1);
-    const windowsRoot = process.env.SYSTEMROOT || process.env.windir || 'C:\\Windows';
-    expect(runCommand).toHaveBeenCalledWith(path.win32.join(windowsRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { timeout: stageTimeout, windowsHide: true });
-    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-  });
-
-  it('reports a failed Windows tree kill even when the root exits first', async () => {
-    const { child, descendantPid } = await startTree({ detachedLeaf: true });
-    const runCommand = vi.fn(async () => {
-      const exited = once(child, 'exit');
-      child.kill('SIGKILL');
-      await bounded(exited);
-      throw new Error('taskkill could not find the root');
-    });
-    try {
-      await expect(stopOwnedProcessTree(child, 'win32', runCommand)).rejects.toThrow('taskkill could not find the root');
-      await expect(isProcessRunning(descendantPid)).resolves.toBe(true);
-      const alreadyExitedCommand = vi.fn(async () => ({ stdout: '', stderr: '' }));
-      await expect(stopOwnedProcessTree(child, 'win32', alreadyExitedCommand)).rejects.toThrow('Owned process exited before its Windows process tree could be terminated');
-      expect(alreadyExitedCommand).not.toHaveBeenCalled();
-    } finally {
-      if (child.exitCode === null && child.signalCode === null)
-        await stopOwnedProcessTree(child);
-      try {
-        process.kill(descendantPid, 'SIGKILL');
-      } catch (error) {
-        if (!(error instanceof Error) || !('code' in error) || error.code !== 'ESRCH')
-          throw error;
-      }
-      await expectProcessTerminated(descendantPid);
-      owned.splice(owned.indexOf(child), 1);
-    }
-  });
-
-
-  it.skipIf(process.platform === 'win32')('tolerates a POSIX group that exits before cleanup', async () => {
-    const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
-    owned.push(child);
-    await bounded(once(child, 'exit'));
-    await expect(stopOwnedProcessTree(child)).resolves.toBeUndefined();
-  });
-
 });

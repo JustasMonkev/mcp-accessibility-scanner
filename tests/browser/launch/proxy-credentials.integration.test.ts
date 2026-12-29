@@ -27,18 +27,14 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
 import { wrapInProcess } from '@/mcp/server';
-import { textOf } from '@tests/helpers/fixtures';
+import { testBrowserName, textOf } from '@tests/helpers/fixtures';
 
 // Playwright 1.63.0 answered a website's 401 challenge with the cached proxy
 // credentials after a 407 had been answered (microsoft/playwright#43482, #284).
 // The server no longer warns about this, so the pinned runtime must prove the
 // credentials reach only the proxy.
-const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
-const browser = requestedBrowser || 'chromium';
-if (!['chromium', 'firefox', 'webkit'].includes(browser))
-  throw new Error(`MCP_TEST_BROWSER_NAME must be chromium, firefox or webkit; got ${JSON.stringify(browser)}`);
-const canRun = !!requestedBrowser || existsSync(chromium.executablePath());
-const versions = { playwrightCore: playwrightCorePackage.version };
+const browser = testBrowserName();
+const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
 
 const encoded = Buffer.from('proxy-user:proxy-secret').toString('base64');
 const siteAuthorization: (string | null)[] = [];
@@ -72,7 +68,7 @@ let client: Client | undefined;
 beforeAll(async () => {
   await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve));
   await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
-  process.stdout.write(JSON.stringify({ platform: process.platform, browser, node: process.version, ...versions }) + '\n');
+  process.stdout.write(JSON.stringify({ platform: process.platform, browser, node: process.version, playwrightCore: playwrightCorePackage.version }) + '\n');
 });
 
 afterEach(async () => {

@@ -115,10 +115,15 @@ async function listTabs(endpoint: string) {
   return targets.filter(target => target.type === 'page').map(({ url, title }) => ({ url, title })).sort((a, b) => a.url.localeCompare(b.url));
 }
 
-async function listTabsThroughMcp(config: FullConfig, localBackends: BrowserServerBackend[]) {
-  const backend = new BrowserServerBackend(config, contextFactory(config));
+async function startBackend(config: FullConfig, localBackends: BrowserServerBackend[], factory = contextFactory(config), options?: { ephemeralDefaultContext?: boolean }) {
+  const backend = new BrowserServerBackend(config, factory, undefined, options);
   localBackends.push(backend);
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  return backend;
+}
+
+async function listTabsThroughMcp(config: FullConfig, localBackends: BrowserServerBackend[]) {
+  const backend = await startBackend(config, localBackends);
   const result = await backend.callTool('browser_tabs', { action: 'list' });
   const text = textOf(result);
   return { result, text };
@@ -136,12 +141,7 @@ it.concurrent('requires an explicit index to close a tab from a fresh CDP backen
   }
   const config = await resolveConfig({ browser: { cdpEndpoint: endpoint }, timeouts: { settle: 0 } });
   const factory = contextFactory(config);
-  const freshBackend = async () => {
-    const backend = new BrowserServerBackend(config, factory, undefined, { ephemeralDefaultContext: true });
-    backends.push(backend);
-    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
-    return backend;
-  };
+  const freshBackend = () => startBackend(config, backends, factory, { ephemeralDefaultContext: true });
   const before = await listTabs(endpoint);
   expect(before.map(tab => tab.url)).toEqual([`${origin}/first`, `${origin}/second`]);
   const selecting = await freshBackend();
@@ -178,9 +178,7 @@ it.concurrent.for([
     await setup.close();
   }
   const config = await resolveConfig({ browser: { cdpEndpoint: endpoint }, timeouts: { settle: 0 } });
-  const backend = new BrowserServerBackend(config, contextFactory(config));
-  backends.push(backend);
-  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  const backend = await startBackend(config, backends);
   const result = await backend.callTool(name, args);
   const text = textOf(result);
   expect(result.isError, text).not.toBe(true);
@@ -256,9 +254,7 @@ describe('CDP attach with a busy renderer tab (#393)', () => {
     ctx.onTestFinished(() => busyTab.release());
     const endpoint = await launchWithBusyTab(browsers);
     const config = await resolveConfig({ browser: { cdpEndpoint: endpoint, cdpTimeout: 25_000 }, timeouts: { settle: 50 } });
-    const backend = new BrowserServerBackend(config, contextFactory(config));
-    backends.push(backend);
-    await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+    const backend = await startBackend(config, backends);
 
     const firstList = await backend.callTool('browser_tabs', { action: 'list' });
     const firstText = textOf(firstList);

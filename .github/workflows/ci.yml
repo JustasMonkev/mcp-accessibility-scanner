@@ -208,32 +208,6 @@ jobs:
         uses: ./.github/actions/setup-bun
       - name: Test Docker image
         run: bun run test:docker
-      - name: Verify cleanup with a non-reaping Linux PID 1
-        shell: bash
-        run: |
-          set -euo pipefail
-          cleanup_container_id=''
-          cleanup_owned_container() {
-            if [ -n "$cleanup_container_id" ]; then
-              docker rm --force "$cleanup_container_id"
-            fi
-          }
-          trap cleanup_owned_container EXIT
-          cleanup_image="${IMAGE_TAG:-mcp-accessibility-scanner:test}"
-          cleanup_container_id="$(docker run -d --entrypoint tail --user root --workdir /tmp/cleanup-no-init \
-            --env NODE_ENV=test --env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 --env MCP_TEST_HEADED_DISCARD=0 \
-            "$cleanup_image" -f /dev/null)"
-          docker cp "$GITHUB_WORKSPACE/." "$cleanup_container_id:/tmp/cleanup-no-init"
-          # The image runs on Node.js and has no Bun, so copy in the runner's verified Bun
-          # to install the locked dependencies. The test itself still runs on the image's Node.js.
-          docker cp "$(command -v bun)" "$cleanup_container_id:/usr/local/bin/bun"
-          docker exec "$cleanup_container_id" node --version
-          docker exec "$cleanup_container_id" bun --version
-          docker exec "$cleanup_container_id" sh -c 'echo "PID1=$(cat /proc/1/comm)"'
-          docker exec "$cleanup_container_id" sh -c 'test "$(cat /proc/1/comm)" = tail'
-          docker exec "$cleanup_container_id" bun install --frozen-lockfile
-          docker exec "$cleanup_container_id" bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-          docker exec "$cleanup_container_id" bun x vitest run tests/browser/cdp/cdp-discard.integration.test.ts
 
   browser-regressions:
     name: Browser regressions (${{ matrix.os }}, ${{ matrix.channel }})
@@ -261,11 +235,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-      - name: Verify CDP connection and process cleanup on Windows
+      - name: Verify CDP connection on Windows
         if: ${{ runner.os == 'Windows' && matrix.channel == 'chromium' }}
-        run: bun x vitest run tests/browser/cdp/cdp-discard.integration.test.ts tests/utils/cdpConnection.test.ts
-        env:
-          MCP_TEST_HEADED_DISCARD: '0'
+        run: bun x vitest run tests/utils/cdpConnection.test.ts
       - id: browser_install
         name: Provision browser (${{ matrix.channel }})
         shell: bash

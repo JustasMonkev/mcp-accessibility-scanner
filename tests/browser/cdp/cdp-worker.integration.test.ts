@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import coreBundle from 'playwright-core/lib/coreBundle';
@@ -24,7 +24,7 @@ import { expect, it, vi } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
-import { startHttpServer } from '@tests/helpers/fixtures';
+import { readDevToolsPort, startHttpServer } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 async function devToolsPort(inspector: CDPSession) {
@@ -32,13 +32,7 @@ async function devToolsPort(inspector: CDPSession) {
   const profile = commandLine.arguments.find(argument => argument.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
   if (!profile)
     throw new Error('Missing fixture profile');
-  let port = 0;
-  await expect.poll(async () => {
-    const contents = await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8');
-    port = Number(contents.match(/^(\d+)\r?\n/)?.[1]);
-    return Number.isInteger(port) && port > 0 && port <= 65535;
-  }, { timeout: 5000 }).toBe(true);
-  return port;
+  return readDevToolsPort(profile, expect.poll);
 }
 
 // Strict opt-in: the upstream native Chromium crash is not an expected pass.

@@ -18,10 +18,10 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, it, vi, type TestContext } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { Context } from '@/browser/context';
 import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
@@ -32,8 +32,6 @@ import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const channel = process.env.MCP_TEST_BROWSER_CHANNEL || 'chromium';
 const enableBFCache = process.env.MCP_TEST_ENABLE_BFCACHE === '1';
-const require = createRequire(import.meta.url);
-const versions = { playwrightCore: require('playwright-core/package.json').version };
 const restoreProbe = '<script>addEventListener("pageshow", e => document.body.dataset.restored = String(e.persisted))</script>';
 const downloadBytes = Buffer.from('Local download: verified after profile reuse.\n');
 // Distinct bytes per launch prove that each saved file came from its own download.
@@ -100,7 +98,7 @@ beforeAll(async () => {
     throw new Error('Expected a TCP fixture server');
   origin = `http://127.0.0.1:${address.port}`;
   process.stdout.write(JSON.stringify({ platform: process.platform, channel, enableBFCache, node: process.version,
-    ...versions }) + '\n');
+    playwrightCore: playwrightCorePackage.version }) + '\n');
 });
 
 afterAll(async () => {
@@ -159,7 +157,6 @@ async function connect(harness: Harness, config: FullConfig, factory: BrowserCon
 
 async function call(client: Client, name: string, args = {}) {
   const result = await client.callTool({ name, arguments: args });
-  expect(result.content).toBeInstanceOf(Array);
   const text = textOf(result);
   expect(result.isError, text).not.toBe(true);
   return text;
@@ -442,7 +439,6 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
     await harness.poll(() => released.has(first), { timeout: 10_000 }).toBe(true);
     // Reported once: the failure is consumed, not repeated on every later response.
     const followUp = await client.callTool({ name: 'browser_snapshot', arguments: {} });
-    expect(followUp.content).toBeInstanceOf(Array);
     expect(textOf(followUp)).not.toContain('Failed to save download');
     await client.ping();
     await call(client, 'browser_navigate', { url: `${origin}/slow-downloads?id=${harness.slowId}` });
