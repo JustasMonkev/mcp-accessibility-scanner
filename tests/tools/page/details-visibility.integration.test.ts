@@ -18,7 +18,6 @@ import { existsSync } from 'node:fs';
 import { expect, it, onTestFinished } from 'vitest';
 import fc from 'fast-check';
 import { chromium } from 'playwright-core';
-import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { connectInProcessClient, makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
@@ -26,11 +25,9 @@ import { resolveCLIConfig } from '@/config';
 
 const browser = testBrowserName();
 const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
-const playwrightCore = playwrightCorePackage.version;
 const summary = (index: number) => ['Outer section', 'Inner section'][index] ?? `Section ${index}`;
 
 it.skipIf(!canRun)(`hides an open details nested in a closed details from snapshots, find and verify (${browser}) #246`, async () => {
-  process.stdout.write(JSON.stringify({ platform: process.platform, browser, node: process.version, playwrightCore }) + '\n');
   const { origin } = await startHttpServer((request, response) => {
     const states = /^\/([01]{1,6})$/.exec(request.url ?? '')?.[1] ?? '01';
     const details = [...states].reduceRight(

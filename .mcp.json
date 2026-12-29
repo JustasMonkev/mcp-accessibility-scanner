@@ -8,8 +8,7 @@
         "--headless",
         "--no-sandbox",
         "--isolated"
-      ],
-      "env": {}
+      ]
     }
   }
 }

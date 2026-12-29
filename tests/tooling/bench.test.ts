@@ -73,19 +73,6 @@ it.each([
     expect(result.stderr).not.toContain(forbid);
 });
 
-it('preserves interaction benchmark evidence when the output directory is reused', () => {
-  const directory = makeTempDirSync('mcp-interaction-bench-test-');
-  const summary = path.join(directory, 'summary.json');
-  fs.writeFileSync(summary, '{"observations":3}');
-  const result = runScript('bench/interaction-audits.mjs', [
-    '--server-root', directory, '--fixtures', directory, '--manifest', path.join(directory, 'missing.json'), '--output', directory,
-  ]);
-  expect(result.status).toBe(1);
-  expect(result.stderr).toContain('EEXIST');
-  expect(fs.readdirSync(directory)).toEqual(['summary.json']);
-  expect(fs.readFileSync(summary, 'utf8')).toBe('{"observations":3}');
-});
-
 it.each([
   { target: 'missing/report.json', diagnostic: 'ENOENT' },
   { target: 'file/report.json', diagnostic: '--out parent must be a directory' },

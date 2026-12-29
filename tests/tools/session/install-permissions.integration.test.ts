@@ -18,10 +18,8 @@ import childProcess, { type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import os from 'node:os';
 import path from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { connectInProcessClient, makeTempDir } from '@tests/helpers/fixtures';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
@@ -68,7 +66,6 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('returns a p
 
   const result = await client.callTool({ name: 'browser_install', arguments: {} }, { timeout: 5000 });
   const text = JSON.stringify(result.content);
-  process.stdout.write(JSON.stringify({ scenario: 'read-only-browser-cache', platform: process.platform, machine: os.machine(), node: process.version, playwrightCore: playwrightCorePackage.version, isError: result.isError }) + '\n');
   expect(result.isError).toBe(true);
   expect(text).toMatch(/EACCES|EROFS/);
   expect(text).toContain('Failed to install browser');

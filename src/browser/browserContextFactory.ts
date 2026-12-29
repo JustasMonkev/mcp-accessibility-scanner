@@ -487,7 +487,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
         const message = errorMessage(error);
         if (message.includes("Executable doesn't exist"))
           throw browserNotInstalledError(message);
-        if (!message.includes('ProcessSingleton') && !message.includes('Invalid URL'))
+        if (!message.includes('ProcessSingleton'))
           throw error;
         if (attempt < maxAttempts)
           await sleep(1000);

@@ -69,7 +69,6 @@ async function setup(device?: string, contextOptions: BrowserContextOptions = {}
     const actual = handle.browserContext.browser();
     try {
       expect(actual?.browserType().name()).toBe(browser);
-      process.stdout.write(JSON.stringify({ browser: actual!.browserType().name(), version: actual!.version(), device, screen: config.browser.contextOptions?.screen }) + '\n');
       return handle;
     } catch (error) {
       await handle.close();

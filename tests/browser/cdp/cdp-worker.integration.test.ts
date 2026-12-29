@@ -67,7 +67,6 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
   let nativeExit: { code: number | null, signal: string | null } | undefined;
   try {
     browserServer = await chromium.launchServer({ channel, args: ['--remote-debugging-port=0', '--enable-automation'], timeout: 10000 });
-    process.stdout.write(JSON.stringify({ case: 'native-worker-browser', executable: browserServer.process().spawnfile, args: browserServer.process().spawnargs.slice(0, 3) }) + '\n');
     browserServer.process().on('exit', (code, signal) => { nativeExit = { code, signal }; });
     browser = await chromium.connect(browserServer.wsEndpoint(), { timeout: 5000 });
     const inspector = await browser.newBrowserCDPSession();
@@ -101,10 +100,8 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'shared-worker-lifecycle', version: '1' });
     stage = 'mcp-attach';
     const created = await settlesWithin(5000, backend.callTool('browser_tabs', { action: 'new' }));
-    process.stdout.write(JSON.stringify({ case: 'terminated-shared-worker-attach', result: created }) + '\n');
     const tools = await settlesWithin(5000, backend.listTools({ signal: AbortSignal.timeout(3000) }));
     expect(tools.some(tool => tool.name === 'browser_snapshot')).toBe(true);
-    process.stdout.write(JSON.stringify({ case: 'post-attach-tools-list', available: tools.length }) + '\n');
     expect(created.isError, JSON.stringify(created.content)).not.toBe(true);
     stage = 'mcp-navigate';
     const navigated = await backend.callTool('browser_navigate', { url: `${origin}/followup` });
@@ -124,7 +121,6 @@ it.skipIf(process.env.MCP_TEST_SHARED_WORKER !== '1').each([
       window.sharedWorker.port.postMessage('after-attach-and-close');
     })`);
     expect(liveEcho).toBe('echo:after-attach-and-close');
-    process.stdout.write(JSON.stringify({ case: 'live-shared-worker-preserved', liveEcho }) + '\n');
     stage = 'passed';
   } finally {
     process.stdout.write(JSON.stringify({ case: 'terminated-shared-worker', stage, browserVersion: browser?.version(), connected: browser?.isConnected(), nativeExit }) + '\n');
