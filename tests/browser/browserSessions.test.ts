@@ -114,6 +114,25 @@ describe('browser sessions', () => {
         .rejects.toThrow(/Unknown browserSessionId/);
   });
 
+  it.each([
+    { flags: { createsEmptyContext: true }, attaches: 0 },
+    { flags: { ownsBrowser: true }, attaches: 0 },
+    { flags: { sharedContext: true, attachNeedsUser: true }, attaches: 1 },
+  ])('lists no tabs without opening one ($flags)', async ({ flags, attaches }) => {
+    const { factory, createContext, created } = makeFactory();
+    const backend = await makeBackend(Object.assign(factory, flags));
+    const list = async () => textOf(await backend.callTool('browser_tabs', { action: 'list' }));
+
+    expect(await list()).toContain('No open tabs');
+    expect(createContext).toHaveBeenCalledTimes(attaches);
+    await backend.callTool('browser_tabs', { action: 'new' });
+    expect(await list()).toContain('- 0: (current)');
+    (await created[0].browserContext.newPage.mock.results[0].value).emit('close');
+    await vi.waitFor(() => expect(created[0].close).toHaveBeenCalledOnce());
+    expect(await list()).toContain('No open tabs');
+    expect(created.map(({ browserContext }) => browserContext.newPage.mock.calls.length)).toEqual(attaches ? [1, 0] : [1]);
+  });
+
   it('reports a pending save failure while confirming the session was closed', async () => {
     const { factory, created } = makeFactory();
     const registry = new BrowserSessionRegistry();

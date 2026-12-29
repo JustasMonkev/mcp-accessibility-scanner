@@ -261,6 +261,16 @@ export class Context {
       await rejectOnAbort(() => this._ensureBrowserContext(), signal);
   }
 
+  // A listing opens no tab, and does not launch a browser that would only start empty.
+  // It still connects to an attached browser or a launched application, which bring tabs of their own.
+  async attachForTabListing(signal?: AbortSignal): Promise<void> {
+    const { createsEmptyContext, ownsBrowser } = this._browserContextFactory;
+    if (this._browserContextPromise || !(createsEmptyContext || ownsBrowser))
+      await rejectOnAbort(() => this._ensureBrowserContext(), signal);
+    if (this._currentTab)
+      this._useTab(this._currentTab);
+  }
+
   private _useTab(tab: Tab): Tab {
     const call = activeToolCall.getStore();
     if (call?.context !== this || !this._runningTools.includes(call))

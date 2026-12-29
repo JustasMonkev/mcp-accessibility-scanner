@@ -49,7 +49,7 @@ describe('Tabs Tools', () => {
       useTabs: vi.fn(() => [mockTab1, mockTab2]),
       newTab: vi.fn().mockResolvedValue(mockTab2),
       manageExistingTab: vi.fn().mockResolvedValue(undefined),
-      ensureTab: vi.fn().mockResolvedValue(mockTab1),
+      attachForTabListing: vi.fn().mockResolvedValue(undefined),
       takeDownloadErrors: vi.fn().mockReturnValue([]),
       config: { imageResponses: 'allow' },
     } as any;
@@ -62,7 +62,7 @@ describe('Tabs Tools', () => {
       expect(tabsTool.schema.inputSchema.safeParse({ action: 'select', index }).success).toBe(false);
 
     await tabsTool.handle(mockContext, { action: 'list' }, response);
-    expect(mockContext.ensureTab).toHaveBeenCalled();
+    expect(mockContext.attachForTabListing).toHaveBeenCalled();
     expect(textOf(response.serialize())).toContain([
       '### Open tabs',
       '- 0: (current) [Example Page] (https://example.com)',
@@ -86,7 +86,7 @@ describe('Tabs Tools', () => {
     const freshName = fc.string().filter(name => name !== 'default');
     await fc.assert(fc.asyncProperty(freshName, fc.constantFrom('list', 'select', 'close', 'new'), fc.nat(10), async (isolatedContext, action, index) => {
       await expect(tabsTool.handle(mockContext, { isolatedContext, action, index }, response)).rejects.toThrow('is not supported');
-      expect(mockContext.ensureTab).not.toHaveBeenCalled();
+      expect(mockContext.attachForTabListing).not.toHaveBeenCalled();
       expect(mockContext.newTab).not.toHaveBeenCalled();
       expect(mockContext.manageExistingTab).not.toHaveBeenCalled();
     }), { examples: [['', 'new', 0]] });
