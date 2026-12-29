@@ -34,8 +34,11 @@ export default [
           await keyboard.press(params.key);
         } catch (error) {
           // Playwright before 1.67 leaves the keys ahead of an unknown key held down (microsoft/playwright#45030).
-          for (const heldKey of params.key.split('+').slice(0, -1).reverse())
-            await keyboard.up(heldKey).catch(() => {});
+          // Releasing in press order stops at that unknown key, so no key that was never pressed gets a keyup.
+          try {
+            for (const [, heldKey] of params.key.matchAll(/(.[^+]*)\+?/gs))
+              await keyboard.up(heldKey);
+          } catch {}
           throw error;
         }
       });

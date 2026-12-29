@@ -103,7 +103,8 @@ it(`releases the keys of a shortcut that ends in an unknown key (${browserName},
   const page = await context.newPage();
   await page.setContent(`<input><script>
     window.recorded = [];
-    addEventListener('keydown', event => window.recorded.push([event.key, event.shiftKey, event.altKey]));
+    for (const type of ['keydown', 'keyup'])
+      addEventListener(type, event => window.recorded.push([type, event.key, event.shiftKey, event.altKey, event.repeat]));
   </script>`);
   await page.focus('input');
   const backend = new BrowserServerBackend(await resolveConfig({ timeouts: { settle: 50 } }), {
@@ -113,9 +114,17 @@ it(`releases the keys of a shortcut that ends in an unknown key (${browserName},
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
   await backend.callTool('browser_tabs', { action: 'list' });
 
-  const failed = await backend.callTool('browser_press_key', { key: 'Shift+Alt+NotARealKey' });
-  expect(failed.isError).toBe(true);
-  expect(JSON.stringify(failed.content)).toContain('Unknown key');
-  await backend.callTool('browser_press_key', { key: 'a' });
-  expect((await page.evaluate(() => (window as any).recorded)).at(-1)).toEqual(['a', false, false]);
+  const recordedAfter = async (key: string) => {
+    await page.evaluate(() => { (window as any).recorded = []; });
+    const result = await backend.callTool('browser_press_key', { key });
+    return { result: JSON.stringify(result.content), recorded: await page.evaluate(() => (window as any).recorded) };
+  };
+  for (const key of ['Shift+Alt+NotARealKey', 'Shift+++NotARealKey', 'NotARealKey+Enter+a']) {
+    const failed = await recordedAfter(key);
+    expect(failed.result, key).toContain('Unknown key: \\"NotARealKey\\"');
+    if (key.startsWith('NotARealKey'))
+      expect(failed.recorded).toEqual([]);
+    for (const next of ['a', '+'])
+      expect((await recordedAfter(next)).recorded, key).toEqual([['keydown', next, false, false, false], ['keyup', next, false, false, false]]);
+  }
 });
