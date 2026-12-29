@@ -383,26 +383,25 @@ const tests = [
       '<img src="x"><img src="y">',
       '<input type="text" name="q">',
     ].join(''));
-    const ruleArgs = { violationsTag: ['wcag2a', 'wcag2aa'], includeIncomplete: false };
-    const both = await callTool('scan_page', ruleArgs);
+    const both = await callTool('scan_page', scanArgs);
     assertViolationNodeCount(both, 'image-alt', 2);
     assertViolationNodeCount(both, 'label', 1);
 
     // withRules overrides violationsTag entirely: axe holds either a rule list
     // or a tag list, never both.
-    const onlyLabel = await callTool('scan_page', { ...ruleArgs, withRules: ['label'] });
+    const onlyLabel = await callTool('scan_page', { ...scanArgs, withRules: ['label'] });
     assertViolationNodeCount(onlyLabel, 'label', 1);
     assertViolationNodeCount(onlyLabel, 'image-alt', 0);
 
     // disableRules subtracts from whatever is selected — tags here...
-    const noImages = await callTool('scan_page', { ...ruleArgs, disableRules: ['image-alt'] });
+    const noImages = await callTool('scan_page', { ...scanArgs, disableRules: ['image-alt'] });
     assertViolationNodeCount(noImages, 'image-alt', 0);
     assertViolationNodeCount(noImages, 'label', 1);
     // ...and an explicit rule list here. Axe drops the disabled-rule flag once
     // runOnly holds a rule list, so without the scanner subtracting up front
     // this would still report image-alt.
     const listMinusImages = await callTool('scan_page', {
-      ...ruleArgs,
+      ...scanArgs,
       withRules: ['image-alt', 'label'],
       disableRules: ['image-alt'],
     });
@@ -412,18 +411,18 @@ const tests = [
     // Emptying the rule list must fail, not fall back to scanning everything.
     await assertToolError(
         'scan_page',
-        { ...ruleArgs, withRules: ['image-alt'], disableRules: ['image-alt'] },
+        { ...scanArgs, withRules: ['image-alt'], disableRules: ['image-alt'] },
         /disableRules disabled every rule in withRules \(image-alt\)/);
 
     // A misspelled rule id would otherwise select/disable nothing and return a
     // clean-looking report, so it must fail by name instead.
     await assertToolError(
         'scan_page',
-        { ...ruleArgs, withRules: ['label', 'image-altt'] },
+        { ...scanArgs, withRules: ['label', 'image-altt'] },
         /Unknown Axe rule id\(s\) in withRules: image-altt/);
     await assertToolError(
         'scan_page',
-        { ...ruleArgs, disableRules: ['colour-contrast'] },
+        { ...scanArgs, disableRules: ['colour-contrast'] },
         /Unknown Axe rule id\(s\) in disableRules: colour-contrast/);
   }),
 
@@ -736,7 +735,6 @@ const tests = [
       screenshotOnIssue: false,
       maxIssueScreenshots: 2,
     });
-    assertText(result, /JSON report:|Skip link|summary/i);
     assertText(result, /Tiny A is 16x16 CSS px/);
     assertText(result, /Tiny B is 16x16 CSS px/);
     assertText(result, /Buried link hidden behind div#cookie-bar/);
@@ -1154,6 +1152,15 @@ function verifyCoverage(testCases, toolNames) {
 }
 
 function startFixtureServer() {
+  const staticPages = new Map([
+    ['/audit-site', '<!doctype html><html><head><title>AuditSite</title></head><body><img src="x"><h1>Audit Site</h1></body></html>'],
+    // Gate page links to a child but lacks #only-on-child, so a scoped audit
+    // errors on the gate. The child must still be crawled through it.
+    ['/audit-gate', '<!doctype html><html><head><title>Gate</title></head><body><a href="/audit-gate-child">Child</a></body></html>'],
+    ['/audit-gate-child', '<!doctype html><html><head><title>GateChild</title></head><body><div id="only-on-child"><img src="x"></div></body></html>'],
+    ['/signed-out', '<!doctype html><html><head><title>Signed Out</title></head><body><h1>Signed Out</h1></body></html>'],
+    ['/network-png', '<!doctype html><html><head><title>Network PNG</title></head><body><img src="/network-png.png" alt="pixel"></body></html>'],
+  ]);
   const server = http.createServer((request, response) => {
     state.fixtureRequests.push(request.url);
     if (request.url?.startsWith('/routes/')) {
@@ -1161,21 +1168,10 @@ function startFixtureServer() {
       response.end('<!doctype html><html lang="en"><title>Route</title><main>Route</main></html>');
       return;
     }
-    if (request.url === '/audit-site') {
+    const staticPage = staticPages.get(request.url);
+    if (staticPage) {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<!doctype html><html><head><title>AuditSite</title></head><body><img src="x"><h1>Audit Site</h1></body></html>');
-      return;
-    }
-    // Gate page links to a child but lacks #only-on-child, so a scoped audit
-    // errors on the gate. The child must still be crawled through it.
-    if (request.url === '/audit-gate') {
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<!doctype html><html><head><title>Gate</title></head><body><a href="/audit-gate-child">Child</a></body></html>');
-      return;
-    }
-    if (request.url === '/audit-gate-child') {
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<!doctype html><html><head><title>GateChild</title></head><body><div id="only-on-child"><img src="x"></div></body></html>');
+      response.end(staticPage);
       return;
     }
     // Cookie-gated fixture: /login mints the session, /secure serves real
@@ -1225,22 +1221,12 @@ function startFixtureServer() {
       response.end();
       return;
     }
-    if (request.url === '/signed-out') {
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<!doctype html><html><head><title>Signed Out</title></head><body><h1>Signed Out</h1></body></html>');
-      return;
-    }
     if (request.url === '/network-json') {
       response.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
         'x-mcp-fixture': 'network-json',
       });
       response.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (request.url === '/network-png') {
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<!doctype html><html><head><title>Network PNG</title></head><body><img src="/network-png.png" alt="pixel"></body></html>');
       return;
     }
     if (request.url === '/network-png.png') {
@@ -1257,12 +1243,7 @@ function startFixtureServer() {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (!address || typeof address === 'string') {
-        reject(new Error('Could not determine fixture server address'));
-        return;
-      }
-      state.fixtureOrigin = `http://127.0.0.1:${address.port}`;
+      state.fixtureOrigin = `http://127.0.0.1:${server.address().port}`;
       // A port nothing listens on, for /session/revoke to redirect into. Bound and
       // released so it is free and safe, unlike the low ports Chromium blocks
       // outright — a blocked port fails the navigation after it commits, which

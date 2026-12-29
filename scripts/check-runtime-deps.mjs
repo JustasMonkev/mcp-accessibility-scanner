@@ -8,8 +8,6 @@ const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
 const declared = new Set([
   manifest.name,
   ...Object.keys(manifest.dependencies ?? {}),
-  ...Object.keys(manifest.optionalDependencies ?? {}),
-  ...Object.keys(manifest.peerDependencies ?? {}),
 ]);
 
 const { imports, strayFiles } = listImports(resolve('tsconfig.json'));

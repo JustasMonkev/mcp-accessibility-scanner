@@ -18,30 +18,9 @@ export function parseBunLock(text) {
   return { packages: entries };
 }
 
+// A comma in an otherwise empty container is not a trailing comma, so it stays and JSON.parse rejects it.
 function withoutTrailingCommas(text) {
-  const closingBracket = /\s*[}\]]/y;
-  let json = '';
-  let inString = false;
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index];
-    if (inString) {
-      json += character === '\\' ? character + text[++index] : character;
-      inString = character !== '"';
-      continue;
-    }
-    closingBracket.lastIndex = index + 1;
-    if (character === ',' && closingBracket.test(text)) {
-      // A comma in an otherwise empty container is not a trailing comma.
-      let previous = index - 1;
-      while (previous >= 0 && /\s/.test(text[previous]))
-        previous--;
-      if (text[previous] !== '{' && text[previous] !== '[')
-        continue;
-    }
-    json += character;
-    inString = character === '"';
-  }
-  return json;
+  return text.replace(/("(?:\\.|[^"\\])*"|[{[]\s*,)|,(?=\s*[}\]])/g, '$1');
 }
 
 // `trustedDependencies` approves a package name for every version. Each `name@version` here records the version
