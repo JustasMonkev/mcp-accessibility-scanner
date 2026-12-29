@@ -60,10 +60,6 @@
         "allowTemplateLiterals": "always"
       }
     ],
-    "@stylistic/jsx-quotes": [
-      "error",
-      "prefer-single"
-    ],
     "@stylistic/no-extra-semi": "error",
     "@stylistic/semi": "error",
     "@stylistic/comma-style": [

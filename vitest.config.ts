@@ -20,19 +20,11 @@ export default defineConfig({
   resolve: { tsconfigPaths: true },
   test: {
     globals: true,
-    environment: 'node',
     include: ['tests/**/*.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],
-      exclude: [
-        'node_modules/**',
-        'lib/**',
-        '**/*.d.ts',
-        '**/*.config.*',
-        '**/mockData/**',
-        'tests/**',
-      ],
+      exclude: ['**/*.d.ts'],
       include: ['src/**/*.ts'],
       thresholds: {
         lines: 90,
@@ -45,6 +37,5 @@ export default defineConfig({
     hookTimeout: 30000,
     maxWorkers: 6,
     maxConcurrency: Math.min(5, Math.max(2, Math.floor(os.availableParallelism() / 2))),
-    fileParallelism: true
   },
 });
