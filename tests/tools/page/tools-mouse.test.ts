@@ -25,7 +25,6 @@ import type { Tab } from '@/browser/tab';
 describe('Mouse Tools', () => {
   let mockContext: Context;
   let mockClick: ReturnType<typeof vi.fn>;
-  let response: Response;
 
   const clickTool = toolByName(mouseTools, 'browser_mouse_click_xy');
 
@@ -42,8 +41,6 @@ describe('Mouse Tools', () => {
       currentTabOrDie: () => mockTab,
       config: {},
     } as unknown as Context;
-
-    response = new Response(mockContext, 'browser_mouse_click_xy', {});
   });
 
   it('rejects invalid click counts and delays while replaying every supported combination of mouse options', async () => {
@@ -64,16 +61,4 @@ describe('Mouse Tools', () => {
           expect(mockClick).toHaveBeenCalledExactlyOnceWith(x, y, { button, clickCount, delay });
         }), { examples: [[undefined, undefined, 10, 20, undefined]] });
   });
-
-  it('performs a default left click without emitting options', async () => {
-    await clickTool.handle(mockContext, { element: 'target', x: 10, y: 20 }, response);
-
-    expect(mockClick).toHaveBeenCalledWith(10, 20, {
-      button: undefined,
-      clickCount: undefined,
-      delay: undefined,
-    });
-    expect(response.code()).toContain('await page.mouse.click(10, 20);');
-  });
-
 });

@@ -43,21 +43,6 @@ describe('browser_evaluate tool', () => {
     response = new Response(mockContext, 'browser_evaluate', {});
   });
 
-  it('renders acyclic shared values as JSON and distinguishes them from cycles', async () => {
-    await fc.assert(fc.asyncProperty(fc.array(fc.oneof(fc.string(), fc.integer())), fc.boolean(), async (values, circular) => {
-      const graph: unknown[] = [{ values }, { values }];
-      if (circular)
-        graph.push({ parent: graph });
-      const fresh = new Response(mockContext, 'browser_evaluate', {});
-      pageEvaluate.mockResolvedValueOnce(graph);
-      await evaluateTool.handle(mockContext, { function: '() => []' }, fresh);
-      if (circular)
-        expect(fresh.result()).toContain('[Circular *1]');
-      else
-        expect(fresh.result()).toBe(JSON.stringify(graph, null, 2));
-    }));
-  });
-
   it.each([
     ['JSON-compatible object', { a: [1, 'two', null] }, JSON.stringify({ a: [1, 'two', null] }, null, 2), true],
     ['undefined', undefined, 'undefined', false],

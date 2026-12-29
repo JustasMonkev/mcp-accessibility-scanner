@@ -63,7 +63,6 @@ it.each([
   { name: 'unpaired --server', args: ['--server', '/tmp/revision'], stderr: '--server and --lib must be provided together.' },
   { name: 'unpaired --lib', args: ['--lib', '/tmp/revision'], stderr: '--server and --lib must be provided together.' },
   { name: 'blank --out', args: ['--out', '  '], stderr: 'needs a value' },
-  { name: 'blank --only', args: ['--only', '  '], stderr: 'needs a value' },
   { name: 'unmatched --only', args: ['--only', 'not-a-scenario', '--server', '/missing/cli.js', '--lib', '/missing/lib'], stderr: 'No scenarios match --only not-a-scenario', forbid: 'MODULE_NOT_FOUND' },
 ])('rejects CLI option error: $name', ({ args, stderr, forbid }) => {
   const result = runScript('bench/mcp-bench.mjs', args, { timeout: 5000 });

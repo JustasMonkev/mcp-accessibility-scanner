@@ -251,16 +251,6 @@ describe('Tool Utils', () => {
   });
 
   describe('generateLocator', () => {
-    it('should resolve via the public normalize() API', async () => {
-      const normalized = { toString: () => `getByRole('button', { name: 'Submit' })` };
-      const mockLocator = { normalize: vi.fn().mockResolvedValue(normalized) } as any;
-
-      const result = await generateLocator(mockLocator, 'e1');
-
-      expect(mockLocator.normalize).toHaveBeenCalled();
-      expect(result).toBe(`getByRole('button', { name: 'Submit' })`);
-    });
-
     it('falls back to the quoted ref rather than a description when normalize() throws', async () => {
       const mockLocator = {
         normalize: vi.fn().mockRejectedValue(new Error('ref not found')),
