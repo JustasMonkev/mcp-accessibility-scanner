@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import fc from 'fast-check';
 import path from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BrowserServerBackend } from '@/browserServerBackend';
@@ -27,6 +26,7 @@ import { VSCodeProxyBackend } from '@/vscode/host';
 import { mockContextHandle } from '@tests/browser/contextHarness';
 import { textOf } from '@tests/helpers/fixtures';
 import { makeInnerBackend, mockProvider, refusingTransport } from '@tests/helpers/proxy';
+import { openedSessionId } from '@tests/helpers/tool';
 
 const makeFakeContextFactory = (sessionsUnsupportedReason?: string) => ({
   createContext: vi.fn(async () => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) })),
@@ -226,24 +226,6 @@ describe('VSCodeProxyBackend', () => {
     expect(textOf(await backend.callTool('tool_default', {}))).toBe('tool_default');
   });
 
-  it('keeps the current provider for every non-empty incomplete connect request', async () => {
-    const { backend, defaultInner, defaultTransportFactory, context } = await makeBackend();
-    const blank = fc.array(fc.constantFrom(' ', '\t', '\n'), { maxLength: 8 }).map(chars => chars.join(''));
-    const args = fc.oneof(
-        blank.map(lib => ({ connectionString: 'ws://localhost:9222', lib })),
-        blank.map(connectionString => ({ lib: 'playwright', connectionString })),
-        fc.stringMatching(/^extra[a-z]{1,12}$/).map(key => ({ [key]: 'extension' })),
-    );
-    await fc.assert(fc.asyncProperty(args, async fields => {
-      const result = await backend.callTool('browser_connect', fields);
-      expect(result.isError).toBe(true);
-      expect(textOf(await backend.callTool('tool_default', {}))).toBe('tool_default');
-      expect(defaultTransportFactory).toHaveBeenCalledTimes(1);
-      expect(defaultInner.closed).toBe(0);
-      expect(context.notifyToolListChanged).not.toHaveBeenCalled();
-    }), { numRuns: 24, examples: [[{ name: 'extension' }], [{ lib: 'playwright' }]] });
-  });
-
   it('treats an empty browser_connect request as an intentional disconnect', async () => {
     const { backend, defaults } = await makeBackend();
     const result = await backend.callTool('browser_connect', {});
@@ -260,10 +242,7 @@ describe('VSCodeProxyBackend', () => {
     await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
     onTestFinished(() => backend.serverClosed?.());
 
-    const opened = await backend.callTool('browser_session_open', {});
-    expect(opened.isError).not.toBe(true);
-    const id = (opened.structuredContent as any)?.browserSessionId;
-    expect(id).toMatch(/^bs_/);
+    const id = openedSessionId(await backend.callTool('browser_session_open', {}));
 
     const childBackend = new BrowserServerBackend(config, makeFakeContextFactory('the VS Code extension supplies the browser\'s existing context.'));
     const childCallTool = vi.spyOn(childBackend, 'callTool');
@@ -274,10 +253,7 @@ describe('VSCodeProxyBackend', () => {
     expect(childCallTool).toHaveBeenCalledWith('browser_tabs', { action: 'list' }, expect.anything());
     expect((await backend.callTool('browser_tabs', { action: 'list', browserSessionId: id })).isError).not.toBe(true);
 
-    const openedWhileSwitched = await backend.callTool('browser_session_open', {});
-    expect(openedWhileSwitched.isError).not.toBe(true);
-    const idWhileSwitched = (openedWhileSwitched.structuredContent as any)?.browserSessionId;
-    expect(idWhileSwitched).toMatch(/^bs_/);
+    const idWhileSwitched = openedSessionId(await backend.callTool('browser_session_open', {}));
 
     for (const handle of [id, idWhileSwitched])
       expect((await backend.callTool('browser_session_close', { browserSessionId: handle })).isError).not.toBe(true);

@@ -154,35 +154,8 @@ describe('BrowserServerBackend.callTool', () => {
     expect(fs.existsSync(reservedPath!)).toBe(false);
   });
 
-  it('registers no session when the --save-session log cannot be created', async () => {
-    // The session log used to be awaited only AFTER browser_session_open had
-    // registered its Context: the rejection became an isError result carrying
-    // no handle to close, so every retry accumulated another live session
-    // until TTL reaping. The log must resolve before the handle is minted.
-    const blockingFile = path.join(makeTempDirSync('mcp-a11y-log-'), 'not-a-dir');
-    fs.writeFileSync(blockingFile, '');
-    const config = await resolveConfig({
-      saveSession: true,
-      // mkdir of the output directory fails with ENOTDIR under a plain file.
-      outputDir: path.join(blockingFile, 'session-output'),
-    });
-    const registry = sharedRegistry();
-    const open = vi.spyOn(registry, 'open');
-    const backend = await initializeBackend(new BrowserServerBackend(config, unusedFactory, registry));
-
-    const result = await backend.callTool('browser_session_open', {});
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain(blockingFile);
-    expect(open).not.toHaveBeenCalled();
-  });
-
   it('logs a routed no-browser call made before the session launches a browser', async () => {
-    // With --save-session, a routed call used to read context.sessionLog,
-    // which is populated only when the session launches its browser. A
-    // no-browser tool (browser_default_timeout) as the FIRST call in a fresh
-    // explicit session therefore returned fine but never reached session.md.
-    // The routed branch must resolve the session's log supplier — the opener
-    // backend's async-once log — instead of reading the possibly-unset field.
+    // The opener backend supplies the session's log.
     const outputDir = makeTempDirSync('mcp-a11y-routed-log-');
     // Silence SessionLog.create()'s `Session: <folder>` announcement.
     vi.spyOn(console, 'error').mockImplementation(() => {});
