@@ -226,12 +226,12 @@ function aggregateIntoSummary(summaryByRuleId: Map<string, ViolationAggregate>, 
     summary.pagesAffected.add(pageUrl);
     summary.totalOccurrences += nodes.length;
     for (const node of nodes) {
-      const normalizedHtml = (node.html ?? '').replace(/\s+/g, ' ').trim();
+      const normalizedHtml = node.html.replace(/\s+/g, ' ').trim();
       const fingerprint = createHash('sha256').update(normalizedHtml, 'utf16le').digest('base64');
       if (summary.fingerprints.has(fingerprint))
         continue;
       summary.fingerprints.add(fingerprint);
-      summary.patterns.add(normalizedHtml, { pageUrl, target: [...(node.target ?? [])], html: node.html ?? '', failureSummary: node.failureSummary ?? null });
+      summary.patterns.add(normalizedHtml, { pageUrl, target: [...node.target], html: node.html, failureSummary: node.failureSummary });
     }
   }
 }
@@ -249,7 +249,7 @@ function toSortedSummaryViolations(summaryByRuleId: Map<string, ViolationAggrega
       sampleNodes: patterns.samples,
     };
   }).sort((a, b) =>
-    (impactPriority[a.impact ?? 'unknown'] ?? impactPriority.unknown) - (impactPriority[b.impact ?? 'unknown'] ?? impactPriority.unknown)
+    impactPriority[a.impact ?? 'unknown'] - impactPriority[b.impact ?? 'unknown']
     || b.pagesAffected.length - a.pagesAffected.length);
 }
 

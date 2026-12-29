@@ -1,10 +1,9 @@
 import { onTestFinished, vi } from 'vitest';
 import {
   analyzeScreenReader,
-  type ElementFacts,
-  type Rect,
   type ScreenReaderNode,
 } from '@/tools/audits/auditScreenReader';
+import type { ElementFacts, Rect } from '@/tools/audits/screenReaderMeasurement';
 
 export function node(overrides: Partial<ScreenReaderNode>): ScreenReaderNode {
   return {

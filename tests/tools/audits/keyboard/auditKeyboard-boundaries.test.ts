@@ -18,6 +18,11 @@ async function audit(page: Page, maxTabs: number) {
         focusState, documentId: 1, checkTargetSize: true, checkFocusObscured: true,
         minTargetSize: 24, maxTargetCandidates: 2000, maxSpacingVisits: 50_000, maxTextLength: 200,
       }),
+      onStep: async () => {},
+      getCurrentUrl: async () => page.url(),
+      activateSkipLink: async () => false,
+      restorePage: async () => {},
+      captureScreenshot: async label => label,
     });
   } finally {
     await focusState.dispose();

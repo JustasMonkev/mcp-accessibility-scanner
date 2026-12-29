@@ -64,9 +64,7 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
       const parent = composedParent(el);
       return !parent || isVisible(parent, false);
     }
-    return typeof el.checkVisibility === 'function'
-      ? el.checkVisibility({ opacityProperty: true, visibilityProperty: checkVis, contentVisibilityAuto: true })
-      : (!checkVis || style.visibility !== 'hidden') && style.display !== 'none';
+    return el.checkVisibility({ opacityProperty: true, visibilityProperty: checkVis, contentVisibilityAuto: true });
   };
 
   const collect = (root: Document | ShadowRoot) => {
@@ -439,27 +437,19 @@ export function applyTextSpacing(css: string): void {
     root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
 }
 
-export function removeTextSpacing(layerName: string): number {
-  let removed = 0;
+export function removeTextSpacing(layerName: string): void {
   const isOurs = (sheet: CSSStyleSheet) => {
-    try {
-      const first = sheet.cssRules[0];
-      return typeof CSSLayerBlockRule !== 'undefined' && first instanceof CSSLayerBlockRule && first.name === layerName;
-    } catch {
-      return false;
-    }
+    const first = sheet.cssRules[0];
+    return first instanceof CSSLayerBlockRule && first.name === layerName;
   };
   const roots: (Document | ShadowRoot)[] = [document];
   for (const root of roots) {
     const kept = root.adoptedStyleSheets.filter(sheet => !isOurs(sheet));
-    if (kept.length !== root.adoptedStyleSheets.length) {
-      removed += root.adoptedStyleSheets.length - kept.length;
+    if (kept.length !== root.adoptedStyleSheets.length)
       root.adoptedStyleSheets = kept;
-    }
     for (const el of root.querySelectorAll('*')) {
       if (el.shadowRoot)
         roots.push(el.shadowRoot);
     }
   }
-  return removed;
 }

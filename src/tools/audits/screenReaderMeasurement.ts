@@ -238,7 +238,7 @@ function collectElementFacts({ elements, measureNames, measureNameMask }: Elemen
   const axe = measureNames && (!measureNameMask || measureNameMask.some(Boolean)) ? window.__mcpAccessibilityScannerAxe : undefined;
   let measureName = (_el: Element) => ({ accessibleName: null as string | null, nameMeasured: false });
   let ownsAxeTree = false;
-  if (typeof axe?.setup === 'function' && typeof axe?.commons?.text?.accessibleText === 'function') {
+  if (axe) {
     try {
       axe.setup(document);
       ownsAxeTree = true;

@@ -43,11 +43,11 @@ export type KeyboardAuditOptions = Omit<z.output<typeof auditKeyboardSchema>, 'r
 type KeyboardAuditCallbacks = {
   pressKey: (key: PressableKey) => Promise<void>;
   getActiveElementInfo: () => Promise<FocusObservation>;
-  onStep?: (stop: FocusStop) => Promise<void>;
-  getCurrentUrl?: () => Promise<string>;
-  activateSkipLink?: () => Promise<boolean>;
-  restorePage?: (urlBefore: string) => Promise<void>;
-  captureScreenshot?: (label: string) => Promise<string>;
+  onStep: (stop: FocusStop) => Promise<void>;
+  getCurrentUrl: () => Promise<string>;
+  activateSkipLink: () => Promise<boolean>;
+  restorePage: (urlBefore: string) => Promise<void>;
+  captureScreenshot: (label: string) => Promise<string>;
 };
 
 const MIN_TARGET_SIZE_PX = 24;
@@ -88,12 +88,12 @@ function detectFocusTrap(stops: FocusStop[], before: FocusPoint, stop: FocusStop
 }
 
 async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbacks) {
-  const urlBefore = callbacks.getCurrentUrl ? await callbacks.getCurrentUrl() : null;
-  const navigationOccurred = callbacks.activateSkipLink ? await callbacks.activateSkipLink() : (await callbacks.pressKey('Enter'), false);
+  const urlBefore = await callbacks.getCurrentUrl();
+  const navigationOccurred = await callbacks.activateSkipLink();
   const after = await callbacks.getActiveElementInfo();
-  const urlAfter = callbacks.getCurrentUrl ? await callbacks.getCurrentUrl() : null;
-  const beforeParsed = urlBefore ? URL.parse(urlBefore) : null;
-  const afterParsed = urlAfter ? URL.parse(urlAfter) : null;
+  const urlAfter = await callbacks.getCurrentUrl();
+  const beforeParsed = URL.parse(urlBefore);
+  const afterParsed = URL.parse(urlAfter);
   const activation = {
     attempted: true,
     hashChanged: !!beforeParsed && !!afterParsed && beforeParsed.hash !== afterParsed.hash,
@@ -103,7 +103,7 @@ async function activateSkipLink(stop: FocusStop, callbacks: KeyboardAuditCallbac
     urlBefore,
     urlAfter,
   };
-  if (navigationOccurred && urlBefore !== null && urlBefore !== urlAfter && callbacks.restorePage) {
+  if (navigationOccurred && urlBefore !== urlAfter) {
     await callbacks.restorePage(urlBefore);
     return { activation, focusAfter: null };
   }
@@ -122,7 +122,7 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
 
   const recordIssue = async (stop: FocusStop, name: string, label: string) => {
     stop.issues.push(name);
-    if (options.screenshotOnIssue && callbacks.captureScreenshot && screenshots.length < options.maxIssueScreenshots)
+    if (options.screenshotOnIssue && screenshots.length < options.maxIssueScreenshots)
       screenshots.push(await callbacks.captureScreenshot(`${label}-${stop.step}`));
   };
 
@@ -165,7 +165,7 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
     }
 
     stops.push(stop);
-    await callbacks.onStep?.(stop);
+    await callbacks.onStep(stop);
     if (trapCycle && options.stopOnCycle)
       break;
   }
@@ -417,7 +417,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     let paints = false;
     for (let node: Element | null = el; node && !composedContains(node, focused); node = composedParent(node)) {
       const style = window.getComputedStyle(node);
-      if (style.visibility === 'hidden' || Number.parseFloat(style.opacity || '1') === 0)
+      if (style.visibility === 'hidden' || Number.parseFloat(style.opacity) === 0)
         return false;
       if (paints)
         continue;
@@ -504,7 +504,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     text,
     boundingBox: rect.width > 0 || rect.height > 0 ? toRect(rect) : null,
     inViewport,
-    hasVisibleIndicator: (Number.parseFloat(style.outlineWidth || '0') > 0 && style.outlineStyle !== 'none') || style.boxShadow !== 'none',
+    hasVisibleIndicator: (Number.parseFloat(style.outlineWidth) > 0 && style.outlineStyle !== 'none') || style.boxShadow !== 'none',
     documentFallback: focused === fallbackElement && !focused.matches(':focus'),
     isPointerTarget: pointerTarget,
     inlineTarget: pointerTarget && style.display.startsWith('inline') && sitsInsideSentence(focused),
