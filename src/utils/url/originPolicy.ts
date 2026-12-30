@@ -37,11 +37,11 @@ function matches(url: string, parsed: URL | null, origins: readonly string[], si
   return origins.some(origin => {
     if (/^[a-zA-Z0-9._-]+$/.test(origin) && !origin.endsWith('.'))
       return (side === 'block' || !parsed.port) && hosts.includes(origin);
-    const portMatch = /:(\d+)$/.exec(origin);
+    const portMatch = /:(\d+|\*)$/.exec(origin);
     const host = portMatch ? origin.slice(0, portMatch.index) : origin;
     if (host.replace(/\[[^\]]*\]/g, '').includes(':'))
       return matchesUrlGlob(url, origin);
-    const portMatches = portMatch ? String(Number(portMatch[1])) === effectivePort : side === 'block' || !parsed.port;
+    const portMatches = portMatch ? portMatch[1] === '*' || String(Number(portMatch[1])) === effectivePort : side === 'block' || !parsed.port;
     return portMatches && hostVariants(host, side, true).some(pattern => hosts.some(candidateHost => matchesUrlGlob(`http://${candidateHost}/`, pattern)));
   });
 }
