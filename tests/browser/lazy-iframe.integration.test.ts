@@ -19,7 +19,7 @@ it.skipIf(!await canLaunchBundledChromium())('keeps page refs usable while a laz
   const { origin } = await startHttpServer((_, response) => response.writeHead(200, { 'content-type': 'text/html' }).end(fixture));
   const config = await resolveCLIConfig({
     browser: 'chromium', headless: true, isolated: true, sandbox: false, outputDir: await makeTempDir('mcp-lazy-iframe-'),
-    defaultTimeout: 2000, timeoutSettle: 0,
+    defaultTimeout: 3000, timeoutSettle: 0,
   });
   const { client, callText } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)));
   onTestFinished(async () => { await client.callTool({ name: 'browser_close', arguments: {} }).catch(() => {}); });

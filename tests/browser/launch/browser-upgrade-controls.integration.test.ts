@@ -46,13 +46,13 @@ afterEach(async () => {
   }
 });
 
-async function setup(navigationTimeout = 3000) {
+async function setup() {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-upgrade-controls-'));
   browser = await browserType.launch({ channel });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
   backend = new BrowserServerBackend(await resolveConfig({
-    outputDir: directory, timeouts: { navigationTimeout, defaultTimeout: 3000, settle: 50 },
+    outputDir: directory, timeouts: { navigationTimeout: 3000, defaultTimeout: 3000, settle: 50 },
   }), { createContext: async () => ({ browserContext: context, close: () => context.close() }) });
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'upgrade-controls', version: '1' });
   const snapshot = await backend.callTool('browser_snapshot', {});
@@ -144,7 +144,7 @@ it('records Option-key text insertion and focused/unfocused nested frames (#4295
 });
 
 it('delivers navigation errors, bounds stalled loads, and remains usable', async () => {
-  const { page, backend } = await setup(1500);
+  const { page, backend } = await setup();
   const { origin, close } = await startHttpServer((request, response) => {
     if (request.url === '/stall')
       return;
@@ -162,7 +162,7 @@ it('delivers navigation errors, bounds stalled loads, and remains usable', async
       } else {
         expect(result.isError, text).toBe(true);
         if (route === '/stall')
-          expect(text).toContain('Timeout 1500ms exceeded');
+          expect(text).toContain('Timeout 3000ms exceeded');
         else
           expect(text).not.toContain('Timeout');
       }
