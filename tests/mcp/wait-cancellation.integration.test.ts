@@ -43,7 +43,8 @@ it.each(['direct', 'connect-tool', 'vscode'])('releases cancelled time and text 
     await client.connect(await wrapInProcess(backend));
     // Closing also tears down Chromium. Give that time on a busy runner, but
     // never enough for an uncancelled wait to finish on its own.
-    for (const conditions of [{ time: 30 }, { time: 30, text: 'Ready', textGone: 'Loading' }]) {
+    // Proxies forward the arguments unchanged, so only direct mode repeats the cycle with text conditions.
+    for (const conditions of [{ time: 30 }, ...(mode === 'direct' ? [{ time: 30, text: 'Ready', textGone: 'Loading' }] : [])]) {
       const browserSessionId = await openBrowserSession(client);
       const navigate = await client.callTool({ name: 'browser_navigate', arguments: {
         browserSessionId, url: 'data:text/html,<p>Loading</p>',

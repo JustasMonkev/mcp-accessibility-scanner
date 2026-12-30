@@ -96,7 +96,8 @@ describe('Screenshot Tools', () => {
         }), { numRuns: 20, examples: [['webp', true, true, new Uint8Array()]] });
   });
 
-  it.each(['css', 'device'])('rejects empty WebP captures at %s scale and removes failed files', async scale => {
+  it('rejects empty WebP captures and removes failed files', async () => {
+    const scale = 'device';
     const outputDir = await makeTempDir('mcp-screenshot-');
     const config = await resolveConfig({ outputDir });
     mockTab.context.outputFile = (name: string, exclusive: boolean) => outputFile(config, name, exclusive);

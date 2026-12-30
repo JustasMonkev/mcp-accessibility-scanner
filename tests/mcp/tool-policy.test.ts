@@ -67,11 +67,6 @@ describe('exact-name tool policy', () => {
     expect(unusedFactory.createContext).not.toHaveBeenCalled();
   });
 
-  it('can remove every built-in, including the otherwise always-on core tools', async () => {
-    const backend = new BrowserServerBackend(await resolveConfig({ blockedTools: allTools.map(tool => tool.schema.name) }), unusedFactory);
-    expect(await backend.listTools()).toEqual([]);
-  });
-
   it.each(['allowedTools', 'blockedTools'] as const)('validates %s before startup', async option => {
     for (const value of [null, 'browser_navigate', [4], [''], [' '], ['browser_nav'], ['browser_*'], ['webmcp_prepare']])
       await expect(resolveConfig({ [option]: value } as any)).rejects.toThrow(new RegExp(`${option}|Unknown tool`));

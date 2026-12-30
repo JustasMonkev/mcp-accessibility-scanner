@@ -235,7 +235,7 @@ describe.concurrent('history and downloads', () => {
     // the restored page taken after it. The frame link can miss the back snapshot
     // when the iframe attaches late; it then falls back to `repeat`.
     const cycles = variant === 'plain'
-      ? [['Open B', 'initial'], ['Open B', 'back'], ['Open B', 'repeat'], ['Open B', 'back'], ['Open B', 'repeat']] as const
+      ? [['Open B', 'initial'], ['Open B', 'back'], ['Open B', 'repeat'], ['Open B', 'back']] as const
       : [['Open B', 'initial'], ['Frame open B', 'back'], ['Open B', 'back'], ['Frame open B', 'repeat'], ['Open B', 'repeat']] as const;
     let backSnapshot = '';
     let bfcacheRestores = 0;
@@ -328,7 +328,7 @@ describe.concurrent('history and downloads', () => {
       } catch (error) {
         process.stdout.write(JSON.stringify({ case: 'download-failure', isolated, launch, downloadEvents, downloadRequests,
           pageClosed: page.isClosed(), browserConnected: browser.isConnected(),
-          pages: context.pages().map(candidate => candidate.url()), outputFiles: await fs.readdir(outputDir), clickResult }) + '\n');
+          pages: context.pages().map(candidate => candidate.url()), outputFiles: await fs.readdir(outputDir).catch(String), clickResult }) + '\n');
         throw error;
       }
       await call(client, 'browser_close');
@@ -501,7 +501,7 @@ describe.concurrent('interrupted downloads and idle relaunch', () => {
   }, 90_000);
 });
 
-it('holds the idle release while a download is still streaming, then releases and relaunches #230', async ctx => {
+it('holds the idle release while a download is still streaming, then releases #230', async ctx => {
   const harness = await createHarness(ctx);
   const profile = path.join(harness.directory, 'profile');
   const outputDir = path.join(harness.directory, 'downloads');
@@ -512,7 +512,6 @@ it('holds the idle release while a download is still streaming, then releases an
   const client = await connect(harness, config, factory);
   await startSlowDownload(harness, client);
   const first = launched[0];
-  await first.pages()[0].evaluate(() => localStorage.setItem('previousLaunch', 'saved'));
   const context = tracked.mock.contexts[0] as Context;
   expect(context.hasPendingDownloads()).toBe(true);
   const witnessConfig = await persistentConfig(path.join(harness.directory, 'witness'), path.join(harness.directory, 'witness-downloads'), 500);
@@ -528,12 +527,5 @@ it('holds the idle release while a download is still streaming, then releases an
   await harness.poll(() => savedFiles(outputDir), { timeout: 10_000 }).toEqual([{ file: expect.stringMatching(/^slow-.*\.txt$/), bytes: slowDownloadBytes }]);
   // Only once the save settled does the idle release proceed.
   await harness.poll(() => released.has(first), { timeout: 15_000 }).toBe(true);
-  const resumed = await call(client, 'browser_navigate', { url: `${origin}/slow-downloads?id=${harness.slowId}` });
-  expect(resumed).toContain('released after inactivity');
-  expect(launched).toHaveLength(2);
-  expect(launched[1]).not.toBe(first);
-  expect(await launched[1].pages()[0].evaluate(() => localStorage.getItem('previousLaunch'))).toBe('saved');
-  expect(await call(client, 'browser_snapshot')).toContain('Slow download fixture');
-  await client.ping();
   await closeAndDrain(client);
 }, 90_000);

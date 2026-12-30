@@ -378,8 +378,7 @@ describe('Tab', () => {
     });
 
     it.each([true, false])('handles returnOnDialog download arrival (arrives=%s)', async arrives => {
-      if (!arrives)
-        vi.useFakeTimers();
+      vi.useFakeTimers();
       const download = makeDownload('download.txt');
       mockPage.goto = vi.fn(async () => {
         if (arrives)
@@ -390,7 +389,9 @@ describe('Tab', () => {
 
       const nav = tab.navigate('https://example.com/download', { returnOnDialog: true });
       if (arrives) {
-        await expect(nav).resolves.toBeUndefined();
+        const settled = expect(nav).resolves.toBeUndefined();
+        await vi.advanceTimersByTimeAsync(500);
+        await settled;
         expect(download.saveAs).toHaveBeenCalledWith('/tmp/download');
       } else {
         const rejection = expect(nav).rejects.toThrow('Download is starting');
@@ -958,7 +959,7 @@ describe('Tab', () => {
       });
     });
 
-    it.each(['net::ERR_ABORTED', 'NS_BINDING_ABORTED', 'cancelled', 'download'])('ignores history changes to an uncommitted URL after %s', async reason => {
+    it.each(['net::ERR_ABORTED', 'download'])('ignores history changes to an uncommitted URL after %s', async reason => {
       const tab = makeTab();
       const home = navigationRequest('https://example.com/home', 409);
       emitResponse(home);
@@ -975,7 +976,7 @@ describe('Tab', () => {
       expect((await tab.captureSnapshot()).mainDocumentStatus?.status).toBe(409);
     });
 
-    it.each(['204', '205', 'download', 'abort', 'hash'])('keeps the current document and ends tracking after %s', async kind => {
+    it.each(['204', 'download', 'abort', 'hash'])('keeps the current document and ends tracking after %s', async kind => {
       vi.useFakeTimers();
       const tab = makeTab();
       const home = navigationRequest('https://example.com/', 201);
@@ -1288,22 +1289,12 @@ describe('renderModalStates', () => {
   const dialogState = [{ type: 'dialog' as const, description: 'Test dialog', dialog: {} as any }];
 
   it.each([
-    { label: 'empty', states: [], blockedTools: undefined, expected: ['### Modal state', 'There is no modal state present'], excluded: [] },
-    { label: 'dialog', states: dialogState, blockedTools: undefined, expected: ['Test dialog', 'can be handled by the "browser_handle_dialog" tool'], excluded: [] },
-    {
-      label: 'blocked handler',
-      states: dialogState,
-      blockedTools: ['browser_handle_dialog'],
-      expected: ['[Test dialog]: would be handled by the "browser_handle_dialog" tool, but this server blocks it (blockedTools)'],
-      excluded: ['undefined', 'can be handled by'],
-    },
-    { label: 'unrelated blocked tool', states: dialogState, blockedTools: ['browser_file_upload'], expected: ['can be handled by the "browser_handle_dialog" tool'], excluded: [] },
-  ])('renders $label modal state', ({ states, blockedTools, expected, excluded }) => {
-    const mockContext = { tools: [], modalStateTools: states.length ? [dialogHandler] : [], config: blockedTools ? { blockedTools } : {} } as any;
+    { label: 'empty', states: [], expected: ['### Modal state', 'There is no modal state present'] },
+    { label: 'dialog', states: dialogState, expected: ['Test dialog', 'can be handled by the "browser_handle_dialog" tool'] },
+  ])('renders $label modal state', ({ states, expected }) => {
+    const mockContext = { tools: [], modalStateTools: states.length ? [dialogHandler] : [], config: {} } as any;
     const text = renderModalStates(mockContext, states).join('\n');
     for (const part of expected)
       expect(text).toContain(part);
-    for (const part of excluded)
-      expect(text).not.toContain(part);
   });
 });

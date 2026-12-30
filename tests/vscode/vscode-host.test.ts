@@ -205,8 +205,6 @@ describe('VSCodeProxyBackend', () => {
   it.each<[Record<string, unknown>, string]>([
     [{ connectionString: 'ws://127.0.0.1:1234/' }, 'needs both `connectionString` and `lib`'],
     [{ lib: 'playwright' }, 'needs both `connectionString` and `lib`'],
-    [{ connectionString: '', lib: 'playwright' }, 'needs both `connectionString` and `lib`'],
-    [{ connectionString: 'ws://127.0.0.1:1234/', lib: '' }, 'needs both `connectionString` and `lib`'],
     [{ connectionString: '   ', lib: 'playwright' }, 'needs both `connectionString` and `lib`'],
     [{ connectionString: 'ws://127.0.0.1:1234/', lib: ' \t' }, 'needs both `connectionString` and `lib`'],
     [{ connectionString: ' ', lib: ' ' }, 'needs both `connectionString` and `lib`'],

@@ -66,7 +66,8 @@ browserTests('WebMCP browser boundary', () => {
       }
       const context = {};
       // SAFETY: the actual Page handles evaluation; only the surrounding Tab policy is a fixture.
-      const tab = { page, context, modalStates: () => [], operationTimeout: () => 100,
+      let operationTimeout = 100;
+      const tab = { page, context, modalStates: () => [], operationTimeout: () => operationTimeout,
         isCurrentTab: () => true, isClosed: () => page.isClosed() } as unknown as Tab;
       const tools = await listWebMCPTools(tab);
       assert.equal(tools.length, 6);
@@ -84,6 +85,7 @@ browserTests('WebMCP browser boundary', () => {
       const hung = tools.find(tool => tool.schema.description?.endsWith('hang-0'))!;
       await hung.handle({}, response);
       assert.match(errors.pop()!, /timed out.*may still be running/);
+      operationTimeout = 30_000;
       const cancellable = tools.find(tool => tool.schema.description?.endsWith('hang-1'))!;
       const controller = new AbortController();
       const pending = cancellable.handle({}, response, controller.signal);

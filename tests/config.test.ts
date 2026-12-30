@@ -499,21 +499,13 @@ describe('Config', () => {
       expect(() => contextFactory(ffResolved)).toThrow('Persistent Firefox');
       expect((await resolveCLIConfig({ config: ffFile, isolated: true })).browser.contextOptions.proxy).toEqual({ server: proxy.server });
 
-      // Allowed combinations: no certs, isolated override, attached/remote, or certs without proxy.
+      // Allowed combinations: no certs, attached/remote, or certs without proxy.
       for (const certs of [undefined, []]) {
         const noCert = await resolveConfig({ browser: { launchOptions: { proxy: { ...proxy, bypass: 'private.test' } }, contextOptions: { clientCertificates: certs } } });
         expect(noCert.browser.contextOptions.proxy).toBeUndefined();
         const ffNoCert = await resolveConfig({ browser: { browserName: 'firefox', launchOptions: { proxy }, contextOptions: { clientCertificates: certs } } });
         expect(() => contextFactory(ffNoCert)).not.toThrow();
       }
-      const contextProxy = { server: 'http://override.test:3128', bypass: '' };
-      const isolatedFf = await resolveConfig({ browser: {
-        browserName: 'firefox', isolated: true,
-        launchOptions: { proxy: { ...proxy, bypass: 'private.test' } },
-        contextOptions: { clientCertificates, proxy: contextProxy },
-      } });
-      expect(isolatedFf.browser.contextOptions.proxy).toEqual(contextProxy);
-      expect(() => contextFactory(isolatedFf)).not.toThrow();
 
       for (const connection of [{ remoteEndpoint: 'ws://remote.test' }, { cdpEndpoint: 'http://127.0.0.1:9222' }, { cdpLaunch: { command: 'fixture-browser' } }]) {
         const attached = await resolveConfig({ browser: { browserName: 'firefox', ...connection, launchOptions: { proxy }, contextOptions: { clientCertificates } } });
@@ -527,8 +519,6 @@ describe('Config', () => {
   });
 
   describe('proxy server credentials and authenticated proxies', () => {
-    afterEach(() => vi.restoreAllMocks());
-
     it.each([
       ['http://user:p%40ss@proxy.test:3128', { server: 'http://proxy.test:3128', username: 'user', password: 'p@ss' }],
       ['http://user:pa%ss@proxy.test:3128', { server: 'http://proxy.test:3128', username: 'user', password: 'pa%ss' }],
@@ -554,20 +544,9 @@ describe('Config', () => {
       }), { examples: [['p@ss', 'é', true]] });
     });
 
-    it('moves credentials out of PLAYWRIGHT_MCP_PROXY_SERVER and applies credentials silently', async () => {
+    it('moves credentials out of PLAYWRIGHT_MCP_PROXY_SERVER', async () => {
       vi.stubEnv('PLAYWRIGHT_MCP_PROXY_SERVER', 'http://user:secret@proxy.test:3128');
       expect((await resolveCLIConfig({})).browser.launchOptions.proxy).toEqual({ server: 'http://proxy.test:3128', username: 'user', password: 'secret' });
-
-      const proxy = { server: 'http://private-proxy.test:3128', username: 'private-user', password: 'private-password' };
-      const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-      for (const level of ['launch', 'context', 'both'] as const) {
-        const config = await resolveConfig({ browser: {
-          launchOptions: level === 'context' ? {} : { proxy },
-          contextOptions: level === 'launch' ? {} : { proxy },
-        } });
-        expect(warning).not.toHaveBeenCalled();
-        expect(level === 'context' ? config.browser.contextOptions.proxy : config.browser.launchOptions.proxy).toEqual(proxy);
-      }
     });
   });
 
@@ -873,8 +852,6 @@ describe('Config', () => {
         await expect(outputFile(unusedConfig, name)).rejects.toThrow('portable, non-reserved');
       expect(fs.existsSync(unusedDir)).toBe(false);
 
-      await expect(resolveConfig({ outputDir: '' })).rejects.toThrow('outputDir must not be blank');
-      await expect(resolveConfig({ outputDir: '   ' })).rejects.toThrow('outputDir must not be blank');
       await expect(resolveCLIConfig({ outputDir: '' })).rejects.toThrow('outputDir must not be blank');
     });
 

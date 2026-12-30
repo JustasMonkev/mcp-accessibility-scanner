@@ -165,11 +165,7 @@ it.concurrent('requires an explicit index to close a tab from a fresh CDP backen
   expect(await listTabs(endpoint)).toEqual([]);
 });
 
-it.concurrent.for([
-  ['browser_wait_for', { text: 'Still here' }, (): string => 'Waited for Still here'],
-  ['browser_evaluate', { function: '() => document.title' }, (): string => 'Healthy tab'],
-  ['scan_page', {}, (): string => `URL: ${origin}/healthy`],
-] as const)('runs %s on an existing tab from a fresh CDP backend', async ([name, args, expected], ctx) => {
+it.concurrent('runs page tools on an existing tab, each from a fresh CDP backend', async ctx => {
   const { browsers, backends } = trackCleanup(ctx);
   const { endpoint, setup } = await launchDisposableBrowser(browsers);
   try {
@@ -178,11 +174,17 @@ it.concurrent.for([
     await setup.close();
   }
   const config = await resolveConfig({ browser: { cdpEndpoint: endpoint }, timeouts: { settle: 0 } });
-  const backend = await startBackend(config, backends);
-  const result = await backend.callTool(name, args);
-  const text = textOf(result);
-  expect(result.isError, text).not.toBe(true);
-  expect(text).toContain(expected());
+  for (const [name, args, expected] of [
+    ['browser_wait_for', { text: 'Still here' }, 'Waited for Still here'],
+    ['browser_evaluate', { function: '() => document.title' }, 'Healthy tab'],
+    ['scan_page', {}, `URL: ${origin}/healthy`],
+  ] as const) {
+    const backend = await startBackend(config, backends);
+    const result = await backend.callTool(name, args);
+    const text = textOf(result);
+    expect(result.isError, `${name}: ${text}`).not.toBe(true);
+    expect(text).toContain(expected);
+  }
 });
 
 describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
@@ -197,16 +199,15 @@ describe.concurrent('CDP attach with a tab without a renderer (#244)', () => {
     expect(await listTabs(endpoint)).toEqual(tabs);
   });
 
-  it.for([1000, 0])('attaches via --cdp-launch (cdpTimeout %i) without touching the user\'s tabs', async (cdpTimeout, ctx) => {
+  it('attaches via --cdp-launch without touching the user\'s tabs', async ctx => {
     const { browsers, backends } = trackCleanup(ctx);
     const { endpoint, port, tabs } = await launchWithCrashedTab(browsers);
     // The "launched application" forwards its CDP port to the prepared
     // browser, so the tab has crashed before the launch path's first attach.
-    const launchPort = await freePort();
     const config = await resolveConfig({
       browser: {
-        cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', String(port)], port: launchPort, startupTimeoutMs: 3000 },
-        cdpTimeout,
+        cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', String(port)], startupTimeoutMs: 3000 },
+        cdpTimeout: 1000,
       },
       timeouts: { settle: 50 },
     });

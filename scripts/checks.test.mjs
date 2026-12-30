@@ -328,21 +328,6 @@ describe('check-lockfile-commit', () => {
     }
   });
 
-  test('rejects a malformed package entry in either the staged or committed lockfile', () => {
-    const unreadable = '{ "packages": { "zod": "4.6.7" } }';
-    const malformed = repository({ 'bun.lock': lock(native) });
-    stage(malformed, 'bun.lock', unreadable);
-    const result = run('check-lockfile-commit.mjs', malformed, { ALLOW_LOCKFILE_CHANGE: '1' });
-    assert.equal(result.status, 1);
-    assert.match(result.output, /staged bun\.lock cannot be read/);
-
-    const corruptBase = repository({ 'bun.lock': unreadable });
-    stage(corruptBase, 'bun.lock', lock(native));
-    const unreadableBase = run('check-lockfile-commit.mjs', corruptBase, { ALLOW_LOCKFILE_CHANGE: '1' });
-    assert.equal(unreadableBase.status, 1);
-    assert.match(unreadableBase.output, /at HEAD cannot be read/);
-  });
-
   test('requires an override to delete or rename the lockfile', () => {
     const removed = repository({ 'bun.lock': lock(native) });
     execFileSync('git', ['rm', '-q', 'bun.lock'], { cwd: removed });

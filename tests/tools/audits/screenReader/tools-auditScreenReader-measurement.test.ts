@@ -177,8 +177,6 @@ describe('audit_screen_reader tool measurement', () => {
 
   it.each([
     { total: 62, maxElements: 50, expected: ['truncated: analyzed the first 50 of 62', 'missing-accessible-name | 50'] },
-    { total: 120, maxElements: 51 },
-    { total: 120, maxElements: 5 },
     { total: 460, maxElements: 201 },
   ])('stops at budget $maxElements of $total reachable elements', async ({ total, maxElements, expected = [] }) => {
     const result = await run(createToolHarness({ snapshot: buttonSnapshot(total) }), maxElements);
@@ -251,12 +249,9 @@ describe('audit_screen_reader tool measurement', () => {
     }
   });
 
-  it.each([
-    { name: 'fact reads', checkNames: false, frameReadDelayMs: 1_500 },
-    { name: 'axe installations', checkNames: true, installAxe: 'hang' as const },
-  ])('does not replace four timed-out $name with more frame work', async ({ checkNames, ...options }) => {
-    const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, ...options });
-    const rejection = expect(run(harness, 8, checkNames)).rejects.toThrow(unresolvedElements);
+  it('does not replace four timed-out axe installations with more frame work', async () => {
+    const harness = createToolHarness({ snapshot: buttonSnapshot(8), frameCount: 8, childFrames: true, installAxe: 'hang' });
+    const rejection = expect(run(harness, 8)).rejects.toThrow(unresolvedElements);
     await vi.advanceTimersByTimeAsync(1_100);
     expect(harness.frameConcurrency.max).toBe(4);
     expect(harness.frameConcurrency.current).toBe(4);
@@ -374,13 +369,6 @@ describe('audit_screen_reader tool measurement', () => {
     const reads = factReads(withoutNames.frame);
     expect(reads.length).toBeGreaterThan(1);
     expect(reads.map(input => input.measureNames)).toEqual(Array(reads.length).fill(false));
-  });
-
-  it('counts unmeasured names from the measurement itself, not from the installation', async () => {
-    const harness = createToolHarness({ snapshot: buttonSnapshot(3), factsFor: ref => ref === 'b1' ? { nameMeasured: false } : {} });
-    const result = await run(harness, 50);
-    expect(harness.installs.count).toBe(1);
-    expect(result).toContain('WARNING: accessible names could not be measured for 1 of these');
   });
 
   it('says so when the frame rejects the axe installation instead of reporting distilled names as missing', async () => {

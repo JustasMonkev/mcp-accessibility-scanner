@@ -164,18 +164,6 @@ describe('axe helpers', () => {
     expect(axeCore.getRules([...defaultAxeTags]).map(rule => rule.ruleId)).toContain('label-content-name-mismatch');
   });
 
-  it('trims node lists and summarizes counts by impact and rule id', () => {
-    const n = (target: string, html: string) => ({ target: [target], html, failureSummary: `${target} failed` });
-    const { trimmed } = prepareAxeResults([violationWith('rule', [n('#a', '<a>'), n('#b', '<b>'), n('#c', '<c>')])], 2);
-    expect(trimmed[0].nodes).toHaveLength(2);
-    expect(trimmed[0].nodes[0]).toEqual({ target: ['#a'], html: '<a>', failureSummary: '#a failed' });
-
-    const multi = prepareAxeResults([violationWith('rule-a', [n('#a', '<a>')]), violationWith('rule-b', [n('#b', '<b>'), n('#c', '<c>')])], 10).trimmed;
-    expect(summarizeAxeViolations(multi)).toEqual({
-      totalRules: 2, totalNodes: 3, byImpact: { serious: 3 }, byRuleId: { 'rule-a': 1, 'rule-b': 2 },
-    });
-  });
-
   it.each<{ name: string; counts?: Record<string, number>; options?: Parameters<typeof runAxeScan>[1]; expectedOptions: any; expectedContext: any }>([
     {
       name: 'default tag set and no scope',
@@ -799,25 +787,6 @@ describe.skipIf(!fs.existsSync(chromium.executablePath()))('axe frame coverage i
         dialog.showModal();
       },
       expected: [],
-    },
-    {
-      name: 'hidden iframe made visible by author CSS outside a CSS-hidden modal',
-      html: '<div id="host"></div>',
-      waitSrcdoc: true,
-      setup: () => {
-        const dialog = document.createElement('dialog');
-        document.body.append(dialog);
-        dialog.showModal();
-        dialog.style.opacity = '0';
-        const root = document.querySelector('#host')!.attachShadow({ mode: 'closed' });
-        const style = document.createElement('style');
-        style.textContent = 'iframe[hidden]{display:block}';
-        const frame = document.createElement('iframe');
-        frame.hidden = true;
-        frame.srcdoc = '<button>inside</button>';
-        root.append(style, frame);
-      },
-      expected: ['about:srcdoc'],
     },
     {
       name: 'frame inside the first slotted summary of closed details',

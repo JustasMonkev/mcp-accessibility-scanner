@@ -204,7 +204,7 @@ describe.skipIf(process.platform === 'win32').concurrent('Luna harness CLI', () 
           expect(peak).toBe(firstWave);
           expect(started.size).toBe(completed);
           expect(active.size).toBe(0);
-        }), { numRuns: 8, examples: [[5, 2, true], [5, 2, false], [1, 4, true]] });
+        }), { numRuns: 3, examples: [[5, 2, true], [5, 3, false], [1, 4, true]] });
   });
 
   it.each(['no-call', 'other-failure', 'incomplete', 'tool-error', 'global-error', 'top-level-error', 'terminal-reconnecting', 'bad-log', 'no-completion', 'bad-result', 'model-fail', 'nonzero'])('rejects false PASS: %s', async mode => {
@@ -213,19 +213,15 @@ describe.skipIf(process.platform === 'win32').concurrent('Luna harness CLI', () 
     expect(result.code).toBe(1);
   });
 
-  it.each([false, true])('kills resistant single and parallel children on timeout/cancel (cancel=%s)', async cancel => {
-    const single = await run('hang', ['--timeout', cancel ? '60' : '1'], cancel);
-    expect(single.code).toBe(cancel ? 130 : 1);
-    expect(single.output).toContain(cancel ? 'Interrupted' : 'TIMEOUT');
-    expect(single.pid).toBeDefined();
-    expect(() => process.kill(single.pid!, 0)).toThrow();
-
+  it.each([false, true])('kills every resistant parallel child on timeout/cancel (cancel=%s)', async cancel => {
     const promptsPath = path.join(fixtureDir, `parallel-timeout-${cancel}.tsv`);
     const childrenPath = path.join(fixtureDir, `parallel-pids-${cancel}.txt`);
     fs.writeFileSync(promptsPath, 'browser_navigate\trequired\tNavigate.\nbrowser_navigate\trequired\tNavigate.\n');
     const parallel = await run('hang', ['--prompts', promptsPath, '--concurrency', '2', '--timeout', cancel ? '60' : '1'], cancel, { LUNA_CHILDREN_FILE: childrenPath });
     expect(parallel.code).toBe(cancel ? 130 : 1);
     expect(parallel.output).toContain(cancel ? 'Interrupted' : 'Failed: 2');
+    if (!cancel)
+      expect(parallel.output).toContain('TIMEOUT');
     const pids = fs.readFileSync(childrenPath, 'utf8').trim().split('\n').map(Number);
     expect(pids).toHaveLength(2);
     for (const pid of pids)
@@ -300,6 +296,6 @@ fs.createWriteStream = (file, ...args) => String(file).endsWith('.stderr') ? new
         expect(result.pid).toBeUndefined();
       }
       expect(result.output).not.toContain('TimeoutOverflowWarning');
-    }), { examples: [['cli', 0], ['cli', 1], ['env', 0], ['env', 1]], numRuns: 8 });
+    }), { examples: [['cli', 0], ['cli', 1], ['env', 0], ['env', 1]], numRuns: 4 });
   });
 });

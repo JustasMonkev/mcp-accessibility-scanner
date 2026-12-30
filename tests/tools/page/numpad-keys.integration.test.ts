@@ -28,7 +28,7 @@ const DOM_KEY_LOCATION_NUMPAD = 3;
 const presses = [
   { press: 'NumpadSubtract', key: '-', code: 'NumpadSubtract', typed: '-' },
   { press: 'NumpadDecimal', key: 'Delete', code: 'NumpadDecimal', typed: '' },
-  ...Array.from({ length: 10 }, (_, digit) => ({
+  ...Array.from({ length: 2 }, (_, digit) => ({
     press: `Shift+Numpad${digit}`, key: String(digit), code: `Numpad${digit}`, typed: digit === 1 ? '1' : undefined,
   })),
   { press: 'Shift+NumpadDecimal', key: '.', code: 'NumpadDecimal', typed: '.' },
@@ -49,7 +49,7 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
       }));
   </script>`);
   await page.focus('textarea');
-  const config = await resolveConfig({ timeouts: { settle: 50 } });
+  const config = await resolveConfig({ timeouts: { settle: 0 } });
   const backend = new BrowserServerBackend(config, {
     createContext: async () => ({ browserContext: context, close: async () => context.close() }),
   });

@@ -22,7 +22,7 @@ import { resolveConfig } from '@/config';
 import { waitForCompletion, type Tab } from '@/browser/tab';
 import { installSettleTracker, isPageIdle } from '@/browser/smartSettle';
 
-const settleMs = 1500;
+const settleMs = 1000;
 const quietLimitMs = 700;
 
 // Every case clicks #go. `script` decides when the page finishes reacting.
@@ -68,9 +68,9 @@ describe('smart settle', () => {
     return page;
   };
 
-  const click = async (page: Page, smartSettle = true, explicitSettleMs?: number) => {
+  const click = async (page: Page, smartSettle = true, explicitSettleMs?: number, configuredSettleMs = settleMs) => {
     const tab = {
-      context: { config: { timeouts: { settle: settleMs, smartSettle } } }, page,
+      context: { config: { timeouts: { settle: configuredSettleMs, smartSettle } } }, page,
       waitForLoadState: (state: 'load') => page.waitForLoadState(state),
       waitForTimeout: (time: number) => page.waitForTimeout(time),
     } as unknown as Tab;
@@ -96,11 +96,11 @@ describe('smart settle', () => {
   it.concurrent.each([
     { name: 'a page without the tracker', script: `go.onclick = done;`, tracked: false, smartSettle: true },
     { name: 'the option turned off', script: `go.onclick = done;`, tracked: true, smartSettle: false },
-    { name: 'a page that polls', script: `setInterval(() => {}, 200); go.onclick = done;`, tracked: true, smartSettle: true },
+    { name: 'a page that polls', script: `setInterval(() => {}, 100); go.onclick = done;`, tracked: true, smartSettle: true },
     { name: 'a link opening another tab', script: `go.onclick = () => { const a = document.createElement('a'); a.href = '/next'; a.target = '_blank'; a.click(); };`, tracked: true, smartSettle: true },
   ])('keeps the full delay for $name', async ({ script, tracked, smartSettle }) => {
-    const { elapsed } = await click(await open('', script, { tracked }), smartSettle);
-    expect(elapsed).toBeGreaterThanOrEqual(settleMs - 20);
+    const { elapsed } = await click(await open('', script, { tracked }), smartSettle, undefined, 500);
+    expect(elapsed).toBeGreaterThanOrEqual(480);
   });
 
   it('keeps a delay the caller asked for in full', async () => {

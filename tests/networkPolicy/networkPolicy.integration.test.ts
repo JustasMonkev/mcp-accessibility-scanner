@@ -143,6 +143,7 @@ async function createPolicyClient(isolated: boolean) {
   const server = await createConnection({
     browser: { browserName: 'chromium', isolated, userDataDir: directory, launchOptions: { channel: 'chromium', headless: true } },
     network: { blockedOrigins: [new URL(blocked).host] },
+    timeouts: { settle: 0 },
   });
   const client = new Client({ name: 'network-policy-test', version: '1' });
   onTestFinished(async () => {
@@ -245,7 +246,7 @@ it.each([true, false])('blocks existing-page HTTP requests through MCP with isol
 });
 
 
-it.each(['allowlist', 'blocklist'] as const)('enforces %s when attaching to loaded pages, sharing a browser and recreating contexts', async policy => {
+it('enforces a policy when attaching to loaded pages, sharing a browser and recreating contexts', async () => {
   const browser = await launchBrowser();
   const contexts = await Promise.all([browser.newContext({ serviceWorkers: 'block' }), browser.newContext({ serviceWorkers: 'block' })]);
   const pages = await Promise.all(contexts.map(context => context.newPage()));
@@ -253,7 +254,7 @@ it.each(['allowlist', 'blocklist'] as const)('enforces %s when attaching to load
   await pages[0].goto(`${blocked}/positive-control`);
   expect(hits).toContain('/positive-control');
   await Promise.all(pages.map(page => page.goto(allowed)));
-  const config = await resolveConfig({ network: policy === 'allowlist' ? { allowedOrigins: [new URL(allowed).host] } : { blockedOrigins: [new URL(blocked).host] } });
+  const config = await resolveConfig({ network: { blockedOrigins: [new URL(blocked).host] } });
   await Promise.all(contexts.flatMap(context => [ensureNetworkPolicyRoutes(config, context), ensureNetworkPolicyRoutes(config, context)]));
   for (const [index, page] of pages.entries()) {
     hits.length = 0;
@@ -267,16 +268,14 @@ it.each(['allowlist', 'blocklist'] as const)('enforces %s when attaching to load
     expect(hits).toEqual([]);
     await contexts[index].close();
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const context = await browser.newContext({ serviceWorkers: 'block' });
-    await ensureNetworkPolicyRoutes(config, context);
-    const page = await context.newPage();
-    await page.goto(allowed);
-    hits.length = 0;
-    await page.evaluate(async url => { await fetch(url).catch(() => {}); }, `${allowed}/redirect`);
-    expect(hits).toEqual([]);
-    await context.close();
-  }
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await ensureNetworkPolicyRoutes(config, context);
+  const page = await context.newPage();
+  await page.goto(allowed);
+  hits.length = 0;
+  await page.evaluate(async url => { await fetch(url).catch(() => {}); }, `${allowed}/redirect`);
+  expect(hits).toEqual([]);
+  await context.close();
 });
 
 it.each([

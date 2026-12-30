@@ -14,12 +14,12 @@
  * limitations under the License.
  */
 
-import fc from 'fast-check';
 import { beforeAll, describe, it, expect, vi, type TestContext } from 'vitest';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createConnection } from '@/index';
@@ -69,6 +69,15 @@ async function runCLI(args: string | string[], env?: NodeJS.ProcessEnv) {
   return stdout;
 }
 
+type CommandLine = { args: string[], env?: NodeJS.ProcessEnv };
+
+/** Runs command lines that fail or only list tools, all in one CLI process. */
+async function parseCommandLines(commandLines: CommandLine[]): Promise<{ output: string, error: string | null }[]> {
+  const probe = path.join(__dirname, 'cli-options-probe.mjs');
+  const { stdout } = await promisify(execFile)(process.execPath, [probe, JSON.stringify(commandLines)], { env: cliEnv(), timeout: 25_000 });
+  return JSON.parse(stdout);
+}
+
 async function collectFailure(args: string[], env?: NodeJS.ProcessEnv) {
   const { status, stderr } = await runProcess([...cliArgs, ...args], { env });
   expect(status, stderr).toBe(1);
@@ -106,22 +115,21 @@ async function connectStdioClient(ctx: TestContext, args: string[], env?: Record
 }
 
 describe.concurrent('CLI startup validation', () => {
-  it.each<{ label: string; args: string[]; env?: NodeJS.ProcessEnv; error: string; notListening?: boolean }>([
+  // The exit code and stderr of a real process, once per entry point that rejects.
+  it.each([
+    ['server', ['--port', '0', '--blocked-tools', 'browser_nav'], 'Unknown tool in blockedTools: browser_nav'],
+    ['list-tools', ['--cdp-launch-port', '99999', 'list-tools'], 'browser.cdpLaunch in the CLI needs a command (found port)'],
+    ['interactive', ['--image-responses', 'only', 'interactive'], 'Interactive mode prints text only'],
+  ])('exits with the error and never listens when %s rejects its options', async (_entry, args, error) => {
+    const stderr = await collectFailure(args);
+    expect(stderr).toContain(error);
+    expect(stderr).not.toContain('Listening on');
+  });
+
+  const rejected: (CommandLine & { label: string, error: string })[] = [
     { label: 'origin restrictions with --extension', args: ['--blocked-origins', 'example.com', '--extension'], error: 'Origin restrictions require a locally launched Chromium browser' },
-    { label: 'origin restrictions with firefox', args: ['--blocked-origins', 'example.com', '--browser', 'firefox'], error: 'Origin restrictions require a locally launched Chromium browser' },
     { label: 'origin restrictions with --cdp-endpoint', args: ['--blocked-origins', 'example.com', '--cdp-endpoint', 'http://127.0.0.1:9'], error: 'Origin restrictions require a locally launched Chromium browser' },
-    { label: 'non-numeric --cdp-launch-startup-timeout', args: ['--cdp-launch-command', 'app', '--cdp-launch-startup-timeout', '30s'], error: 'browser.cdpLaunch.startupTimeoutMs (--cdp-launch-startup-timeout, PLAYWRIGHT_MCP_CDP_LAUNCH_STARTUP_TIMEOUT) must be an integer from 1 to 2147483647; got NaN.' },
-    { label: 'non-numeric --port', args: ['--port', 'abc'], error: 'server.port (--port, PLAYWRIGHT_MCP_PORT) must be an integer from 0 to 65535; got NaN.' },
-    { label: 'fractional --timeout-settle', args: ['--timeout-settle', '1.5'], error: 'timeouts.settle (--timeout-settle, PLAYWRIGHT_MCP_TIMEOUT_SETTLE) must be an integer from 0 to 2147483647; got 1.5.' },
-    { label: 'orphaned --cdp-launch-port', args: ['--cdp-launch-port', '99999', 'list-tools'], error: 'browser.cdpLaunch in the CLI needs a command (found port)' },
-    { label: 'orphaned --cdp-launch-startup-timeout', args: ['--cdp-launch-startup-timeout', '-1', 'list-tools'], error: 'browser.cdpLaunch in the CLI needs a command (found startupTimeoutMs)' },
-    { label: 'mistyped env startup timeout', args: [], env: { PLAYWRIGHT_MCP_CDP_LAUNCH_COMMAND: 'app', PLAYWRIGHT_MCP_CDP_LAUNCH_STARTUP_TIMEOUT: 'thirty' }, error: 'browser.cdpLaunch.startupTimeoutMs' },
-    { label: 'unknown blocked tool (default)', args: ['--port', '0', '--blocked-tools', 'browser_nav'], error: 'Unknown tool in blockedTools: browser_nav', notListening: true },
-    { label: 'unknown blocked tool (--connect-tool)', args: ['--connect-tool', '--port', '0', '--blocked-tools', 'browser_nav'], error: 'Unknown tool in blockedTools: browser_nav', notListening: true },
-    { label: 'blank --redact-url-params entry (default)', args: ['--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names', notListening: true },
-    { label: 'blank --redact-url-params entry (--connect-tool)', args: ['--connect-tool', '--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names', notListening: true },
-    { label: 'blank --redact-url-params entry (--vscode)', args: ['--vscode', '--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names', notListening: true },
-    { label: 'invalid --file-paths mode', args: ['--file-paths', 'invalid'], error: 'filePaths must be' },
+    { label: 'blank --redact-url-params entry (default)', args: ['--port', '0', '--redact-url-params', 'token,,code'], error: 'redactUrlParams must be an array of non-blank parameter names' },
     { label: '--profile-dir-name outside extension mode', args: ['--profile-dir-name', 'Profile 1'], error: '--profile-dir-name is only supported in extension mode' },
     { label: '--profile-dir-name without --user-data-dir', args: ['--extension', '--profile-dir-name', 'Profile 1'], error: '--profile-dir-name requires --user-data-dir' },
     { label: 'invalid EXTENSION_PROTOCOL_VERSION', args: ['--extension', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '4' }, error: 'Invalid PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION' },
@@ -130,16 +138,18 @@ describe.concurrent('CLI startup validation', () => {
     { label: 'EXTENSION_PROTOCOL_VERSION with --connect-tool --vscode', args: ['--connect-tool', '--vscode', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, error: 'PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode' },
     { label: 'EXTENSION_PROTOCOL_VERSION with --connect-tool + origins', args: ['--connect-tool', '--allowed-origins', 'https://example.com', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, error: 'PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with origin restrictions' },
     { label: '--close-tabs-on-disconnect persistent', args: ['--close-tabs-on-disconnect'], error: '--close-tabs-on-disconnect is only supported in extension mode' },
-    { label: '--close-tabs-on-disconnect --connect-tool --vscode', args: ['--connect-tool', '--vscode', '--close-tabs-on-disconnect'], error: '--close-tabs-on-disconnect is only supported in extension mode' },
-    { label: '--close-tabs-on-disconnect --connect-tool interactive', args: ['--connect-tool', '--close-tabs-on-disconnect', 'interactive'], error: '--close-tabs-on-disconnect is only supported in extension mode' },
-    { label: '--close-tabs-on-disconnect list-tools', args: ['--close-tabs-on-disconnect', 'list-tools'], error: '--close-tabs-on-disconnect is only supported in extension mode' },
-    { label: 'PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT=1', args: [], env: { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '1' }, error: '--close-tabs-on-disconnect is only supported in extension mode' },
-    { label: '--close-tabs-on-disconnect with --connect-tool + origins', args: ['--connect-tool', '--allowed-origins', 'example.com', '--close-tabs-on-disconnect'], error: '--close-tabs-on-disconnect cannot reach the extension provider with origin restrictions' },
-  ])('rejects $label at startup', async ({ args, env, error, notListening }) => {
-    const stderr = await collectFailure(args, env);
-    expect(stderr).toContain(error);
-    if (notListening)
-      expect(stderr).not.toContain('Listening on');
+    ...['--port', '--cdp-timeout', '--navigation-timeout', '--timeout-settle', '--cdp-launch-startup-timeout'].map((flag, index) => ({
+      label: `partially numeric ${flag}`, args: ['--cdp-launch-command', 'unused', flag, `30${['s', 'ms', 'px'][index % 3]}`, 'list-tools'],
+      error: `(${flag}, `,
+    })),
+  ];
+  let rejections: ReturnType<typeof parseCommandLines> | undefined;
+  it.each(rejected.map((row, index) => ({ ...row, index })))('rejects $label at startup', async ({ error, index }) => {
+    const result = (await (rejections ??= parseCommandLines(rejected)))[index];
+    expect(result.error).toContain(error);
+    if (error.startsWith('(--'))
+      expect(result.error).toContain('got NaN');
+    expect(result.output).not.toContain('Listening on');
   });
 
   it('rejects conflicting storage-state, profile-dir and config-file combinations at startup', async ctx => {
@@ -150,32 +160,20 @@ describe.concurrent('CLI startup validation', () => {
     fs.writeFileSync(stateFile, JSON.stringify({ cookies: [], origins: [] }));
     fs.writeFileSync(closeTabsFile, JSON.stringify({ closeTabsOnDisconnect: true }));
 
-    const cases: [string[], NodeJS.ProcessEnv | undefined, string][] = [
+    const cases: [string[], NodeJS.ProcessEnv | undefined, string | null][] = [
       [['--connect-tool', '--storage-state', stateFile, '--user-data-dir', profileDir], undefined, '--storage-state and --user-data-dir contradict each other'],
-      [['--connect-tool', '--profile-dir-name', 'Profile 1', '--user-data-dir', profileDir, 'interactive'], undefined, '--profile-dir-name is only supported in extension mode'],
       [['--connect-tool', '--storage-state', stateFile, '--profile-dir-name', 'Profile 1', '--user-data-dir', profileDir], undefined, '--profile-dir-name cannot reach the extension provider with a storage state'],
-      [['--connect-tool', '--storage-state', stateFile, 'list-tools'], { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, 'PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with a storage state'],
-      [['--connect-tool', '--storage-state', stateFile, '--close-tabs-on-disconnect'], undefined, '--close-tabs-on-disconnect cannot reach the extension provider with a storage state'],
       [['--config', closeTabsFile], undefined, '--close-tabs-on-disconnect is only supported in extension mode'],
-    ];
-    await Promise.all([
-      ...cases.map(async ([args, env, message]) => {
-        expect(await collectFailure(args, env)).toContain(message);
-      }),
       // Overriding the config file via env to false allows non-extension mode.
-      runCLI(['--config', closeTabsFile, 'list-tools'], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' }).then(output => {
-        expect(output).toContain('browser_navigate');
-      }),
-    ]);
-  });
-
-  it('rejects partially numeric CLI values in list-tools rather than truncating them', async () => {
-    const option = fc.constantFrom('--port', '--cdp-timeout', '--navigation-timeout', '--timeout-settle', '--cdp-launch-startup-timeout');
-    await fc.assert(fc.asyncProperty(option, fc.integer({ min: 0, max: 9999 }), fc.constantFrom('s', 'ms', 'px'), async (flag, value, unit) => {
-      const stderr = await collectFailure(['--cdp-launch-command', 'unused', flag, `${value}${unit}`, 'list-tools']);
-      expect(stderr).toContain(flag);
-      expect(stderr).toContain('got NaN');
-    }), { numRuns: 6, examples: [['--cdp-launch-startup-timeout', 30, 's']] });
+      [['--config', closeTabsFile, 'list-tools'], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' }, null],
+    ];
+    const results = await parseCommandLines(cases.map(([args, env]) => ({ args, env })));
+    for (const [index, [, , message]] of cases.entries()) {
+      if (message)
+        expect(results[index].error).toContain(message);
+      else
+        expect(results[index]).toEqual({ error: null, output: expect.stringContaining('browser_navigate') });
+    }
   });
 
   it('guards CLI-only extension options in createConnection', async () => {
@@ -214,21 +212,22 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
     expect(interactiveHelp).toContain('Start an interactive REPL');
   });
 
-  it.each<{ label: string; args: string[]; env?: NodeJS.ProcessEnv; expected: string[] }>([
-    { label: 'default list-tools catalog', args: ['list-tools'], expected: ['browser_navigate', 'browser_snapshot', 'browser_click', 'scan_page'] },
+  const accepted: (CommandLine & { label: string, expected: string[] })[] = [
     { label: '--image-responses only before subcommand', args: ['--image-responses', 'only', 'list-tools'], expected: ['browser_take_screenshot'] },
     { label: '--cdp-header does not swallow subcommand', args: ['--cdp-header', 'X-Test:1', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--redact-url-params CSV list', args: ['--redact-url-params', 'token,code', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--redact-url-params explicit empty list', args: ['--redact-url-params=', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--blocked-tools= clears env blocklist', args: ['--blocked-tools=', 'list-tools'], env: { PLAYWRIGHT_MCP_BLOCKED_TOOLS: 'browser_navigate' }, expected: ['browser_navigate'] },
     { label: 'EXTENSION_PROTOCOL_VERSION=3 in extension mode', args: ['--extension', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, expected: ['browser_navigate'] },
-    { label: 'blank EXTENSION_PROTOCOL_VERSION treated as unset', args: ['list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '   ' }, expected: ['browser_navigate'] },
-    { label: '--close-tabs-on-disconnect with --extension', args: ['--extension', '--close-tabs-on-disconnect', 'list-tools'], expected: ['browser_navigate'] },
+    { label: 'blank EXTENSION_PROTOCOL_VERSION treated as unset', args: ['list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '   ' }, expected: ['browser_navigate', 'browser_snapshot', 'browser_click', 'scan_page'] },
     { label: '--close-tabs-on-disconnect with --connect-tool', args: ['--connect-tool', '--close-tabs-on-disconnect', 'list-tools'], expected: ['browser_navigate'] },
-  ])('accepts $label', async ({ args, env, expected }) => {
-    const output = await runCLI(args, env);
+  ];
+  let acceptances: ReturnType<typeof parseCommandLines> | undefined;
+  it.each(accepted.map((row, index) => ({ ...row, index })))('accepts $label', async ({ expected, index }) => {
+    const result = (await (acceptances ??= parseCommandLines(accepted)))[index];
+    expect(result.error).toBeNull();
     for (const token of expected)
-      expect(output).toMatch(new RegExp(`^${token}  `, 'm'));
+      expect(result.output).toMatch(new RegExp(`^${token}  `, 'm'));
   });
 
   it('applies additive allow / block precedence in list-tools', async () => {
@@ -243,7 +242,6 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
 describe.concurrent('CLI server startup, stdio clients and process lifecycle', () => {
   const stdioModes: [string, string[]][] = [
     ['default stdio mode', []],
-    ['relative paths', ['--file-paths', 'relative']],
     ['absolute paths with an authenticated proxy', ['--file-paths', 'absolute', '--proxy-server', 'http://private-user:private-password@private-proxy.test:3128']],
   ];
 
@@ -351,34 +349,27 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
 describe.concurrent('interactive session recording', () => {
   it('starts the text REPL exactly when the effective output policy permits text', async ctx => {
     const configDir = makeTempDir(ctx, 'mcp-image-only-');
-    const configFile = path.join(configDir, 'config.json');
-    const policies = [
-      { file: 'only', rejected: true },
-      { env: 'only', rejected: true },
-      { file: 'omit', env: 'auto', cli: 'only', rejected: true },
-      { file: 'only', env: 'only', cli: 'allow', rejected: false },
-    ];
-    for (const { file, env, cli, rejected } of policies) {
+    const policy = (file: string, env: string, cli?: string): Required<CommandLine> => {
+      const configFile = path.join(configDir, `${file}.json`);
       fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
-      const args = [...cliArgs, '--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'];
-      const run = await runProcess(args, { env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env ?? '' } });
-      expect(run.status, run.stderr).toBe(rejected ? 1 : 0);
-      expect(run.stdout.includes('Interactive mode. Type')).toBe(!rejected);
-      if (rejected) {
-        expect(run.stderr).toContain('Interactive mode prints text only');
-        expect(run.stderr).toContain('--image-responses allow or omit');
-      }
-    }
-  }, 30_000);
+      return { args: ['--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'], env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env } };
+    };
+    const [{ error, output }] = await parseCommandLines([policy('only', '')]);
+    expect(error).toContain('Interactive mode prints text only');
+    expect(error).toContain('--image-responses allow or omit');
+    expect(output).not.toContain('Interactive mode. Type');
+    const { args, env } = policy('only', 'only', 'allow');
+    const run = await runProcess([...cliArgs, ...args], { env });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain('Interactive mode. Type');
+  });
 
-  it('flushes every completed session open to the log before exiting on piped EOF', async ctx => {
-    await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (count, trailingNewline) => {
-      const outputDir = makeTempDir(ctx, 'mcp-repl-eof-');
-      const input = Array<string>(count).fill('browser_session_open {}').join('\n') + (trailingNewline ? '\n' : '');
-      const run = await runProcess([...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { input });
-      expect(run.status, run.stderr).toBe(0);
-      expect(sessionText(outputDir).match(/### Tool call: browser_session_open/g)).toHaveLength(count);
-    }), { numRuns: 4, examples: [[1, true], [3, false]] });
+  it.for([{ count: 1, end: '\n' }, { count: 8, end: '' }])('flushes $count completed session opens to the log before exiting on piped EOF', async ({ count, end }, ctx) => {
+    const outputDir = makeTempDir(ctx, 'mcp-repl-eof-');
+    const input = Array<string>(count).fill('browser_session_open {}').join('\n') + end;
+    const run = await runProcess([...cliArgs, '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], { input });
+    expect(run.status, run.stderr).toBe(0);
+    expect(sessionText(outputDir).match(/### Tool call: browser_session_open/g)).toHaveLength(count);
   });
 
   // Starts the REPL, navigates, and resolves once the navigation printed.
@@ -424,9 +415,9 @@ describe.concurrent('interactive session recording', () => {
   it('finishes a call longer than the shutdown watchdog when stdin ends', async ctx => {
     const outputDir = makeTempDir(ctx, 'mcp-interactive-eof-');
     const repl = await startNavigatedRepl(ctx, outputDir, { PWMCP_EXIT_WATCHDOG_MS_FOR_TEST: '1000' });
-    repl.child.stdin.end('browser_wait_for {"time":3}\n');
+    repl.child.stdin.end('browser_wait_for {"time":2}\n');
     await repl.exited;
-    expect(repl.stdout()).toContain('Waited for 3 seconds');
+    expect(repl.stdout()).toContain('Waited for 2 seconds');
     expect(sessionText(outputDir)).toContain('### Tool call: browser_wait_for');
   }, 40_000);
 

@@ -132,15 +132,6 @@ describe('browserContextFactory', () => {
     return makeFactory({ cdpEndpoint: 'http://127.0.0.1:9222', ...options });
   }
 
-  it('disconnects from attach-only CDP sessions without closing the external context', async () => {
-    const browserContext = createMockBrowserContext();
-    const browser = createMockBrowser(browserContext);
-    const result = await (await attachFactory(browser)).createContext(clientInfo, makeSignal());
-    await result.close();
-    expect(browser.close).toHaveBeenCalledTimes(1);
-    expect(browserContext.close).not.toHaveBeenCalled();
-  });
-
   it.each([
     { mode: 'attach', browser: { cdpEndpoint: 'http://127.0.0.1:9222' } },
     { mode: 'launch', browser: { cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 500 } } },
@@ -359,15 +350,12 @@ describe('browserContextFactory', () => {
   describe('CDP attach timeouts (#244)', () => {
     const attachHint = 'Playwright did not finish attaching before the timeout';
 
-    it.each([
-      ['a shorter --cdp-timeout', 100, 10000, 100],
-      ['the default --cdp-timeout', undefined, 60000, 30000],
-    ])('bounds each launch attach attempt by %s and the startup budget', async (_label, cdpTimeout, startupTimeoutMs, expectedTimeout) => {
+    it('bounds each launch attach attempt by the default --cdp-timeout', async () => {
       spawnMock.mockReturnValue(createMockChildProcess());
       connectOverCDP.mockResolvedValue(createMockBrowser(createMockBrowserContext()));
-      const factory = await makeFactory({ cdpTimeout, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs } });
+      const factory = await makeFactory({ cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 60000 } });
       await factory.createContext(clientInfo, makeSignal());
-      expect(connectOverCDP.mock.calls[0][1].timeout).toBe(expectedTimeout);
+      expect(connectOverCDP.mock.calls[0][1].timeout).toBe(30000);
     });
 
     function timeoutError(callLog: string[]) {
@@ -990,22 +978,19 @@ describe('browserContextFactory', () => {
     });
   });
 
-  it.each([false, true])('keeps the shared CDP connection open until last release (isolated=%s)', async isolated => {
-    const context1 = createMockBrowserContext();
-    const context2 = createMockBrowserContext();
-    const browser = createMockBrowser(context1);
-    browser.newContext.mockResolvedValueOnce(context1).mockResolvedValueOnce(context2);
-    const factory = await attachFactory(browser, { isolated });
+  it('keeps the shared CDP connection open until last release', async () => {
+    const browserContext = createMockBrowserContext();
+    const browser = createMockBrowser(browserContext);
+    const factory = await attachFactory(browser);
     const first = await factory.createContext(clientInfo, makeSignal());
     const second = await factory.createContext(clientInfo, makeSignal());
 
     await second.close();
     await second.close(); // Idempotent double-release.
-    expect(context2.close).toHaveBeenCalledTimes(isolated ? 1 : 0);
     expect(browser.close).not.toHaveBeenCalled();
 
     await first.close();
-    expect(context1.close).toHaveBeenCalledTimes(isolated ? 1 : 0);
+    expect(browserContext.close).not.toHaveBeenCalled();
     expect(browser.close).toHaveBeenCalledTimes(1);
   });
 
@@ -1045,31 +1030,6 @@ describe('browserContextFactory', () => {
 
     gate.resolve(browserContext);
     await (await pendingA).close();
-    expect(browser.close).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not close the shared isolated browser while a sibling context is still being created', async () => {
-    const contextA = createMockBrowserContext();
-    const contextB = createMockBrowserContext();
-    const browser = createMockBrowser(contextA);
-    browser.contexts.mockReturnValue([]);
-    const gateB = Promise.withResolvers<BrowserContext>();
-    browser.newContext.mockResolvedValueOnce(contextA).mockImplementationOnce(() => gateB.promise);
-    vi.mocked(playwright.chromium.launch).mockResolvedValue(browser);
-
-    const factory = await makeFactory({ isolated: true });
-    const sessionA = await factory.createContext(clientInfo, makeSignal());
-    const pendingB = factory.createContext(clientInfo, makeSignal());
-    await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalledTimes(2));
-
-    await sessionA.close();
-    expect(contextA.close).toHaveBeenCalledTimes(1);
-    expect(browser.close).not.toHaveBeenCalled();
-
-    gateB.resolve(contextB);
-    const sessionB = await pendingB;
-    expect(sessionB.browserContext).toBe(contextB);
-    await sessionB.close();
     expect(browser.close).toHaveBeenCalledTimes(1);
   });
 

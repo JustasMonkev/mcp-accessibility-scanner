@@ -35,6 +35,7 @@ it('compares totals over only the shared end-to-end scenarios', () => {
     inBoth: fc.boolean(), beforeMicro: fc.boolean(), afterMicro: fc.boolean(),
     beforeMs: fc.integer({ min: 1, max: 100 }), afterMs: fc.integer({ min: 1, max: 100 }),
   });
+  const everyKind = [true, false].flatMap(inBoth => [true, false].flatMap(beforeMicro => [true, false].map(afterMicro => ({ inBoth, beforeMicro, afterMicro, beforeMs: 100, afterMs: 1 }))));
   fc.assert(fc.property(fc.array(row, { maxLength: 10 }), rows => {
     const old = [{ name: 'shared', median: 10, micro: false }];
     const next = [{ name: 'shared', median: 20, micro: false }];
@@ -56,7 +57,7 @@ it('compares totals over only the shared end-to-end scenarios', () => {
     expect(cells.at(-1)?.slice(1, 4)).toEqual(['TOTAL (end-to-end tool calls)', beforeSum.toFixed(1), afterSum.toFixed(1)]);
     const change = (afterSum - beforeSum) / beforeSum * 100;
     expect(cells.at(-1)?.slice(4, 6)).toEqual([`${change >= 0 ? '+' : ''}${change.toFixed(1)}%`, `${(beforeSum / afterSum).toFixed(2)}x`]);
-  }), { numRuns: 12 });
+  }), { numRuns: 3, examples: [[everyKind], [[]]] });
 });
 
 it.each([

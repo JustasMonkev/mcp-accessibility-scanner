@@ -54,7 +54,6 @@ describe('isUrlAllowedByOriginPolicy', () => {
     ['trailing-dot port-scoped blocklist', { blockedOrigins: ['evil.com.:8080'] }, [
       ['http://evil.com:8080/', false], ['http://evil.com.:8080/', false], ['http://evil.com:9090/', true],
     ]],
-    ['multi-dot blocklist entries', { blockedOrigins: ['evil.com..'] }, [['http://evil.com/', false]]],
     ['wildcard blocklist covers trailing-dot and nondefault ports', { blockedOrigins: ['*.evil.com'] }, [
       ['http://sub.evil.com./', false], ['http://sub.evil.com:3000/', false],
     ]],

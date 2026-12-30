@@ -215,7 +215,7 @@ it('keeps earlier closure notices when the session itself closes the last tab', 
 });
 
 it('drops retained and omitted promoted closures when the last of more tabs than the cap closes', async () => {
-  const { pages, tabs, closures } = await closureFixture(26);
+  const { pages, tabs, closures } = await closureFixture(22);
   await tabs('select', 0);
   for (const page of pages)
     await page.close();

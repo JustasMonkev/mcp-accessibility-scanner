@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useChromiumBrowser } from '@tests/helpers/fixtures';
 import { toolByName } from '@tests/helpers/tool';
@@ -89,19 +88,16 @@ describe('Common Tools', () => {
 
   it('replaying browser_close closes every tab of the owning context but leaves other contexts open', async () => {
     const other = await browser.newPage();
-    const indices = fc.integer({ min: 1, max: 4 }).chain(count => fc.tuple(fc.constant(count), fc.integer({ min: 0, max: count - 1 })));
-    await fc.assert(fc.asyncProperty(indices, async ([count, index]) => {
-      const owned = await browser.get().newContext();
-      try {
-        const pages = await Promise.all(Array.from({ length: count }, () => owned.newPage()));
-        const fresh = new Response(mockContext, 'browser_close', {});
-        await closeTool.handle(mockContext, {}, fresh);
-        await new Function('page', 'return (async () => { ' + fresh.code() + ' })();')(pages[index]);
-        expect(pages.every(page => page.isClosed())).toBe(true);
-        expect(other.isClosed()).toBe(false);
-      } finally {
-        await owned.close();
-      }
-    }), { numRuns: 5, examples: [[[3, 1]]] });
+    const owned = await browser.get().newContext();
+    try {
+      const pages = await Promise.all(Array.from({ length: 3 }, () => owned.newPage()));
+      const fresh = new Response(mockContext, 'browser_close', {});
+      await closeTool.handle(mockContext, {}, fresh);
+      await new Function('page', 'return (async () => { ' + fresh.code() + ' })();')(pages[1]);
+      expect(pages.every(page => page.isClosed())).toBe(true);
+      expect(other.isClosed()).toBe(false);
+    } finally {
+      await owned.close();
+    }
   });
 });

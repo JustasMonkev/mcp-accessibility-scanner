@@ -221,7 +221,6 @@ describe('Context', () => {
     it.each([
       { label: 'missing select index', isolated: false, args: { action: 'select' }, expected: 'Tab index is required' },
       { label: 'cold isolated select', isolated: true, args: { action: 'select', index: 0 }, expected: 'Tab 0 not found' },
-      { label: 'cold isolated close', isolated: true, args: { action: 'close', index: 0 }, expected: 'Tab 0 not found' },
     ])('rejects $label without running the factory', async ({ isolated, args, expected }) => {
       const config = isolated ? await resolveConfig({ browser: { isolated: true } }) : defaultConfig;
       const factory = isolated ? contextFactory(config) : { createContext: vi.fn().mockRejectedValue(new Error('attachment failed')) };

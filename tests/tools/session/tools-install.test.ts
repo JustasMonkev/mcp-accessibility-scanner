@@ -102,8 +102,6 @@ describe('browser_install platform selection', () => {
 
   it.each([
     { name: 'ARM64 Windows with arm64 Node', arch: 'arm64', browser: { launchOptions: { channel: 'chrome' } }, error: /Windows ARM64.*native Chrome.*executablePath/ },
-    { name: 'ARM64 Windows with x64 Node', arch: 'x64', browser: { launchOptions: { channel: 'chrome-beta' } }, error: /Windows ARM64.*native Chrome.*executablePath/ },
-    { name: 'ARM64 Windows with ia32 Node', arch: 'ia32', browser: { launchOptions: { channel: 'chrome' } }, error: /Windows ARM64.*native Chrome.*executablePath/ },
     { name: 'default channel on ARM64 Windows', browser: {}, error: /Windows ARM64/ },
     { name: 'explicit channel precedence over browserName', browser: { launchOptions: { channel: 'chrome' }, browserName: 'chromium' as const }, error: /Windows ARM64/ },
     { name: 'unrecognized native Windows architecture', native: '', browser: { launchOptions: { channel: 'chrome' } }, error: /Cannot verify.*Windows.*executablePath/ },

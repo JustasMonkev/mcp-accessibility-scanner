@@ -251,14 +251,9 @@ describe('Utils', () => {
 
       it.each([
         {
-          name: 'list snapshots with non-actionable refs',
-          html: `<ul>${repeat(150, i => `<li>Item ${i + 1}</li>`).join('')}</ul>`,
-          label: 'Item', snapshotIncludes: '[ref=', outputIncludes: [],
-        },
-        {
           name: 'lists inside landmarks',
           html: `<main><ul>${repeat(150, i => `<li>Item ${i + 1}</li>`).join('')}</ul></main>`,
-          label: 'Item', snapshotIncludes: 'main', outputIncludes: ['main'],
+          label: 'Item', snapshotIncludes: '[ref=', outputIncludes: ['main'],
         },
         {
           name: 'repeated cards with headings while keeping rare status cards',

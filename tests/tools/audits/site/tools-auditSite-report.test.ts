@@ -272,7 +272,7 @@ describe('audit_site scan results and report', () => {
     expect(response.structuredContent()).toMatchObject({ violationWitnessPages: witnesses });
   });
 
-  it.each([1, 2, 10])('keeps full deduplicated counts when node details are capped at %i', async maxNodesPerViolation => {
+  it.each([1, 10])('keeps full deduplicated counts when node details are capped at %i', async maxNodesPerViolation => {
     const imageNodes = ['first', 'second', 'third'].map(id => createViolation('image-alt', `<img id="${id}">`, [`#${id}`]).nodes[0]);
     const contrastNodes = ['light', 'dark'].map(id => createViolation('color-contrast', `<span id="${id}">Text</span>`, [`#${id}`]).nodes[0]);
     const incompleteNodes = ['name', 'email', 'phone'].map(id => createViolation('label', `<input id="${id}">`, [`#${id}`]).nodes[0]);

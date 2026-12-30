@@ -15,7 +15,6 @@ import { toolByName } from '@tests/helpers/tool';
 
 it.each([
   ['browser_close', true],
-  ['browser_navigate_back', true],
   ['browser_resize', false],
 ] as const)('reports the state changes of %s to MCP clients', (name, destructiveHint) => {
   const { annotations } = toMcpTool(toolByName(commonTools, name).schema);

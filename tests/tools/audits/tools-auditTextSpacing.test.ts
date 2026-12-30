@@ -363,15 +363,11 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     await fc.assert(fc.asyncProperty(fc.nat(18), fc.integer({ min: 1, max: 12 }), fc.integer({ min: 3, max: 24 }),
         async (skipped, paragraphs, budget) => {
           const html = '<script></script>'.repeat(skipped) + '<p>Word</p>'.repeat(paragraphs);
-          const { result, page } = await measure(html, { maxNodes: budget, keepPage: true });
-          try {
-            const measured = Math.min(paragraphs, Math.max(0, budget - 3 - skipped));
-            expect(result.measured).toBe(measured);
-            expect(result.stoppedEarly).toBe(3 + skipped + paragraphs > budget ? 'node-limit' : null);
-            expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
-          } finally {
-            await page.close();
-          }
+          const { result, page } = await measure(html, { maxNodes: budget });
+          const measured = Math.min(paragraphs, Math.max(0, budget - 3 - skipped));
+          expect(result.measured).toBe(measured);
+          expect(result.stoppedEarly).toBe(3 + skipped + paragraphs > budget ? 'node-limit' : null);
+          expect(await page.evaluate(() => document.adoptedStyleSheets.length)).toBe(0);
         }), { numRuns: 12, examples: [[20, 1, 10], [0, 3, 6], [4, 2, 3]] });
   });
 
@@ -708,6 +704,7 @@ describe.skipIf(!hasBundledChromium)('audit_text_spacing tool end-to-end', () =>
     const config = await resolveConfig({
       outputDir,
       browser: { browserName: 'chromium', isolated: true, launchOptions: { headless: true, chromiumSandbox: false }, contextOptions: { viewport: { width: 1000, height: 700 } } },
+      timeouts: { settle: 0 },
     });
     const backend = new BrowserServerBackend(config, {
       createContext: async () => {

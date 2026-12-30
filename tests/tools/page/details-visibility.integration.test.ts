@@ -38,7 +38,7 @@ it.skipIf(!canRun)(`hides an open details nested in a closed details from snapsh
     response.end('<title>Nested details</title>' + details);
   });
   const directory = await makeTempDir('mcp-details-visibility-');
-  const config = await resolveCLIConfig({ browser, caps: ['verify'], headless: true, isolated: true, outputDir: directory });
+  const config = await resolveCLIConfig({ browser, caps: ['verify'], headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
   const { client, callOkText: ok } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)), { name: 'details-visibility-test', version: '1' });
   onTestFinished(async () => { await client.callTool({ name: 'browser_close', arguments: {} }).catch(() => {}); });
 

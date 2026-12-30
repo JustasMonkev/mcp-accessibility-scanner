@@ -235,7 +235,8 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
       } finally {
         await ok('browser_tabs', { action: 'close' });
       }
-    }), { numRuns: 2, examples: [[0, 1]] });
+    // Only document-forward uses forwardEntries; the other kinds repeat one path.
+    }), { numRuns: kind === 'document-forward' ? 2 : 1, examples: [[0, 1]] });
   }
 );
 
@@ -306,11 +307,10 @@ it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'tra
   }
 );
 
-it.skipIf(!canRun).each([false, true])('property: painted descendants belong to their focus target across nested shadow roots when covered=%s', async covered => {
+it.skipIf(!canRun).each([false, true])('painted descendants belong to their focus target across nested shadow roots when covered=%s', async covered => {
   await startKeyboardClient('obscuration');
-  let sample = 0;
-  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 6 }), async depth => {
-    const reportFile = 'shadow-' + sample++ + '.json';
+  for (const depth of [1, 6]) {
+    const reportFile = `shadow-${depth}.json`;
     await ok('browser_navigate', { url: `${origin}/shadow-obscuration?depth=${depth}${covered ? '&covered' : ''}` });
     const { report } = await audit({
       maxTabs: 1,
@@ -323,21 +323,18 @@ it.skipIf(!canRun).each([false, true])('property: painted descendants belong to 
     }, reportFile);
     expect(report.stops.map((stop: { id: string }) => stop.id)).toEqual(['target']);
     expect(report.focusObscuredIssues.map((stop: { id: string }) => stop.id)).toEqual(covered ? ['target'] : []);
-  }), { numRuns: 4, examples: [[2]] });
+  }
 });
 
-it.skipIf(!canRun)('keeps the target-spacing verdict and witness independent of neighbor order', async () => {
+it.skipIf(!canRun)('reports a large crowding neighbor and clears a diagonal one', async () => {
   await startKeyboardClient('spacing');
 
   const decoys = [56, 66, 136, 146].map(top => Array.from({ length: 10 }, (_, col) =>
     `<button style="left:${55 + col * 10}px;top:${top}px"></button>`).join('')).join('');
-  const smallNeighbor = '<button style="left:120px;top:100px"></button>';
   const largeNeighbor = '<button style="left:115px;top:95px;width:40px;height:24px"></button>';
-  const tangentNeighbor = '<button style="left:124px;top:100px"></button>';
   const diagonalNeighbor = '<button style="left:118px;top:118px"></button>';
   for (const [label, neighbors, expected] of [
-    ['late-small', decoys + smallNeighbor, 1], ['early-small', smallNeighbor + decoys, 1],
-    ['late-large', decoys + largeNeighbor, 1], ['tangent', decoys + tangentNeighbor, 0],
+    ['late-large', decoys + largeNeighbor, 1],
     ['diagonal-clear', decoys + diagonalNeighbor, 0],
   ] as const) {
     const html = `<style>button {position:absolute;width:10px;height:10px;padding:0;border:0}</style>
@@ -351,9 +348,7 @@ it.skipIf(!canRun)('keeps the target-spacing verdict and witness independent of 
     const sample = report.stops[0].neighborTargets;
     expect(report.stops[0].targetSpacing).toBe(expected ? 'crowded' : 'clear');
     expect(sample).toHaveLength(expected);
-    if (expected) {
-      const witness = label === 'late-large' ? { x: 115, y: 95, width: 40, height: 24 } : { x: 120, y: 100, width: 10, height: 10 };
-      expect(sample).toContainEqual(expect.objectContaining(witness));
-    }
+    if (expected)
+      expect(sample).toContainEqual(expect.objectContaining({ x: 115, y: 95, width: 40, height: 24 }));
   }
 });

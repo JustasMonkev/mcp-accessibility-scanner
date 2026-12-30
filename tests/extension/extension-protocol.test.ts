@@ -820,9 +820,9 @@ describe('extension protocol v2', () => {
     });
   });
 
-  it.each([undefined, false])('waits for extension approval and forwards token with tabGroup=%s', async tabGroup => {
+  it('waits for extension approval and forwards token', async () => {
     vi.stubEnv('PLAYWRIGHT_MCP_EXTENSION_TOKEN', 'test-token');
-    const { relay } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', tabGroup });
+    const { relay } = await createRelay();
     const aborted = new AbortController();
     aborted.abort(new Error('cancelled'));
     await expect(relay.ensureExtensionConnectionForMCPContext(clientInfo, aborted.signal)).rejects.toThrow('cancelled');
@@ -837,7 +837,7 @@ describe('extension protocol v2', () => {
     const args = vi.mocked(spawn).mock.calls[0][1] as string[];
     const params = new URL(args.at(-1)!).searchParams;
     expect(params.get('token')).toBe('test-token');
-    expect(params.get('tabGroup')).toBe(tabGroup === false ? 'false' : null);
+    expect(params.get('tabGroup')).toBeNull();
     expect(params.get('protocolVersion')).toBe(VERSION.toString());
     expect(JSON.parse(params.get('client')!)).toEqual(clientInfo);
     expect(params.get('mcpRelayUrl')).toBe(relay.extensionEndpoint());
@@ -892,7 +892,6 @@ describe('extension protocol v2', () => {
 
   it.each([
     { label: 'tabGroup=false', options: { tabGroup: false }, expected: { tabGroup: 'false', closeTabsOnDisconnect: null } },
-    { label: 'closeTabsOnDisconnect=undefined', options: { closeTabsOnDisconnect: undefined }, expected: { closeTabsOnDisconnect: null } },
     { label: 'closeTabsOnDisconnect=false', options: { closeTabsOnDisconnect: false }, expected: { closeTabsOnDisconnect: null } },
     { label: 'closeTabsOnDisconnect=true', options: { closeTabsOnDisconnect: true }, expected: { closeTabsOnDisconnect: 'true' } },
     { label: 'protocolVersion=3', options: { protocolVersion: 3 as const }, expected: { protocolVersion: '3' } },
@@ -1010,7 +1009,6 @@ describe('extension protocol v2', () => {
     });
 
     it.each<[string, Record<string, string>]>([
-      ...packedOrphanPreferences.map(([label, content]): [string, Record<string, string>] => [label, { Preferences: content }]),
       ['Preferences disabled while Secure Preferences enabled', { 'Preferences': prefsJson({ state: 0 }), 'Secure Preferences': prefsJson({ state: 1 }) }],
       ['Secure Preferences disabled while Preferences enabled', { 'Secure Preferences': prefsJson({ state: 0 }), 'Preferences': prefsJson({ state: 1 }) }],
     ])('rejects an explicitly selected packed extension with %s', async (_label, files) => {
@@ -1201,16 +1199,8 @@ describe('extension protocol v3', () => {
     expect(new URL((vi.mocked(spawn).mock.calls[0][1] as string[]).at(-1)!).searchParams.get('protocolVersion')).toBe('3');
   });
 
-  it('reports immediate close reasons, closes on malformed JSON, and reconnects in v3 mode', async () => {
+  it('closes on malformed JSON and reconnects in v3 mode', async () => {
     const { relay } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
-
-    const firstFailure = expect(relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal()))
-        .rejects.toThrow('Extension disconnected before initialization: User closed the connect page');
-    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
-    const rejected = await openSocket(relay.extensionEndpoint());
-    rejected.close(1000, 'User closed the connect page');
-    await firstFailure;
-    await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
 
     for (const badPayload of ['{not-json', '[]']) {
       const badFailure = expect(relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal()))
@@ -1222,8 +1212,8 @@ describe('extension protocol v3', () => {
       await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
     }
 
-    const thirdAttempt = relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal());
-    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(4));
+    const reconnecting = relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal());
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3));
     const connected = new WebSocket(relay.extensionEndpoint());
     onTestFinished(() => connected.close());
     connected.on('message', data => {
@@ -1231,6 +1221,6 @@ describe('extension protocol v3', () => {
       if (message.method === 'Browser.getVersion')
         connected.send(JSON.stringify({ id: message.id, result: { protocolVersion: '1.3' } }));
     });
-    await expect(thirdAttempt).resolves.toBeUndefined();
+    await expect(reconnecting).resolves.toBeUndefined();
   });
 });

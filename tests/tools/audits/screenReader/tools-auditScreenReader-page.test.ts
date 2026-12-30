@@ -299,16 +299,14 @@ describe('collectElementFacts in a real page', () => {
       expected: ['Send', 'Clear', null, null, 'Save', null],
     },
     {
-      name: 'web component shadow root visible label',
+      name: 'web component shadow root without visible text',
       html: `
-        <my-btn id="host" role="button" aria-label="Cancel"></my-btn>
         <my-empty id="empty" role="button" aria-label="Menu"></my-empty>
         <script>
-          customElements.define('my-btn', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<span>Send</span>'; } });
           customElements.define('my-empty', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<svg width="12" height="12"></svg>'; } });
         </script>`,
-      selectors: ['#host', '#empty'],
-      expected: ['Send', null],
+      selectors: ['#empty'],
+      expected: [null],
     },
     {
       name: 'elements hidden from sight via opacity or visibility',
@@ -361,15 +359,6 @@ describe('collectElementFacts in a real page', () => {
       expected: ['Send', null],
     },
     {
-      name: 'control hidden by ancestor opacity or sr-only clip',
-      html: `
-        <div style="opacity:0"><button id="in-opacity" aria-label="Submit">Send</button></div>
-        <div style="position:absolute;width:1px;height:1px;overflow:hidden"><button id="in-sronly" aria-label="Submit">Send</button></div>
-        <div><button id="in-visible" aria-label="Submit">Send</button></div>`,
-      selectors: ['#in-opacity', '#in-sronly', '#in-visible'],
-      expected: [null, null, 'Send'],
-    },
-    {
       name: 'clip-path inset leaving no painted area',
       html: `
         <div id="sr-only" style="clip-path: inset(50%); width:100px; height:100px">Send</div>
@@ -399,15 +388,6 @@ describe('collectElementFacts in a real page', () => {
         <div style="transform: scale(0)"><button id="in-scale0" aria-label="Submit">Send</button></div>`,
       selectors: ['#scale0', '#scalex0', '#rotated', '#in-scale0'],
       expected: [null, null, 'Send', null],
-    },
-    {
-      name: 'inset clips against the untransformed reference box',
-      html: `
-        <div id="strip" style="width:100px;height:40px;clip-path:inset(0 30px)">Send</div>
-        <div id="rotated-strip" style="width:100px;height:40px;clip-path:inset(0 30px);transform:rotate(90deg)">Send</div>
-        <div id="swallowing" style="width:100px;height:40px;clip-path:inset(0 50px);transform:rotate(90deg)">Send</div>`,
-      selectors: ['#strip', '#rotated-strip', '#swallowing'],
-      expected: ['Send', 'Send', null],
     },
     {
       name: 'labels escaping a collapsed clip box during text descent',

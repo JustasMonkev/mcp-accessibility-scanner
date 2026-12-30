@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { chromium, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { BrowserSessionRegistry } from '@/browser/browserSessions';
+import { SessionLog } from '@/browser/sessionLog';
 import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
 import { readDevToolsPort, textOf as resultText } from '@tests/helpers/fixtures';
@@ -44,6 +45,7 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
     if (directory) {
       const logs = (await fs.readdir(directory)).filter(name => name.startsWith('session-'));
       await expect.poll(async () => {
+        await SessionLog.flushAll();
         const entries = await Promise.all(logs.map(folder => fs.readFile(path.join(directory!, folder, 'session.md'), 'utf8')));
         return entries.every(log => log.includes('### Tool call: browser_close'));
       }, { timeout: 10_000 }).toBe(true);
@@ -86,7 +88,10 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
 
     const folders = (await fs.readdir(directory)).filter(name => name.startsWith('session-'));
     expect(folders).toHaveLength(2);
-    const logs = () => Promise.all(folders.map(folder => fs.readFile(path.join(directory!, folder, 'session.md'), 'utf8')));
+    const logs = async () => {
+      await SessionLog.flushAll();
+      return Promise.all(folders.map(folder => fs.readFile(path.join(directory!, folder, 'session.md'), 'utf8')));
+    };
     await page.getByRole('button').click();
     // The owning connection's click completion is not a recorder-delivery barrier
     // for the separate CDP connection. Observe both sinks before starting stop's
