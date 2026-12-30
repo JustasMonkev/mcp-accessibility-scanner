@@ -90,11 +90,12 @@ describe('isUrlAllowedByOriginPolicy', () => {
     ['host wildcard blocklist with/without port', { blockedOrigins: ['example.c*:8443'] }, [
       ['https://example.com:8443/', false], ['https://example.com/', true],
     ]],
-    ['non-numeric port globs and IPv6 literals', { allowedOrigins: ['example.com:*', '[::1]:8080'] }, [
-      ['http://example.com:8080/', true], ['http://[::1]:8080/', true],
+    ['any-port allowlist and IPv6 literals', { allowedOrigins: ['example.com:*', '[::1]:8080'] }, [
+      ['http://example.com:8080/', true], ['https://example.com/', true], ['http://sub.example.com/', false], ['http://[::1]:8080/', true],
     ]],
-    ['non-numeric port glob and IPv6 blocklist', { blockedOrigins: ['example.com:*', '[::1]'] }, [
-      ['http://example.com:8080/', false], ['http://[::1]:8080/', false],
+    ['any-port blocklist and IPv6 literals', { blockedOrigins: ['example.com:*', '*.example.org:*', '[::1]:*'] }, [
+      ['http://example.com:8080/', false], ['https://example.com/', false], ['wss://example.com/socket', false], ['http://example.com./', false],
+      ['https://a.example.org/', false], ['https://example.org/', true], ['http://[::1]/', false], ['http://[::1]:8080/', false],
     ]],
     ['undefined policy allows all', undefined, [['http://evil.com/', true]]],
     ['empty policy allows all', {}, [['http://evil.com:8080/', true]]],
