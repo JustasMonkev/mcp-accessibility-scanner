@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-
 // Parses many command lines with the built CLI in one process: argv[2] is a JSON list of
 // { args, env }, stdout is a JSON list of { output, error }. Only for command lines that
 // exit by themselves, because a server that starts would keep running.

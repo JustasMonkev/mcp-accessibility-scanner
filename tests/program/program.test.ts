@@ -348,18 +348,13 @@ describe.concurrent('CLI server startup, stdio clients and process lifecycle', (
 
 describe.concurrent('interactive session recording', () => {
   it('starts the text REPL exactly when the effective output policy permits text', async ctx => {
-    const configDir = makeTempDir(ctx, 'mcp-image-only-');
-    const policy = (file: string, env: string, cli?: string): Required<CommandLine> => {
-      const configFile = path.join(configDir, `${file}.json`);
-      fs.writeFileSync(configFile, JSON.stringify({ imageResponses: file }));
-      return { args: ['--config', configFile, ...(cli ? ['--image-responses', cli] : []), 'interactive'], env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: env } };
-    };
-    const [{ error, output }] = await parseCommandLines([policy('only', '')]);
+    const configFile = path.join(makeTempDir(ctx, 'mcp-image-only-'), 'config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ imageResponses: 'only' }));
+    const [{ error, output }] = await parseCommandLines([{ args: ['--config', configFile, 'interactive'] }]);
     expect(error).toContain('Interactive mode prints text only');
     expect(error).toContain('--image-responses allow or omit');
     expect(output).not.toContain('Interactive mode. Type');
-    const { args, env } = policy('only', 'only', 'allow');
-    const run = await runProcess([...cliArgs, ...args], { env });
+    const run = await runProcess([...cliArgs, '--config', configFile, '--image-responses', 'allow', 'interactive'], { env: { PLAYWRIGHT_MCP_IMAGE_RESPONSES: 'only' } });
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain('Interactive mode. Type');
   });

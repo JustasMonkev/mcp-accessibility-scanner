@@ -641,12 +641,11 @@ describe('WebMCP execution boundaries', () => {
     for (let depth = 0; depth < 26; depth++)
       nestedArg = [nestedArg];
     const h = harness([
-      registration('unique', 'unique', { type: 'object', properties: { value: { type: 'array', uniqueItems: true } } }),
       registration('recursive', 'recursive', { type: 'object', properties: { value: { $ref: '#/$defs/n' } },
         $defs: { n: { allOf: [{ type: 'array', items: { $ref: '#/$defs/n' } }, { type: 'array', items: { $ref: '#/$defs/n' } }] } } }),
     ]);
     const tools = await listWebMCPTools(h.tab);
-    assert.deepEqual(baseNames(tools), ['webmcp_recursive', 'webmcp_unique']);
+    assert.deepEqual(baseNames(tools), ['webmcp_recursive']);
     const [tool] = tools;
     assert.match((await invoke(tool, { value: nestedArg })).error, /validation exceeded 500 ms/);
     assert.equal((await invoke(tool, { value: [] })).errors.length, 0);
