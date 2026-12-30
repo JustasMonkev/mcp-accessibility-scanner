@@ -61,7 +61,7 @@
 		"@opentelemetry/sdk-metrics": "2.12.1",
 		"@opentelemetry/sdk-trace": "2.12.1",
 		"@rubensworks/saxes": "6.0.1",
-		"axe-core": "npm:@justasmonkev/fast-axe-core@4.14.1",
+		"axe-core": "npm:@justasmonkev/fast-axe-core@4.14.2",
 		"commander": "15.0.0",
 		"fast-re2": "2.1.0",
 		"playwright-core": "1.66.0",
