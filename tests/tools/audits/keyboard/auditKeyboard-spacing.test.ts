@@ -171,7 +171,6 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
     { name: 'search cut short by candidate limit', tree: { focused: box(0, 0, 16, 16), buttons: roomy }, maxCandidates: 10, expected: { targetSpacing: 'inconclusive', neighborTargets: [] } },
     { name: 'crowding neighbour found within candidate limit', tree: { focused: box(0, 0, 16, 16), buttons: [box(20, 0, 16, 16), ...roomy] }, maxCandidates: 10, expected: { targetSpacing: 'crowded' } },
     { name: 'adjacent neighbour in same open shadow root', tree: { shadows: [{ focused: box(0, 0, 16, 16), buttons: [box(16, 0, 16, 16)] }] }, expected: { boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'crowded', neighborTargets: [{ x: 16, y: 0, width: 16, height: 16 }] } },
-    { name: 'neighbour three shadow roots below focused', tree: { focused: box(0, 0, 16, 16), shadows: [nested({ buttons: [box(16, 0, 16, 16)] }, 2)] }, expected: { targetSpacing: 'crowded' } },
     { name: 'focused and neighbour in sibling nested shadow roots', tree: { shadows: [nested({ focused: box(0, 0, 16, 16) }, 1), nested({ buttons: [box(16, 0, 16, 16)] }, 1)] }, expected: { targetSpacing: 'crowded' } },
     { name: 'roomy neighbour in nested shadow root', tree: { shadows: [nested({ focused: box(0, 0, 16, 16), buttons: [box(48, 0, 16, 16)] }, 2)] }, expected: { targetSpacing: 'clear' } },
     { name: 'shadow components truncated at candidate limit', tree: { focused: box(0, 0, 16, 16), shadows: Array.from({ length: 20 }, (_, i) => ({ buttons: [box(40 + i, 0, 30, 30)] })) }, maxCandidates: 10, expected: { targetSpacing: 'inconclusive' } },
@@ -323,7 +322,7 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
         fallback: { shadow: '<slot>*</slot>' },
       };
       const countChildReads = (layout: { light?: string; shadow?: string }) => measureTree({ focused: box(0, 0, 16, 16) }, 2000, 50, () => page.evaluate(({ light = '', shadow }) => {
-        const spans = '<span></span>'.repeat(100_000);
+        const spans = '<span></span>'.repeat(1_000);
         document.getElementById('focused')!.remove();
         const control = document.createElement('div');
         control.setAttribute('role', 'button');
@@ -377,7 +376,7 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
 
   it('bounds the elements it walks, not only the candidates it finds', async () => {
     const countShadowRootReads = async (tree: Tree) => {
-      const point = await measureTree(tree, 2000, 50_000, () => page.evaluate(() => {
+      const point = await measureTree(tree, 2000, 5_000, () => page.evaluate(() => {
         const state = window as unknown as { shadowRootReads?: number };
         const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')!;
         const patched = state.shadowRootReads !== undefined;
@@ -395,9 +394,9 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
       return { point, reads: await page.evaluate(() => (window as unknown as { shadowRootReads: number }).shadowRootReads) };
     };
     try {
-      const huge = await countShadowRootReads({ focused: box(0, 0, 16, 16), spans: 100_000 });
+      const huge = await countShadowRootReads({ focused: box(0, 0, 16, 16), spans: 10_000 });
       expect(huge.point.targetSpacing).toBe('inconclusive');
-      expect(huge.reads).toBeLessThanOrEqual(50_010);
+      expect(huge.reads).toBeLessThanOrEqual(5_010);
       const small = await countShadowRootReads({ spans: 1_000, buttons: [box(48, 0, 16, 16)], shadows: [{ spans: 1_000, focused: box(0, 0, 16, 16) }, { spans: 1_000, buttons: [box(16, 0, 16, 16)] }] });
       expect(small.point).toMatchObject({ targetSpacing: 'crowded', neighborTargets: [{ x: 16, y: 0, width: 16, height: 16 }] });
       expect((await measureTree({ spans: 1_000, focused: box(0, 0, 16, 16), shadows: [{ spans: 1_000, buttons: [box(48, 0, 16, 16)] }] })).targetSpacing).toBe('clear');

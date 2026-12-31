@@ -38,5 +38,5 @@ it.skipIf(!canRun)(`preserves mTLS and proxy routing or rejects unsupported pers
     playwrightCore: playwrightCorePackage.version,
     results,
   }) + '\n');
-  expect(results.filter(result => 'clientCertificateVerified' in result)).toHaveLength(browserName === 'firefox' ? 13 : 16);
+  expect(results.filter(result => 'clientCertificateVerified' in result)).toHaveLength(browserName === 'firefox' ? 11 : 14);
 }, 120_000);

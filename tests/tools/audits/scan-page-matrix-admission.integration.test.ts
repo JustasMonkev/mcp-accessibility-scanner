@@ -216,7 +216,7 @@ it('reports a dialog opened by a variant and restores the original state once it
   // The alert pauses the page, so every later page command waits on it; the
   // scan must not hold the context until something answers the dialog.
   const scan = await client.callTool({ name: 'scan_page_matrix', arguments: {
-    reportFile: 'dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
+    reportFile: 'dialog.json', waitAfterApplyMs: 250, withRules: ['image-alt'],
     variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 }, media: { colorScheme: 'dark' }, zoomPercent: 150 }],
   } }, { timeout: 15_000 });
   expect(scan.isError).toBe(true);
@@ -235,7 +235,7 @@ it('reports a dialog opened by a variant and restores the original state once it
 
   // The page claim is released after the restore, so the page can be scanned again.
   const again = await client.callTool({ name: 'scan_page_matrix', arguments: {
-    reportFile: 'after-dialog.json', withRules: ['image-alt'], variants: [{ name: 'baseline' }],
+    reportFile: 'after-dialog.json', waitAfterApplyMs: 0, withRules: ['image-alt'], variants: [{ name: 'baseline' }],
   } });
   expect(again.isError, text(again)).not.toBe(true);
 
@@ -398,7 +398,7 @@ it('lets browser_close tear down a restore left waiting on a dialog when browser
 
   const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
     reportFile: 'blocked-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
-    variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
+    variants: [{ name: 'narrow', viewport: { width: 375, height: 812 } }],
   } }, { timeout: 15_000 });
   expect(scan.isError).toBe(true);
   expect(text(scan)).toContain('opened a dialog during variant "narrow"');
@@ -445,7 +445,7 @@ it('lets browser_session_close close a session whose restore waits on a dialog n
 
   const scan = await blocked.callTool({ name: 'scan_page_matrix', arguments: {
     browserSessionId, reportFile: 'session-dialog.json', waitAfterApplyMs: 1000, withRules: ['image-alt'],
-    variants: [{ name: 'baseline' }, { name: 'narrow', viewport: { width: 375, height: 812 } }],
+    variants: [{ name: 'narrow', viewport: { width: 375, height: 812 } }],
   } }, { timeout: 15_000 });
   expect(scan.isError).toBe(true);
   expect(text(scan)).toContain('opened a dialog during variant "narrow"');

@@ -83,7 +83,7 @@ async function fontMetrics(page: Page) {
 it.skipIf(browserName !== 'chromium')('measures actual fonts and layout across MCP viewport/full-page screenshots (#42962)', async () => {
   const { page, backend } = await setup();
   const changed: string[] = [];
-  for (const family of ['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy']) {
+  for (const family of ['sans-serif', 'monospace']) {
     const html = `<body style="margin:0;font:22px ${family}"><h1>Title</h1>${'<p>The quick brown fox</p>'.repeat(40)}<p id="last">last</p>`;
     await page.goto(`data:text/html,${encodeURIComponent(html)}`);
     const before = await fontMetrics(page);

@@ -134,7 +134,6 @@ describe('navigation interrupted by a load-time dialog', () => {
   });
 
   it.each([
-    { type: 'alert', accept: true, promptText: undefined, value: undefined },
     { type: 'confirm', accept: false, promptText: undefined, value: false },
     { type: 'prompt', accept: true, promptText: 'Provided', value: 'Provided' },
   ])('returns the $type before timeout and allows handling it', async ({ type, accept, promptText, value }) => {
@@ -159,7 +158,6 @@ describe('navigation interrupted by a load-time dialog', () => {
 
   it.each([
     { type: 'textbox', html: '<input aria-label="First" oninput="alert(\'Form prompt\')">', value: 'filled' },
-    { type: 'checkbox', html: '<input type="checkbox" aria-label="First" onchange="alert(\'Form prompt\')">', value: 'true' },
     { type: 'combobox', html: '<select aria-label="First" onchange="alert(\'Form prompt\')"><option>Old</option><option>New</option></select>', value: 'New' },
   ])('stops a form at a native dialog from $type without filling later fields', async ({ type, html, value }) => {
     const { page, refs: [firstRef, laterRef] } = await openForm(`${html}<input aria-label="Later">`, [

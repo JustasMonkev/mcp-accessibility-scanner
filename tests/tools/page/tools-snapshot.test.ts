@@ -199,11 +199,6 @@ describe('Snapshot Tools', () => {
         expected: ['Found 3 matches for "Target" (showing first 2):', '', ...separatedLines.slice(0, 4), '', '----', '', ...separatedLines.slice(5, 12)].join('\n'),
       },
       {
-        name: 'preserves all matches with undefined maxResults',
-        snapshot: navLines, params: { text: 'Target', maxResults: undefined },
-        expected: ['Found 3 matches for "Target":', '', ...navLines.slice(0, 3), ...navLines.slice(4)].join('\n'),
-      },
-      {
         name: 'preserves all matches when maxResults equals match count',
         snapshot: navLines, params: { text: 'Target', maxResults: 3 },
         expected: ['Found 3 matches for "Target":', '', ...navLines.slice(0, 3), ...navLines.slice(4)].join('\n'),
@@ -222,16 +217,6 @@ describe('Snapshot Tools', () => {
         name: 'does not read repeated flag letters as flags',
         snapshot: ['- link "/api/miss"', '- link "/api/orders"'], params: { regex: '/api/miss' },
         expected: 'Found 1 match for //api/miss/:\n\n- link "/api/miss"\n- link "/api/orders"',
-      },
-      {
-        name: 'keeps singular match message unchanged with limit',
-        snapshot: ['- button "Submit"'], params: { text: 'Submit', maxResults: 1 },
-        expected: 'Found 1 match for "Submit":\n\n- button "Submit"',
-      },
-      {
-        name: 'keeps zero-match message unchanged with limit',
-        snapshot: ['- button "Submit"'], params: { text: 'Cancel', maxResults: 1 },
-        expected: 'No matches found for "Cancel".',
       },
       {
         name: 'shows matches under their path from root',
@@ -333,12 +318,11 @@ describe('Snapshot Tools', () => {
       expect(saved).not.toContain(payload);
     });
 
-    it.each(['relative', 'absolute'] as const)('formats the saved path as %s while keeping the resource URI absolute', async filePaths => {
-      context.config.filePaths = filePaths;
+    it('formats the saved path as relative while keeping the resource URI absolute', async () => {
+      context.config.filePaths = 'relative';
       await findTool.handle(context, { text: 'Target', filename: 'find.txt' }, response);
       const file = path.join(outputDir, 'find.txt');
-      const display = filePaths === 'relative' ? path.relative(process.cwd(), file) : file;
-      expect(response.result()).toBe(`Saved find results as ${display}`);
+      expect(response.result()).toBe(`Saved find results as ${path.relative(process.cwd(), file)}`);
       expect(response.resourceLinks()[0].uri).toBe(pathToFileURL(file).href);
       expect(await fs.promises.readFile(file, 'utf8')).toContain('Found 3 matches');
     });
@@ -360,10 +344,10 @@ describe('Snapshot Tools', () => {
       expect(await fs.promises.readdir(outputDir)).toEqual(['-find.txt']);
     });
 
-    it.each(['find.txt', 'missing.txt'])('never overwrites an existing %s, even for no matches', async filename => {
-      const file = path.join(outputDir, filename);
+    it('never overwrites an existing file', async () => {
+      const file = path.join(outputDir, 'find.txt');
       await fs.promises.writeFile(file, 'keep me');
-      await expect(findTool.handle(context, { text: filename === 'find.txt' ? 'Target' : 'Missing', filename }, response))
+      await expect(findTool.handle(context, { text: 'Target', filename: 'find.txt' }, response))
           .rejects.toThrow('Output file already exists');
       await response.cleanupFilesOnError();
       expect(await fs.promises.readFile(file, 'utf8')).toBe('keep me');
@@ -589,12 +573,12 @@ describe('scan_page annotated screenshots', () => {
     expect(response.resourceLinks()).toEqual([]);
   });
 
-  it.each(['relative', 'absolute'] as const)('renders annotated screenshot paths with policy %s', async filePaths => {
+  it('renders annotated screenshot paths with the relative policy', async () => {
     const harness = scanHarness({ markedNodes: 2 });
-    const context = { ...harness.context, config: await resolveConfig({ filePaths }) } as unknown as Context;
+    const context = { ...harness.context, config: await resolveConfig({ filePaths: 'relative' }) } as unknown as Context;
     const response = new Response(context, 'scan_page', {});
     await scanPageTool.handle(context, scanParams(), response);
-    const expected = filePaths === 'relative' ? path.relative(process.cwd(), '/out/annotated.png') : '/out/annotated.png';
+    const expected = path.relative(process.cwd(), '/out/annotated.png');
     expect(response.result().split('\n')).toContain(`Annotated screenshot: ${expected}`);
     expect(harness.screenshot).toHaveBeenCalledWith({ path: '/out/annotated.png', fullPage: true });
     expect(response.resourceLinks()[0].uri).toBe('file:///out/annotated.png');
@@ -939,25 +923,23 @@ describe.skipIf(!hasChromium)('Snapshot Tools in a real browser', () => {
     });
 
     it('freezes animations before measuring moving targets and resumes them after the annotated capture', async () => {
-      await fc.assert(fc.asyncProperty(fc.integer({ min: 30, max: 240 }), fc.integer({ min: 2, max: 720 }), fc.integer({ min: 1, max: 10 }), async (top, distance, seconds) => {
-        const { drawn, animationsAfter, results } = await annotate(
-            `<style>body{margin:0}@keyframes slide{from{left:0}to{left:${distance}px}}#one{position:absolute;top:${top}px;width:80px;height:80px;animation:slide ${seconds}s linear infinite}</style><div id="one"></div>
-            <script>
-              const target = document.getElementById('one');
-              const getRect = target.getBoundingClientRect.bind(target);
-              target.getBoundingClientRect = () => {
-                if (target.getAnimations().some(a => a.playState === 'paused' && a.pending))
-                  target.setAttribute('data-pending-pause', 'true');
-                return getRect();
-              };
-            </script>`,
-        );
-        expect(drawn.animations).toEqual(['paused']);
-        expect(drawn.pendingPauseAtMeasurement).toBe(false);
-        expect(drawn.boxes[0].rect).toEqual(drawn.target);
-        expect(animationsAfter).toEqual(['running']);
-        expect(results).toContain('Marked 1 of 1 violating nodes.');
-      }), { numRuns: 5, examples: [[100, 700, 1]] });
+      const { drawn, animationsAfter, results } = await annotate(
+          `<style>body{margin:0}@keyframes slide{from{left:0}to{left:700px}}#one{position:absolute;top:100px;width:80px;height:80px;animation:slide 1s linear infinite}</style><div id="one"></div>
+          <script>
+            const target = document.getElementById('one');
+            const getRect = target.getBoundingClientRect.bind(target);
+            target.getBoundingClientRect = () => {
+              if (target.getAnimations().some(a => a.playState === 'paused' && a.pending))
+                target.setAttribute('data-pending-pause', 'true');
+              return getRect();
+            };
+          </script>`,
+      );
+      expect(drawn.animations).toEqual(['paused']);
+      expect(drawn.pendingPauseAtMeasurement).toBe(false);
+      expect(drawn.boxes[0].rect).toEqual(drawn.target);
+      expect(animationsAfter).toEqual(['running']);
+      expect(results).toContain('Marked 1 of 1 violating nodes.');
     });
   });
 

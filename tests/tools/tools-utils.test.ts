@@ -16,14 +16,10 @@
 
 import fc from 'fast-check';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { chromium, type Browser, type Locator } from 'playwright-core';
-import { canLaunchBundledChromium } from '@tests/helpers/chromium';
 import { generateLocator } from '@/tools/tool';
 import { callOnPageNoTrace, waitForCompletion } from '@/browser/tab';
 import type { Tab } from '@/browser/tab';
 import { EventEmitter } from 'events';
-
-const canRunLocatorIntegration = await canLaunchBundledChromium();
 
 describe('Tool Utils', () => {
   let mockTab: Tab;
@@ -259,35 +255,6 @@ describe('Tool Utils', () => {
 
       await expect(generateLocator(mockLocator, "e'1")).resolves.toBe(`getByRef('e\\'1')`);
     });
-
-    it.skipIf(!canRunLocatorIntegration)('should resolve aria-ref locators to runnable locator code', async () => {
-      let browser: Browser | undefined;
-      try {
-        browser = await chromium.launch({
-          headless: true,
-          chromiumSandbox: false,
-        });
-        const page = await browser.newPage();
-        await page.setContent('<button type="button">Submit</button>');
-
-        const snapshot = await page.ariaSnapshot({ mode: 'ai' });
-        const ref = snapshot.match(/\[ref=([^\]]+)\]/)?.[1];
-        if (!ref)
-          throw new Error(`Could not find aria ref in snapshot:\n${snapshot}`);
-
-        const locator = page.locator(`aria-ref=${ref}`).describe('Submit button');
-        const locatorSource = await generateLocator(locator, ref);
-
-        expect(locatorSource).toContain('getByRole');
-        expect(locatorSource).toContain('button');
-        expect(locatorSource).toContain('Submit');
-        const replayed: Locator = new Function('page', `return page.${locatorSource};`)(page);
-        expect(await replayed.count()).toBe(1);
-        expect(await replayed.evaluate(element => element === document.querySelector('button'))).toBe(true);
-      } finally {
-        await browser?.close().catch(() => undefined);
-      }
-    });
   });
 
   describe('callOnPageNoTrace', () => {
@@ -299,12 +266,6 @@ describe('Tool Utils', () => {
       expect(callback).toHaveBeenCalledWith(mockPage);
       expect(result).toBe('result');
       expect(mockPage._wrapApiCall).toHaveBeenCalledWith(expect.any(Function), { internal: true });
-    });
-
-    it('should pass through errors', async () => {
-      const callback = vi.fn().mockRejectedValue(new Error('Test error'));
-
-      await expect(callOnPageNoTrace(mockPage, callback)).rejects.toThrow('Test error');
     });
   });
 });

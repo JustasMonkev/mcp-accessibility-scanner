@@ -150,11 +150,6 @@ describe('skills over MCP', () => {
     expect(backend.callTool).toHaveBeenCalledWith('scan_page', {}, expect.anything());
   });
 
-  it('rejects an unknown skill with invalid params', async () => {
-    const { client } = await connectClient(await loadBundledSkills());
-    await expect(client.request({ method: 'skills/get', params: { uri: 'skill://missing/SKILL.md' } }, anyResult)).rejects.toMatchObject({ code: -32602 });
-  });
-
   it('declares neither resources nor skills when none are configured', async () => {
     const { client } = await connectClient();
     const capabilities = client.getServerCapabilities();

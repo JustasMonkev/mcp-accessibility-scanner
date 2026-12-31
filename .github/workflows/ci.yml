@@ -64,54 +64,9 @@ jobs:
           }));
           NODE
 
-      - name: Run checks (lint, types, knip, pinned and runtime dependencies, DEPS.list)
-        run: bun run check
-
-      # test:scripts starts with bun run build. Reuse that output for the targeted gates.
-      - id: build
-        name: Build and test the check scripts
-        run: bun run test:scripts
-
+      # The checks job runs tests/tooling: those tests need no browser.
       - name: Run tests
-        run: bun run test
-
-      - if: ${{ !cancelled() }}
-        name: Run targeted browser, proxy, and WebMCP gates
-        env:
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-        run: |
-          set -uo pipefail
-          log_dir="$RUNNER_TEMP/targeted-gates"
-          mkdir -p "$log_dir"
-          declare -a names=()
-          declare -a pids=()
-          launch() {
-            local name="$1"
-            shift
-            names+=("$name")
-            "$@" >"$log_dir/$name.log" 2>&1 &
-            pids+=("$!")
-          }
-          if [ "$BUILD_OUTCOME" = "success" ]; then
-            launch "webmcp" env WEBMCP_BROWSER_TEST=1 WEBMCP_BROWSER_NO_SANDBOX=1 bun run test tests/webmcp/webmcp-browser.test.ts
-            launch "client-cert-proxy" node tests/browser/launch/client-certificate-proxy-probe.mjs
-          fi
-          launch "cdp-worker" env MCP_TEST_SHARED_WORKER=1 bun x vitest run tests/browser/cdp/cdp-worker.integration.test.ts
-          launch "firefox-mobile" env MCP_TEST_BROWSER_NAME=firefox bun x vitest run tests/tools/playwright-165-accessibility.integration.test.ts
-          failed=0
-          for i in "${!pids[@]}"; do
-            name="${names[$i]}"
-            status=0
-            wait "${pids[$i]}" || status=$?
-            echo "::group::$name (exit $status)"
-            cat "$log_dir/$name.log"
-            echo "::endgroup::"
-            if [ "$status" -ne 0 ]; then
-              echo "::error::Targeted gate '$name' failed with exit code $status"
-              failed=1
-            fi
-          done
-          exit "$failed"
+        run: bun run test --exclude 'tests/tooling/**'
 
   # Running the server on Bun is opt-in (`bunx --bun`). This job runs the same suite on
   # the Bun version the setup-bun action pins, then starts the packed CLI the way the
@@ -153,8 +108,9 @@ jobs:
           await browser.close();
           JS
 
+      # tests/tooling covers bench, harness and lint scripts, which package.json runs on Node.js only.
       - name: Run tests on Bun
-        run: bun run test:bun
+        run: bun run test:bun --exclude 'tests/tooling/**'
 
       - name: Start the packed CLI with bunx --bun
         run: |
@@ -187,6 +143,27 @@ jobs:
         uses: ./.github/actions/setup-bun
       - name: Test Docker image
         run: bun run test:docker
+
+  # Runs beside `test` instead of inside it, because `test` sets the wall time.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - *checkout-host
+
+      - *select-node
+
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Run checks (lint, types, knip, pinned and runtime dependencies, DEPS.list)
+        run: bun run check
+      - name: Build and test the check scripts
+        run: bun run test:scripts
+      - name: Test the bench, harness and lint tooling
+        run: bun run test tests/tooling
 
   browser-regressions:
     name: Browser regressions (${{ matrix.os }}, ${{ matrix.channel }})
@@ -300,6 +277,46 @@ jobs:
         run: bun x vitest run tests/tools/page/network-bodies.integration.test.ts
         env:
           MCP_TEST_BROWSER_NAME: webkit
+      - id: build
+        if: ${{ !cancelled() }}
+        run: bun run build
+      - if: ${{ !cancelled() }}
+        name: Run targeted browser, proxy, and WebMCP gates
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          set -uo pipefail
+          log_dir="$RUNNER_TEMP/targeted-gates"
+          mkdir -p "$log_dir"
+          declare -a names=()
+          declare -a pids=()
+          launch() {
+            local name="$1"
+            shift
+            names+=("$name")
+            "$@" >"$log_dir/$name.log" 2>&1 &
+            pids+=("$!")
+          }
+          if [ "$BUILD_OUTCOME" = "success" ]; then
+            launch "webmcp" env WEBMCP_BROWSER_TEST=1 WEBMCP_BROWSER_NO_SANDBOX=1 bun run test tests/webmcp/webmcp-browser.test.ts
+            launch "client-cert-proxy" node tests/browser/launch/client-certificate-proxy-probe.mjs
+          fi
+          launch "cdp-worker" env MCP_TEST_SHARED_WORKER=1 bun x vitest run tests/browser/cdp/cdp-worker.integration.test.ts
+          launch "firefox-mobile" env MCP_TEST_BROWSER_NAME=firefox bun x vitest run tests/tools/playwright-165-accessibility.integration.test.ts
+          failed=0
+          for i in "${!pids[@]}"; do
+            name="${names[$i]}"
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::$name (exit $status)"
+            cat "$log_dir/$name.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::Targeted gate '$name' failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   keyboard-controls:
     name: Browser controls (${{ matrix.os }}, ${{ matrix.browser }})
@@ -311,8 +328,7 @@ jobs:
         include:
           - { os: ubuntu-latest, browser: firefox }
           - { os: ubuntu-latest, browser: webkit }
-          # One macOS allocation instead of waiting for three independent runners.
-          - { os: macos-15, browser: 'firefox webkit chromium' }
+          # macOS runs in macos-validation.yml: its runners queued for 5 to 12 minutes.
     steps:
       - *checkout-host
 
@@ -326,21 +342,11 @@ jobs:
       - name: Run browser controls
         shell: bash
         env:
-          BROWSERS: ${{ matrix.browser }}
+          MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
         run: |
-          read -ra browsers <<< "$BROWSERS"
-          bun x playwright-core install --with-deps "${browsers[@]}"
-          failed=0
-          for browser in "${browsers[@]}"; do
-            tests=(tests/browser/launch/browser-upgrade-controls.integration.test.ts)
-            if [[ "$browser" != chromium ]]; then
-              tests+=(tests/tools/page/numpad-keys.integration.test.ts)
-            fi
-            if [[ "$browser" == firefox ]]; then
-              tests+=(tests/browser/launch/client-certificates.integration.test.ts)
-            fi
-            echo "::group::$browser"
-            MCP_TEST_BROWSER_NAME="$browser" bun x vitest run "${tests[@]}" || failed=1
-            echo "::endgroup::"
-          done
-          exit "$failed"
+          bun x playwright-core install --with-deps "$MCP_TEST_BROWSER_NAME"
+          tests=(tests/browser/launch/browser-upgrade-controls.integration.test.ts tests/tools/page/numpad-keys.integration.test.ts)
+          if [[ "$MCP_TEST_BROWSER_NAME" == firefox ]]; then
+            tests+=(tests/browser/launch/client-certificates.integration.test.ts)
+          fi
+          bun x vitest run "${tests[@]}"

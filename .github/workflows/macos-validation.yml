@@ -1,0 +1,81 @@
+name: macOS validation
+
+# GitHub often has no free macOS runner for 5 to 12 minutes, so these browser controls run
+# daily and on pull requests that touch what they test, instead of on every pull request.
+
+on:
+  pull_request:
+    branches: [main, 'codex/issue-*']
+    paths:
+      - 'src/browser/**'
+      - 'src/tools/page/**'
+      - 'src/tools/session/**'
+      - 'src/tools/tool.ts'
+      - 'src/browserServerBackend.ts'
+      - 'src/config.ts'
+      - 'src/response.ts'
+      - 'tests/browser/launch/browser-upgrade-controls.integration.test.ts'
+      - 'tests/browser/launch/client-certificates.integration.test.ts'
+      - 'tests/browser/launch/client-certificate-proxy-probe.mjs'
+      - 'tests/tools/page/numpad-keys.integration.test.ts'
+      - 'tests/helpers/fixtures.ts'
+      - 'tests/helpers/settlesWithin.ts'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/actions/**'
+      - '.github/node-runtime-probe/**'
+      - '.github/workflows/macos-validation.yml'
+  schedule:
+    - cron: '7 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-controls:
+    name: Browser controls (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        shell: bash
+        env:
+          CHECKOUT_SHA: ${{ github.sha }}
+        run: |
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
+          git checkout --detach "$CHECKOUT_SHA"
+
+      - name: Select installed supported Node.js
+        uses: ./.github/actions/select-node
+
+      - name: Install checksum-verified Bun
+        uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Check that Bun starts Vitest on Node.js
+        run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
+      - name: Run browser controls
+        shell: bash
+        run: |
+          browsers=(firefox webkit chromium)
+          bun x playwright-core install --with-deps "${browsers[@]}"
+          failed=0
+          for browser in "${browsers[@]}"; do
+            tests=(tests/browser/launch/browser-upgrade-controls.integration.test.ts)
+            if [[ "$browser" != chromium ]]; then
+              tests+=(tests/tools/page/numpad-keys.integration.test.ts)
+            fi
+            if [[ "$browser" == firefox ]]; then
+              tests+=(tests/browser/launch/client-certificates.integration.test.ts)
+            fi
+            echo "::group::$browser"
+            MCP_TEST_BROWSER_NAME="$browser" bun x vitest run "${tests[@]}" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

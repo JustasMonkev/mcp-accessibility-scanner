@@ -17,14 +17,13 @@
 import { expect, it, vi } from 'vitest';
 import { createConnection } from '@/index';
 
-it.each(['launch', 'context'])('accepts a custom context getter with Firefox certificates and a %s proxy', async level => {
-  const proxy = { server: 'http://fixture-proxy.test:3128' };
+it('accepts a custom context getter with Firefox certificates and a launch proxy', async () => {
   const clientCertificates = [{ origin: 'https://fixture.test', certPath: '/fixture.crt', keyPath: '/fixture.key' }];
   const contextGetter = vi.fn(async () => { throw new Error('Context getter must remain lazy'); });
   const server = await createConnection({ browser: {
     browserName: 'firefox',
-    launchOptions: level === 'launch' ? { proxy } : {},
-    contextOptions: { clientCertificates, ...(level === 'context' && { proxy }) },
+    launchOptions: { proxy: { server: 'http://fixture-proxy.test:3128' } },
+    contextOptions: { clientCertificates },
   } }, contextGetter);
   await server.close();
   expect(contextGetter).not.toHaveBeenCalled();

@@ -17,7 +17,6 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { chromium, type Browser, type BrowserContext } from 'playwright-core';
@@ -30,9 +29,8 @@ import { readDevToolsPort } from '@tests/helpers/fixtures';
 it('reopens an idle owned context and reports recovery exactly once under each screenshot output policy', async () => {
   const browser = await chromium.launch();
   try {
-    await fc.assert(fc.asyncProperty(fc.constantFrom('allow', 'only', 'omit'), fc.constantFrom('png', 'webp', 'jpeg'), async (policy, format) => {
+    for (const [policy, format] of [['allow', 'png'], ['only', 'jpeg'], ['omit', 'webp']] as const)
       await checkIdleRecovery(browser, policy, format);
-    }), { numRuns: 5, examples: [['allow', 'png'], ['only', 'png'], ['omit', 'webp']] });
   } finally {
     await browser.close();
   }

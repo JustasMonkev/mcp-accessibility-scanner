@@ -25,8 +25,7 @@ describe.skipIf(!await canLaunchBundledChromium() || !await canLaunchBundledChro
 
   it.each([
     { mode: 'isolated', options: () => ({ isolated: true }) },
-    { mode: 'persistent', options: (root: string) => ({ userDataDir: path.join(root, 'profile') }) },
-    { mode: 'configured tracesDir', options: () => ({ isolated: true }), tracesDir: 'my traces' },
+    { mode: 'persistent, configured tracesDir', options: (root: string) => ({ userDataDir: path.join(root, 'profile') }), tracesDir: 'my traces' },
   ])('records a trace that its printed link shows before and after close ($mode)', async ({ options, tracesDir }) => {
     // Characters that break an unencoded link.
     const root = path.join(await makeTempDir('mcp-save-trace-'), 'out & 100% #1');

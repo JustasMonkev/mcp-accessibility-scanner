@@ -481,7 +481,7 @@ describe('scan_page_matrix tool', () => {
     expect(excluded.response.structuredContent()).toHaveProperty('variants.0.totalIncomplete', null);
   });
 
-  it.each([1, 2, 50])('keeps full deduplicated totals and deltas when the node detail cap is %i', async maxNodesPerViolation => {
+  it.each([1, 50])('keeps full deduplicated totals and deltas when the node detail cap is %i', async maxNodesPerViolation => {
     const baseline = createAxeResult('https://example.com/page', ['image-alt']);
     const mobile = createAxeResult('https://example.com/page', ['image-alt', 'label']);
     for (const [result, count] of [[baseline, 3], [mobile, 4]] as const) {

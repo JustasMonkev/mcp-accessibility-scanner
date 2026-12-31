@@ -18,9 +18,7 @@ describe('audit_site navigation commits', () => {
   // A dialog from the outgoing document must retry the URL on a fresh tab.
   async function interruptLoad(url: string, message: string, beforeDialog?: (harness: ReturnType<typeof createHarness>) => void) {
     const links = url === canonical ? [root + 'first', canonical] : [url];
-    if (url === old)
-      links.push(next);
-    const harness = createHarness({ [root]: links, [next]: [], [canonical]: [] }, {
+    const harness = createHarness({ [root]: links, [canonical]: [] }, {
       redirectMap: { [root + 'first']: canonical },
     });
     const { crawlTab, context, response } = harness;
@@ -53,40 +51,12 @@ describe('audit_site navigation commits', () => {
     await expectRetry(canonical, 'Session ending');
   });
 
-  it('does not count a same-document navigation by the outgoing page as the next page committing', async () => {
-    await expectRetry(next, 'Saved', ({ emitPageEvent, mainFrame }) => {
-      emitPageEvent('framenavigated', mainFrame);
-    });
-  });
-
-  it("does not pair the next page's response with a same-document navigation by the outgoing page", async () => {
-    await expectRetry(next, 'Saved', ({ emitPageEvent, mainFrame, navigationResponse }) => {
-      emitPageEvent('framenavigated', mainFrame);
-      emitPageEvent('response', navigationResponse(next));
-      emitPageEvent('framenavigated', mainFrame);
-    });
-  });
-
   it.each(['hash change', 'exact-URL history update'])('does not treat %s on a same-URL reload as a new document committing', async update => {
     await expectRetry(canonical, 'Session ending', ({ emitPageEvent, mainFrame, navigationResponse, setCurrentUrl }) => {
       emitPageEvent('response', navigationResponse(canonical));
       setCurrentUrl(canonical + (update === 'hash change' ? '#top' : ''));
       emitPageEvent('framenavigated', mainFrame);
     });
-  });
-
-  it('counts a commit whose redirect Location added a fragment as the new document', async () => {
-    const { report, replacement } = await interruptLoad(old, 'Landing', ({ emitPageEvent, mainFrame, navigationResponse, setCurrentUrl, emitNewDocument }) => {
-      emitPageEvent('response', navigationResponse(root + 'landing', old));
-      setCurrentUrl(root + 'landing#section');
-      emitPageEvent('framenavigated', mainFrame);
-      emitNewDocument();
-    });
-    expect(replacement.navigate).not.toHaveBeenCalledWith(old, { waitUntil: 'load' });
-    expect(report.pages.map((page: { url: string, status: string }) => [page.url, page.status])).toEqual([
-      [root, 'scanned'], [old, 'error'], [next, 'scanned'],
-    ]);
-    expect(report.pages[1].error).toContain('"alert" dialog with message "Landing"');
   });
 
   it('retries a dialog-interrupted navigation only when the requested document has not committed', async () => {

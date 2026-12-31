@@ -28,6 +28,7 @@ it('pages through all 73 observed nodes after navigation, but never through a fo
   const server = await createConnection({
     browser: { browserName: 'chromium', isolated: true, launchOptions: { channel: 'chromium', headless: true } },
     outputDir,
+    timeouts: { settle: 0 },
     redactUrlParams: ['token'],
   });
   const client = new Client({ name: 'scan-findings-test', version: '1' });

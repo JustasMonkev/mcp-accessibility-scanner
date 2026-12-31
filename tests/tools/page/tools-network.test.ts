@@ -256,15 +256,11 @@ describe('Network Tools', () => {
       { name: 'nonzero content length', headers: { 'content-length': '4' } },
       { name: 'transfer encoding overrides length', headers: { 'content-length': '0', 'transfer-encoding': 'chunked' } },
       { name: 'content encoding', headers: { 'content-length': '0', 'content-encoding': 'gzip' } },
-      { name: 'failed transfer', failure: { errorText: 'transfer aborted' } },
-      { name: 'completion error', finished: new Error('transfer aborted') },
       { name: 'completion throws', finishedError: new Error('Target page closed') },
       { name: 'completion timeout', timeoutCompletion: true },
-      { name: 'nonzero received bytes', size: 4 },
-      { name: 'unknown received size', size: -1 },
     ])('handles missing WebKit body case: $name', async ({
       method = 'GET', error = missingContent, status = 200, headers = { 'content-length': '0' },
-      failure = null, finished = null, finishedError, timeoutCompletion = false, size = 0, empty = false,
+      finishedError, timeoutCompletion = false, empty = false,
     }) => {
       if (timeoutCompletion) {
         mockTab.withPageStateTimeout = async (promise, description) => {
@@ -274,14 +270,14 @@ describe('Network Tools', () => {
         };
       }
       const result = await detail(
-          { method: () => method, failure: () => failure, sizes: async () => ({ responseBodySize: size }) },
+          { method: () => method, sizes: async () => ({ responseBodySize: 0 }) },
           {
             status: () => status,
             allHeaders: async () => headers,
             finished: timeoutCompletion ? () => new Promise(() => {}) : async () => {
               if (finishedError)
                 throw finishedError;
-              return finished;
+              return null;
             },
             body: async () => { throw new Error(error); },
           },

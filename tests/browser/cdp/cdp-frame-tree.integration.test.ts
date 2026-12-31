@@ -24,10 +24,9 @@ import { chromium } from 'playwright-core';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { runAxeScan } from '@/tools/audits/axe';
-import { forwarder } from '@tests/browser/cdp/fixtures';
 import { readDevToolsPort, startHttpServer } from '@tests/helpers/fixtures';
 
-it.each(['endpoint', 'launch'] as const)('characterizes the top document when attaching through %s to a preloaded frame tree (#42955)', async mode => {
+it('characterizes the top document when attaching to a preloaded frame tree (#42955)', async () => {
   let ready = false;
   const { origin, close } = await startHttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
@@ -72,12 +71,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
       expect.objectContaining({ type: 'page', url: `${origin}/` }),
       expect.objectContaining({ type: 'iframe', url: 'about:srcdoc' }),
     ]));
-    // The launch fixture forwards to the already-preloaded disposable browser.
-    // The factory owns the forwarder; only this test owns the browser process.
-    const config = await resolveConfig({ browser: mode === 'endpoint'
-      ? { cdpEndpoint: endpoint, cdpTimeout: 5000 }
-      : { cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', port], startupTimeoutMs: 10000 }, cdpTimeout: 5000 },
-    });
+    const config = await resolveConfig({ browser: { cdpEndpoint: endpoint, cdpTimeout: 5000 } });
     attached = await contextFactory(config).createContext({}, new AbortController().signal);
     const context = attached.browserContext;
     // Target attachment is racy: the preloaded page may register after attach.
@@ -94,7 +88,7 @@ it.each(['endpoint', 'launch'] as const)('characterizes the top document when at
     const document = await page.evaluate(() => ({ url: location.href, top: window.top === window }));
     const topCount = await page.locator('#top').count();
     const scan = await runAxeScan(page, { rules: ['image-alt'], include: ['#missing-alt'] });
-    process.stdout.write(JSON.stringify({ mode, document, topCount, scan }) + '\n');
+    process.stdout.write(JSON.stringify({ document, topCount, scan }) + '\n');
     expect(document).toEqual({ url: `${origin}/`, top: true });
     expect(topCount).toBe(1);
     expect(scan).toMatchObject({ url: `${origin}/`, violations: [{ id: 'image-alt', nodes: [{ target: ['#missing-alt'] }] }] });

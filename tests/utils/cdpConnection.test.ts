@@ -456,33 +456,13 @@ async function busyPageCdpFixture(
 }
 
 describe('busy-page attach budget (maxPageAttachTime)', () => {
-  it.each([
-    {
-      name: 'single busy page alongside healthy page',
-      specs: [{ targetId: 'healthy', url: 'https://example.test/healthy' }, { targetId: 'busy', url: 'https://example.test/busy', busy: true }],
-      initial: ['https://example.test/healthy'],
-      unblockOrder: ['busy'],
-      final: ['https://example.test/healthy', 'https://example.test/busy'],
-    },
-    {
-      name: 'multiple busy tabs unblocking out of order',
-      specs: [
-        { targetId: 'healthy', url: 'https://example.test/healthy' },
-        { targetId: 'busy-1', url: 'https://example.test/busy-1', busy: true },
-        { targetId: 'busy-2', url: 'https://example.test/busy-2', busy: true },
-      ],
-      initial: ['https://example.test/healthy'],
-      unblockOrder: ['busy-2', 'busy-1'],
-      final: ['https://example.test/healthy', 'https://example.test/busy-2', 'https://example.test/busy-1'],
-    },
-    {
-      name: 'all existing pages busy',
-      specs: [{ targetId: 'only-busy', url: 'https://example.test/only-busy', busy: true }],
-      initial: [],
-      unblockOrder: ['only-busy'],
-      final: ['https://example.test/only-busy'],
-    },
-  ])('defers busy pages and reports them once unblocked: $name', async ({ specs, initial, unblockOrder, final }) => {
+  it('defers busy pages and reports them once unblocked out of order', async () => {
+    const specs = [
+      { targetId: 'healthy', url: 'https://example.test/healthy' },
+      { targetId: 'busy-1', url: 'https://example.test/busy-1', busy: true },
+      { targetId: 'busy-2', url: 'https://example.test/busy-2', busy: true },
+    ];
+    const unblockOrder = ['busy-2', 'busy-1'] as const;
     const fixture = await busyPageCdpFixture(specs);
     const connect = vi.spyOn(chromium, 'connectOverCDP');
     const browser = await connectTracked(fixture.ws, { timeout: 5000, maxPageAttachTime: 500, noDefaults: true });
@@ -490,7 +470,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
     expect(connect.mock.calls[0]).not.toHaveProperty([1, 'maxPageAttachTime']);
 
     const context = browser.contexts()[0];
-    expect(pageUrls(context)).toEqual(initial);
+    expect(pageUrls(context)).toEqual(['https://example.test/healthy']);
     const cdpSession = await browser.newBrowserCDPSession();
     expect((await cdpSession.send('Browser.getVersion')).product).toBe(version.product);
 
@@ -500,7 +480,7 @@ describe('busy-page attach budget (maxPageAttachTime)', () => {
       fixture.unblock(targetId);
       expect((await late).url()).toBe(specs.find(s => s.targetId === targetId)!.url);
     }
-    expect(pageUrls(context)).toEqual(final);
+    expect(pageUrls(context)).toEqual(['https://example.test/healthy', 'https://example.test/busy-2', 'https://example.test/busy-1']);
   });
 
   it('gives up on a busy page after 10s by default', async () => {

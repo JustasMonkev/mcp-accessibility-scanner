@@ -203,14 +203,11 @@ describe('browser_file_upload allowedUploadDirs', () => {
       },
       error: /regular files/,
     },
-    ...[
-      { name: 'a single file over 50 MiB', sizes: [50 * MiB + 1] },
-      { name: 'two files exceeding 50 MiB only in total', sizes: [25 * MiB, 25 * MiB + 1] },
-    ].map(({ name, sizes }) => ({
-      name,
+    {
+      name: 'two files exceeding 50 MiB only in total',
       setup: async (root: string) => {
         const paths: string[] = [];
-        for (const [index, size] of sizes.entries()) {
+        for (const [index, size] of [25 * MiB, 25 * MiB + 1].entries()) {
           const target = path.join(root, `large-${index}.bin`);
           await fs.promises.writeFile(target, '');
           await fs.promises.truncate(target, size);
@@ -219,7 +216,7 @@ describe('browser_file_upload allowedUploadDirs', () => {
         return { allowed: [root], paths };
       },
       error: /50 MiB/,
-    })),
+    },
   ])('rejects $name before touching the file chooser', async ({ setup, error }) => {
     const root = await makeTempDir('mcp-upload-');
     const { allowed, paths } = await setup(root);

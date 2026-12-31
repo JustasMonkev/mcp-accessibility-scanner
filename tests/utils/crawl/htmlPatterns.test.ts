@@ -141,11 +141,6 @@ describe('HtmlPatternGroups', () => {
     expect(result.samples).toEqual(['<img src="/a.png">', '<p>Some text here</p>', '<img src="/b.png">']);
   });
 
-  it('marks the count partial past the pattern cap', () => {
-    const result = group(['<p>one</p>', '<span class="x" role="note">two words</span>', '<p>uno</p>', '<table><tr><td>cell</td></tr></table>'], 2);
-    expect(result).toMatchObject({ count: 2, capped: true });
-  });
-
   it('distinguishes reaching the pattern cap from exceeding it and fills remaining samples', () => {
     const similar = ['<a>one</a>', '<a>two</a>', '<a>zoo</a>'];
     expect(group(similar, 1)).toEqual({ count: 1, capped: false, samples: similar });

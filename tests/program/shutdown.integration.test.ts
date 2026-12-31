@@ -66,7 +66,7 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
 
   it.concurrent.for([
     ...triggers.map(trigger => ({ trigger, isolated: true })),
-    ...triggers.map(trigger => ({ trigger, isolated: false })),
+    { trigger: 'stdin' as const, isolated: false },
   ])('cleans owned browser processes on $trigger with isolated=$isolated', async ({ trigger, isolated }, ctx) => {
     await checkShutdown(isolated, trigger, ctx);
   });

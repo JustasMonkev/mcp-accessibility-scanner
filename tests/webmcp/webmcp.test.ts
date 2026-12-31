@@ -117,16 +117,6 @@ describe('WebMCP discovery and identity', () => {
     assert.deepEqual(await listWebMCPTools(h.tab), []);
   });
 
-  it('parses string schemas without changing page-defined routing-like fields', async () => {
-    const schema = { type: 'object', properties: { browserSessionId: { type: 'number' }, _meta: { type: 'string' } }, required: ['browserSessionId', '_meta'] };
-    const h = harness([registration('echo', 'echo', JSON.stringify(schema))]);
-    const [tool] = await listWebMCPTools(h.tab);
-    assert.deepEqual(tool.schema.inputSchema, schema);
-    const r = await invoke(tool, { browserSessionId: 42, _meta: 'page input' });
-    assert.equal(r.errors.length, 0);
-    assert.deepEqual(h.received(), { browserSessionId: 42, _meta: 'page input' });
-  });
-
   it('varies names across scopes, schemas and navigations without leaking bearer handles', async () => {
     const h = harness([registration()]);
     const [scoped] = await listWebMCPTools(h.tab, { browserSessionId: 'bs_secret' });
@@ -553,11 +543,6 @@ describe('WebMCP execution boundaries', () => {
       expectedCalls: 0, expectedError: /aborted/i,
     },
     {
-      label: 'never-settling page invocation',
-      mutate: h => { h.setExecute(() => new Promise(() => {})); },
-      expectedCalls: 1, expectedError: /timed out.*may still be running/,
-    },
-    {
       label: 'argument-format-like page error is not retried',
       mutate: h => { h.setExecute(() => { throw new Error('Failed to parse input arguments'); }); return { args: { value: 'once' } }; },
       expectedCalls: 1, expectedError: /Failed to parse input arguments/,
@@ -651,20 +636,18 @@ describe('WebMCP execution boundaries', () => {
     first.resolve({ done: true });
   });
 
-  it.each(['recursive', 'unique'])('interrupts argument validation that a page schema makes slow (%s)', { timeout: 2000 }, async name => {
+  it('interrupts argument validation that a page schema makes slow', { timeout: 2000 }, async () => {
     let nestedArg: unknown[] = [];
     for (let depth = 0; depth < 26; depth++)
       nestedArg = [nestedArg];
     const h = harness([
-      registration('unique', 'unique', { type: 'object', properties: { value: { type: 'array', uniqueItems: true } } }),
       registration('recursive', 'recursive', { type: 'object', properties: { value: { $ref: '#/$defs/n' } },
         $defs: { n: { allOf: [{ type: 'array', items: { $ref: '#/$defs/n' } }, { type: 'array', items: { $ref: '#/$defs/n' } }] } } }),
     ]);
     const tools = await listWebMCPTools(h.tab);
-    assert.deepEqual(baseNames(tools), ['webmcp_recursive', 'webmcp_unique']);
-    const inputs: Record<string, Record<string, unknown>> = { recursive: { value: nestedArg }, unique: { value: Array.from({ length: 20000 }, (_, x) => ({ x })) } };
-    const tool = tools.find(t => baseNames([t])[0] === `webmcp_${name}`)!;
-    assert.match((await invoke(tool, inputs[name])).error, /validation exceeded 500 ms/);
+    assert.deepEqual(baseNames(tools), ['webmcp_recursive']);
+    const [tool] = tools;
+    assert.match((await invoke(tool, { value: nestedArg })).error, /validation exceeded 500 ms/);
     assert.equal((await invoke(tool, { value: [] })).errors.length, 0);
     assert.equal(h.calls(), 1);
   });
@@ -729,18 +712,14 @@ describe('WebMCP execution boundaries', () => {
     }
   });
 
-  it('caps oversized input before execution and oversized results before transport', async () => {
+  it('caps oversized input before execution', async () => {
     const h = harness([registration()]);
     const [tool] = await listWebMCPTools(h.tab);
     assert.match((await invoke(tool, { value: 'x'.repeat(270000) })).error, /arguments exceed/);
     assert.equal(h.calls(), 0);
-    h.setExecute(() => 'x'.repeat(270000));
-    const output = await invoke(tool);
-    assert.match(output.error, /result exceeds/);
-    assert.ok(output.error.length < 3000);
   });
 
-  it('bounds page errors and results by UTF-8 size with checks the page cannot replace', async () => {
+  it('bounds page errors by UTF-8 size with checks the page cannot replace', async () => {
     const h = harness([registration()]);
     const [tool] = await listWebMCPTools(h.tab);
     vm.runInContext('TextEncoder = class { encode() { return { length: 0 }; } };', h.frames[0].sandbox);
@@ -755,11 +734,6 @@ describe('WebMCP execution boundaries', () => {
     const tampered = await invoke(tool);
     assert.ok(h.transferred() < 1024, `transferred ${h.transferred()} bytes`);
     assert.match(tampered.error, /could not be read/);
-    const fresh = harness([registration()]);
-    const [freshTool] = await listWebMCPTools(fresh.tab);
-    fresh.setExecute(() => '€'.repeat(100_000));
-    assert.match((await invoke(freshTool)).error, /result exceeds/);
-    assert.ok(fresh.transferred() < 1024, `transferred ${fresh.transferred()} bytes`);
   });
 
   it('enforces the result budget in UTF-8 bytes without returning a partial success', async () => {

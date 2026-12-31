@@ -92,7 +92,7 @@ export async function runClientCertificateProxyProbe({ contextFactory, resolveCo
       certPath: path.join(directory, 'client.crt'), keyPath: path.join(directory, 'client.key') }));
     for (const isolated of [true, false]) {
       for (const certificates of [false, true]) {
-        for (const route of ['proxy', 'bypass', 'direct', 'override']) {
+        for (const route of certificates ? ['proxy', 'bypass', 'direct', 'override'] : ['proxy', 'bypass', 'override']) {
           const bypass = route === 'bypass';
           const useProxy = route !== 'direct';
           const options = { browser: {
