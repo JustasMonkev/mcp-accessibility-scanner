@@ -32,6 +32,8 @@ export type Tool<Input extends ToolInputSchema = ToolInputSchema, Name extends s
   exclusive?: boolean;
   browserless?: boolean;
   needsTab?: boolean;
+  /** Opens a tab when there is none, instead of failing. */
+  opensTab?: boolean;
   handle: (context: Context, params: z.output<Input>, response: Response, signal?: AbortSignal) => Promise<void>;
 };
 
@@ -60,7 +62,7 @@ export function defineTabTool<Input extends ToolInputSchema, Name extends string
     ...tool,
     needsTab: true,
     handle: async (context, params, response, signal) => {
-      const tab = context.currentTabOrDie();
+      const tab = tool.opensTab ? await context.ensureTab(signal) : context.currentTabOrDie();
       const openModalTypes = tab.modalStates().map(state => state.type);
       let modalError: string | undefined;
       if (tool.clearsModalState && !openModalTypes.includes(tool.clearsModalState))

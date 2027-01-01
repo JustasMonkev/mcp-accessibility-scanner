@@ -91,6 +91,8 @@ export async function runServer(options: ProgramOptions): Promise<void> {
   if (telemetry)
     exitCleanups.push(() => telemetry.shutdown());
   const skills = await mcpServer.loadBundledSkills();
+  if (!skills)
+    printToStderr('Starting without the bundled skills, because the skills folder next to lib is missing.');
   if (options.vscode) {
     const { runVSCodeTools } = await import('@/vscode/host');
     return await runVSCodeTools(config, cleanup => exitCleanups.push(cleanup), skills, telemetry);

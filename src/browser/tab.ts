@@ -59,6 +59,7 @@ export type TabSnapshot = {
 
 const staleSnapshotMessage = 'Page changed while capturing accessibility snapshot.';
 class StaleAriaSnapshotError extends Error {}
+export class StaleRefError extends Error {}
 
 const defaultActionTimeoutMs = 5000;
 const defaultNavigationTimeoutMs = 60000;
@@ -571,7 +572,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
     const snapshot = cached && await this._refsMatchSnapshot(params, cached) ? cached : await this._captureAriaSnapshot();
     return params.map(param => {
       if (!snapshot.includes(`[ref=${param.ref}]`))
-        throw new Error(`Ref ${param.ref} not found in the current page snapshot. Try capturing new snapshot.`);
+        throw new StaleRefError(`Ref ${param.ref} not found in the current page snapshot. The page may have changed since that ref was shown. Use the new ref from the snapshot below right away: taking another snapshot first only gives the page time to change again.`);
       return this.page.locator(`aria-ref=${param.ref}`).describe(param.element);
     });
   }

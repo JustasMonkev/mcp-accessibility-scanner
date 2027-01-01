@@ -20,12 +20,12 @@ Before you run anything, settle these. Ask the user only when the request does n
 
 ## 2. Single page
 
-1. `browser_navigate` to the URL. Then call `browser_snapshot` to confirm the page is the one you meant to load (not an error page, a sign-in wall or a consent screen).
+1. For a phone or another fixed size, call `browser_resize` first. Then `browser_navigate` to the URL and call `browser_snapshot` to confirm the page is the one you meant to load (not an error page, a sign-in wall or a consent screen). A text line without a ref can be `::before` or `::after` content of a hidden element, so check that its element is not hidden with `display: none` or `visibility: hidden` before you report it. Visually hidden text that a screen reader still reads counts.
 2. `scan_page`. This is the Axe scan, and its result is the core of the report.
    - Keep `includeIncomplete` on. "Incomplete" results are checks Axe could not decide, such as contrast over an image. Inspect each one yourself with `browser_snapshot` or `browser_take_screenshot` before you report it.
    - Use `excludeSelectors` for third-party widgets the user does not own, such as chat bubbles or ad iframes. Say in the report what you excluded.
    - Only `maxNodesPerViolation` nodes per rule (10 by default) are shown inline. When the report needs every affected node and `get_scan_findings` is in the tool list, set `retainFindings: true` on this first scan. Then page through `get_scan_findings` with the returned `scanId` (follow `nextOffset` until it is `null`). Retention cannot be switched on afterwards: if a scan without it was cut off, scan again with `retainFindings: true`. Without `get_scan_findings`, retained nodes cannot be read back: raise `maxNodesPerViolation` (up to 50) instead, and say in the report which rules were still cut off.
-   - Set `annotateScreenshot: true` when the user wants a visual. It costs a full-page screenshot.
+   - Set `annotateScreenshot: true` when the user wants a visual. It costs a full-page screenshot. Full-page images are saved to a file and not attached, so open the file before you describe it.
 3. `audit_keyboard` collects heuristic browser evidence for tab order, visible focus rings, possible focus traps (repeated focus cycles), skip links, focus obscured (WCAG 2.4.11) and target size (WCAG 2.5.8) across the tested Tab stops; verify keyboard operability and escape paths manually.
 4. `audit_screen_reader` inspects browser accessibility-tree names and compares Playwright ARIA snapshot order against visual layout. It reports heuristic browser evidence only — it does not run a real screen reader or observe speech/announcements, and a clean or truncated run does not prove whole-page coverage; keep coverage warnings visible and verify assistive-technology behavior manually.
 5. `audit_text_spacing` checks WCAG 1.4.12: whether text is clipped or overlaps under the required spacing overrides.
@@ -35,7 +35,8 @@ Before you run anything, settle these. Ask the user only when the request does n
 
 Many problems appear only after an interaction: opened menus, dialogs, error states, or content loaded later.
 
-- Drive the page into the state with `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key` and `browser_select_option`. Then run `scan_page` again.
+- Drive the page into the state with `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key` and `browser_select_option`. Then run `scan_page` again. A scan covers only the state on screen: never say that a screen passed when you did not scan it.
+- Do not click or type through `browser_evaluate`. It can press a hidden button that no user can reach. For a map or canvas, `browser_click` takes a `position`.
 - Use `audit_form_validation` to submit invalid values and inspect DOM and live-region signals: whether expected errors/status messages are exposed, linked to their fields, focused, or updated inside an active live region. It does not observe actual screen-reader announcements — verify announcement timing, speech, and error wording manually. It changes the page and may submit the form, so use it only on test data, or when the user agrees.
 - Use `audit_keyboard_operation` to check that a widget works by keyboard. Script the keys (open a menu with Enter, move with the arrow keys, close with Escape) and state the focus, visibility or state you expect after each one. It does not restore the page's state.
 

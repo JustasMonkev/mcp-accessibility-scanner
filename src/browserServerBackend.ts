@@ -18,6 +18,7 @@ import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { FullConfig } from '@/config';
 import { BrowserSessionRegistry } from '@/browser/browserSessions';
 import { Context } from '@/browser/context';
+import { StaleRefError, type Tab } from '@/browser/tab';
 import { logUnhandledError } from '@/utils/log';
 import { Response } from '@/response';
 import { SessionLog } from '@/browser/sessionLog';
@@ -30,7 +31,6 @@ import { observations, measure } from '@/utils/telemetry';
 import { truncateDataUrls } from '@/utils/dataUrl';
 import { rejectOnAbort } from '@/utils/timeout';
 
-import type { Tab } from '@/browser/tab';
 import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 
 const sessionManagementTools = new Set(['browser_session_open', 'browser_session_close']);
@@ -202,6 +202,8 @@ export class BrowserServerBackend implements ServerBackend {
     const context = this._contextFor(routedSessionId);
     if (this._ephemeralDefaultContext && routedSessionId === undefined && name === 'scan_page' && parsedArguments.retainFindings)
       throw new Error('Stateless requests need an explicit browserSessionId to retain findings between calls.');
+    if (this._ephemeralDefaultContext && routedSessionId === undefined && tool.opensTab && !this._browserContextFactory.sharedContext)
+      throw new Error('Stateless requests need an explicit browserSessionId from browser_session_open to keep this setting for the next call.');
     const responseArguments = routedSessionId !== undefined ? { browserSessionId: routedSessionId, ...parsedArguments } : parsedArguments;
     const closingSessionContext = name === 'browser_session_close' ? this.peekSession(parsedArguments.browserSessionId) : undefined;
     const response = new Response(context, name, responseArguments, requestContext, tool.browserless ? undefined : context.currentTab()?.modalStates());
@@ -215,7 +217,13 @@ export class BrowserServerBackend implements ServerBackend {
           await this._resumeIdle(context, response);
         if (tool.needsTab)
           await context.attachSharedBrowserContext(signal);
-        await measure('tool.execute', () => run(context, response, signal));
+        await measure('tool.execute', () => run(context, response, signal)).catch(async error => {
+          if (!(error instanceof StaleRefError))
+            throw error;
+          await response.cleanupFilesOnError();
+          response.addError(String(error));
+          response.setIncludeSnapshot();
+        });
         if (!tool.browserless)
           await measure('response.finish', () => response.finish(), true);
       },

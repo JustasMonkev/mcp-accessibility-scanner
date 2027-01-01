@@ -12,6 +12,6 @@
     }
   },
   "include": [
-    "*.ts", "*.js", "src", "tests", "tools", "bench", "scripts", "utils"
+    "*.ts", "*.js", "src", "tests", "tools", "bench", "evals", "scripts", "utils"
   ]
 }

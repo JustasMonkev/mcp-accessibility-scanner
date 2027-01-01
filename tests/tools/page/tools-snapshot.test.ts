@@ -80,7 +80,7 @@ function scanHarness(options: { violations?: any[]; markedNodes?: number; screen
   });
   const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn(), deleteFileOnError: vi.fn() };
   const tab = {
-    page: { evaluate, screenshot },
+    page: { evaluate, screenshot, viewportSize: () => ({ width: 800, height: 600 }) },
     context: { outputFile: vi.fn(async () => '/out/annotated.png') },
     saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot,
   };
@@ -400,7 +400,8 @@ describe('Snapshot Tools', () => {
       return rule;
     }
 
-    const scanContext = () => ({ currentTabOrDie: vi.fn().mockReturnValue({ modalStates: vi.fn(() => []), page: {} }) });
+    const viewportSize = vi.fn((): { width: number, height: number } | null => ({ width: 390, height: 844 }));
+    const scanContext = () => ({ currentTabOrDie: vi.fn().mockReturnValue({ modalStates: vi.fn(() => []), page: { viewportSize, evaluate: async () => ({ width: 1440, height: 700 }) } }) });
 
     async function scanText(options: Partial<Parameters<typeof scanPageTool.handle>[1]> = {}) {
       const args = scanPageTool.schema.inputSchema.parse({ violationsTag: ['wcag2aa'], ...options });
@@ -443,8 +444,14 @@ describe('Snapshot Tools', () => {
 
       const excluded = await scanText({ includeIncomplete: false });
       expect(excluded).not.toContain('Incomplete rule:');
-      expect(excluded).not.toContain('Incomplete:');
-      expect(excluded).toContain('Violations: 2, Passes: 0');
+      expect(excluded).toContain('Viewport: 390x844');
+      expect(excluded).toContain('Violations: 2, Incomplete: 1 (undecided, not listed because includeIncomplete is false), Passes: 0');
+    });
+
+    it('reports the real window size when the browser has no fixed viewport', async () => {
+      vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([]));
+      viewportSize.mockReturnValueOnce(null);
+      expect(await scanText()).toContain('Viewport: 1440x700');
     });
 
     it.each(['cancel', 'finish error', 'serialize error'])('does not publish a staged scan after %s, or roll back a concurrent success', async failure => {

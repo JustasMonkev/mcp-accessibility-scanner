@@ -46,13 +46,12 @@ export default [
   defineTabTool({
     capability: 'core',
     schema: {
-      name: 'browser_evaluate', title: 'Evaluate JavaScript', description: 'Evaluate JavaScript expression on page or element', type: 'destructive',
+      name: 'browser_evaluate', title: 'Evaluate JavaScript', description: 'Evaluate JavaScript on the page or an element and return only its result. Use it to read values. Type with browser_type, and click with browser_click, which refuses a hidden or covered control as a user would find it. If the script changed the page, call browser_snapshot to see it.', type: 'destructive',
       inputSchema: withElementRefPair(elementSchema.partial().extend({
         function: z.string().describe('() => { /* code */ } or (element) => { /* code */ } when element is provided. A bare expression such as document.title, or element.textContent when element is provided, is also accepted.'),
       })),
     },
     handle: async (tab, params, response) => {
-      response.setIncludeSnapshot();
       const resolved = params.ref && params.element ? await resolveLocator(tab, { ref: params.ref, element: params.element }) : undefined;
       // The newline keeps a trailing line comment from swallowing the closing parenthesis.
       const expression = `(${toFunctionSource(params.function, !!resolved)}\n)`;

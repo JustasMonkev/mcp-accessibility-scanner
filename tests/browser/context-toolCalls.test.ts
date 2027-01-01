@@ -145,6 +145,12 @@ describe('Context', () => {
       other.claimPage('scan_page_matrix', page).release();
     });
 
+    it('does not open a tab for a call that was cancelled while the browser started', async () => {
+      const context = openContext();
+      await expect(context.ensureTab(AbortSignal.abort(new Error('cancelled')))).rejects.toThrow('cancelled');
+      expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
+    });
+
     it('never partially changes timeouts across shared tabs, regardless of which tab a sibling claimed', async () => {
       const pageIndex = fc.integer({ min: 2, max: 6 }).chain(count => fc.tuple(fc.constant(count), fc.integer({ min: 0, max: count - 1 })));
       await fc.assert(fc.asyncProperty(pageIndex, fc.integer({ min: 0, max: 90000 }), fc.boolean(), async ([count, index], timeout, nav) => {

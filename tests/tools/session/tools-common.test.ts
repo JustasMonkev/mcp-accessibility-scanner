@@ -40,7 +40,7 @@ describe('Common Tools', () => {
       emulateMedia: vi.fn().mockResolvedValue(undefined),
     };
     mockTab = { page: mockPage, modalStates: vi.fn().mockReturnValue([]), waitForCompletion: vi.fn(async cb => await cb()) } as any;
-    mockContext = { currentTabOrDie: () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
+    mockContext = { currentTabOrDie: () => mockTab, ensureTab: async () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
     response = new Response(mockContext, 'test_tool', {});
   });
 
@@ -51,6 +51,7 @@ describe('Common Tools', () => {
     await closeTool.handle(mockContext, {}, response);
     expect(mockContext.closeBrowserContext).toHaveBeenCalled();
 
+    expect(() => resizeTool.prepare({ width: 0, height: 844 })).toThrow('Invalid input');
     const resizeResp = new Response(mockContext, 'browser_resize', {});
     await resizeTool.handle(mockContext, { width: 1920, height: 1080 }, resizeResp);
     expect(mockTab.waitForCompletion).toHaveBeenCalled();
@@ -65,11 +66,7 @@ describe('Common Tools', () => {
     expect(mockPage.emulateMedia).toHaveBeenCalledWith({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(mediaResp.code()).toContain('page.emulateMedia');
 
-    mockPage.emulateMedia.mockClear();
-    const emptyMediaResp = new Response(mockContext, 'browser_emulate_media', {});
-    await emulateMediaTool.handle(mockContext, {}, emptyMediaResp);
-    expect(mockPage.emulateMedia).not.toHaveBeenCalled();
-    expect(emptyMediaResp.result()).toContain('Specify at least one media feature to emulate.');
+    expect(() => emulateMediaTool.prepare({})).toThrow('Specify at least one media feature to emulate.');
   });
 
   it.each([

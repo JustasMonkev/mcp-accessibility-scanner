@@ -28,7 +28,7 @@
 	"scripts": {
 		"build": "tsc --project tsconfig.json && node scripts/rewrite-import-aliases.mjs",
 		"docker:build:multiarch": "docker buildx build --platform linux/amd64,linux/arm64 -t ${IMAGE:-ghcr.io/justasmonkev/mcp-accessibility-scanner}:latest -t ${IMAGE:-ghcr.io/justasmonkev/mcp-accessibility-scanner}:$npm_package_version --push .",
-		"lint": "oxlint --type-aware --deny-warnings . && bun run typecheck",
+		"lint": "oxlint --type-aware --deny-warnings .codex .github bench evals scripts src tests tools utils *.js *.ts && bun run typecheck",
 		"typecheck": "tsc --noEmit --project tsconfig.all.json",
 		"check": "bun run lint && bun run knip && bun run check:pinned-deps && bun run check:runtime-deps && bun run check:deps-list",
 		"check:pinned-deps": "node scripts/check-pinned-deps.mjs",
