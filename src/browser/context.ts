@@ -745,6 +745,7 @@ export class Context {
   }
 
   private async _setupBrowserContext(): Promise<ContextHandle> {
+    this._abortController.signal.throwIfAborted();
     if (this._closeBrowserContextPromise)
       throw new Error('Another browser context is being closed.');
     assertNetworkPolicySupported(this.config, this.ownsBrowser);

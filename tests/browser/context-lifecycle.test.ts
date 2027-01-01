@@ -160,6 +160,21 @@ describe('Context', () => {
       }
     });
 
+    it('does not reopen the browser for a recording that starts after disposal', async () => {
+      const page = createMockPage();
+      const focused = Promise.withResolvers<void>();
+      page.bringToFront.mockReturnValue(focused.promise);
+      mockBrowserContext.pages.mockReturnValue([page]);
+      mockBrowserContext._startRecording = vi.fn().mockResolvedValue(undefined);
+      const context = openContext();
+      const starting = expect(context.startRecordingOnCurrentTab()).rejects.toThrow('MCP context disposed');
+      await vi.waitFor(() => expect(page.bringToFront).toHaveBeenCalled());
+      await context.dispose();
+      focused.resolve();
+      await starting;
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledOnce();
+    });
+
     it.each(['allCancelled', 'oneWaiting'] as const)('shares one page request across callers (%s)', async mode => {
       const { opened, context } = setupDeferredPage();
       const first = new AbortController();
@@ -318,6 +333,20 @@ describe('Context', () => {
       await second.dispose();
       await vi.advanceTimersByTimeAsync(0);
       expect(close).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not relaunch an idle browser for a call whose client disconnected during cleanup', async () => {
+      const context = await createContext();
+      const cleanup = Promise.withResolvers<void>();
+      close.mockReturnValueOnce(cleanup.promise);
+      await context.ensureTab();
+      await vi.advanceTimersByTimeAsync(1000);
+      const resumed = expect(context.resumeAfterIdle()).rejects.toThrow('MCP context disposed');
+      const disposed = context.dispose();
+      cleanup.resolve();
+      await resumed;
+      await disposed;
+      expect(mockBrowserContextFactory.createContext).toHaveBeenCalledOnce();
     });
 
     it('waits for every shared client cleanup before resuming or attaching a new client', async () => {
