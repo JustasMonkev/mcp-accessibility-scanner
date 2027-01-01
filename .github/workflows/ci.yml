@@ -166,21 +166,13 @@ jobs:
         run: bun run test tests/tooling
 
   browser-regressions:
-    name: Browser regressions (${{ matrix.os }}, ${{ matrix.channel }})
-    runs-on: ${{ matrix.os }}
+    name: Browser regressions (windows-latest, ${{ matrix.channel }})
+    runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            channel: chromium
-          - os: windows-latest
-            channel: chromium
-          - os: windows-latest
-            channel: chrome
-          - os: windows-latest
-            channel: msedge
+        channel: [chromium, chrome, msedge]
     steps:
       - *checkout-host
 
@@ -192,7 +184,7 @@ jobs:
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
       - name: Verify CDP connection on Windows
-        if: ${{ runner.os == 'Windows' && matrix.channel == 'chromium' }}
+        if: ${{ matrix.channel == 'chromium' }}
         run: bun x vitest run tests/utils/cdpConnection.test.ts
       - id: browser_install
         name: Provision browser (${{ matrix.channel }})
@@ -201,10 +193,6 @@ jobs:
           CHANNEL: ${{ matrix.channel }}
         run: |
           set -euo pipefail
-          if [ "$RUNNER_OS" != "Windows" ]; then
-            bun x playwright-core install --with-deps "$CHANNEL"
-            exit 0
-          fi
           if [ "$CHANNEL" = "chrome" ] || [ "$CHANNEL" = "msedge" ]; then
             preinstalled="$(node -e '
               const fs = require("node:fs");
@@ -234,12 +222,12 @@ jobs:
         env:
           MCP_TEST_BROWSER_CHANNEL: ${{ matrix.channel }}
           DEBUG: pw:browser,pw:mcp:errors
-      - if: ${{ !cancelled() && runner.os == 'Windows' && steps.browser_install.outcome == 'success' }}
+      - if: ${{ !cancelled() && matrix.channel == 'chromium' && steps.browser_install.outcome == 'success' }}
         name: Verify native Windows architecture through MCP
         run: bun x vitest run tests/browser/launch/windows-architecture.integration.test.ts
         env:
           MCP_TEST_EXPECT_NATIVE_MACHINE: ${{ runner.arch }}
-      - if: ${{ !cancelled() && runner.os == 'Windows' && steps.browser_install.outcome == 'success' }}
+      - if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
         name: Verify Windows networking through MCP
         run: bun x vitest run tests/browser/launch/windows-network.integration.test.ts
         env:
@@ -319,16 +307,10 @@ jobs:
           exit "$failed"
 
   keyboard-controls:
-    name: Browser controls (${{ matrix.os }}, ${{ matrix.browser }})
-    runs-on: ${{ matrix.os }}
+    name: Browser controls (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, browser: firefox }
-          - { os: ubuntu-latest, browser: webkit }
-          # macOS runs in macos-validation.yml: its runners queued for 5 to 12 minutes.
+    # macOS runs in macos-validation.yml: its runners queued for 5 to 12 minutes.
     steps:
       - *checkout-host
 
@@ -339,14 +321,21 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Check that Bun starts Vitest on Node.js
         run: bun x vitest run --config .github/node-runtime-probe/vitest.config.mjs
-      - name: Run browser controls
-        shell: bash
+      - id: browser_install
+        name: Provision browsers
+        run: bun x playwright-core install --with-deps chromium firefox webkit
+      - name: Run history and download checks (chromium)
+        run: bun x vitest run tests/browser/history-downloads.integration.test.ts
         env:
-          MCP_TEST_BROWSER_NAME: ${{ matrix.browser }}
-        run: |
-          bun x playwright-core install --with-deps "$MCP_TEST_BROWSER_NAME"
-          tests=(tests/browser/launch/browser-upgrade-controls.integration.test.ts tests/tools/page/numpad-keys.integration.test.ts)
-          if [[ "$MCP_TEST_BROWSER_NAME" == firefox ]]; then
-            tests+=(tests/browser/launch/client-certificates.integration.test.ts)
-          fi
-          bun x vitest run "${tests[@]}"
+          MCP_TEST_BROWSER_CHANNEL: chromium
+          DEBUG: pw:browser,pw:mcp:errors
+      - if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
+        name: Run browser controls (firefox)
+        run: bun x vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts tests/tools/page/numpad-keys.integration.test.ts tests/browser/launch/client-certificates.integration.test.ts
+        env:
+          MCP_TEST_BROWSER_NAME: firefox
+      - if: ${{ !cancelled() && steps.browser_install.outcome == 'success' }}
+        name: Run browser controls (webkit)
+        run: bun x vitest run tests/browser/launch/browser-upgrade-controls.integration.test.ts tests/tools/page/numpad-keys.integration.test.ts
+        env:
+          MCP_TEST_BROWSER_NAME: webkit
