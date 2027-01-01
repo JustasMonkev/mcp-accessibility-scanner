@@ -382,6 +382,7 @@ describe('mcp http transport hardening', () => {
       { label: 'scheme mismatch origin', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `https://127.0.0.1:${port}` }), status: 403, body: 'Forbidden Origin header' },
       { label: 'matching origin reaches method routing', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
       { label: 'bracketed IPv6 loopback host/origin', req: port => ({ hostHeader: `[::1]:${port}`, origin: `http://[::1]:${port}` }), status: 405, body: methodNotAllowedBody },
+      { label: 'matching origin with a trailing slash', req: port => ({ hostHeader: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}/` }), status: 405, body: methodNotAllowedBody },
       { label: 'POST outside /mcp', req: port => ({ method: 'POST', path: '/not-mcp', hostHeader: `127.0.0.1:${port}` }), status: 404, body: 'Not found' },
       { label: 'canonicalized /mcp query string', req: port => ({ path: '/mcp?trace=1', hostHeader: `127.0.0.1:${port}` }), status: 405, body: methodNotAllowedBody },
     ])('enforces routing and header policy for $label', async ({ req, status, body }) => {
@@ -389,6 +390,19 @@ describe('mcp http transport hardening', () => {
       const response = await sendRequest(port, req(port));
       expect(response.statusCode).toBe(status);
       expect(typeof body === 'string' ? response.body : JSON.parse(response.body)).toEqual(body);
+    });
+
+    it('rejects Host and Origin values that carry more than an authority', async () => {
+      const { port } = await startServer();
+      const loopback = `127.0.0.1:${port}`;
+      for (const hostHeader of [`evil.example@${loopback}`, `${loopback}/`, `${loopback}/evil`, `${loopback}?evil`, `${loopback}#evil`, `${loopback}\\evil`]) {
+        const { statusCode, body } = await sendRequest(port, { hostHeader });
+        expect({ statusCode, body }, hostHeader).toEqual({ statusCode: 400, body: 'Invalid Host header' });
+      }
+      for (const origin of ['', `http://evil.example@${loopback}`, `http://${loopback}/path`, `http://${loopback}?x=1`, `http://${loopback}#x`]) {
+        const { statusCode, body } = await sendRequest(port, { hostHeader: loopback, origin });
+        expect({ statusCode, body }, origin).toEqual({ statusCode: 400, body: 'Invalid Origin header' });
+      }
     });
 
     it.each(['0.0.0.0', '::'])('keeps wildcard listener %s restricted to loopback hosts', async host => {

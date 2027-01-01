@@ -23,7 +23,6 @@ import { domainToASCII } from 'node:url';
 
 import { testDebug } from '@/utils/log';
 import { timingSafeTokenEqual, validateAuthToken } from '@/utils/authToken';
-import { isHttpUrl } from '@/utils/url/httpUrl';
 
 import { createMcpHandler, isInitializeRequest, isJSONRPCRequest, isLegacyRequest, STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server';
 import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
@@ -336,7 +335,7 @@ function validateRequest(httpServer: http.Server, req: http.IncomingMessage, aut
     return reject(400, 'Invalid Host header', 'reject request with invalid host header: %o', hostHeader);
   if (!allowedHosts.has(host.hostname))
     return reject(403, 'Forbidden Host header', 'reject request for disallowed host %s; allowed hosts: %O', host.hostname, [...allowedHosts]);
-  if (req.headers.origin) {
+  if (req.headers.origin !== undefined) {
     const origin = parseOriginAuthority(req.headers.origin);
     if (!origin)
       return reject(400, 'Invalid Origin header', 'reject request with invalid origin header: %o', req.headers.origin);
@@ -359,13 +358,13 @@ function validateRequest(httpServer: http.Server, req: http.IncomingMessage, aut
 }
 
 export function parseAuthority(authority: string): { hostname: string, authority: string, scheme: 'http' } | undefined {
-  const parsed = parseOriginAuthority(`http://${authority}`);
+  const parsed = authority.endsWith('/') ? undefined : parseOriginAuthority(`http://${authority}`);
   return parsed && { ...parsed, scheme: 'http' };
 }
 
 function parseOriginAuthority(origin: string): { hostname: string, authority: string, scheme: 'http' | 'https' } | undefined {
-  const url = URL.parse(origin);
-  if (!url || !isHttpUrl(url))
+  const url = /^https?:\/\/[^\s/?#@\\]+\/?$/i.test(origin) ? URL.parse(origin) : undefined;
+  if (!url)
     return;
   const hostname = normalizeHostname(url.hostname);
   const normalizedHost = hostname.includes(':') ? `[${hostname}]` : hostname;
