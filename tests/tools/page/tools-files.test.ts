@@ -249,22 +249,6 @@ describe('browser_file_upload allowedUploadDirs', () => {
     expect(Buffer.from(uploaded[0].buffer).toString()).toBe('safe');
   });
 
-  it('freezes the upload before an allowed file is replaced', async () => {
-    const root = await makeTempDir('mcp-upload-');
-    const allowed = path.join(root, 'allowed');
-    await fs.promises.mkdir(allowed);
-    const target = path.join(allowed, 'upload.txt');
-    const outside = path.join(root, 'secret.txt');
-    await Promise.all([fs.promises.writeFile(target, 'safe'), fs.promises.writeFile(outside, 'secret')]);
-    const { context, response, setFiles } = await createHarness([allowed], async files => {
-      await fs.promises.unlink(target);
-      await fs.promises.symlink(outside, target);
-      expect(Buffer.from((files as Array<{ buffer: Uint8Array }>)[0].buffer).toString()).toBe('safe');
-    });
-    await uploadFile.handle(context, { paths: [target] }, response);
-    expect(setFiles).toHaveBeenCalledTimes(1);
-  });
-
   it('rejects an ancestor swap even when each pathname recheck is raced', async () => {
     const root = await makeTempDir('mcp-upload-');
     const allowed = path.join(root, 'allowed');

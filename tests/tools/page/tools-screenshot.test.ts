@@ -50,6 +50,7 @@ describe('Screenshot Tools', () => {
   it.each([
     { name: 'default css scale', input: {}, expected: { scale: 'css' } },
     { name: 'device scale', input: { scale: 'device' }, expected: { scale: 'device' } },
+    { name: 'full page at device scale', input: { fullPage: true, scale: 'device' }, expected: { fullPage: true, scale: 'device' } },
     { name: 'webp lossy quality', input: { type: 'webp' }, expected: { type: 'webp', quality: 90 } },
   ])('forwards $name to page.screenshot', async ({ input, expected }) => {
     await screenshotTool.handle(mockContext, screenshotTool.schema.inputSchema.parse(input), response);
@@ -97,39 +98,26 @@ describe('Screenshot Tools', () => {
         }), { numRuns: 20, examples: [['webp', true, true, new Uint8Array()]] });
   });
 
-  it('rejects empty WebP captures and removes failed files', async () => {
-    const scale = 'device';
+  it('rejects empty WebP element captures and removes failed files', async () => {
     const outputDir = await makeTempDir('mcp-screenshot-');
     const config = await resolveConfig({ outputDir });
     mockTab.context.outputFile = (name: string, exclusive: boolean) => outputFile(config, name, exclusive);
-    const emptyCapture = async (options: { path: string }) => {
+    const screenshot = vi.fn(async (options: { path: string }) => {
       await fs.writeFile(options.path, '');
       return Buffer.alloc(0);
-    };
-    for (const capture of [{}, { fullPage: true }, { element: 'Tall element', ref: 'e1' }]) {
-      for (const filename of [undefined, 'capture.webp']) {
-        const pageCapture = vi.fn(emptyCapture);
-        const elementCapture = vi.fn(emptyCapture);
-        mockPage.screenshot = pageCapture;
-        mockTab.refLocator = vi.fn().mockResolvedValue({ screenshot: elementCapture });
-        response = new Response(mockContext, 'browser_take_screenshot', {});
-        const params = screenshotTool.schema.inputSchema.parse({ type: 'webp', scale, filename, ...capture });
-        await expect(screenshotTool.handle(mockContext, params, response)).rejects.toThrow('empty webp screenshot');
-        if (capture.ref) {
-          expect(mockTab.refLocator).toHaveBeenCalledExactlyOnceWith(capture);
-          expect(elementCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scale }));
-          expect(pageCapture).not.toHaveBeenCalled();
-        } else {
-          expect(mockTab.refLocator).not.toHaveBeenCalled();
-          expect(pageCapture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scale, ...capture }));
-        }
-        expect(response.result()).not.toContain('Took the');
-        expect(response.images()).toEqual([]);
-        expect(await fs.readdir(outputDir)).toHaveLength(1);
-        await response.cleanupFilesOnError();
-        expect(await fs.readdir(outputDir)).toEqual([]);
-      }
-    }
+    });
+    mockTab.refLocator = vi.fn().mockResolvedValue({ screenshot });
+    const target = { element: 'Tall element', ref: 'e1' };
+    const params = screenshotTool.schema.inputSchema.parse({ type: 'webp', scale: 'device', ...target });
+    await expect(screenshotTool.handle(mockContext, params, response)).rejects.toThrow('empty webp screenshot');
+    expect(mockTab.refLocator).toHaveBeenCalledExactlyOnceWith(target);
+    expect(screenshot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ scale: 'device' }));
+    expect(mockPage.screenshot).not.toHaveBeenCalled();
+    expect(response.result()).not.toContain('Took the');
+    expect(response.images()).toEqual([]);
+    expect(await fs.readdir(outputDir)).toHaveLength(1);
+    await response.cleanupFilesOnError();
+    expect(await fs.readdir(outputDir)).toEqual([]);
   });
 
   it('keeps multiline descriptions and paths inside a single replay comment', async () => {

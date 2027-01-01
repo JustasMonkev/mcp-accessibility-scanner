@@ -123,10 +123,7 @@ describe('browser_install platform selection', () => {
   });
 
   it.each([
-    { platform: 'win32', native: 'X64', browser: { launchOptions: { channel: 'chrome' } }, expected: 'chrome', probe: true },
     { platform: 'win32', native: 'X86', browser: { launchOptions: { channel: 'chrome' } }, expected: 'chrome', probe: true },
-    { platform: 'darwin', native: 'Arm64', browser: { launchOptions: { channel: 'chrome' } }, expected: 'chrome', probe: false },
-    { platform: 'win32', native: 'Arm64', browser: { launchOptions: { channel: 'chromium' } }, expected: 'chromium', probe: false },
     { platform: 'win32', native: 'Arm64', browser: { browserName: 'chromium' as const }, expected: 'chromium', probe: false },
   ])('delegates installer for $platform/$native/$expected', async ({ platform: osName, native, browser, expected, probe }) => {
     Object.defineProperty(process, 'platform', { value: osName });
@@ -177,6 +174,6 @@ describe('browser_install platform selection', () => {
         expect(mocks.fork).toHaveBeenCalledExactlyOnceWith(expect.any(String), ['install', channel], expect.any(Object));
       }
       expect(mocks.execFile).toHaveBeenCalledTimes(needsProbe ? 1 : 0);
-    }), { examples: [['win32', 'Arm64', 'x64', 'chrome'], ['win32', ' X64 ', 'arm64', 'chrome-beta']] });
+    }), { examples: [['win32', 'X64', 'x64', 'chrome'], ['win32', 'Arm64', 'x64', 'chrome'], ['win32', ' X64 ', 'arm64', 'chrome-beta']] });
   });
 });

@@ -62,9 +62,15 @@ it.each([
   expect(() => contextFactory(config)).not.toThrow();
 });
 
-it('preserves a supplied context getter without applying local mobile screen restrictions', async () => {
+it.each([
+  { restriction: 'mobile screen', options: { contextOptions: mobileOptions } },
+  { restriction: 'certificate and proxy', options: {
+    launchOptions: { proxy: { server: 'http://fixture-proxy.test:3128' } },
+    contextOptions: { clientCertificates: [{ origin: 'https://fixture.test', certPath: '/fixture.crt', keyPath: '/fixture.key' }] },
+  } },
+])('preserves a supplied context getter without applying local $restriction restrictions', async ({ options }) => {
   const contextGetter = vi.fn(async () => { throw new Error('Context getter must remain lazy'); });
-  const server = await createConnection({ browser: { browserName: 'firefox', contextOptions: mobileOptions } }, contextGetter);
+  const server = await createConnection({ browser: { browserName: 'firefox', ...options } }, contextGetter);
   await server.close();
   expect(contextGetter).not.toHaveBeenCalled();
 });

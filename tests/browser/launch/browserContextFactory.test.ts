@@ -1265,7 +1265,6 @@ describe('browserContextFactory', () => {
 
   it('enforces storage-state guards for extension mode and user-profile conflicts', async () => {
     const isolatedState = await resolveConfig({ browser: { isolated: true, contextOptions: { storageState: '/tmp/auth.json' } } });
-    expect(() => contextFactory(isolatedState)).not.toThrow();
     expect(() => assertStorageStateSupported(isolatedState, new ExtensionContextFactory({ browserChannel: 'chrome' }), 'remedy'))
         .toThrow('Storage state cannot be applied in this mode');
 

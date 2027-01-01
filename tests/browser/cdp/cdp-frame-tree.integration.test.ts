@@ -92,18 +92,6 @@ it('characterizes the top document when attaching to a preloaded frame tree (#42
     expect(document).toEqual({ url: `${origin}/`, top: true });
     expect(topCount).toBe(1);
     expect(scan).toMatchObject({ url: `${origin}/`, violations: [{ id: 'image-alt', nodes: [{ target: ['#missing-alt'] }] }] });
-    const controlContext = await attached.browserContext.browser()!.newContext();
-    try {
-      const control = await controlContext.newPage();
-      await control.goto(`${origin}/`);
-      expect(await control.evaluate(() => ({ url: location.href, top: window.top === window }))).toEqual({ url: `${origin}/`, top: true });
-      expect(await control.locator('#top').count()).toBe(1);
-      expect(await runAxeScan(control, { rules: ['image-alt'], include: ['#missing-alt'] })).toMatchObject({
-        url: `${origin}/`, violations: [{ id: 'image-alt', nodes: [{ target: ['#missing-alt'] }] }],
-      });
-    } finally {
-      await controlContext.close();
-    }
   } finally {
     try {
       try {

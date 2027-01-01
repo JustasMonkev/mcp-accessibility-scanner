@@ -20,22 +20,6 @@ import { isUrlAllowedByOriginPolicy } from '@/utils/url/originPolicy';
 type OriginPolicy = Parameters<typeof isUrlAllowedByOriginPolicy>[0];
 
 describe('isUrlAllowedByOriginPolicy', () => {
-  it('compares the policy port to the effective port, independently of URL serialization', () => {
-    const protocol = fc.constantFrom('http', 'https', 'ws', 'wss');
-    fc.assert(fc.property(protocol, fc.nat(999), fc.integer({ min: 1024, max: 65535 }),
-        fc.boolean(), fc.boolean(), (scheme, label, alternate, terminalDot, useDefault) => {
-          const defaultPort = ['http', 'ws'].includes(scheme) ? 80 : 443;
-          const port = useDefault ? defaultPort : alternate;
-          const host = `site-${label}.example`;
-          const url = new URL(`${scheme}://${host}${terminalDot ? '.' : ''}:${port}/path`).href;
-          const entry = `${host}:0${port}`;
-          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(true);
-          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [host] }, url)).toBe(useDefault);
-          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry], blockedOrigins: [host] }, url)).toBe(false);
-          expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [`${host}:${useDefault ? alternate : defaultPort}`] }, url)).toBe(true);
-        }), { examples: [['https', 0, 8443, false, true], ['ws', 1, 8080, true, false]] });
-  });
-
   it.each<[string, OriginPolicy | undefined, [string, boolean][]]>([
     ['portless blocklist blocks every port/scheme/trailing-dot and leaves lookalikes', { blockedOrigins: ['evil.com'] }, [
       ['http://evil.com/', false], ['https://evil.com/path?q=1', false], ['http://evil.com:8080/', false],
@@ -103,23 +87,23 @@ describe('isUrlAllowedByOriginPolicy', () => {
       expect(isUrlAllowedByOriginPolicy(policy, url), url).toBe(allowed);
   });
 
-  it.each([
-    ['https://example.com/', 'example.com:443', true],
-    ['https://example.com:443/', 'example.com:443', true],
-    ['wss://example.com/socket', 'example.com:443', true],
-    ['http://example.com/', 'example.com:80', true],
-    ['http://example.com./', 'example.com:80', true],
-    ['http://example.com/', 'example.com:443', false],
-    ['https://example.com:8443/', 'example.com:443', false],
-    ['https://example.com/', 'example.com:0443', true],
-    ['wss://example.com/socket', 'example.com:00443', true],
-    ['http://example.com/', 'example.com:080', true],
-    ['http://example.com:8080/', 'example.com:08080', true],
-    ['http://example.com:9090/', 'example.com:08080', false],
-    ['http://example.com/', 'example.com:0443', false],
-  ] as const)('explicit/zero-padded port %s with %s -> matched=%s', (url, entry, matched) => {
-    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [entry] }, url)).toBe(!matched);
-    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(matched);
+  it('compares the policy port to the effective port, independently of URL serialization', () => {
+    const protocol = fc.constantFrom('http', 'https', 'ws', 'wss');
+    fc.assert(fc.property(protocol, fc.nat(999), fc.integer({ min: 1024, max: 65535 }),
+        fc.boolean(), fc.boolean(), fc.constantFrom('', '0', '00'), (scheme, label, alternate, terminalDot, useDefault, padding) => {
+          const defaultPort = ['http', 'ws'].includes(scheme) ? 80 : 443;
+          const port = useDefault ? defaultPort : alternate;
+          const host = `site-${label}.example`;
+          const url = new URL(`${scheme}://${host}${terminalDot ? '.' : ''}:${port}/path`).href;
+          const entry = `${host}:${padding}${port}`;
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(true);
+          expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [entry] }, url)).toBe(false);
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [`${host}:${padding}${useDefault ? alternate : defaultPort}`] }, url)).toBe(false);
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [`${host}:${padding}${defaultPort === 80 ? 443 : 80}`] }, url)).toBe(false);
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [host] }, url)).toBe(useDefault);
+          expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry], blockedOrigins: [host] }, url)).toBe(false);
+          expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [`${host}:${padding}${useDefault ? alternate : defaultPort}`] }, url)).toBe(true);
+        }), { examples: [['https', 0, 8443, false, true, '00'], ['ws', 1, 8080, true, false, '0'], ['http', 2, 8443, false, true, '']] });
   });
 
   it.each([

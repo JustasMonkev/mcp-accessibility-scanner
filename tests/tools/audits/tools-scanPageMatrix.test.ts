@@ -119,10 +119,13 @@ describe('scan_page_matrix tool', () => {
       } else {
         expect(observed.diffFromBaseline).toBeNull();
         expect(observed.targetChangesFromBaseline).toBeNull();
-        if (before.path === after.path && !before.partial && !after.partial && uncertainRules.length)
-          expect(response.result()).toContain(`n/a (incomplete checks: ${uncertainRules.join(', ')})`);
+        if (before.path === after.path) {
+          const reasons = [...(before.partial || after.partial ? ['coverage differs'] : []), ...(uncertainRules.length ? [`incomplete checks: ${uncertainRules.join(', ')}`] : [])];
+          expect(response.result()).toContain(`n/a (${reasons.join('; ')})`);
+        }
       }
-      expect(response.structuredContent()).toMatchObject({ variants: [{}, {
+      expect(response.structuredContent()).toMatchObject({ variants: [before.partial ? { newViolationIds: null, changedTargetRuleIds: null } : {}, {
+        unscannedFrames: after.partial ? ['https://frames.test/child'] : [],
         comparisonIncompleteRuleIds: uncertainRules,
         newViolationIds: observed.diffFromBaseline?.newViolationIds ?? null,
         resolvedViolationIds: observed.diffFromBaseline?.resolvedViolationIds ?? null,
@@ -540,20 +543,6 @@ describe('scan_page_matrix tool', () => {
       newViolationIds: null, resolvedViolationIds: null, changedRuleIds: null,
     }] });
     expect(response.result()).toContain('n/a (coverage differs; incomplete checks: image-alt, label)');
-  });
-
-  it('reports no delta on a complete variant when the baseline is the incomplete one', async () => {
-    vi.spyOn(axe, 'runAxeScan')
-        .mockResolvedValueOnce({ ...createAxeResult('https://example.com/page', ['color-contrast']), unscannedFrames: ['https://widget.example/'] })
-        .mockResolvedValueOnce(createAxeResult('https://example.com/page', ['color-contrast']));
-
-    const { response, report } = await runMatrix({ variants: [{ name: 'baseline' }, { name: 'mobile', viewport: { width: 375, height: 812 } }], includeIncomplete: false });
-    expect([report.variants[0].targetChangesFromBaseline, report.variants[1].targetChangesFromBaseline, report.variants[0].diffFromBaseline, report.variants[1].diffFromBaseline])
-        .toEqual([null, null, null, null]);
-    expect(report.variants[1].unscannedFrames).toEqual([]);
-    expect(response.structuredContent()).toHaveProperty('variants.1.newViolationIds', null);
-    expect(response.result()).not.toContain('partial scan');
-    expect(response.result()).toContain('n/a (coverage differs)');
   });
 
   it('runs default baseline-first matrix and custom variants with applied media/zoom metadata', async () => {

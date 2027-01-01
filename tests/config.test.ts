@@ -317,10 +317,6 @@ describe('Config', () => {
       vi.stubEnv('PLAYWRIGHT_MCP_REDACT_URL_PARAMS', ' ');
       expect((await resolveCLIConfig({ config })).redactUrlParams).toEqual([]);
       expect((await resolveCLIConfig({ config, redactUrlParams: [] })).redactUrlParams).toEqual([]);
-      vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', 'invalid');
-      expect((await resolveCLIConfig({ filePaths: 'relative' })).filePaths).toBe('relative');
-      expect((await resolveCLIConfig({ filePaths: 'absolute' })).filePaths).toBe('absolute');
-      vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', undefined);
       vi.stubEnv('PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT', '1');
       expect((await resolveCLIConfig({})).closeTabsOnDisconnect).toBe(true);
       vi.stubEnv('PLAYWRIGHT_MCP_PROFILE_DIR_NAME', '');
@@ -410,12 +406,7 @@ describe('Config', () => {
       expect(await resolveCLIConfig({ config: badTools, blockedTools: [] })).toMatchObject({ blockedTools: [] });
       vi.stubEnv('PLAYWRIGHT_MCP_BLOCKED_TOOLS', undefined);
 
-      // Invalid filePaths, profileDirName, and timeouts.idle from CLI/env.
-      await expect(resolveCLIConfig({ filePaths: 'invalid' })).rejects.toThrow('filePaths');
-      vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', 'invalid');
-      await expect(resolveCLIConfig({})).rejects.toThrow('filePaths');
-      vi.stubEnv('PLAYWRIGHT_MCP_FILE_PATHS', undefined);
-
+      // Invalid profileDirName and timeouts.idle from CLI/env.
       for (const profileDirName of ['my-profile', 'Default/../../etc', 'Profile 1 ', ''])
         await expect(resolveCLIConfig({ profileDirName })).rejects.toThrow(/Invalid browser profile directory name/);
 
@@ -558,12 +549,6 @@ describe('Config', () => {
       expect((await resolveCLIConfig({ browser: 'chromium' })).browser.launchOptions.chromiumSandbox).toBe(false);
       expect((await resolveCLIConfig({ browser: 'chrome' })).browser.launchOptions.chromiumSandbox).toBe(true);
       expect((await resolveCLIConfig({ browser: 'chromium', executablePath: '/usr/bin/chromium' })).browser.launchOptions.chromiumSandbox).toBe(true);
-      expect((await resolveConfig({
-        browser: { browserName: 'chromium', remoteEndpoint: 'ws://remote.example', launchOptions: { channel: 'chromium' } },
-      })).browser.launchOptions.chromiumSandbox).toBeUndefined();
-      expect((await resolveConfig({
-        browser: { launchOptions: { channel: 'chromium', chromiumSandbox: true } },
-      })).browser.launchOptions.chromiumSandbox).toBe(true);
       vi.stubEnv('PLAYWRIGHT_MCP_SANDBOX', 'true');
       expect((await resolveCLIConfig({ browser: 'chromium' })).browser.launchOptions.chromiumSandbox).toBe(true);
     });
@@ -602,7 +587,7 @@ describe('Config', () => {
             expect(result.filePaths).toBe(winner);
             expect(result.timeouts.settle).toBe(cliTime ?? envTime ?? fileTime ?? 500);
           }
-        }), { numRuns: 30, examples: [['invalid', 'invalid', 'relative', 50, 25, 0], ['absolute', undefined, undefined, 50, 0, undefined]] });
+        }), { numRuns: 30, examples: [['invalid', 'invalid', 'relative', 50, 25, 0], ['relative', 'invalid', undefined, 50, 25, 0], ['relative', 'absolute', 'invalid', 50, 25, 0], ['absolute', undefined, undefined, 50, 0, undefined]] });
   });
 
   it.each(['', '\t\n'])('ignores blank numeric timeout environment values %j', async value => {

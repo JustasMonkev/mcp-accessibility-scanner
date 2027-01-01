@@ -174,22 +174,19 @@ describe('audit_site scan results and report', () => {
     }), { examples: [[['<div data-x="ptf94o9axe7"></div>', '<div data-x="it56vl3te8"></div>'], 1]] });
   });
 
-  it('reports identical pattern grouping regardless of crawl order and flags capped pattern counts', async () => {
-    const nodeByPath: Record<string, string> = { '/a': '<p>aa bb cc</p>', '/b': '<p>aa bb dd</p>', '/c': '<p>aa ee dd</p>' };
-    const summaries = [];
-    for (const order of [['/a', '/b', '/c'], ['/b', '/a', '/c']]) {
-      vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
-        const html = nodeByPath[new URL(page.url()).pathname];
-        return createAxeResult(page.url(), html ? [createViolation('color-contrast', html, [new URL(page.url()).pathname])] : []);
-      });
-      const { report } = await runReport({ 'https://example.com/': order.map(path => `https://example.com${path}`) }, { maxPages: 4, maxDepth: 1 });
-      expect(report.pages.map((page: { url: string }) => new URL(page.url).pathname)).toEqual(['/', ...order]);
-      const { similarPatterns, similarPatternsCapped, sampleNodes } = report.summary.violations[0];
-      summaries.push({ similarPatterns, similarPatternsCapped, samples: sampleNodes.map((node: { html: string }) => node.html) });
-      writeFileSpy = resetAuditSiteMocks();
-    }
-    expect(summaries[0]).toEqual(summaries[1]);
-    expect(summaries[0]).toMatchObject({ similarPatterns: 2, similarPatternsCapped: false });
+  it('groups patterns across pages independently of crawl order and flags capped pattern counts', async () => {
+    const nodeByPath: Record<string, string> = { '/b': '<p>aa bb dd</p>', '/a': '<p>aa bb cc</p>', '/c': '<p>aa ee dd</p>' };
+    vi.spyOn(axe, 'runAxeScan').mockImplementation(async page => {
+      const html = nodeByPath[new URL(page.url()).pathname];
+      return createAxeResult(page.url(), html ? [createViolation('color-contrast', html, [new URL(page.url()).pathname])] : []);
+    });
+    const { report } = await runReport({ 'https://example.com/': Object.keys(nodeByPath).map(path => `https://example.com${path}`) }, { maxPages: 4, maxDepth: 1 });
+    expect(report.pages.map((page: { url: string }) => new URL(page.url).pathname)).toEqual(['/', '/b', '/a', '/c']);
+    expect(report.summary.violations[0]).toMatchObject({
+      similarPatterns: 2, similarPatternsCapped: false,
+      sampleNodes: ['/a', '/c', '/b'].map(path => ({ html: nodeByPath[path] })),
+    });
+    writeFileSpy = resetAuditSiteMocks();
 
     // Samples across distinct similar patterns
     const priceNodes = ['a', 'b', 'c', 'd'].map(id => createViolation('color-contrast', `<span id="price-${id}" class="price">$10</span>`, [`#price-${id}`]).nodes[0]);
