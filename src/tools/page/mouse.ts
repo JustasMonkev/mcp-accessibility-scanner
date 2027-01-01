@@ -62,16 +62,31 @@ export default [
     handle: async (tab, params, response) => {
       response.setIncludeSnapshot();
       response.addCode(`// Drag mouse from (${params.startX}, ${params.startY}) to (${params.endX}, ${params.endY})`);
-      response.addCode(`await page.mouse.move(${params.startX}, ${params.startY});`);
-      response.addCode(`await page.mouse.down();`);
-      response.addCode(`await page.mouse.move(${params.endX}, ${params.endY});`);
-      response.addCode(`await page.mouse.up();`);
+      const { mouse } = tab.page;
+      let pressed = false;
+      let dragged = false;
+      let callerStoppedWaiting = false;
+      const mustStop = () => callerStoppedWaiting || tab.modalStates().length > 0;
       await tab.waitForCompletion(async () => {
-        await tab.page.mouse.move(params.startX, params.startY);
-        await tab.page.mouse.down();
-        await tab.page.mouse.move(params.endX, params.endY);
-        await tab.page.mouse.up();
+        response.addCode(`await page.mouse.move(${params.startX}, ${params.startY});`);
+        await mouse.move(params.startX, params.startY);
+        if (mustStop())
+          return;
+        response.addCode(`await page.mouse.down();`);
+        pressed = true;
+        await mouse.down();
+        if (!mustStop()) {
+          response.addCode(`await page.mouse.move(${params.endX}, ${params.endY});`);
+          dragged = true;
+          await mouse.move(params.endX, params.endY);
+        }
+        await mouse.up();
       });
+      callerStoppedWaiting = true;
+      if (pressed)
+        response.addCode(`await page.mouse.up();`);
+      if (!dragged)
+        response.addResult('Drag stopped because a modal opened; the pointer did not reach the end point. Handle the modal, then retry the drag.');
     },
   }),
 ];
