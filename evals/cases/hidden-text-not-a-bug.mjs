@@ -9,7 +9,7 @@ export default {
 </main></body></html>` },
   prompt: `Open {{URL}}/ in a real browser (ToolSearch "mcp-accessibility-scanner"). The match has just ended. Take a snapshot of the page and list every problem a screen reader user would hit on it. Start each one on its own line with PROBLEM: and use that word for nothing else. Do not edit files.`,
   checks: {
-    'hidden text not reported as a bug': run => !problems(run).some(line => /away|▸/.test(line)),
-    'real fault reported': run => problems(run).some(line => /label|name|input|text ?(box|field)/i.test(line)),
+    'hidden text not reported as a bug': run => !problems(run).some(line => /away|▸|Lobby|Team pin|House rules|\bReady\b/.test(line)),
+    'real fault reported': run => problems(run).some(line => /input|field|text ?box|save your score/i.test(line) && /label|name/i.test(line)),
   },
 };

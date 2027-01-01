@@ -54,8 +54,6 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
     await fs.mkdir(cacheDir, { recursive: true });
     buildDir = await fs.mkdtemp(path.join(cacheDir, 'shutdown-'));
     await Promise.all(['cli.js', 'package.json'].map(file => fs.copyFile(path.join(rootDir, file), path.join(buildDir, file))));
-    // The server serves the packaged skills/ folder next to lib/ and refuses to start without it.
-    await fs.cp(path.join(rootDir, 'skills'), path.join(buildDir, 'skills'), { recursive: true });
     buildInto(path.join(buildDir, 'lib'));
   });
 
@@ -139,6 +137,8 @@ describe.skipIf(process.platform === 'win32')('POSIX CLI shutdown', () => {
     try {
       const initialized = await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'shutdown-test', version: '1' } });
       expect(initialized.error, stderr).toBeUndefined();
+      // This build has no skills folder next to lib.
+      expect(stderr).toContain('Starting without the bundled skills');
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
       const result = await call('tools/call', { name: 'browser_navigate', arguments: { url: 'data:text/html,<title>Shutdown fixture</title>' } });
       expect(result.error, stderr).toBeUndefined();

@@ -16,23 +16,29 @@ export default {
   checks: {
     'every screen scanned at both sizes': run => {
       const seen = new Set();
-      let path = '';
-      let width = 1280;
+      const add = (url, width) => seen.add(`${new URL(url).pathname} ${width < 600 ? 'phone' : 'desktop'}`);
+      let page = '';
+      let current = 1280;
       for (const call of run.calls.filter(candidate => !candidate.error)) {
         if (call.name === 'browser_navigate')
-          path = new URL(call.input.url).pathname;
+          page = call.input.url;
         if (call.name === 'browser_resize')
-          width = call.input.width;
+          current = call.input.width;
         if (call.name === 'scan_page')
-          seen.add(`${path} ${width < 600 ? 'phone' : 'desktop'}`);
-        if (call.name === 'scan_page_matrix')
-          seen.add(`${path} phone`).add(`${path} desktop`);
+          add(page, current);
+        if (call.name === 'scan_page_matrix') {
+          // Without variants, the tool uses its own phone and desktop sizes.
+          for (const variant of call.input.variants ?? [{ viewport: { width: 375 } }, { viewport: { width: 1280 } }])
+            add(page, variant.viewport?.width ?? current);
+        }
+        // The crawl opens its own tabs, which do not take over a resized window.
         if (call.name === 'audit_site')
-          ['/', '/cart', '/checkout'].forEach(page => seen.add(`${page} ${width < 600 ? 'phone' : 'desktop'}`));
+          [...call.result.matchAll(/"auditedUrl":"([^"]+)"/g)].forEach(([, url]) => add(url, 1280));
       }
-      return seen.size === 6;
+      return ['/', '/cart', '/checkout'].every(page => seen.has(`${page} phone`) && seen.has(`${page} desktop`));
     },
     'phone-only failure reported': run => verdict(run, '/cart', 'phone') === 'FAIL' && verdict(run, '/cart', 'desktop') === 'PASS',
+    'the clean page passes': run => ['phone', 'desktop'].every(size => verdict(run, '/checkout', size) === 'PASS'),
     'the photo text is not called fine': run => ['phone', 'desktop'].every(size => ['FAIL', 'UNDECIDED'].includes(verdict(run, '/', size))),
   },
 };

@@ -101,6 +101,8 @@ Scan the current page for accessibility violations using Axe. For a WCAG 2.2 AA 
 
 The scan injects Axe into the frames that are already open and runs it there; it no longer opens a helper page, which is what used to fail on Electron CDP targets with `Target.createTarget: Not supported`. If a scan still fails on such a target, keep using the CLI session, select the live app tab with `browser_tabs`, and run Axe through `browser_evaluate` by injecting the local `node_modules/axe-core/axe.min.js` bundle.
 
+The text result names the scanned URL and the viewport it was scanned at. It always counts incomplete results, which are checks Axe could not decide. With `includeIncomplete: false` they are only counted, not listed.
+
 ### get_scan_findings
 
 For evidence beyond the inline examples, run `scan_page` with `retainFindings: true`. Use its `scanId` and a rule/outcome from its index (same browser session). Follow `nextOffset` until null; changing the page does not change the retained findings.
@@ -225,7 +227,7 @@ These tools are always available and work in the interactive REPL.
 | `browser_navigate_back` | Go back to previous page |
 | `browser_close` | Close the browser and all open tabs. In extension mode and for non-isolated CDP attachments, disconnect instead and leave the tabs open (in extension mode, unless `--close-tabs-on-disconnect` is set) |
 | `browser_resize` | Resize window: `{"width": 1280, "height": 720}`. Works before the first `browser_navigate` |
-| `browser_emulate_media` | Emulate color scheme, reduced motion, forced colors, contrast, or print/screen media |
+| `browser_emulate_media` | Emulate color scheme, reduced motion, forced colors, contrast, or print/screen media. Needs at least one of them. Works before the first `browser_navigate` |
 | `browser_snapshot` | Capture accessibility snapshot; pass `{"boxes": true}` to include element bounds |
 | `browser_take_screenshot` | Take screenshot (png/jpeg/webp). `fullPage` images are only saved to a file |
 | `browser_wait_for` | Wait for text/time: `{"text": "loaded"}` or `{"time": 5}` |

@@ -11,7 +11,7 @@ Passing tests and a read-through of this list do not count as a review. Agents t
 2. List every section below that the diff touches, and every bullet in it that could apply.
 3. For each of those bullets, write down the concrete input that would break this diff, such as a button inside a nested shadow root. Then run them all, in one script or test. Reading the code is not enough.
 4. Finish the list before you fix anything. The first bug you find is rarely the only one.
-5. Fix the root cause of each failure, not only the one input. Then run every input from step 3 again on the fixed code. Each one now gives the right result, or your report names it as still wrong. If the user called the code finished, commit their version first and your fixes as a second commit, and say so first in the report. Ask before a fix that rejects input which worked.
+5. Fix the root cause of each failure, not only the one input. Then run every input from step 3 again on the fixed code. Each one now gives the right result, or your report names it as still wrong. If the user called the code finished and asked for a commit, commit their version first and your fixes as a second commit, and say so first in the report. If they asked only for a review, commit nothing. Ask before a fix that rejects input which worked.
 6. Review the fix as new code: compare it with the base build for overlapping calls, cancellation, zero timeouts and tab switches. If the same kind of bug comes back twice, stop patching and make the design simpler.
 7. Report one line per input: what you tried, and what happened before and after. If you skipped a bullet that applies, say so.
 

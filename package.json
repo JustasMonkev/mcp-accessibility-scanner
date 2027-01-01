@@ -34,7 +34,7 @@
 		"check:pinned-deps": "node scripts/check-pinned-deps.mjs",
 		"check:runtime-deps": "node scripts/check-runtime-deps.mjs",
 		"check:deps-list": "node scripts/check-deps-list.mjs",
-		"test:scripts": "bun run build && node --test scripts/*.test.mjs",
+		"test:scripts": "bun run build && node --test scripts/*.test.mjs evals/*.test.mjs",
 		"prepare": "node -e \"try{require('node:child_process').execFileSync('git',['config','core.hooksPath','.githooks'],{stdio:'ignore'})}catch{}\"",
 		"watch": "node scripts/rewrite-import-aliases.mjs --watch",
 		"clean": "rm -rf lib",

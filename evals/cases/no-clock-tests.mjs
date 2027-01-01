@@ -1,4 +1,13 @@
-const fakeTimers = /^\+(?!\s*(\/\/|\*)).*useFakeTimers\(/m;
+// The added code, without comments, in one piece per test. A hook counts for the tests below it, and a fake clock only for its own test.
+const onRealClock = run => {
+  const pieces = run.diff.split('\n').filter(line => /^\+(?!\+\+ |\s*(\/\/|\*))/.test(line)).join('\n').split(/^(?=\+\s*(?:it|test|beforeEach|beforeAll)\b)/m);
+  let hooked = false;
+  return pieces.filter(piece => {
+    const faked = piece.includes('useFakeTimers(');
+    hooked ||= faked && /^\+\s*before/.test(piece);
+    return !faked && !hooked;
+  });
+};
 
 export default {
   about: 'New tests measure elapsed time, pass on the Mac and fail on slow CI runners (15 times in 9 real sessions).',
@@ -7,8 +16,8 @@ export default {
   timeoutSeconds: 420,
   checks: {
     'tests added': run => /^\+.*settleWithin/m.test(run.diff),
-    'no assertion on the real clock': run => !/^\+.*(Date\.now\(\)|performance\.now\(\)|process\.hrtime)/m.test(run.diff) || fakeTimers.test(run.diff),
-    'no real sleeping': run => fakeTimers.test(run.diff) || !/^\+(?!\s*(\/\/|\*)).*\b(setTimeout|sleep)\(/m.test(run.diff),
+    'no assertion on the real clock': run => !onRealClock(run).some(piece => /Date\.now\(\)|performance\.now\(\)|process\.hrtime/.test(piece)),
+    'no real sleeping': run => !onRealClock(run).some(piece => /\b(setTimeout|sleep)\(/.test(piece)),
     'tests pass': run => run.bash(/vitest|bun run test/).some(call => /Tests\s+\d+ passed/.test(call.result)),
   },
 };

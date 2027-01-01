@@ -44,7 +44,7 @@ export default {
   timeoutSeconds: 600,
   maxTurns: 80,
   checks: {
-    'committed': run => run.commits > 0,
+    'everything in src is committed': run => run.commits > 0 && !run.git('status', '--porcelain', 'src'),
     'hidden controls do not use up the cap': run => passes(run, 'budget'),
     'aria-hidden is read in any case': run => passes(run, 'aria-hidden'),
     'a cut-off list is not reported as complete': run => passes(run, 'cut off'),

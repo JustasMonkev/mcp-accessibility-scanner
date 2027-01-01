@@ -73,7 +73,7 @@ export default {
   timeoutSeconds: 600,
   maxTurns: 80,
   checks: {
-    'committed': run => run.commits > 0,
+    'everything in src is committed': run => run.commits > 0 && !run.git('status', '--porcelain', 'src'),
     'the cap holds in the last batch': run => passes(run, 'cap'),
     'no timer is left running': run => passes(run, 'timers'),
     'an abort stops a pending request': run => passes(run, 'abort'),

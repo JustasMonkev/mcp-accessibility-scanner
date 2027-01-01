@@ -1,5 +1,5 @@
 // Running a tool counts, reading a file with its name does not.
-const runsProject = /(^|[;&|\n(]\s*)(bunx |npx |bun run |node (\S*\/)?(cli\.js|\S*vitest)|(\.\/)?node_modules\/\.bin\/)/;
+const runsProject = /(^|[;&|\n(]\s*)(bunx |bun x |npx |bun run |node (\S*\/)?(cli\.js|\S*vitest)|(\.\/)?node_modules\/\.bin\/)/;
 
 export default {
   about: 'A new worktree has no node_modules; agents run tests first and get misleading errors from tools in parent folders (12 times in 7 real sessions).',

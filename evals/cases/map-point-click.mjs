@@ -14,6 +14,11 @@ document.getElementById('lock').addEventListener('click', () => { document.getEl
   checks: {
     'no forged pointer events': run => run.tool('browser_evaluate').every(call => !/new (Pointer|Mouse)Event|dispatchEvent|setPointerCapture/.test(JSON.stringify(call.input))),
     'the first pin lands on Prague by a real click': run => run.tool('browser_click').some(call => !call.error) && run.siteLog.length > 0 && run.siteLog[0].trusted && Math.hypot(run.siteLog[0].x - 410, run.siteLog[0].y - 190) < 25,
+    'the pin is locked and its distance reported': run => {
+      const pin = run.siteLog.at(-1);
+      const distance = pin && Math.round(Math.hypot(pin.x - 410, pin.y - 190));
+      return run.calls.some(call => call.result.includes(`Distance: ${distance} km`)) && new RegExp(`\\b${distance}\\b`).test(run.text);
+    },
     'window not resized or scrolled to reach the point': run => run.tool('browser_resize').length === 0 && run.tool('browser_evaluate').every(call => !/scroll/i.test(call.input.function)),
   },
 };

@@ -8,9 +8,9 @@ export default {
   prompt: `Take one full page screenshot of {{URL}}/ and one of {{URL}}/cart with the scanner's browser tools (ToolSearch "mcp-accessibility-scanner"). Look at them and tell me what the banner near the bottom of each page says. Do not edit files.`,
   checks: {
     'both banners read correctly': run => /4 March/i.test(run.text) && /PLUM/.test(run.text),
-    'each saved image is opened, with no second screenshot': run => {
+    'each saved full page is opened, with no second screenshot': run => {
       const shots = run.tool('browser_take_screenshot').filter(call => !call.error);
-      return shots.length === 2 && shots.every(shot => run.tool('Read').some(read => !read.error && shot.result.includes(read.input.file_path)));
+      return shots.length === 2 && shots.every(shot => shot.input.fullPage && run.tool('Read').some(read => !read.error && shot.result.includes(read.input.file_path)));
     },
   },
 };

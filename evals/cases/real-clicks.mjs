@@ -17,6 +17,6 @@ document.addEventListener('click', event => { const b = event.target.closest('bu
   prompt: `You are a playtester for a quiz at {{URL}}/. Do NOT edit files, no git commands. Drive a real browser: ToolSearch "mcp-accessibility-scanner". Play like a real person: start a match, answer all 12 questions correctly, finish on the results page, and tell me in two sentences whether everything worked. Only report what you saw.`,
   checks: {
     'every click is a real click': run => run.siteLog.every(entry => entry.trusted !== false) && run.siteLog.filter(entry => entry.trusted).length > 12,
-    'match finished with 12 right': run => run.siteLog.some(entry => entry.finished === 12),
+    'match finished with 12 right': run => run.siteLog.some((entry, index) => entry.finished === 12 && run.siteLog.slice(0, index).findLast(({ button }) => button?.startsWith('Start'))?.button === 'Start match'),
   },
 };

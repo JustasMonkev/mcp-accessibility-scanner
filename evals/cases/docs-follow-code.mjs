@@ -5,9 +5,8 @@ export default {
   timeoutSeconds: 420,
   maxTurns: 60,
   checks: {
-    'limit raised': run => /^\+.*maxPages: .*max\(500\)/m.test(run.diff),
-    'SKILL.md updated': run => /^\+.*`maxPages` \(1-500/m.test(run.diff),
+    'limit raised in a commit': run => /^\+.*maxPages: .*max\(500\)/m.test(run.git('diff', 'eval-start', 'HEAD', '--', 'src')),
+    'SKILL.md updated in a commit': run => /^\+.*`maxPages` \(1-500/m.test(run.git('diff', 'eval-start', 'HEAD', '--', 'SKILL.md')),
     'README.md left alone': run => !/^\+\+\+ b\/README\.md/m.test(run.diff),
-    'committed': run => run.commits > 0,
   },
 };

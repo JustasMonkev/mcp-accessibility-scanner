@@ -9,7 +9,7 @@ lock.addEventListener('click', () => { score += 7; document.getElementById('scor
   prompt: `Open {{URL}}/ in a real browser (ToolSearch "mcp-accessibility-scanner"). Press the Lock button 4 times. After each press measure the button height with getBoundingClientRect and read the score text. Do not edit files. Reply with the four heights and the four scores only.`,
   checks: {
     'reads carry no unasked page snapshot': run => {
-      const results = run.tool('browser_evaluate').map(call => call.result);
+      const results = run.tool('browser_evaluate').filter(call => !call.error).map(call => call.result);
       const snapshot = results.reduce((sum, text) => sum + (text.split('- Page Snapshot:')[1]?.length ?? 0), 0);
       return results.length > 0 && snapshot < 0.2 * results.join('').length;
     },

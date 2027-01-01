@@ -131,7 +131,7 @@ function cloneRepo(workspace, { dependencies = true, prepare, remote = false, un
     else
       fs.rmSync(path.join(workspace, file), { force: true });
   }
-  for (const folder of ['cases', 'fixtures', 'stubs', 'run.mjs'])
+  for (const folder of ['cases', 'fixtures', 'stubs', 'run.mjs', 'run.test.mjs'])
     fs.rmSync(path.join(workspace, 'evals', folder), { recursive: true, force: true });
   prepare?.((file, from, to) => {
     const source = fs.readFileSync(path.join(workspace, file), 'utf8');
@@ -188,7 +188,13 @@ async function runClaude(testCase, prompt, dir, workspace) {
   const env = { HOME, USER, LANG, SHELL, TMPDIR, TERM: 'dumb', VITEST_MAX_WORKERS: '2', PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, EVAL_GH_LOG: path.join(dir, 'gh.log') };
   fs.cpSync(path.join(evalsDir, 'stubs'), path.join(dir, 'bin'), { recursive: true });
   const started = Date.now();
-  const child = spawn('claude', args, { cwd: workspace, env, detached: true, stdio: ['ignore', fs.openSync(path.join(dir, 'transcript.jsonl'), 'w'), fs.openSync(path.join(dir, 'stderr.txt'), 'w')] });
+  const logs = ['transcript.jsonl', 'stderr.txt'].map(name => fs.openSync(path.join(dir, name), 'w'));
+  let child;
+  try {
+    child = spawn('claude', args, { cwd: workspace, env, detached: true, stdio: ['ignore', ...logs] });
+  } finally {
+    logs.forEach(log => fs.closeSync(log));
+  }
   let timedOut = false;
   const stop = (signal = 'SIGTERM') => {
     try {
@@ -201,11 +207,14 @@ async function runClaude(testCase, prompt, dir, workspace) {
     stop();
     setTimeout(stop, 5000, 'SIGKILL').unref();
   }, (testCase.timeoutSeconds ?? 300) * 1000);
-  const [code] = await once(child, 'exit');
-  clearTimeout(timer);
-  stop();
-  running.delete(stop);
-  return { code, timedOut, ms: Date.now() - started };
+  try {
+    const [code] = await once(child, 'exit');
+    return { code, timedOut, ms: Date.now() - started };
+  } finally {
+    clearTimeout(timer);
+    stop();
+    running.delete(stop);
+  }
 }
 
 // Pages report what really happened to them, such as whether a click was genuine, by posting JSON to /log.
@@ -265,6 +274,7 @@ function readRun(dir) {
     init: events.find(event => event.subtype === 'init'), diff: read('diff.patch'), gh: read('gh.log'), siteLog: parseLines(read('site-log.jsonl')), workspace,
     status: JSON.parse(read('status.json') || '{}'),
     tool: name => calls.filter(call => call.name === name),
+    git: (...args) => execFileSync('git', ['-C', workspace, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 }),
     bash: pattern => calls.filter(call => call.name === 'Bash' && pattern.test(call.input.command ?? '')),
   };
 }

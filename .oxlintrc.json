@@ -368,7 +368,8 @@
     },
     {
       "files": [
-        "scripts/*.test.mjs"
+        "scripts/*.test.mjs",
+        "evals/*.test.mjs"
       ],
       "rules": {
         "typescript/no-floating-promises": [

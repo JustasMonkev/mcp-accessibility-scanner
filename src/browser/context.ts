@@ -370,6 +370,7 @@ export class Context {
         if (this._openingTab === opening)
           this._openingTab = undefined;
       }
+      signal?.throwIfAborted();
     }
     return this.currentTabOrDie();
   }

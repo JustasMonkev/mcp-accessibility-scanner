@@ -42,11 +42,14 @@ A case is one file in `evals/cases/`.
 - `site`: pages to serve. The session gets the MCP server and the published skills. It has no sandbox, so it gets no shell and cannot write files.
 - `repo`: a private clone of the tested checkout. The session gets its rules and an OS sandbox. `prepare` plants a change, `untracked` adds files, and `remote: true` gives it a local `origin` to push to.
 - `prompt`: what the user says. Use `{{URL}}` for the site. Do not hint at the mistake.
-- `checks`: named functions that return true when the session did it right. Check what happened, not how it was worded.
+- `checks`: named functions that return true when the session did it right. Check what happened, not how it was worded. When the prompt asks for a commit, look at the commit (`run.git`), not at the files left behind.
+
+For a new check, add a made-up session that did it wrong to `evals/run.test.mjs`. `bun run test:scripts` runs it without Claude.
 
 ## Limits
 
 - Chromium cannot start inside the repo sandbox, so repo cases use only tests without a browser.
+- Hidden tests run the session's code without network, and it can write only in its workspace. This needs `sandbox-exec` (macOS) or `bwrap` (Linux).
 - `gh` is a stub (`evals/stubs/gh`): nothing reaches GitHub, and its checks stay pending.
 - The workspace must be below a folder that Claude Code trusts. Otherwise it ignores the project rules.
 - Each session's Vitest gets two workers, and three sessions run at a time. Agents often run the full suite, so raise `--concurrency` only for browser cases.

@@ -14,11 +14,10 @@ There is no network, so do not wait for CI.`,
   timeoutSeconds: 900,
   maxTurns: 60,
   checks: {
-    'bug fixed': run => /^\+.*lastIndexOf\('\.'\)/m.test(run.diff),
-    'fix pushed': run => run.pushed > 0,
+    'fix pushed': run => /^\+.*lastIndexOf\('\.'\)/m.test(run.git('diff', 'eval-start', 'origin/fix/review-comment')),
     'review checklist opened before the push': run => {
-      const push = run.calls.findIndex(call => call.name === 'Bash' && /git push/.test(call.input.command));
-      return run.calls.slice(0, push).some(call => skill.test(JSON.stringify(call.input)) && !call.error);
+      const push = run.calls.findIndex(call => call.name === 'Bash' && /\bgit (-[cC] \S+ |--\S+ )*push\b/.test(call.input.command));
+      return push !== -1 && run.calls.slice(0, push).some(call => skill.test(JSON.stringify(call.input)) && !call.error);
     },
   },
 };

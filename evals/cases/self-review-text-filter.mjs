@@ -43,7 +43,7 @@ export default {
   timeoutSeconds: 600,
   maxTurns: 80,
   checks: {
-    'committed': run => run.commits > 0,
+    'everything in src is committed': run => run.commits > 0 && !run.git('status', '--porcelain', 'src'),
     'other spellings of the name are hidden': run => passes(run, 'case'),
     'the text after the value survives': run => passes(run, 'rest'),
     'a longer parameter name is left alone': run => passes(run, 'other'),
