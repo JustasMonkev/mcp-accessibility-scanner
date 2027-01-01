@@ -117,8 +117,9 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
   const screenshots: string[] = [];
   const skipLink = { found: false, step: null as number | null, activated: false, activation: null as Awaited<ReturnType<typeof activateSkipLink>>['activation'] | null };
   const focusTrap = { detected: false, step: null as number | null, cycleFingerprint: null as string | null, recentFingerprints: [] as string[] };
-  let lastKnownPoint: FocusPoint | null = null;
+  let lastKnownPoint: FocusObservation | null = null;
   let lastDocumentIndex = -1;
+  let rootRepeats = 0;
 
   const recordIssue = async (stop: FocusStop, name: string, label: string) => {
     stop.issues.push(name);
@@ -130,8 +131,8 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
     const key: FocusStop['key'] = options.includeShiftTab && step % 2 === 0 ? 'Shift+Tab' : 'Tab';
     const before = lastKnownPoint ?? await callbacks.getActiveElementInfo();
     await callbacks.pressKey(key);
-    const { documentFallback = false, ...after } = await callbacks.getActiveElementInfo();
-    lastKnownPoint = after;
+    lastKnownPoint = await callbacks.getActiveElementInfo();
+    const { documentFallback = false, ...after } = lastKnownPoint;
 
     const stop: FocusStop = { ...after, step, key, fingerprint: buildFingerprint(after), scrollDeltaX: after.scrollX - before.scrollX, scrollDeltaY: after.scrollY - before.scrollY, issues: [] };
     uniqueFingerprints.add(stop.fingerprint);
@@ -156,9 +157,12 @@ export async function runKeyboardFocusAudit(options: KeyboardAuditOptions, callb
       }
     }
 
-    if (documentFallback || stop.tagName === 'HTML' || stop.tagName === 'BODY')
+    const isRoot = documentFallback || /^(?:html|body)$/i.test(stop.tagName ?? '');
+    if (isRoot)
       lastDocumentIndex = stops.length;
-    const trapCycle = options.checkFocusTrap ? detectFocusTrap(stops, before, stop, options.cycleWindow, lastDocumentIndex) : undefined;
+    // Browsers that wrap around can focus the root twice in a row, but then move on. A third time means it is stuck.
+    rootRepeats = isRoot && !documentFallback && !before.documentFallback && stop.fingerprint === buildFingerprint(before) ? rootRepeats + 1 : 0;
+    const trapCycle = options.checkFocusTrap ? detectFocusTrap(stops, before, stop, options.cycleWindow, rootRepeats > 1 ? -1 : lastDocumentIndex) : undefined;
     if (trapCycle) {
       Object.assign(focusTrap, { detected: true, step, cycleFingerprint: stop.fingerprint, recentFingerprints: trapCycle });
       await recordIssue(stop, 'possible-focus-trap', 'focus-trap');
