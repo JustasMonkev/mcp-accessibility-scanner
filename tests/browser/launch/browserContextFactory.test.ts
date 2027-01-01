@@ -526,6 +526,136 @@ describe('browserContextFactory', () => {
     }
   });
 
+  describe('disposal before the browser is ready', () => {
+    const disposed = new Error('MCP context disposed');
+
+    it.each([
+      { label: 'launched application', build: () => makeFactory({ cdpLaunch: { command: 'app', port: 9222 } }), connect: connectOverCDP },
+      { label: 'CDP endpoint', build: () => makeFactory({ cdpEndpoint: 'http://127.0.0.1:9222' }), connect: connectOverCDP },
+      { label: 'remote endpoint', build: () => makeFactory({ remoteEndpoint: 'ws://127.0.0.1:9222' }), connect: playwright.chromium.connect },
+      { label: 'VS Code', build: async () => new VSCodeBrowserContextFactory(await resolveConfig({}), playwright, 'ws://127.0.0.1:1234'), connect: playwright.chromium.connect },
+    ])('stops waiting for the $label and closes a connection that arrives late', async ({ build, connect }) => {
+      const app = createMockChildProcess();
+      spawnMock.mockReturnValue(app);
+      const late = createMockBrowser(createMockBrowserContext());
+      const attach = Promise.withResolvers<typeof late>();
+      vi.mocked(connect).mockReset().mockReturnValueOnce(attach.promise);
+      const controller = new AbortController();
+      const failure = expect((await build()).createContext(clientInfo, controller.signal)).rejects.toBe(disposed);
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+      controller.abort(disposed);
+      await failure;
+      expect(app.kill).toHaveBeenCalledTimes(spawnMock.mock.calls.length);
+
+      attach.resolve(late);
+      await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+      expect(connect).toHaveBeenCalledOnce();
+    });
+
+    it('waits for an isolated launch, so that the browser closes cleanly before the server exits', async () => {
+      const browserContext = createMockBrowserContext();
+      const launched = Promise.withResolvers<ReturnType<typeof createMockBrowser>>();
+      const launch = vi.mocked(playwright.chromium.launch).mockReset().mockReturnValueOnce(launched.promise);
+      const controller = new AbortController();
+      const creating = (await makeFactory({ isolated: true })).createContext(clientInfo, controller.signal);
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+      controller.abort(disposed);
+      launched.resolve(createMockBrowser(browserContext));
+      await expect(creating).resolves.toMatchObject({ browserContext });
+    });
+
+    it('kills a launched application that hangs while opening a context', async () => {
+      const app = createMockChildProcess();
+      spawnMock.mockReturnValue(app);
+      const browser = createMockBrowser(createMockBrowserContext());
+      browser.newContext.mockReturnValue(new Promise(() => {}));
+      connectOverCDP.mockResolvedValue(browser);
+      const factory = await makeFactory({ isolated: true, cdpLaunch: { command: 'app' } });
+      const controller = new AbortController();
+      const failure = expect(factory.createContext(clientInfo, controller.signal)).rejects.toBe(disposed);
+      await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalledOnce());
+      controller.abort(disposed);
+      await failure;
+      expect(app.kill).toHaveBeenCalledOnce();
+    });
+
+    it('closes a VS Code connection that hangs while opening a context', async () => {
+      const browser = createMockBrowser(createMockBrowserContext());
+      browser.contexts.mockReturnValue([]);
+      browser.newContext.mockReturnValue(new Promise(() => {}));
+      vi.mocked(playwright.chromium.connect).mockReset().mockResolvedValueOnce(browser);
+      const factory = new VSCodeBrowserContextFactory(await resolveConfig({}), playwright, 'ws://127.0.0.1:1234');
+      const controller = new AbortController();
+      const failure = expect(factory.createContext(clientInfo, controller.signal)).rejects.toBe(disposed);
+      await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalledOnce());
+      controller.abort(disposed);
+      await failure;
+      expect(browser.close).toHaveBeenCalledOnce();
+    });
+
+    it('lets the last client close the connection after another client left while its context was opening', async () => {
+      const late = createMockBrowserContext();
+      const opening = Promise.withResolvers<typeof late>();
+      const browser = createMockBrowser(createMockBrowserContext());
+      connectOverCDP.mockResolvedValue(browser);
+      const factory = await makeFactory({ isolated: true, cdpEndpoint: 'http://127.0.0.1:9222' });
+      const staying = await factory.createContext(clientInfo, makeSignal());
+      browser.newContext.mockReturnValueOnce(opening.promise);
+      const controller = new AbortController();
+      const failure = expect(factory.createContext(clientInfo, controller.signal)).rejects.toBe(disposed);
+      await vi.waitFor(() => expect(browser.newContext).toHaveBeenCalledTimes(2));
+      controller.abort(disposed);
+      await failure;
+      expect(browser.close).not.toHaveBeenCalled();
+      await staying.close();
+      expect(browser.close).toHaveBeenCalledOnce();
+
+      opening.resolve(late);
+      await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce());
+    });
+
+    it('does not launch a persistent browser for a client that already left', async () => {
+      temporaryProfiles();
+      const launch = vi.mocked(playwright.chromium.launchPersistentContext).mockReset().mockResolvedValue(createMockBrowserContext());
+      await expect((await makeFactory({})).createContext(clientInfo, AbortSignal.abort(disposed))).rejects.toBe(disposed);
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it('stops retrying a locked profile', async () => {
+      const factory = await makeFactory({ browserName: 'firefox', userDataDir: temporaryProfiles() });
+      const launch = vi.mocked(playwright.firefox.launchPersistentContext).mockRejectedValue(new Error('ProcessSingleton'));
+      onTestFinished(() => { launch.mockReset(); });
+      const controller = new AbortController();
+      const failure = expect(factory.createContext(clientInfo, controller.signal)).rejects.toBe(disposed);
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+      controller.abort(disposed);
+      await failure;
+      expect(launch).toHaveBeenCalledOnce();
+    });
+
+    it.each(['pinned port', 'stable profile'])('stops waiting for a predecessor that still holds the %s', async held => {
+      temporaryProfiles();
+      const app = createMockChildProcess();
+      app.kill.mockReturnValue(true);
+      spawnMock.mockReturnValue(app);
+      connectOverCDP.mockResolvedValue(createMockBrowser(createMockBrowserContext()));
+      const browserContext = createMockBrowserContext();
+      const launch = vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
+      const factory = await makeFactory(held === 'pinned port' ? { isolated: true, cdpLaunch: { command: 'app', port: 9222 } } : {});
+      const predecessor = await factory.createContext(clientInfo, makeSignal());
+      browserContext.close.mockReturnValue(new Promise(() => {}));
+      predecessor.closeStarting?.();
+      void predecessor.close();
+
+      const controller = new AbortController();
+      const failure = expect(factory.createContext(clientInfo, controller.signal)).rejects.toBe(disposed);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      controller.abort(disposed);
+      await failure;
+      expect(spawnMock.mock.calls.length + launch.mock.calls.length).toBe(1);
+    });
+  });
+
   it.each([true, false])('leaves shutdown signals to the scanner for owned browsers (isolated=%s)', async isolated => {
     temporaryProfiles();
     const browserContext = createMockBrowserContext();
