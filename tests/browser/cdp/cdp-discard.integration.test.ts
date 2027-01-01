@@ -164,7 +164,6 @@ async function launchWithDiscardedTab() {
   await evaluate(`[...${row}.querySelectorAll('.actions-cell div')].find(action => action.textContent.includes('Proactive Discard')).click()`);
   const state = `(() => { const row = ${row}; return row && { lifecycle: row.cells[6].textContent.trim(), count: row.cells[9].textContent.trim() }; })()`;
   await expect.poll(() => evaluate(state), { timeout: stageTimeout }).toEqual({ lifecycle: 'discarded (proactive)', count: '1' });
-  process.stdout.write(JSON.stringify({ browser: 'native chrome://discards', action: 'Proactive Discard', state: await evaluate(state) }) + '\n');
   const healthy = (await targets(endpoint)).find(target => target.url === `${origin}/healthy`);
   expect(healthy).toBeDefined();
   await browserSend('Target.activateTarget', { targetId: healthy!.id });
@@ -172,13 +171,7 @@ async function launchWithDiscardedTab() {
   const tabs = await nativeTabs(endpoint);
   expect(tabs.map(tab => tab.url)).toEqual(['chrome://discards/', `${origin}/doomed`, `${origin}/healthy`]);
   expect(doomedRequests).toBe(1);
-  const doomed = tabs.find(tab => tab.url === `${origin}/doomed`)!;
-  const readNativeState = async () => ({
-    state: await evaluate(state), requests: doomedRequests,
-    target: (await browserSend('Target.getTargetInfo', { targetId: doomed.id }))?.targetInfo,
-  });
-  process.stdout.write(JSON.stringify({ beforeAttach: await readNativeState() }) + '\n');
-  return { endpoint, port, tabs, readNativeState };
+  return { endpoint, port, tabs, readNativeState: () => evaluate(state) };
 }
 
 // Requires a real desktop: explicitly opt in so a headless run is not discard evidence.
@@ -236,10 +229,8 @@ describe.runIf(process.env.MCP_TEST_HEADED_DISCARD === '1')('CDP attach with a n
       const followup = await bounded(backend.callTool('browser_evaluate', { function: '() => document.querySelector("p").textContent' }));
       expect(followup.isError, textOf(followup)).not.toBe(true);
       expect(textOf(followup)).toContain('Still here');
-      const native = await readNativeState();
-      process.stdout.write(JSON.stringify({ mode, cdpTimeout, afterAttach: native }) + '\n');
-      expect(native.state).toEqual({ lifecycle: 'discarded (proactive)', count: '1' });
-      expect(native.requests).toBe(1);
+      expect(await readNativeState()).toEqual({ lifecycle: 'discarded (proactive)', count: '1' });
+      expect(doomedRequests).toBe(1);
       expect(await nativeTabs(endpoint)).toEqual(tabs);
       expect(text).not.toContain(`${origin}/doomed`);
     });

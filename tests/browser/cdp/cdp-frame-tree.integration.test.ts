@@ -88,7 +88,6 @@ it('characterizes the top document when attaching to a preloaded frame tree (#42
     const document = await page.evaluate(() => ({ url: location.href, top: window.top === window }));
     const topCount = await page.locator('#top').count();
     const scan = await runAxeScan(page, { rules: ['image-alt'], include: ['#missing-alt'] });
-    process.stdout.write(JSON.stringify({ document, topCount, scan }) + '\n');
     expect(document).toEqual({ url: `${origin}/`, top: true });
     expect(topCount).toBe(1);
     expect(scan).toMatchObject({ url: `${origin}/`, violations: [{ id: 'image-alt', nodes: [{ target: ['#missing-alt'] }] }] });
