@@ -300,8 +300,9 @@ const tests = [
       violationsTag: ['wcag2a', 'wcag2aa'],
       includeIncomplete: false,
     });
-    if (/Incomplete/.test(resultText(withoutIncomplete)))
-      throw new Error('includeIncomplete=false still reported incomplete rules or their count');
+    if (/Incomplete rule:/.test(resultText(withoutIncomplete)))
+      throw new Error('includeIncomplete=false still listed incomplete rules');
+    assertText(withoutIncomplete, /Incomplete: \d+ \(undecided, not listed/);
 
     // Defaults must mean "this fails WCAG/Section 508". Axe ORs runOnly tags,
     // so a cat.* tag in the default set silently readmits best-practice rules
@@ -1094,8 +1095,7 @@ function assertViolationNodeCount(result, ruleId, expected) {
   const blocks = [...text.matchAll(new RegExp(`Violation rule: ${ruleId} [\\s\\S]*?Violations[^:]*: (\\[[\\s\\S]*?\\n\\])`, 'g'))];
   // A zero expectation must mean "the rule is absent", not "the format changed":
   // require the report itself to be well formed before trusting an empty count.
-  // The incomplete count is omitted entirely when includeIncomplete is false.
-  if (!blocks.length && !/^Violations: \d+, (Incomplete: \d+, )?Passes: \d+/m.test(text))
+  if (!blocks.length && !/^Violations: \d+, Incomplete: \d+.*, Passes: \d+/m.test(text))
     throw new Error(`scan_page output is not in the expected format:\n${text.slice(0, 2000)}`);
   const count = blocks.reduce((total, [, json]) => total + JSON.parse(json).length, 0);
   if (count !== expected)

@@ -123,6 +123,11 @@ describe('BrowserServerBackend.callTool', () => {
     await expect(backend.callTool('scan_page', { retainFindings: true })).rejects.toThrow('explicit browserSessionId');
   });
 
+  it.each([['browser_resize', { width: 390, height: 844 }], ['browser_emulate_media', { colorScheme: 'dark' }]])('rejects %s on a stateless default context, because the next call would not see it', async (name, args) => {
+    const backend = await initializeBackend(new BrowserServerBackend(await resolveConfig({}), unusedFactory, undefined, { ephemeralDefaultContext: true }));
+    await expect(backend.callTool(name, args)).rejects.toThrow('explicit browserSessionId');
+  });
+
   it('does not wake an idle browser or inspect its tab for a findings lookup', async () => {
     const backend = await initializeBackend(new BrowserServerBackend(await resolveConfig({}), unusedFactory));
     const resume = vi.spyOn(Context.prototype, 'resumeAfterIdle');

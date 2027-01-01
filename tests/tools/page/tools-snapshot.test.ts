@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chromium } from 'playwright-core';
 import type { JSONSchema7 } from 'json-schema';
 import { makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
@@ -80,7 +80,7 @@ function scanHarness(options: { violations?: any[]; markedNodes?: number; screen
   });
   const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn(), deleteFileOnError: vi.fn() };
   const tab = {
-    page: { evaluate, screenshot },
+    page: { evaluate, screenshot, viewportSize: () => ({ width: 800, height: 600 }) },
     context: { outputFile: vi.fn(async () => '/out/annotated.png') },
     saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot,
   };
@@ -400,7 +400,8 @@ describe('Snapshot Tools', () => {
       return rule;
     }
 
-    const scanContext = () => ({ currentTabOrDie: vi.fn().mockReturnValue({ modalStates: vi.fn(() => []), page: {} }) });
+    const viewportSize = vi.fn((): { width: number, height: number } | null => ({ width: 390, height: 844 }));
+    const scanContext = () => ({ currentTabOrDie: vi.fn().mockReturnValue({ modalStates: vi.fn(() => []), page: { viewportSize, evaluate: async () => ({ width: 1440, height: 700 }) } }) });
 
     async function scanText(options: Partial<Parameters<typeof scanPageTool.handle>[1]> = {}) {
       const args = scanPageTool.schema.inputSchema.parse({ violationsTag: ['wcag2aa'], ...options });
@@ -443,8 +444,27 @@ describe('Snapshot Tools', () => {
 
       const excluded = await scanText({ includeIncomplete: false });
       expect(excluded).not.toContain('Incomplete rule:');
-      expect(excluded).not.toContain('Incomplete:');
-      expect(excluded).toContain('Violations: 2, Passes: 0');
+      expect(excluded).toContain('Viewport: 390x844');
+      expect(excluded).toContain('Violations: 2, Incomplete: 1 (undecided, not listed because includeIncomplete is false), Passes: 0');
+    });
+
+    it.each([
+      { before: { width: 390, height: 844 }, from: '390x844' },
+      { before: null, from: '1440x700' },
+    ])('says the viewport changed from $from when a resize overlaps the scan', async ({ before, from }) => {
+      viewportSize.mockReturnValue(before);
+      onTestFinished(() => { viewportSize.mockReturnValue({ width: 390, height: 844 }); });
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async () => {
+        viewportSize.mockReturnValue({ width: 1280, height: 720 });
+        return scanResult([]);
+      });
+      expect(await scanText()).toContain(`Viewport: changed from ${from} to 1280x720 during the scan. Scan again to cover one size.`);
+    });
+
+    it('reports the real window size when the browser has no fixed viewport', async () => {
+      vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([]));
+      viewportSize.mockReturnValueOnce(null).mockReturnValueOnce(null);
+      expect(await scanText()).toContain('Viewport: 1440x700\n');
     });
 
     it.each(['cancel', 'finish error', 'serialize error'])('does not publish a staged scan after %s, or roll back a concurrent success', async failure => {

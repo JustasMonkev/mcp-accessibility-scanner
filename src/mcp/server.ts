@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { McpServer, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
@@ -41,9 +42,11 @@ const bundledSkillsRoot = path.join(import.meta.dirname, '..', '..', 'skills');
 const serverDebug = debug('pw:mcp:server');
 let bundledSkills: Promise<SkillCatalog> | undefined;
 
-export function loadBundledSkills(): Promise<SkillCatalog> {
+export async function loadBundledSkills(root = bundledSkillsRoot): Promise<SkillCatalog | undefined> {
+  if (!fs.existsSync(root))
+    return undefined;
   if (!bundledSkills) {
-    bundledSkills = loadSkills(bundledSkillsRoot, { strict: true });
+    bundledSkills = loadSkills(root, { strict: true });
     bundledSkills.catch(() => { bundledSkills = undefined; });
   }
   return bundledSkills;

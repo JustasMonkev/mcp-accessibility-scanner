@@ -37,9 +37,10 @@ export default [
   }),
   defineTabTool({
     capability: 'core',
+    opensTab: true,
     schema: {
-      name: 'browser_resize', title: 'Resize browser window', description: 'Resize the browser window', type: 'stateChanging',
-      inputSchema: z.object({ width: z.number().describe('Width of the browser window'), height: z.number().describe('Height of the browser window') }),
+      name: 'browser_resize', title: 'Resize browser window', description: 'Resize the browser window. Call it before browser_navigate to load the page at that size.', type: 'stateChanging',
+      inputSchema: z.object({ width: z.number().positive().describe('Width of the browser window'), height: z.number().positive().describe('Height of the browser window') }),
     },
     handle: async (tab, params, response) => {
       response.addCode(`await page.setViewportSize({ width: ${params.width}, height: ${params.height} });`);
@@ -48,6 +49,7 @@ export default [
   }),
   defineTabTool({
     capability: 'core',
+    opensTab: true,
     schema: {
       name: 'browser_emulate_media', title: 'Emulate media features', description: 'Emulate CSS media features for the page. Omitted parameters keep their current state.', type: 'stateChanging', idempotent: true,
       inputSchema: z.object({
@@ -56,14 +58,10 @@ export default [
         forcedColors: z.enum(['active', 'none']).optional().describe('Emulates forced-colors'),
         contrast: z.enum(['more', 'no-preference']).optional().describe('Emulates prefers-contrast'),
         media: z.enum(['screen', 'print']).optional().describe('Changes the CSS media type'),
-      }),
+      }).refine(params => Object.values(params).some(value => value !== undefined), { message: 'Specify at least one media feature to emulate.' }),
     },
     handle: async (tab, params, response) => {
       const options: EmulateMediaOptions = Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
-      if (!Object.keys(options).length) {
-        response.addError('Specify at least one media feature to emulate.');
-        return;
-      }
       response.addCode(`await page.emulateMedia(${javascript.formatObject(options)});`);
       await tab.waitForCompletion(() => tab.page.emulateMedia(options));
     },

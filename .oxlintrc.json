@@ -238,6 +238,7 @@
   "overrides": [
     {
       "files": [
+        "evals/**",
         "src/tools/audits/axe.ts",
         "src/tools/audits/auditSite.ts",
         "src/tools/audits/scanPageMatrix.ts",
@@ -268,7 +269,8 @@
         ".codex/run-mcp-direct-harness.mjs",
         ".codex/run-mcp-tool-loop.mjs",
         "src/utils/terminal.ts",
-        "scripts/**"
+        "scripts/**",
+        "evals/run.mjs"
       ],
       "rules": {
         "no-console": "off"
@@ -366,7 +368,8 @@
     },
     {
       "files": [
-        "scripts/*.test.mjs"
+        "scripts/*.test.mjs",
+        "evals/*.test.mjs"
       ],
       "rules": {
         "typescript/no-floating-promises": [

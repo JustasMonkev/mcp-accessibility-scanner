@@ -230,7 +230,7 @@ export default [
     capability: 'core',
     schema: {
       name: 'browser_snapshot', title: 'Page snapshot', type: 'readOnly',
-      description: 'Capture accessibility snapshot of the current page, this is better than screenshot',
+      description: 'Capture accessibility snapshot of the current page, this is better than screenshot. A text line without a ref can be ::before or ::after content of a hidden element, which no user meets. Check that it is not from a hidden element before you report it.',
       inputSchema: z.object({
         compress: z.boolean().optional().describe('Collapse repeated non-interactive ARIA nodes in large snapshots when a repeated structural pattern appears more than 100 times. Keeps the first 10 examples of each collapsed pattern. Use browser_evaluate() to retrieve the full list if needed.'),
         boxes: z.boolean().optional().describe('Include each element\'s bounding box as [box=x,y,width,height]. Coordinates are viewport-relative, in CSS pixels (Element.getBoundingClientRect). Overrides snapshot.boxes for this call.'),
@@ -294,16 +294,18 @@ export default [
   defineTabTool({
     capability: 'core',
     schema: {
-      name: 'browser_click', title: 'Click', description: 'Perform click on a web page', type: 'destructive',
+      name: 'browser_click', title: 'Click', description: 'Perform click on a web page. Clicks the centre of the element, or the point given by position, for example on a map or canvas.', type: 'destructive',
       inputSchema: elementSchema.extend({
         doubleClick: z.boolean().optional().describe('Whether to perform a double click instead of a single click'),
         button: mouseButtonSchema,
+        position: z.object({ x: z.number().min(0), y: z.number().min(0) }).optional().describe('Point to click, in CSS pixels from the top-left corner of the element inside its border. Defaults to the centre. browser_snapshot with boxes gives the outer corner, so subtract the border width too.'),
       }),
     },
     handle: (tab, params, response) => {
-      const { button } = params;
+      const { button, position } = params;
       const method = params.doubleClick ? 'dblclick' : 'click';
-      return runLocatorAction(tab, params, response, code => `${code}.${method}(${button ? `{ button: '${button}' }` : ''})`, locator => locator[method]({ button }));
+      const options = javascript.formatObject({ button, position });
+      return runLocatorAction(tab, params, response, code => `${code}.${method}(${options === '{}' ? '' : options})`, locator => locator[method]({ button, position }));
     },
   }),
   defineTabTool({
@@ -379,16 +381,18 @@ export default [
     },
     handle: async (context, params, response) => {
       const tab = context.currentTabOrDie();
+      const viewport = tab.page.viewportSize() ?? await tab.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       const results = await measure('page.scan', () => runAxeScan(tab.page, axeScanOptions(params)));
+      // Another call can resize the page while this one is running. Without a fixed viewport, only a resize sets one.
+      const [size, sizeAfter] = [viewport, tab.page.viewportSize() ?? viewport].map(({ width, height }) => `${width}x${height}`);
       const violations = prepareAxeResults(results.violations, params.maxNodesPerViolation);
       await observations.getStore()?.page(tab.page, false, summarizeAxeViolations(violations.deduped));
       const incomplete = params.includeIncomplete ? prepareAxeResults(results.incomplete, params.maxNodesPerViolation) : undefined;
       const annotationLines = params.annotateScreenshot ? await annotateAndScreenshot(tab, violations.deduped, response) : [];
-      const incompleteCount = params.includeIncomplete ? `Incomplete: ${results.incomplete.length}, ` : '';
       response.addResult([
-        `URL: ${results.url}`, '',
+        `URL: ${results.url}`, `Viewport: ${size === sizeAfter ? size : `changed from ${size} to ${sizeAfter} during the scan. Scan again to cover one size.`}`, '',
         ...(results.ruleWarning ? [results.ruleWarning] : []),
-        `Violations: ${results.violations.length}, ${incompleteCount}Passes: ${results.passes}, Inapplicable: ${results.inapplicable}`,
+        `Violations: ${results.violations.length}, Incomplete: ${results.incomplete.length}${params.includeIncomplete || !results.incomplete.length ? '' : ' (undecided, not listed because includeIncomplete is false)'}, Passes: ${results.passes}, Inapplicable: ${results.inapplicable}`,
         ...unscannedFrameLines(results.unscannedFrames),
         ...annotationLines,
       ].join('\n'));

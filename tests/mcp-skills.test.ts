@@ -51,15 +51,19 @@ async function connectClient(skills?: SkillsExtension) {
 
 describe('bundled skills', () => {
   it('ships every skill folder as a valid catalog entry', async () => {
-    const catalog = await loadBundledSkills();
+    const catalog = (await loadBundledSkills())!;
     const folders = fs.readdirSync(bundledSkillsRoot, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
     expect(catalog.entries.map(skill => skill.uri).sort()).toEqual(folders.map(name => `skill://${name}/SKILL.md`).sort());
     for (const skill of catalog.entries)
       expect(skill.uri).toBe(`skill://${skill.frontmatter.name}/SKILL.md`);
   });
 
+  it('starts without a skills folder', async () => {
+    expect(await loadBundledSkills('/no/such/skills')).toBeUndefined();
+  });
+
   it('publishes every file a skill links to', async () => {
-    const catalog = await loadBundledSkills();
+    const catalog = (await loadBundledSkills())!;
     for (const skill of catalog.entries) {
       expect(Array.isArray(skill.resources)).toBe(true);
       const published = new Set((skill.resources as { uri: string }[]).map(resource => resource.uri));

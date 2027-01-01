@@ -101,6 +101,8 @@ Scan the current page for accessibility violations using Axe. For a WCAG 2.2 AA 
 
 The scan injects Axe into the frames that are already open and runs it there; it no longer opens a helper page, which is what used to fail on Electron CDP targets with `Target.createTarget: Not supported`. If a scan still fails on such a target, keep using the CLI session, select the live app tab with `browser_tabs`, and run Axe through `browser_evaluate` by injecting the local `node_modules/axe-core/axe.min.js` bundle.
 
+The text result names the scanned URL and the viewport it was scanned at. If another call resized the page during the scan, the `Viewport` line says so: scan again, because the result does not cover one size. It always counts incomplete results, which are checks Axe could not decide. With `includeIncomplete: false` they are only counted, not listed.
+
 ### get_scan_findings
 
 For evidence beyond the inline examples, run `scan_page` with `retainFindings: true`. Use its `scanId` and a rule/outcome from its index (same browser session). Follow `nextOffset` until null; changing the page does not change the retained findings.
@@ -224,17 +226,17 @@ These tools are always available and work in the interactive REPL.
 | `browser_navigate` | Navigate to URL: `{"url": "https://..."}` |
 | `browser_navigate_back` | Go back to previous page |
 | `browser_close` | Close the browser and all open tabs. In extension mode and for non-isolated CDP attachments, disconnect instead and leave the tabs open (in extension mode, unless `--close-tabs-on-disconnect` is set) |
-| `browser_resize` | Resize window: `{"width": 1280, "height": 720}` |
-| `browser_emulate_media` | Emulate color scheme, reduced motion, forced colors, contrast, or print/screen media |
+| `browser_resize` | Resize window: `{"width": 1280, "height": 720}`. Works before the first `browser_navigate` |
+| `browser_emulate_media` | Emulate color scheme, reduced motion, forced colors, contrast, or print/screen media. Needs at least one of them. Works before the first `browser_navigate` |
 | `browser_snapshot` | Capture accessibility snapshot; pass `{"boxes": true}` to include element bounds |
-| `browser_take_screenshot` | Take screenshot (png/jpeg/webp, fullPage option) |
+| `browser_take_screenshot` | Take screenshot (png/jpeg/webp). `fullPage` images are only saved to a file |
 | `browser_wait_for` | Wait for text/time: `{"text": "loaded"}` or `{"time": 5}` |
 
 ### Interaction
 
 | Tool | Description |
 |------|-------------|
-| `browser_click` | Click element by ref: `{"element": "Submit", "ref": "s1e5"}` |
+| `browser_click` | Click element by ref: `{"element": "Submit", "ref": "s1e5"}`. Add `"position": {"x": 40, "y": 25}` to click a point inside it, such as on a map |
 | `browser_type` | Type text: `{"element": "Search", "ref": "s1e3", "text": "query", "submit": true}` |
 | `browser_press_key` | Press key: `{"key": "Enter"}` |
 | `browser_hover` | Hover over element |
@@ -244,7 +246,7 @@ These tools are always available and work in the interactive REPL.
 | `browser_fill_form` | Fill multiple form fields at once |
 | `browser_file_upload` | Upload files: `{"paths": ["/path/to/file"]}` |
 | `browser_handle_dialog` | Handle browser dialog: `{"accept": true}` |
-| `browser_evaluate` | Run JavaScript on page: a function or a bare expression such as `{"function": "document.title"}` |
+| `browser_evaluate` | Run JavaScript on page: a function or a bare expression such as `{"function": "document.title"}`. Returns only the result; call `browser_snapshot` to see page changes |
 
 Evaluation results are pretty-printed JSON for JSON-compatible values; other values transferred by Playwright (for example `undefined`, `NaN`, `BigInt`, dates, or cycles) use JavaScript inspection text, which is not JSON. Return JSON-compatible values when the client needs to parse JSON.
 
@@ -369,8 +371,8 @@ Typical REPL flow:
 ```
 > browser_tabs {"action":"list"}
 > browser_tabs {"action":"select","index":1}
-> browser_evaluate {"function":"() => ({ url: location.href, text: document.body.innerText, links: Array.from(document.querySelectorAll('a,button,[role=button]')).map((el, i) => ({ i, text: (el.textContent || '').trim(), tag: el.tagName, href: el.getAttribute('href') })) })"}
-> browser_evaluate {"function":"() => document.querySelector('SELECTOR_FOR_NEXT_STEP')?.click()"}
+> browser_snapshot {}
+> browser_click {"element":"Next step","ref":"e12"}
 ```
 
 If `scan_page {}` still fails on the Electron target, use this Axe fallback from the same REPL session:

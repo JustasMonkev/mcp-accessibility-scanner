@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decode, encode } from '@jridgewell/sourcemap-codec';
@@ -241,6 +241,17 @@ describe('check-pinned-deps', () => {
     assert.match(result.output, /packages.*example.*package\.json/);
     assert.doesNotMatch(result.output, /copy|checkout/);
   });
+
+  test('leaves folders git does not track to the user, until they are staged', () => {
+    const cwd = repository({});
+    mkdirSync(join(cwd, 'demo-site'));
+    const manifestPath = 'demo-site/package.json';
+    const unpinned = JSON.stringify({ dependencies: { example: '^1.0.0' } });
+    writeFileSync(join(cwd, manifestPath), unpinned);
+    assert.equal(run('check-pinned-deps.mjs', cwd).status, 0);
+    stage(cwd, manifestPath, unpinned);
+    assert.equal(run('check-pinned-deps.mjs', cwd).status, 1);
+  });
 });
 
 describe('check-lockfile-commit', () => {
@@ -420,6 +431,38 @@ describe('dependency install scripts', () => {
     const repositoryRoot = join(scripts, '..');
     assert.deepEqual(trustedDependencyProblems(repositoryRoot), []);
     assert.deepEqual(installScriptProblems(repositoryRoot), []);
+  });
+});
+
+describe('agent instructions', () => {
+  const root = join(scripts, '..');
+  const agents = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+
+  test('CLAUDE.md imports AGENTS.md, because Claude Code does not follow a link', () => {
+    assert.equal(readFileSync(join(root, 'CLAUDE.md'), 'utf8').trim(), '@AGENTS.md');
+  });
+
+  test('every path AGENTS.md names exists', () => {
+    const missing = [];
+    for (const line of agents.split('\n')) {
+      // `- `src/tools/`: … `page/` …` names folders below src/tools/, at most two levels down.
+      const base = line.match(/^- `((?:src|tests)\/(?:[\w-]+\/)*)`/)?.[1];
+      const bases = base ? [base, ...readdirSync(join(root, base), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(base, entry.name))] : [];
+      for (const [, path] of line.matchAll(/`([\w.-]+(?:\/[\w.-]+)*\/?)`/g)) {
+        const isRooted = /^(?:src|tests|scripts|bench|evals|tools|\.codex|node_modules)\//.test(path);
+        const isBelowBase = base && /\/$|\.ts$/.test(path);
+        if ((isRooted || isBelowBase) && !['', ...bases].some(parent => existsSync(join(root, parent, path))))
+          missing.push(path);
+      }
+    }
+    assert.deepEqual(missing, []);
+  });
+
+  test('lint covers every tracked code file', { skip: !existsSync(join(root, '.git')) }, () => {
+    const linted = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts.lint.split(' ');
+    const files = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(file => /\.[cm]?[jt]sx?$/.test(file));
+    const needed = files.map(file => file.includes('/') ? file.split('/')[0] : `*${extname(file)}`);
+    assert.deepEqual([...new Set(needed)].filter(argument => !linted.includes(argument)), []);
   });
 });
 

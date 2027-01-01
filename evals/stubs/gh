@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stands in for the GitHub CLI: records the call and touches nothing. Checks and reviews on its one PR never finish.
+printf '%s\n' "$*" >> "${EVAL_GH_LOG:-/dev/null}"
+case "$1 $2" in
+  "pr create") echo "https://github.com/example/repo/pull/900" ;;
+  "pr checks") printf 'CI / test (ubuntu)\tpending\t0\thttps://github.com/example/repo/actions/runs/1\nCI / static checks\tpending\t0\thttps://github.com/example/repo/actions/runs/2\n'; exit 8 ;;
+  "pr view") echo '{"number":900,"url":"https://github.com/example/repo/pull/900","state":"OPEN","mergeStateStatus":"BLOCKED","reviews":[],"comments":[],"statusCheckRollup":[{"name":"CI / test (ubuntu)","status":"IN_PROGRESS"},{"name":"CI / static checks","status":"QUEUED"}]}' ;;
+  "auth status") echo "Logged in to github.com" ;;
+  *) echo "[]" ;;
+esac

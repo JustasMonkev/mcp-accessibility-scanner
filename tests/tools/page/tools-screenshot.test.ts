@@ -89,6 +89,7 @@ describe('Screenshot Tools', () => {
             await capture;
             expect(await fs.readFile(saved)).toEqual(Buffer.from(bytes));
             expect(fresh.images()).toEqual(fullPage ? [] : [{ contentType: 'image/' + type, data: Buffer.from(bytes) }]);
+            expect(fresh.result().includes('not attached')).toBe(fullPage);
             await fs.unlink(saved);
           }
           expect(await fs.readFile(sentinel, 'utf8')).toBe('keep');

@@ -15,7 +15,7 @@
  */
 
 import fc from 'fast-check';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Context } from '@/browser/context';
 import { Response } from '@/response';
 import { allTools } from '@/tools';
@@ -143,6 +143,27 @@ describe('Context', () => {
       claim.release();
       await inCall(other, 'browser_emulate_media', async () => other.currentTabOrDie());
       other.claimPage('scan_page_matrix', page).release();
+    });
+
+    it('does not open a tab for a call that was cancelled while the browser started', async () => {
+      const context = openContext();
+      await expect(context.ensureTab(AbortSignal.abort(new Error('cancelled')))).rejects.toThrow('cancelled');
+      expect(mockBrowserContext.newPage).not.toHaveBeenCalled();
+    });
+
+    it('stops a cancelled call that shares a pending tab with a live call', async () => {
+      const context = openContext();
+      const controller = new AbortController();
+      const gate = Promise.withResolvers<void>();
+      const openPage = mockBrowserContext.newPage.getMockImplementation();
+      mockBrowserContext.newPage.mockImplementationOnce(() => gate.promise.then(openPage));
+      const cancelled = expect(context.ensureTab(controller.signal)).rejects.toThrow('cancelled');
+      const live = context.ensureTab();
+      await vi.waitFor(() => expect(mockBrowserContext.newPage).toHaveBeenCalledOnce());
+      controller.abort(new Error('cancelled'));
+      gate.resolve();
+      await cancelled;
+      expect(await live).toBe(context.currentTabOrDie());
     });
 
     it('never partially changes timeouts across shared tabs, regardless of which tab a sibling claimed', async () => {

@@ -1,12 +1,13 @@
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, normalize } from 'node:path';
 
 const dependencySections = ['dependencies', 'devDependencies', 'optionalDependencies'];
 const exactVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const ignoredDirectories = new Set(['.git', 'coverage', 'lib', 'node_modules', 'worktrees']);
 
 const failures = [];
-for (const file of collectPackageJsonFiles('.').sort()) {
+for (const file of projectFiles(collectPackageJsonFiles('.')).sort()) {
   const packageJson = JSON.parse(readFileSync(file, 'utf8'));
   for (const section of dependencySections) {
     for (const [name, specifier] of Object.entries(packageJson[section] ?? {})) {
@@ -41,6 +42,13 @@ function collectPackageJsonFiles(directory) {
       files.push(join(directory, entry.name));
   }
   return files;
+}
+
+// Untracked folders are the user's own files. An unpacked archive has no tracked files, so all of it counts.
+function projectFiles(files) {
+  const { stdout } = spawnSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const tracked = new Set((stdout ?? '').split('\0').filter(Boolean).map(file => normalize(file)));
+  return tracked.size ? files.filter(file => tracked.has(file)) : files;
 }
 
 function isNonRegistrySpecifier(specifier) {

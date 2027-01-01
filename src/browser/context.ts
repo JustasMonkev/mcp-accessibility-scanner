@@ -340,9 +340,9 @@ export class Context {
 
   async ensureTab(signal?: AbortSignal): Promise<Tab> {
     const attaching = this._ensureBrowserContext();
-    const { browserContext } = await attaching;
+    const { browserContext } = await rejectOnAbort(() => attaching, signal);
+    signal?.throwIfAborted();
     if (!this._currentTab) {
-      signal?.throwIfAborted();
       if (this._browserContextPromise !== attaching)
         throw new Error(contextClosedWhileOpeningTabMessage);
       let opening = this._openingTab;
@@ -370,6 +370,7 @@ export class Context {
         if (this._openingTab === opening)
           this._openingTab = undefined;
       }
+      signal?.throwIfAborted();
     }
     return this.currentTabOrDie();
   }
