@@ -448,19 +448,23 @@ describe('Snapshot Tools', () => {
       expect(excluded).toContain('Violations: 2, Incomplete: 1 (undecided, not listed because includeIncomplete is false), Passes: 0');
     });
 
-    it('reports the viewport that was scanned when a resize follows', async () => {
+    it.each([
+      { before: { width: 390, height: 844 }, from: '390x844' },
+      { before: null, from: '1440x700' },
+    ])('says the viewport changed from $from when a resize overlaps the scan', async ({ before, from }) => {
+      viewportSize.mockReturnValue(before);
+      onTestFinished(() => { viewportSize.mockReturnValue({ width: 390, height: 844 }); });
       vi.spyOn(axe, 'runAxeScan').mockImplementation(async () => {
         viewportSize.mockReturnValue({ width: 1280, height: 720 });
         return scanResult([]);
       });
-      onTestFinished(() => { viewportSize.mockReturnValue({ width: 390, height: 844 }); });
-      expect(await scanText()).toContain('Viewport: 390x844');
+      expect(await scanText()).toContain(`Viewport: changed from ${from} to 1280x720 during the scan. Scan again to cover one size.`);
     });
 
     it('reports the real window size when the browser has no fixed viewport', async () => {
       vi.spyOn(axe, 'runAxeScan').mockResolvedValue(scanResult([]));
-      viewportSize.mockReturnValueOnce(null);
-      expect(await scanText()).toContain('Viewport: 1440x700');
+      viewportSize.mockReturnValueOnce(null).mockReturnValueOnce(null);
+      expect(await scanText()).toContain('Viewport: 1440x700\n');
     });
 
     it.each(['cancel', 'finish error', 'serialize error'])('does not publish a staged scan after %s, or roll back a concurrent success', async failure => {

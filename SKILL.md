@@ -101,7 +101,7 @@ Scan the current page for accessibility violations using Axe. For a WCAG 2.2 AA 
 
 The scan injects Axe into the frames that are already open and runs it there; it no longer opens a helper page, which is what used to fail on Electron CDP targets with `Target.createTarget: Not supported`. If a scan still fails on such a target, keep using the CLI session, select the live app tab with `browser_tabs`, and run Axe through `browser_evaluate` by injecting the local `node_modules/axe-core/axe.min.js` bundle.
 
-The text result names the scanned URL and the viewport it was scanned at. It always counts incomplete results, which are checks Axe could not decide. With `includeIncomplete: false` they are only counted, not listed.
+The text result names the scanned URL and the viewport it was scanned at. If another call resized the page during the scan, the `Viewport` line says so: scan again, because the result does not cover one size. It always counts incomplete results, which are checks Axe could not decide. With `includeIncomplete: false` they are only counted, not listed.
 
 ### get_scan_findings
 

@@ -381,15 +381,16 @@ export default [
     },
     handle: async (context, params, response) => {
       const tab = context.currentTabOrDie();
-      // Read first: another call can resize the page while this one is running.
       const viewport = tab.page.viewportSize() ?? await tab.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       const results = await measure('page.scan', () => runAxeScan(tab.page, axeScanOptions(params)));
+      // Another call can resize the page while this one is running. Without a fixed viewport, only a resize sets one.
+      const [size, sizeAfter] = [viewport, tab.page.viewportSize() ?? viewport].map(({ width, height }) => `${width}x${height}`);
       const violations = prepareAxeResults(results.violations, params.maxNodesPerViolation);
       await observations.getStore()?.page(tab.page, false, summarizeAxeViolations(violations.deduped));
       const incomplete = params.includeIncomplete ? prepareAxeResults(results.incomplete, params.maxNodesPerViolation) : undefined;
       const annotationLines = params.annotateScreenshot ? await annotateAndScreenshot(tab, violations.deduped, response) : [];
       response.addResult([
-        `URL: ${results.url}`, `Viewport: ${viewport.width}x${viewport.height}`, '',
+        `URL: ${results.url}`, `Viewport: ${size === sizeAfter ? size : `changed from ${size} to ${sizeAfter} during the scan. Scan again to cover one size.`}`, '',
         ...(results.ruleWarning ? [results.ruleWarning] : []),
         `Violations: ${results.violations.length}, Incomplete: ${results.incomplete.length}${params.includeIncomplete || !results.incomplete.length ? '' : ' (undecided, not listed because includeIncomplete is false)'}, Passes: ${results.passes}, Inapplicable: ${results.inapplicable}`,
         ...unscannedFrameLines(results.unscannedFrames),
