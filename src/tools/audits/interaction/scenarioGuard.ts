@@ -48,13 +48,10 @@ export function scenarioGuard(tab: Tab, signal: AbortSignal | undefined, budgetM
     stop('page-closed');
   setBudget(budgetMs);
   const remaining = () => deadline - Date.now();
-  const operationTimeout = (available = remaining()) => Math.max(1, Math.min(operationTimeoutMs, available));
   const bounded: Bounded = async run => {
-    const available = remaining();
-    if (available <= 0)
+    if (remaining() <= 0)
       stop('time-budget');
-    const timeout = operationTimeout(available);
-    const result = await rejectOnAbort(() => rejectAfterTimeout(run(timeout), timeout, 'time-budget'), controller.signal);
+    const result = await rejectOnAbort(() => rejectAfterTimeout(run(operationTimeoutMs), operationTimeoutMs, 'operation-timeout'), controller.signal);
     controller.signal.throwIfAborted();
     return result;
   };
@@ -65,7 +62,7 @@ export function scenarioGuard(tab: Tab, signal: AbortSignal | undefined, budgetM
     setBudget,
     bounded,
     release: async (...handles: (JSHandle | null)[]) => {
-      await rejectAfterTimeout(Promise.all(handles.map(handle => handle?.dispose())), operationTimeout(), 'Handle cleanup timed out.');
+      await rejectAfterTimeout(Promise.all(handles.map(handle => handle?.dispose())), Math.max(1, Math.min(operationTimeoutMs, remaining())), 'Handle cleanup timed out.');
     },
     dispose: () => {
       clearTimeout(budgetTimer);
