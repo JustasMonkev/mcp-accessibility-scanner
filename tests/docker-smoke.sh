@@ -13,7 +13,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[docker-smoke] Building ${IMAGE_TAG}"
-docker build -t "${IMAGE_TAG}" .
+docker build -t "${IMAGE_TAG}" "$@" .
 
 echo "[docker-smoke] Verifying CLI version"
 version_output="$(docker run --rm "${IMAGE_TAG}" --version)"
