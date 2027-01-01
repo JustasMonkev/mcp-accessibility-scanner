@@ -15,7 +15,7 @@
  */
 
 import fc from 'fast-check';
-import { EventEmitter, getEventListeners, once } from 'node:events';
+import { getEventListeners, once } from 'node:events';
 import crypto from 'crypto';
 import dns from 'dns';
 import http from 'http';
@@ -28,6 +28,7 @@ import { BrowserSessionRegistry } from '@/browser/browserSessions';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
 import { httpAddressToString, installHttpTransport, legacySessionIdleTimeoutMs, startHttpServer } from '@/mcp/http';
+import { mockContextHandle } from '@tests/browser/contextHarness';
 import type { ServerBackendFactory } from '@/mcp/server';
 
 const testBackendFactory: ServerBackendFactory = {
@@ -171,20 +172,6 @@ function expectCompleteRaw413(response: string) {
   expect(headers).toMatch(/\r\nConnection: close\r\n/i);
   expect(Buffer.byteLength(body)).toBe(Number(headers.match(/\r\nContent-Length: (\d+)\r\n/i)?.[1]));
   expect(JSON.parse(body)).toMatchObject({ error: { code: -32600 } });
-}
-
-function makeMockBrowserContextFactory() {
-  return vi.fn(async (..._args: any[]) => {
-    const browserContext: any = new EventEmitter();
-    browserContext.newPage = vi.fn(async () => {
-      const page = Object.assign(new EventEmitter(), { setDefaultNavigationTimeout: vi.fn(), setDefaultTimeout: vi.fn(), url: () => 'about:blank' });
-      browserContext.emit('page', page);
-      return page;
-    });
-    browserContext.pages = vi.fn().mockReturnValue([]);
-    browserContext.route = vi.fn().mockResolvedValue(undefined);
-    return { browserContext, close: vi.fn().mockResolvedValue(undefined) };
-  });
 }
 
 describe('mcp http transport hardening', () => {
@@ -825,7 +812,7 @@ describe('mcp http transport hardening', () => {
       expect(create).toHaveBeenCalledTimes(1);
 
       const config = await resolveConfig({});
-      const createBrowserContext = makeMockBrowserContextFactory();
+      const createBrowserContext = vi.fn(async (..._args: any[]) => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) }));
       const sessionRegistry = new BrowserSessionRegistry();
       onTestFinished(() => Context.disposeAll());
       onTestFinished(() => sessionRegistry.disposeAll());

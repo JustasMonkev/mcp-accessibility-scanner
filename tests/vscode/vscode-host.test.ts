@@ -94,18 +94,12 @@ describe('VSCodeProxyBackend', () => {
     it('lets a call routed to the working provider finish when the replacement handshake completes first, then closes it', async () => {
       const callGate = Promise.withResolvers<void>();
       let callStarted = false;
-      const defaultInner = {
-        closed: 0,
-        listTools: async () => [{ name: 'tool_default', description: 'd', inputSchema: { type: 'object' as const, properties: {} } }],
-        callTool: async () => {
-          callStarted = true;
-          await callGate.promise;
-          return { content: [{ type: 'text' as const, text: 'late result' }] };
-        },
-        serverClosed: () => { defaultInner.closed++; },
+      const { backend, defaultInner } = await makeBackend();
+      defaultInner.callTool = async () => {
+        callStarted = true;
+        await callGate.promise;
+        return { content: [{ type: 'text' as const, text: 'late result' }] };
       };
-      const backend = new VSCodeProxyBackend(await resolveConfig({}), async () => wrapInProcess(defaultInner));
-      await backend.initialize({ notifyToolListChanged: vi.fn(async () => undefined) }, { name: 'vitest', version: '1.0.0' });
       const child = makeInnerBackend('tool_child');
       const handshakeGate = Promise.withResolvers<void>();
       const childTransport = await wrapInProcess(child);

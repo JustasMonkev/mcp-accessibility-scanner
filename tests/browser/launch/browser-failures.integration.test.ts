@@ -15,30 +15,26 @@
  */
 
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chromium, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
-import { readDevToolsPort, startHttpServer, textOf } from '@tests/helpers/fixtures';
+import { makeTempDir, readDevToolsPort, startHttpServer, textOf } from '@tests/helpers/fixtures';
 
 describe('pinned browser failure regressions (#224, #226)', () => {
   let context: BrowserContext | undefined;
   let backend: BrowserServerBackend | undefined;
-  let directory: string | undefined;
 
   afterEach(async () => {
     backend?.serverClosed();
     await context?.browser()?.close();
-    if (directory)
-      await fs.rm(directory, { recursive: true, force: true });
-    context = backend = directory = undefined;
+    context = backend = undefined;
   });
 
   async function setup(html: string) {
-    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-browser-failure-'));
+    const directory = await makeTempDir('mcp-browser-failure-');
     const browser = await chromium.launch();
     context = await browser.newContext({ viewport: { width: 100, height: 100 }, deviceScaleFactor: 2 });
     const ownedContext = context;
@@ -97,7 +93,7 @@ describe('pinned browser failure regressions (#224, #226)', () => {
   });
 
   it('rejects storage imports before worker execution or IndexedDB Map/Set loss, while allowing isolated import', async () => {
-    directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-storage-failure-'));
+    const directory = await makeTempDir('mcp-storage-failure-');
     const { origin } = await startHttpServer((request, response) => {
       if (request.url === '/sw.js') {
         response.writeHead(200, { 'content-type': 'application/javascript' });

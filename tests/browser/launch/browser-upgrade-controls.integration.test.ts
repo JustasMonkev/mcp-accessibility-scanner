@@ -14,16 +14,13 @@
  * limitations under the License.
  */
 
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import * as playwright from 'playwright-core';
 import type { Browser, Page } from 'playwright-core';
 import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveConfig } from '@/config';
-import { startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
+import { makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 import { settlesWithin } from '@tests/helpers/settlesWithin';
 
 const browserName = testBrowserName();
@@ -33,26 +30,19 @@ if (channel && browserName !== 'chromium')
   throw new Error('MCP_TEST_BROWSER_CHANNEL requires chromium');
 let browser: Browser | undefined;
 let backend: BrowserServerBackend | undefined;
-let directory: string | undefined;
 
 afterEach(async () => {
-  try {
-    backend?.serverClosed();
-    await browser?.close();
-  } finally {
-    if (directory)
-      await fs.rm(directory, { recursive: true, force: true });
-    browser = backend = directory = undefined;
-  }
+  backend?.serverClosed();
+  await browser?.close();
+  browser = backend = undefined;
 });
 
 async function setup() {
-  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-upgrade-controls-'));
   browser = await browserType.launch({ channel });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
   backend = new BrowserServerBackend(await resolveConfig({
-    outputDir: directory, timeouts: { navigationTimeout: 3000, defaultTimeout: 3000, settle: 50 },
+    outputDir: await makeTempDir('mcp-upgrade-controls-'), timeouts: { navigationTimeout: 3000, defaultTimeout: 3000, settle: 50 },
   }), { createContext: async () => ({ browserContext: context, close: () => context.close() }) });
   await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'upgrade-controls', version: '1' });
   const snapshot = await backend.callTool('browser_snapshot', {});
@@ -145,30 +135,26 @@ it('records Option-key text insertion and focused/unfocused nested frames (#4295
 
 it('delivers navigation errors, bounds stalled loads, and remains usable', async () => {
   const { page, backend } = await setup();
-  const { origin, close } = await startHttpServer((request, response) => {
+  const { origin } = await startHttpServer((request, response) => {
     if (request.url === '/stall')
       return;
     response.writeHead(200, { 'content-type': 'text/html', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' });
     response.end('<h1>Navigation recovered</h1>');
   });
-  try {
-    await page.route(`${origin}/abort`, route => route.abort('aborted'));
-    for (const route of ['/ok', '/abort', '/ok', '/stall', '/ok']) {
-      const result = await settlesWithin(15000, backend.callTool('browser_navigate', { url: origin + route }));
-      const text = textOf(result);
-      if (route === '/ok') {
-        expect(result.isError, text).not.toBe(true);
-        expect(await page.locator('h1').textContent()).toBe('Navigation recovered');
-      } else {
-        expect(result.isError, text).toBe(true);
-        if (route === '/stall')
-          expect(text).toContain('Timeout 3000ms exceeded');
-        else
-          expect(text).not.toContain('Timeout');
-      }
-      process.stdout.write(JSON.stringify({ route, error: result.isError === true }) + '\n');
+  await page.route(`${origin}/abort`, route => route.abort('aborted'));
+  for (const route of ['/ok', '/abort', '/ok', '/stall', '/ok']) {
+    const result = await settlesWithin(15000, backend.callTool('browser_navigate', { url: origin + route }));
+    const text = textOf(result);
+    if (route === '/ok') {
+      expect(result.isError, text).not.toBe(true);
+      expect(await page.locator('h1').textContent()).toBe('Navigation recovered');
+    } else {
+      expect(result.isError, text).toBe(true);
+      if (route === '/stall')
+        expect(text).toContain('Timeout 3000ms exceeded');
+      else
+        expect(text).not.toContain('Timeout');
     }
-  } finally {
-    await close();
+    process.stdout.write(JSON.stringify({ route, error: result.isError === true }) + '\n');
   }
 });

@@ -25,6 +25,7 @@ import { SessionLog } from '@/browser/sessionLog';
 import { contextFactory, type BrowserContextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
 import { readDevToolsPort, textOf as resultText } from '@tests/helpers/fixtures';
+import { openedSessionId } from '@tests/helpers/tool';
 
 // Real recorder events: no mocked private methods or hand-dispatched sink events.
 describe('recorder compatibility with pinned Playwright (#218)', () => {
@@ -148,11 +149,7 @@ describe('recorder compatibility with pinned Playwright (#218)', () => {
       expect(rejected.isError).toBe(true);
       expect(resultText(rejected)).toContain('requires a browserSessionId');
       expect(browser.contexts()).toHaveLength(0);
-      const opened = await call(opener, 'browser_session_open');
-      const content = opened.structuredContent;
-      if (!content || typeof content !== 'object' || !('browserSessionId' in content) || typeof content.browserSessionId !== 'string')
-        throw new Error('Expected a browser session handle');
-      const browserSessionId = content.browserSessionId;
+      const browserSessionId = openedSessionId(await opener.callTool('browser_session_open', {}));
       const args = { browserSessionId };
       await call(opener, 'browser_snapshot', args);
       const page = ownedContext!.pages()[0];

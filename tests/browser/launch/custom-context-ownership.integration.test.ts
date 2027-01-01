@@ -15,71 +15,63 @@
  */
 
 import { Client } from '@modelcontextprotocol/client';
-import { chromium } from 'playwright-core';
 import { expect, it, vi } from 'vitest';
 import { createConnection } from '@/index';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { useChromiumBrowser } from '@tests/helpers/fixtures';
+
+const browser = useChromiumBrowser();
 
 it.each(['browser_close', 'disconnect'] as const)('releases a supplied context on %s without closing its browser or sibling context (#296)', async action => {
-  const browser = await chromium.launch();
+  const context = await browser.get().newContext();
+  const sibling = await browser.get().newContext();
+  const siblingPage = await sibling.newPage();
+  let contextClosed = false;
+  context.on('close', () => contextClosed = true);
+  const server = await createConnection({}, async () => context);
+  const client = new Client({ name: 'context-ownership-test', version: '1' });
   try {
-    const context = await browser.newContext();
-    const sibling = await browser.newContext();
-    const siblingPage = await sibling.newPage();
-    let contextClosed = false;
-    context.on('close', () => contextClosed = true);
-    const server = await createConnection({}, async () => context);
-    const client = new Client({ name: 'context-ownership-test', version: '1' });
-    try {
-      await siblingPage.setContent('<h1>Independent sibling</h1>');
-      await client.connect(new InProcessTransport(server));
-      const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: 'data:text/html,<h1>Supplied context</h1>' } });
-      expect(navigation.isError).not.toBe(true);
-      if (action === 'browser_close') {
-        const closed = await client.callTool({ name: 'browser_close', arguments: {} });
-        expect(closed.isError).not.toBe(true);
-      } else {
-        await client.close();
-      }
-      await expect.poll(() => contextClosed).toBe(true);
-      expect(browser.isConnected()).toBe(true);
-      expect(await siblingPage.locator('h1').textContent()).toBe('Independent sibling');
-    } finally {
-      const cleanup = await Promise.allSettled([client.close(), server.close()]);
-      for (const result of cleanup) {
-        if (result.status === 'rejected')
-          throw result.reason;
-      }
+    await siblingPage.setContent('<h1>Independent sibling</h1>');
+    await client.connect(new InProcessTransport(server));
+    const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: 'data:text/html,<h1>Supplied context</h1>' } });
+    expect(navigation.isError).not.toBe(true);
+    if (action === 'browser_close') {
+      const closed = await client.callTool({ name: 'browser_close', arguments: {} });
+      expect(closed.isError).not.toBe(true);
+    } else {
+      await client.close();
     }
+    await expect.poll(() => contextClosed).toBe(true);
+    expect(browser.get().isConnected()).toBe(true);
+    expect(await siblingPage.locator('h1').textContent()).toBe('Independent sibling');
   } finally {
-    await browser.close();
+    const cleanup = await Promise.allSettled([client.close(), server.close()]);
+    for (const result of cleanup) {
+      if (result.status === 'rejected')
+        throw result.reason;
+    }
   }
 });
 
 it('rejects host sitemap fetching for createConnection with a custom context getter', async () => {
-  const browser = await chromium.launch();
+  const context = await browser.get().newContext();
+  const server = await createConnection({}, async () => context);
+  const client = new Client({ name: 'custom-context-sitemap-test', version: '1' });
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected host fetch'));
   try {
-    const context = await browser.newContext();
-    const server = await createConnection({}, async () => context);
-    const client = new Client({ name: 'custom-context-sitemap-test', version: '1' });
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected host fetch'));
-    try {
-      await client.connect(new InProcessTransport(server));
-      const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: 'data:text/html,<h1>Supplied context</h1>' } });
-      expect(navigation.isError).not.toBe(true);
-      const result = await client.callTool({
-        name: 'audit_site',
-        arguments: { strategy: 'sitemap', startUrl: 'https://example.test/' },
-      });
-      expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.content)).toContain('createConnection(config, contextGetter)');
-      expect(fetchMock).not.toHaveBeenCalled();
-    } finally {
-      fetchMock.mockRestore();
-      await client.close();
-      await server.close();
-    }
+    await client.connect(new InProcessTransport(server));
+    const navigation = await client.callTool({ name: 'browser_navigate', arguments: { url: 'data:text/html,<h1>Supplied context</h1>' } });
+    expect(navigation.isError).not.toBe(true);
+    const result = await client.callTool({
+      name: 'audit_site',
+      arguments: { strategy: 'sitemap', startUrl: 'https://example.test/' },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('createConnection(config, contextGetter)');
+    expect(fetchMock).not.toHaveBeenCalled();
   } finally {
-    await browser.close();
+    fetchMock.mockRestore();
+    await client.close();
+    await server.close();
   }
 });

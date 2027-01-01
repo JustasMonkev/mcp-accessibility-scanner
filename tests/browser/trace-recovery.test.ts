@@ -15,7 +15,6 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import type { BrowserContext } from 'playwright-core';
@@ -23,7 +22,7 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
-import { useChromiumBrowser } from '@tests/helpers/fixtures';
+import { makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
 
 import type { BrowserContextFactory } from '@/browser/browserContextFactory';
 
@@ -31,7 +30,7 @@ describe('trace recovery in a real browser', () => {
   const browser = useChromiumBrowser({ skipIfMissing: true });
 
   it('starts another trace after saving the previous trace fails', async () => {
-    const outputDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'mcp-a11y-trace-'));
+    const outputDir = await makeTempDir('mcp-a11y-trace-');
     let browserContext: BrowserContext | undefined;
 
     try {
@@ -81,7 +80,6 @@ describe('trace recovery in a real browser', () => {
     } finally {
       await Context.disposeAll();
       await browserContext?.close();
-      await fs.promises.rm(outputDir, { recursive: true, force: true });
     }
   });
 });
