@@ -234,6 +234,8 @@ Interactive mode. Type "<tool-name> <json>" to call a tool. Ctrl+D to exit.
 
 Each line is `<tool-name> <json-arguments>`. Omit the JSON to pass `{}`.
 Tool results, errors and the `Invalid JSON` echo of a rejected line are printed with terminal escape sequences (CSI and OSC) and other control characters removed, so page content such as a console message cannot set the terminal title, write the clipboard, move the cursor or clear the screen. Tab, line feed and carriage return are kept, so a page can still overwrite the start of its own line or print lines that look like a prompt or a result heading. This applies only to the REPL's terminal output: MCP responses and saved session files are unchanged.
+
+Arguments must be a JSON object. A line such as `browser_navigate 42` prints `Invalid arguments: expected a JSON object.` and does not run the tool.
 When input ends (Ctrl+D or the end of piped input), calls still running finish and are printed and saved before shutdown begins. Ctrl+C, SIGINT, SIGTERM and SIGHUP start shutdown right away without waiting for running calls. Either way, closing the browser and saving the session are bounded by a 15-second shutdown limit that starts only when shutdown begins.
 Global browser connection flags still apply here, for example `npx mcp-accessibility-scanner --headless interactive`.
 Use `--mobile` or `PLAYWRIGHT_MCP_MOBILE=1` to emulate a generic mobile device (`Pixel 10` for Chromium, `iPhone 17` for WebKit). It cannot be combined with `--device`, CDP attach/launch modes, remote browser endpoints, or `--extension`.

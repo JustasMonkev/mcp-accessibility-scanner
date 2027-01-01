@@ -179,9 +179,11 @@ export async function runInteractive(parentOptions: ProgramOptions): Promise<voi
       const jsonStr = spaceIndex === -1 ? '{}' : trimmed.slice(spaceIndex + 1).trim();
       let args: Record<string, unknown>;
       try { args = JSON.parse(jsonStr) as Record<string, unknown>; } catch { return printToStderr(terminalSafeText(`Invalid JSON: ${jsonStr}`)); }
+      if (!args || typeof args !== 'object' || Array.isArray(args))
+        return printToStderr('Invalid arguments: expected a JSON object.');
       try {
         const call = () => backend.callTool(toolName, args);
-        const session = telemetry && !toolName.startsWith('webmcp_') && typeof args?.browserSessionId === 'string' ? backend.peekSession(args.browserSessionId) ?? {} : backend;
+        const session = telemetry && !toolName.startsWith('webmcp_') && typeof args.browserSessionId === 'string' ? backend.peekSession(args.browserSessionId) ?? {} : backend;
         const result = redactToolResult(await (telemetry ? telemetry.call(session, toolName, call) : call()), redactSecrets);
         for (const item of result.content ?? []) {
           if (item.type === 'text')
