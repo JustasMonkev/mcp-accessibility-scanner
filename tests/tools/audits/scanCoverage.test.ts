@@ -42,7 +42,7 @@ it('tracks each partition independently, reporting only cookie names', async () 
   expect(report + response.result()).not.toMatch(/private|one\.test|two\.test/);
 });
 
-const cookieReads = ['inventory', 'baseline', 'check', 'widen', 'final'];
+const cookieReads = ['baseline', 'first page', 'last page'];
 it.each(cookieReads)('stops rather than misattributing a loss on a failed cookie read: %s', async stage => {
   const write = resetAuditSiteMocks();
   let read = 0;

@@ -7,18 +7,10 @@ import { Context } from '@/browser/context';
 import { Response } from '@/response';
 import { createAxeResult } from '@tests/tools/audits/axeFixtures';
 
-type FixtureCookie = { name: string, value?: string, domain?: string, path?: string, expires?: number };
+type FixtureCookie = { name: string, value?: string, domain?: string, path?: string, expires?: number, secure?: boolean };
 
-// Model browser path boundaries independently of the crawl logic: /app covers /app/x, not /application.
-export function cookiesInScope(cookies: FixtureCookie[], urls?: string[]) {
-  return cookies.values()
-      .map(cookie => ({ domain: 'example.com', path: '/', expires: -1, ...cookie }))
-      .filter(cookie => !urls || urls.some(url => {
-        const pathname = new URL(url).pathname;
-        return pathname === cookie.path
-          || pathname.startsWith(cookie.path.endsWith('/') ? cookie.path : `${cookie.path}/`);
-      })).toArray();
-}
+export const fixtureCookies = (cookies: FixtureCookie[]) =>
+  cookies.map(cookie => ({ domain: 'example.com', path: '/', expires: -1, secure: false, ...cookie }));
 
 export function createHarness(
   linkMap: Record<string, string[]>,
@@ -47,8 +39,8 @@ export function createHarness(
   const redirectMap = options?.redirectMap ?? {};
 
   let abortedNavigationClearedCookies = false;
-  const cookiesMock = vi.fn(async (urls?: string[]) =>
-    cookiesInScope(abortedNavigationClearedCookies ? [] : options?.cookiesForUrl?.(currentUrl) ?? [], urls));
+  const cookiesMock = vi.fn(async () =>
+    fixtureCookies(abortedNavigationClearedCookies ? [] : options?.cookiesForUrl?.(currentUrl) ?? []));
 
   // A committed navigation reports its response, navigates the main frame and
   // runs init scripts in the newly created document, as a real page does.
