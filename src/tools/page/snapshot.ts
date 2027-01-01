@@ -381,12 +381,13 @@ export default [
     },
     handle: async (context, params, response) => {
       const tab = context.currentTabOrDie();
+      // Read first: another call can resize the page while this one is running.
+      const viewport = tab.page.viewportSize() ?? await tab.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       const results = await measure('page.scan', () => runAxeScan(tab.page, axeScanOptions(params)));
       const violations = prepareAxeResults(results.violations, params.maxNodesPerViolation);
       await observations.getStore()?.page(tab.page, false, summarizeAxeViolations(violations.deduped));
       const incomplete = params.includeIncomplete ? prepareAxeResults(results.incomplete, params.maxNodesPerViolation) : undefined;
       const annotationLines = params.annotateScreenshot ? await annotateAndScreenshot(tab, violations.deduped, response) : [];
-      const viewport = tab.page.viewportSize() ?? await tab.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       response.addResult([
         `URL: ${results.url}`, `Viewport: ${viewport.width}x${viewport.height}`, '',
         ...(results.ruleWarning ? [results.ruleWarning] : []),

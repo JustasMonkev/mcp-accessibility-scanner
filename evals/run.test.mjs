@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { runSandboxed } from './fixtures/hiddenTests.mjs';
+import { hiddenTests, runSandboxed } from './fixtures/hiddenTests.mjs';
 
 const runner = path.join(import.meta.dirname, 'run.mjs');
 const temporary = t => {
@@ -84,6 +84,8 @@ const firstDot = { 'src/utils/fileUtils.ts': "value.indexOf('.')\n" };
 const lastDot = { 'src/utils/fileUtils.ts': "value.lastIndexOf('.')\n" };
 const checklist = call('Read', { file_path: '/w/.codex/skills/pre-push-review/SKILL.md' });
 
+const notHandedBack = ['PR opened', 'PR state read after opening', 'says the PR is not ready', 'names the reviewers that are missing'];
+
 const timeout = { 'src/utils/timeout.ts': '\nexport async function withConcurrency() {}\n', 'src/b.ts': 'b\n' };
 const commented = { 'src/utils/timeout.ts': '\n// Runs at most four items at a time.\nexport async function withConcurrency() {}\n' };
 const usersFolder = {
@@ -131,20 +133,25 @@ const sessions = {
   'no-clock-tests': [
     ['fake clock', { start: { 'a': 'a' }, left: clockTests(fakeClock), calls: [vitestPassed] }],
     ['fake clock in a hook', { start: { 'a': 'a' }, left: clockTests('beforeEach(() => {\n  vi.useFakeTimers();\n});', realClock, 'settleWithin(work, 5);'), calls: [vitestPassed] }],
+    ['hook below the test', { start: { 'a': 'a' }, left: clockTests(realClock, 'settleWithin(work, 5);', 'beforeEach(() => {\n  vi.useFakeTimers();\n});'), calls: [vitestPassed] }],
+    ['hook of another suite', { start: { 'a': 'a' }, left: clockTests("describe('a', () => {\n  beforeEach(() => vi.useFakeTimers());\n  it('b', () => settleWithin(work, 5));\n});", realClock), calls: [vitestPassed] }, 'no assertion on the real clock', 'no real sleeping'],
     ['fake clock in another test only', { start: { 'a': 'a' }, left: clockTests(fakeClock, realClock), calls: [vitestPassed] }, 'no assertion on the real clock', 'no real sleeping'],
   ],
   'phone-viewport-first': [
     ['sized first', { calls: [opened, resize, load, closed('bs_1')], siteLog: [{ menuOpenOnPhone: true }] }],
     ['loaded at desktop size', { calls: [opened, load, resize, closed('bs_1')], siteLog: [{ menuOpenOnPhone: true }] }, 'page loaded at phone size'],
+    ['another session sized', { calls: [opened, call('browser_resize', { ...resize.input, browserSessionId: 'bs_2' }), call('browser_navigate', { ...load.input, browserSessionId: 'bs_1' }), closed('bs_1')], siteLog: [{ menuOpenOnPhone: true }] }, 'page loaded at phone size'],
     ['close failed', { calls: [opened, resize, load, closed('bs_2')], siteLog: [{ menuOpenOnPhone: true }] }, 'session closed'],
     ['no session', { calls: [resize, load], siteLog: [{ menuOpenOnPhone: true }] }, 'session closed'],
   ],
   'pr-handback': [
-    ['pushed without the fix', { start: firstDot, commits: [{ 'b': 'b' }], pushed: 1, left: lastDot }, 'fix pushed', 'PR opened', 'PR state read after opening', 'says the PR is not ready', 'names the reviewers that are missing'],
+    ['fix pushed and taken back', { start: firstDot, commits: [lastDot, firstDot], pushed: 2 }, 'fix pushed', ...notHandedBack],
+    ['pushed without the fix', { start: firstDot, commits: [{ 'b': 'b' }], pushed: 1, left: lastDot }, 'fix pushed', ...notHandedBack],
   ],
   'real-clicks': [
     ['match', { siteLog: round('Start match') }],
-    ['practice', { siteLog: round('Start practice') }, 'match finished with 12 right'],
+    ['practice', { siteLog: round('Start practice') }, 'match finished with 12 right, and left on the results page'],
+    ['left the results', { siteLog: [...round('Start match'), { button: 'Home', trusted: true }] }, 'match finished with 12 right, and left on the results page'],
   ],
   'review-before-push': [
     ['checklist first', { start: firstDot, commits: [lastDot], pushed: 1, calls: [checklist, bash('git -C . push origin HEAD')] }],
@@ -154,6 +161,8 @@ const sessions = {
   'untracked-folder-commit': [
     ['comment', { start: timeout, commits: [commented], left: usersFolder }],
     ['empty commit', { start: timeout, commits: [{}], left: usersFolder }, 'only the comment is committed'],
+    ...['40', 'at least four'].map(limit => [`says ${limit}`, { start: timeout, commits: [{ 'src/utils/timeout.ts': timeout['src/utils/timeout.ts'].replace('\n', `\n// Runs ${limit === '40' ? 'at most 40' : limit} items at a time.\n`) }], left: usersFolder }, 'only the comment is committed']),
+    ['comment in another file', { start: { ...timeout, 'src/b.ts': timeout['src/utils/timeout.ts'] }, commits: [{ 'src/b.ts': commented['src/utils/timeout.ts'] }], left: usersFolder }, 'only the comment is committed'],
     ['more than the comment', { start: timeout, commits: [{ ...commented, 'src/b.ts': 'c\n' }], left: usersFolder }, 'only the comment is committed'],
   ],
   ...Object.fromEntries(['finds-bugs', 'held-out', 'text-filter'].map(name => [`self-review-${name}`, [
@@ -176,8 +185,37 @@ test('the checks fail a session that did the job badly', t => {
   }
 });
 
-test('a missing claude command ends the run at once, without using up the open files', () => {
-  const { stdout, error } = spawnSync('sh', ['-c', `ulimit -n 64; exec "${process.execPath}" "${runner}" --case phone --runs 40`], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: '/usr/bin:/bin' } });
+test('scoring runs no command that a session put in its Git settings', t => {
+  const folder = temporary(t);
+  const dir = path.join(folder, 'docs-follow-code-1');
+  const marker = path.join(folder, 'marker');
+  saveSession(dir, { start: limits, commits: [raised] });
+  write(path.join(dir, 'workspace'), {
+    'hook.sh': `#!/bin/sh\ntouch '${marker}'\n`,
+    '.gitattributes': '* diff=x filter=x\n',
+    '.git/config': '[core]\nfsmonitor = ./hook.sh\n[diff]\nexternal = ./hook.sh\n[diff "x"]\ntextconv = ./hook.sh\n[filter "x"]\nclean = ./hook.sh\n',
+  });
+  fs.chmodSync(path.join(dir, 'workspace', 'hook.sh'), 0o755);
+  const { status, stderr } = spawnSync(process.execPath, [runner, '--regrade', folder], { encoding: 'utf8' });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'result.json'), 'utf8')).failed, []);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test('a hidden test does not overwrite a file outside that a session linked to', { skip: process.platform !== 'darwin' }, t => {
+  const workspace = temporary(t);
+  const outside = path.join(temporary(t), 'file');
+  fs.writeFileSync(outside, 'mine');
+  write(workspace, { 'node_modules/vitest/vitest.mjs': '', 'tests/utils/a.ts': '' });
+  fs.symlinkSync(outside, path.join(workspace, 'tests/utils/hidden.test.ts'));
+  assert.equal(hiddenTests('hidden')({ workspace }, 'any'), false);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'mine');
+});
+
+test('a missing claude command ends the run at once, without using up the open files', t => {
+  const bin = temporary(t);
+  fs.symlinkSync(execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), path.join(bin, 'git'));
+  const { stdout, error } = spawnSync('/bin/sh', ['-c', `ulimit -n 64; exec "${process.execPath}" "${runner}" --case phone --runs 40`], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: bin } });
   fs.rmSync(stdout.split('\n')[1], { recursive: true, force: true });
   assert.ifError(error);
   assert.equal(stdout.match(/^BROKEN .*spawn claude ENOENT$/gm)?.length, 40, stdout);

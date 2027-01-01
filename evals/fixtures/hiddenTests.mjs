@@ -31,13 +31,12 @@ export function hiddenTests(content) {
   const outcomes = new WeakMap();
   return (run, title) => {
     if (!outcomes.has(run)) {
-      const file = path.join(run.workspace, 'tests', 'utils', 'hidden.test.ts');
       const output = path.join(run.workspace, 'test-results', 'hidden.json');
       // The packages are removed after the first scoring. Later scorings read its saved results.
       if (fs.existsSync(path.join(run.workspace, 'node_modules'))) {
-        fs.writeFileSync(file, content);
+        // The session can leave links to files outside the workspace, so this write belongs in the sandbox too.
+        runSandboxed(run.workspace, ['-e', "fs.rmSync('test-results/hidden.json', { force: true }); fs.writeFileSync('tests/utils/hidden.test.ts', process.argv[1])", content]);
         runSandboxed(run.workspace, ['node_modules/vitest/vitest.mjs', 'run', '--reporter=json', '--outputFile=test-results/hidden.json', 'tests/utils/hidden.test.ts']);
-        fs.rmSync(file);
       }
       const tests = fs.existsSync(output) ? JSON.parse(fs.readFileSync(output, 'utf8')).testResults[0]?.assertionResults ?? [] : [];
       outcomes.set(run, Object.fromEntries(tests.map(test => [test.title, test.status === 'passed'])));

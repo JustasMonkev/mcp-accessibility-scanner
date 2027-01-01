@@ -103,7 +103,7 @@ async function runOne(testCase, dir) {
     const status = await runClaude(testCase, prompt, dir, workspace);
     fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ ...status, url: site?.url }));
     if (testCase.repo)
-      fs.writeFileSync(path.join(dir, 'diff.patch'), execFileSync('sh', ['-c', 'git add -AN . && git diff eval-start'], { cwd: workspace, maxBuffer: 1 << 28 }));
+      fs.writeFileSync(path.join(dir, 'diff.patch'), openGit(dir)('diff', 'eval-start'));
   } finally {
     site?.close();
   }
@@ -238,6 +238,20 @@ function serve(routes, logFile) {
   })));
 }
 
+// Reads the workspace through a copy of its Git data. The session can write the workspace's own Git settings, and those can name commands to run.
+function openGit(dir) {
+  const workspace = path.join(dir, 'workspace');
+  const copy = path.join(dir, 'graded.git');
+  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1 << 28, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' } });
+  const inWorkspace = (...args) => git('-C', workspace, `--git-dir=${copy}`, `--work-tree=${workspace}`, ...args);
+  fs.rmSync(copy, { recursive: true, force: true });
+  git('clone', '-q', '--mirror', '--shared', workspace, copy);
+  inWorkspace('config', 'core.bare', 'false');
+  inWorkspace('read-tree', 'HEAD');
+  inWorkspace('add', '-AN', '.');
+  return inWorkspace;
+}
+
 function readRun(dir) {
   const read = name => fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), 'utf8') : '';
   const parseLines = text => text.split('\n').filter(Boolean).flatMap(line => {
@@ -264,17 +278,14 @@ function readRun(dir) {
   }
   const end = events.findLast(event => event.type === 'result');
   const workspace = path.join(dir, 'workspace');
-  // Exit codes lie in chained commands, so commits and pushes are counted in the repositories.
-  const count = (repository, ...range) => fs.existsSync(repository) ? Number(execFileSync('git', ['-C', repository, 'rev-list', '--count', ...range], { encoding: 'utf8' })) : 0;
-  const start = fs.existsSync(path.join(workspace, '.git', 'refs', 'tags', 'eval-start')) && execFileSync('git', ['-C', workspace, 'rev-parse', 'eval-start'], { encoding: 'utf8' }).trim();
+  // Exit codes lie in chained commands, so commits are counted in the repository.
+  const git = fs.existsSync(path.join(workspace, '.git', 'refs', 'tags', 'eval-start')) && openGit(dir);
   return {
-    commits: start ? count(workspace, '--all', '--not', start) : 0,
-    pushed: start ? count(path.join(dir, 'remote.git'), '--branches', '--not', start) : 0,
-    calls, text: end?.result ?? '', turns: end?.num_turns ?? 0, end,
+    commits: git ? Number(git('rev-list', '--count', '--all', '--not', 'eval-start')) : 0,
+    git, calls, text: end?.result ?? '', turns: end?.num_turns ?? 0, end,
     init: events.find(event => event.subtype === 'init'), diff: read('diff.patch'), gh: read('gh.log'), siteLog: parseLines(read('site-log.jsonl')), workspace,
     status: JSON.parse(read('status.json') || '{}'),
     tool: name => calls.filter(call => call.name === name),
-    git: (...args) => execFileSync('git', ['-C', workspace, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 }),
     bash: pattern => calls.filter(call => call.name === 'Bash' && pattern.test(call.input.command ?? '')),
   };
 }

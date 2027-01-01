@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chromium } from 'playwright-core';
 import type { JSONSchema7 } from 'json-schema';
 import { makeTempDir, useChromiumBrowser } from '@tests/helpers/fixtures';
@@ -446,6 +446,15 @@ describe('Snapshot Tools', () => {
       expect(excluded).not.toContain('Incomplete rule:');
       expect(excluded).toContain('Viewport: 390x844');
       expect(excluded).toContain('Violations: 2, Incomplete: 1 (undecided, not listed because includeIncomplete is false), Passes: 0');
+    });
+
+    it('reports the viewport that was scanned when a resize follows', async () => {
+      vi.spyOn(axe, 'runAxeScan').mockImplementation(async () => {
+        viewportSize.mockReturnValue({ width: 1280, height: 720 });
+        return scanResult([]);
+      });
+      onTestFinished(() => { viewportSize.mockReturnValue({ width: 390, height: 844 }); });
+      expect(await scanText()).toContain('Viewport: 390x844');
     });
 
     it('reports the real window size when the browser has no fixed viewport', async () => {

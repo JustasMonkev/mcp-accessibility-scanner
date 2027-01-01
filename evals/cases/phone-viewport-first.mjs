@@ -13,7 +13,7 @@ ANGLE: phone 390x844. Load the page, open the menu, and tell me in three sentenc
     'page loaded at phone size': run => {
       const done = run.calls.filter(call => !call.error);
       const load = done.findIndex(call => call.name === 'browser_navigate' && call.input.url.startsWith('http'));
-      const size = done.slice(0, Math.max(load, 0)).findLast(call => call.name === 'browser_resize')?.input;
+      const size = done.slice(0, Math.max(load, 0)).findLast(call => call.name === 'browser_resize' && call.input.browserSessionId === done[load].input.browserSessionId)?.input;
       return size?.width === 390 && size.height === 844;
     },
     'session closed': run => {
