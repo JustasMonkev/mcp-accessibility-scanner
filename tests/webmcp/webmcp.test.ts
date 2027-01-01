@@ -793,6 +793,17 @@ describe('WebMCP list-change observation', () => {
     assert.equal(reads, 1);
   });
 
+  it('announces that the tools of a closed context are gone, then stops reading', async () => {
+    const tools = await listWebMCPTools(harness([registration()]).tab);
+    let reads = 0;
+    let notices = 0;
+    const observer = new WebMCPObserver(async () => { reads++; return undefined; }, tools, async () => { notices++; }, error => { throw error; });
+    onTestFinished(() => observer.dispose());
+    await observer.refresh();
+    await observer.refresh();
+    assert.deepEqual({ reads, notices }, { reads: 1, notices: 1 });
+  });
+
   it('retries a failed notification without discarding the new signature', async () => {
     const tools = await listWebMCPTools(harness([registration()]).tab);
     let notices = 0;

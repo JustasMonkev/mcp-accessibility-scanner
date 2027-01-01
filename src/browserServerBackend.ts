@@ -123,8 +123,9 @@ export class BrowserServerBackend implements ServerBackend {
       signal?.throwIfAborted();
       this._webmcpObserver?.dispose();
       if (!this._closed && !this._ephemeralDefaultContext) {
+        const contextClosed = context.toolSignal();
         this._webmcpObserver = new WebMCPObserver(
-            async observerSignal => (await this._discoverWebMCPTools(context, observerSignal)).tools, dynamic,
+            async observerSignal => contextClosed.aborted ? undefined : (await this._discoverWebMCPTools(context, observerSignal)).tools, dynamic,
             () => this._notifyToolListChanged?.() ?? Promise.resolve(), logUnhandledError,
         );
       }

@@ -516,7 +516,7 @@ export class WebMCPObserver {
   private _pending: Promise<void> | undefined;
   private _signature: string;
 
-  constructor(private _read: (signal: AbortSignal) => Promise<WebMCPToolDefinition[]>, initial: WebMCPToolDefinition[],
+  constructor(private _read: (signal: AbortSignal) => Promise<WebMCPToolDefinition[] | undefined>, initial: WebMCPToolDefinition[],
     private _notify: () => Promise<void>, private _onError: (error: unknown) => void, private _intervalMs = 1000) {
     this._signature = JSON.stringify(initial.map(tool => tool.schema));
     this._schedule();
@@ -533,11 +533,13 @@ export class WebMCPObserver {
         const tools = await this._read(this._controller.signal);
         if (this._controller.signal.aborted)
           return;
-        const signature = JSON.stringify(tools.map(tool => tool.schema));
+        const signature = JSON.stringify((tools ?? []).map(tool => tool.schema));
         if (signature !== this._signature) {
           await this._notify();
           this._signature = signature;
         }
+        if (!tools)
+          this.dispose();
       } catch (error) {
         !this._controller.signal.aborted && this._onError(error);
       }

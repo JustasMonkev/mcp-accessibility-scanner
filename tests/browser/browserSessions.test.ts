@@ -440,6 +440,17 @@ describe('browser sessions', () => {
     expect(context.isRunningTool()).toBe(false);
   });
 
+  it('stops polling the page tools of a listed session after the session closes', async () => {
+    vi.useFakeTimers();
+    const { factory } = makeFactory();
+    const backend = await makeBackend(factory);
+    const id = await openSession(backend);
+    await backend.listTools({ _meta: { browserSessionId: id } });
+    await backend.callTool('browser_session_close', { browserSessionId: id });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('serverClosed disposes every session context and the default one', async () => {
     const { factory, created } = makeFactory();
     const backend = await makeBackend(factory);
