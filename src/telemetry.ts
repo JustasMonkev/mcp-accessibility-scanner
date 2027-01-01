@@ -454,7 +454,7 @@ export class Telemetry {
         } catch (error) {
           if (attempt >= 40 || !isContention(error))
             throw error;
-          if (!attempt && (await lstatOrNone(lock))?.isDirectory()) {
+          if ((await lstatOrNone(lock))?.isDirectory()) {
             const entries = await fs.readdir(lock).catch(() => undefined);
             const match = entries?.length === 1 ? /^(\d+)-[a-f0-9-]{36}$/.exec(entries[0]) : undefined;
             if (entries?.length === 0 || (match && !alive(Number(match[1])))) {

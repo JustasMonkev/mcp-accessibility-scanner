@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright-core';
@@ -373,6 +375,25 @@ describe('scanner telemetry', () => {
     expect(runs.map(run => run.health.screenshotsSkipped).sort()).toEqual([0, 1]);
     expect(runs.map(run => run.summary.calls)).toEqual([1, 1]);
     expect(runs.map(run => run.events.length)).toEqual([1, 1]);
+  });
+
+  it('takes over the storage lock when its owner dies while a writer waits', async () => {
+    const owner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+    onTestFinished(() => { owner.kill('SIGKILL'); });
+    const lock = path.join(outputDir, 'telemetry', '.write-lock');
+    await fs.mkdir(lock, { recursive: true });
+    await fs.writeFile(path.join(lock, `${owner.pid}-${randomUUID()}`), '');
+    const isAlive = vi.spyOn(process, 'kill');
+    const telemetry = await start();
+    await telemetry.call({}, 'browser_close', async () => {});
+    await vi.waitFor(() => expect(isAlive).toHaveBeenCalledWith(owner.pid, 0), { interval: 5 });
+    const exited = once(owner, 'exit');
+    owner.kill('SIGKILL');
+    await exited;
+    await telemetry.shutdown();
+    const runs = await Promise.all((await runDirs()).map(readRun));
+    expect(runs.map(run => [run.events.length, run.health.storage])).toEqual([[1, 'healthy']]);
+    expect(existsSync(lock)).toBe(false);
   });
 
   it.each([
