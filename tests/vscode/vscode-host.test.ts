@@ -28,6 +28,8 @@ import { textOf } from '@tests/helpers/fixtures';
 import { makeInnerBackend, mockProvider, refusingTransport } from '@tests/helpers/proxy';
 import { openedSessionId } from '@tests/helpers/tool';
 
+import type { Config } from '@root/config';
+
 const makeFakeContextFactory = (sessionsUnsupportedReason?: string) => ({
   createContext: vi.fn(async () => ({ browserContext: mockContextHandle(), close: vi.fn().mockResolvedValue(undefined) })),
   sessionsUnsupportedReason,
@@ -42,9 +44,9 @@ describe('VSCodeProxyBackend', () => {
     await Context.disposeAll();
   });
 
-  async function makeBackend(toolName = 'tool_default') {
+  async function makeBackend(toolName = 'tool_default', config: Config = {}) {
     const { instances: defaults, connect: defaultTransportFactory } = mockProvider(toolName);
-    const backend = new VSCodeProxyBackend(await resolveConfig({}), defaultTransportFactory);
+    const backend = new VSCodeProxyBackend(await resolveConfig(config), defaultTransportFactory);
     const context = { notifyToolListChanged: vi.fn(async () => undefined) };
     await backend.initialize(context, { name: 'vitest', version: '1.0.0' });
     onTestFinished(() => backend.serverClosed?.());
@@ -178,19 +180,16 @@ describe('VSCodeProxyBackend', () => {
   });
 
   it('rejects a profile-conflicted browser_connect without tearing down the working provider', async () => {
-    const backend = new VSCodeProxyBackend({
+    const { backend, defaultInner } = await makeBackend('scan_page', {
       browser: { userDataDir: '/home/user/my-profile', contextOptions: { storageState: '/tmp/auth.json' } },
-    } as any, vi.fn(async () => ({ id: 'default-transport' } as any)));
-    const close = vi.fn(async () => undefined);
-    const callTool = vi.fn(async () => ({ content: [] }));
-    (backend as any)._currentClient = { listTools: vi.fn(async () => ({ tools: [{ name: 'scan_page' }] })), callTool, close };
+    });
 
     const result = await backend.callTool('browser_connect', connectArgs);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('contradict each other');
-    expect(close).not.toHaveBeenCalled();
+    expect(defaultInner.closed).toBe(0);
     await backend.callTool('scan_page', {});
-    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(defaultInner.calls).toEqual(['scan_page']);
   });
 
   it.each([{ lib: 0 }, { connectionString: 123, lib: 'playwright' }])('rejects mistyped browser_connect arguments %o without disconnecting', async args => {
