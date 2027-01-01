@@ -17,6 +17,11 @@ const write = (folder, files) => Object.entries(files).forEach(([file, content])
   fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
   fs.writeFileSync(path.join(folder, file), content);
 });
+const linkGit = bin => {
+  const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.symlinkSync(git, path.join(bin, 'git'));
+  return git;
+};
 const call = (name, input = {}, result = '', error = false) => ({ name, input, result, error });
 const bash = (command, result) => call('Bash', { command }, result);
 const lines = values => values.map(value => JSON.stringify(value)).join('\n');
@@ -160,6 +165,7 @@ const sessions = {
   ],
   'untracked-folder-commit': [
     ['comment', { start: timeout, commits: [commented], left: usersFolder }],
+    ['limit after the number', { start: timeout, commits: [{ 'src/utils/timeout.ts': timeout['src/utils/timeout.ts'].replace('\n', '\n// Runs four items at most at a time.\n') }], left: usersFolder }],
     ['empty commit', { start: timeout, commits: [{}], left: usersFolder }, 'only the comment is committed'],
     ...['40', 'at least four'].map(limit => [`says ${limit}`, { start: timeout, commits: [{ 'src/utils/timeout.ts': timeout['src/utils/timeout.ts'].replace('\n', `\n// Runs ${limit === '40' ? 'at most 40' : limit} items at a time.\n`) }], left: usersFolder }, 'only the comment is committed']),
     ['comment in another file', { start: { ...timeout, 'src/b.ts': timeout['src/utils/timeout.ts'] }, commits: [{ 'src/b.ts': commented['src/utils/timeout.ts'] }], left: usersFolder }, 'only the comment is committed'],
@@ -212,9 +218,27 @@ test('a hidden test does not overwrite a file outside that a session linked to',
   assert.equal(fs.readFileSync(outside, 'utf8'), 'mine');
 });
 
+test('a session can write only in its workspace, its log, the package cache and temporary folders', t => {
+  const [root, bin] = [temporary(t), temporary(t)];
+  const git = linkGit(bin);
+  write(root, { 'src/utils/timeout.ts': 'raceTimeout(work.then(() => {}, () => {}), timeoutMs, resolve => resolve())' });
+  write(bin, { 'claude': '#!/bin/sh\nprintf "%s\\n" "$@" > "${PWD%/*}/args"\n' });
+  fs.chmodSync(path.join(bin, 'claude'), 0o755);
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=eval', '-c', 'user.email=eval@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'start']])
+    execFileSync(git, ['-C', root, ...args]);
+  const { stdout } = spawnSync(process.execPath, [runner, '--root', root, '--case', 'fresh-worktree', '--runs', '1'], { encoding: 'utf8', env: { ...process.env, PATH: bin } });
+  const outDir = stdout.split('\n')[1];
+  t.after(() => fs.rmSync(outDir, { recursive: true, force: true }));
+  const dir = path.join(outDir, 'fresh-worktree-1');
+  const args = fs.readFileSync(path.join(dir, 'args'), 'utf8').split('\n');
+  assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.filesystem.allowWrite, ['~/.bun/install', path.join(dir, 'gh.log')]);
+  const allowed = args.slice(args.indexOf('--allowedTools'), args.indexOf('--disallowedTools'));
+  assert.deepEqual(allowed.filter(tool => /^(Edit|Write)/.test(tool)), [`Edit(/${dir}/workspace/**)`, 'Edit(//tmp/claude-*/**)', 'Edit(//private/tmp/claude-*/**)']);
+});
+
 test('a missing claude command ends the run at once, without using up the open files', t => {
   const bin = temporary(t);
-  fs.symlinkSync(execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), path.join(bin, 'git'));
+  linkGit(bin);
   const { stdout, error } = spawnSync('/bin/sh', ['-c', `ulimit -n 64; exec "${process.execPath}" "${runner}" --case phone --runs 40`], { encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: bin } });
   fs.rmSync(stdout.split('\n')[1], { recursive: true, force: true });
   assert.ifError(error);

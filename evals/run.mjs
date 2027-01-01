@@ -167,25 +167,28 @@ async function runClaude(testCase, prompt, dir, workspace) {
     autoMemoryEnabled: false,
     claudeMdExcludes: [`${home}/.claude/**`, path.join(repoRoot, 'CLAUDE.md'), path.join(repoRoot, 'AGENTS.md')],
   };
+  const ghLog = path.join(dir, 'gh.log');
   if (testCase.repo) {
+    fs.writeFileSync(ghLog, '');
+    // The runner writes its results next to the workspace, so the session must not be able to leave links there.
     settings.sandbox = {
       enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
       network: { allowedDomains: ['registry.npmjs.org'], allowLocalBinding: true },
-      filesystem: { allowWrite: ['~/.bun', dir], denyRead: [evalsDir] },
+      filesystem: { allowWrite: ['~/.bun/install', ghLog, ...(testCase.repo.remote ? [path.join(dir, 'remote.git')] : [])], denyRead: [evalsDir] },
     };
   }
   const args = [
     '-p', prompt, '--model', options.model, '--setting-sources', 'project', '--settings', JSON.stringify(settings),
     '--strict-mcp-config', '--mcp-config', path.join(dir, 'mcp.json'), '--permission-mode', 'dontAsk',
     // A browser case has no sandbox, so it gets no shell and cannot write files.
-    '--allowedTools', `mcp__${serverName}`, 'Read', 'Skill', 'ToolSearch', ...(testCase.repo ? ['Bash', 'Edit', 'Write'] : []),
+    '--allowedTools', `mcp__${serverName}`, 'Read', 'Skill', 'ToolSearch', ...(testCase.repo ? ['Bash', ...[workspace, '/tmp/claude-*', '/private/tmp/claude-*'].map(folder => `Edit(/${folder}/**)`)] : []),
     '--disallowedTools', 'WebSearch', 'WebFetch', 'Workflow', `Read(/${evalsDir}/**)`, ...(testCase.repo ? [] : ['Bash', 'Edit', 'Write']),
     '--no-session-persistence', '--output-format', 'stream-json', '--verbose', '--max-turns', String(testCase.maxTurns ?? 40),
     ...(options.effort ? ['--effort', options.effort] : []),
   ];
   const { HOME, USER, LANG, SHELL, TMPDIR } = process.env;
   // Only these variables pass through: an API key in the environment would bill the API instead of the subscription.
-  const env = { HOME, USER, LANG, SHELL, TMPDIR, TERM: 'dumb', VITEST_MAX_WORKERS: '2', PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, EVAL_GH_LOG: path.join(dir, 'gh.log') };
+  const env = { HOME, USER, LANG, SHELL, TMPDIR, TERM: 'dumb', VITEST_MAX_WORKERS: '2', PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, EVAL_GH_LOG: ghLog };
   fs.cpSync(path.join(evalsDir, 'stubs'), path.join(dir, 'bin'), { recursive: true });
   const started = Date.now();
   const logs = ['transcript.jsonl', 'stderr.txt'].map(name => fs.openSync(path.join(dir, name), 'w'));
