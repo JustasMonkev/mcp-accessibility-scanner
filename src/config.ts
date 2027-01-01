@@ -125,7 +125,7 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
     [telemetry?.screenshots !== undefined && !['off', 'failures', 'audits', 'all'].includes(telemetry.screenshots), 'telemetry.screenshots must be off, failures, audits or all.'],
     [config.filePaths !== undefined && config.filePaths !== 'relative' && config.filePaths !== 'absolute', 'filePaths must be "relative" or "absolute".'],
     [!Number.isInteger(timeouts.idle) || timeouts.idle < 0 || timeouts.idle > maxTimerDelayMs, `timeouts.idle must be an integer from 0 to ${maxTimerDelayMs} milliseconds. Use 0 to disable idle shutdown.`],
-    [config.outputDir !== undefined && config.outputDir !== null && !String(config.outputDir).trim(), 'outputDir must not be blank: provide a directory path, or omit the option to use a temp directory.'],
+    [config.outputDir !== undefined && (typeof config.outputDir !== 'string' || !config.outputDir.trim()), 'outputDir must be a non-blank string: provide a directory path, or omit the option to use a temp directory.'],
     [browser.profileDirName !== undefined && (typeof browser.profileDirName !== 'string' || !/^(?:Default|Profile \d+)$/.test(browser.profileDirName)), `Invalid browser profile directory name ${JSON.stringify(browser.profileDirName)}: must be a Chrome profile directory name such as "Default" or "Profile 1" (see "Profile Path" at chrome://version).`],
     [typeof timeouts.smartSettle !== 'boolean', `timeouts.smartSettle must be a boolean; got ${JSON.stringify(timeouts.smartSettle)}.`],
     [timeouts.smartSettle && (browser.cdpEndpoint || browser.cdpLaunch || browser.remoteEndpoint), smartSettleUnsupported],
