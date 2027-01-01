@@ -177,6 +177,11 @@ describe('Config', () => {
           .toMatchObject({ browserName: 'firefox', launchOptions: { headless: true } });
       expect((await resolveConfig({ redactUrlParams: [] })).redactUrlParams).toEqual([]);
     });
+
+    it.each(['allowedOrigins', 'blockedOrigins'])('rejects %s that is not an array of strings', async list => {
+      for (const value of [5, 'example.com', [5], [null]])
+        await expect(resolveConfig({ network: { [list]: value } })).rejects.toThrow(`network.${list} must be an array of origin strings.`);
+    });
   });
 
   describe('smart settle', () => {

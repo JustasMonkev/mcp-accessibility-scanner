@@ -200,6 +200,8 @@ export type Config = {
      * Host patterns match only the request hostname. An entry without a port allows only the scheme's default
      * port; an entry with a port matches the request's effective port by numeric value, including a default
      * port (`example.com:443` matches `https://example.com/`). `:*` matches every port, including the default port.
+     * Letter case does not matter, and Unicode hostnames match their Punycode form, also in a pattern such as
+     * `mün*.example`. Entries take no scheme: `https://example.com` matches nothing.
      * One trailing dot (`example.com.`) names the same host; several trailing dots do not.
      * Nonempty restrictions reject Firefox/WebKit and external or custom-context connections.
      */
@@ -209,7 +211,7 @@ export type Config = {
      * Host patterns to block, including HTTP redirect destinations; takes precedence over allowedOrigins.
      * An entry without a port blocks the host on every port; an entry with a port blocks only that effective
      * port, including a default port. `:*` blocks every port. Trailing-dot hosts (`example.com.`, and spellings
-     * with several dots) also match.
+     * with several dots) also match. Letter case, Unicode hostnames and schemes work as in allowedOrigins.
      * Same connection and worker-WebSocket limitations as allowedOrigins.
      */
     blockedOrigins?: string[];
