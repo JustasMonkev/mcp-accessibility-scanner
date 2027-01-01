@@ -427,6 +427,9 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     return paints;
   };
 
+  const labelsOf = (el: Element) =>
+    el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el instanceof HTMLButtonElement ? Array.from(el.labels ?? []) : [];
+
   const measureObstruction = (focused: Element, clip: Edges): FocusPoint['obstruction'] => {
     const insetX = Math.min(1, (clip.right - clip.left) / 2);
     const insetY = Math.min(1, (clip.bottom - clip.top) / 2);
@@ -435,7 +438,7 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
     const top = clip.top + insetY;
     const bottom = clip.bottom - insetY;
     const samples: [number, number][] = [[left, top], [right, top], [left, bottom], [right, bottom], [(left + right) / 2, (top + bottom) / 2]];
-    const labels = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement || focused instanceof HTMLSelectElement ? Array.from(focused.labels ?? []) : [];
+    const labels = focused instanceof HTMLButtonElement ? [] : labelsOf(focused);
     let blocked = 0;
     let blockedBy: string | null = null;
     for (const [x, y] of samples) {
@@ -483,8 +486,18 @@ export function collectFocusPoint({ checkTargetSize, checkFocusObscured, minTarg
   const idRoot = focused.getRootNode() as Document | ShadowRoot;
   const labelledBy = (focused.getAttribute('aria-labelledby') || '').split(/[ \t\n\f\r]+/)
       .flatMap(id => { const labelText = id && idRoot.getElementById(id)?.textContent?.trim(); return labelText ? [labelText] : []; }).join(' ');
+  const label = labelsOf(focused)[0];
+  let labelText = label?.textContent;
+  if (label?.contains(focused)) {
+    const [before, after] = [document.createRange(), document.createRange()];
+    before.setStart(label, 0);
+    before.setEndBefore(focused);
+    after.setStartAfter(focused);
+    after.setEnd(label, label.childNodes.length);
+    labelText = `${before}${after}`;
+  }
   const name = focused.getAttribute('aria-label') || labelledBy || focused.getAttribute('title')
-    || (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement ? focused.labels?.[0]?.textContent?.trim() : null) || text;
+    || labelText?.trim() || text;
   const region = pointerRegion(focused, rect);
   const pointerTarget = region !== null;
   const measured = region === 'inconclusive' ? null : region;
