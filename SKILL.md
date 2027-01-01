@@ -229,7 +229,7 @@ These tools are always available and work in the interactive REPL.
 | `browser_resize` | Resize window: `{"width": 1280, "height": 720}`. Works before the first `browser_navigate` |
 | `browser_emulate_media` | Emulate color scheme, reduced motion, forced colors, contrast, or print/screen media. Needs at least one of them. Works before the first `browser_navigate` |
 | `browser_snapshot` | Capture accessibility snapshot; pass `{"boxes": true}` to include element bounds |
-| `browser_take_screenshot` | Take screenshot (png/jpeg/webp). `fullPage` images are only saved to a file |
+| `browser_take_screenshot` | Take screenshot (png/jpeg/webp). `fullPage` images are only saved to a file; `fullPage: true` cannot be combined with an element |
 | `browser_wait_for` | Wait for text/time: `{"text": "loaded"}` or `{"time": 5}` |
 
 ### Interaction
