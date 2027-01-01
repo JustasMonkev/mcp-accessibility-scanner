@@ -717,12 +717,14 @@ Performs a comprehensive accessibility scan on the current page using Axe-core.
 
 **Parameters:**
 - `violationsTag`: Array of WCAG/violation tags to check
-- `includeIncomplete` (default `true`): also report Axe "incomplete" results
+- `includeIncomplete` (default `true`): also list Axe "incomplete" results. With `false` they are still counted
 - `retainFindings` (default `false`): keep all deduplicated findings in memory; the inline sample stays capped. To retrieve those findings later, `get_scan_findings` must also be enabled for the client
 - `maxNodesPerViolation` (1–50, default `10`): cap on node details reported per rule; occurrence totals use all deduplicated findings, not the capped sample
 - `includeSelectors` / `excludeSelectors`: CSS selectors that scope the scan
 - `withRules` / `disableRules`: Axe rule ids that narrow which rules run
 - `annotateScreenshot` (default `false`): capture an annotated screenshot of the violations
+
+The text result starts with the scanned URL and the viewport size, then the number of violations, incomplete results, passes and inapplicable rules.
 
 **Annotated screenshots:**
 When `annotateScreenshot` is `true`, each violating element is outlined and labelled with the rule ids it failed, a full-page PNG is written to the MCP output directory (`scan-page-annotated-{timestamp}-{token}.png`) and returned as a resource link, and the markers are then removed so the page is left exactly as it was. The markers are drawn in an out-of-flow overlay clipped to each element's own box, so they never reflow the page. The overlay uses a fresh id per scan, is placed in the browser's top layer so it stays visible over an open dialog, popover or fullscreen element, and compensates for a CSS `zoom` or a scaled ancestor so markers line up with what is rendered.
@@ -761,7 +763,7 @@ In `audit_site`, selectors apply to every crawled page, so an `includeSelectors`
 `audit_site` and `scan_page_matrix` record both values in their JSON report metadata, so a stored report can be told apart from a full scan.
 
 **Incomplete ("needs review") results:**
-Axe returns `incomplete` for checks it cannot decide on its own -- contrast over a background image or gradient, ambiguous labels, elements it could not fully evaluate. `scan_page`, `audit_site`, and `scan_page_matrix` report these in a section separate from violations so you can resolve them by inspecting the page (screenshot, snapshot, `browser_evaluate`). Set `includeIncomplete: false` to suppress their detailed findings. In matrix scans, this does not disable the comparison-validity checks described below.
+Axe returns `incomplete` for checks it cannot decide on its own -- contrast over a background image or gradient, ambiguous labels, elements it could not fully evaluate. `scan_page`, `audit_site`, and `scan_page_matrix` report these in a section separate from violations so you can resolve them by inspecting the page (screenshot, snapshot, `browser_evaluate`). Set `includeIncomplete: false` to suppress their detailed findings. `scan_page` still counts them, so a scan with undecided checks does not look clean. In matrix scans, this does not disable the comparison-validity checks described below.
 
 **Frames that could not be scanned:**
 If a scan returns partial results, `scan_page`, `audit_site`, and `scan_page_matrix` warn you with `WARNING: Axe could not scan` even when `includeIncomplete: false`. The listed frames contribute no findings. `audit_site` and `scan_page_matrix` also record these gaps per page or variant in their JSON reports (`unscannedFrames`) and in `structuredContent`.
@@ -1061,7 +1063,8 @@ Search the current page accessibility snapshot without returning the full snapsh
 
 #### `browser_click`
 Perform click on a web page element.
-- Parameters: `element` (description), `ref` (element reference), `doubleClick` (optional)
+- Parameters: `element` (description), `ref` (element reference), `doubleClick` (optional), `position` (optional, `{"x": 40, "y": 25}`)
+- `position` clicks a point inside the element, such as on a map or canvas. It is in CSS pixels from the top-left corner inside the element's border. The default is the centre.
 
 #### `browser_type`
 Type text into editable element.
@@ -1106,7 +1109,7 @@ Recorded assertions use `expect` from `playwright/test`. Install `playwright` as
 Handshake-free HTTP clients must first call `browser_session_open`, then pass its `browserSessionId` to both recording tools so the recording survives across requests. Modes that cannot open separate browser sessions, such as `--extension` and non-isolated CDP attach, need a stateful MCP connection for recording.
 
 #### `browser_evaluate`
-Evaluate a JavaScript expression on the page, or on a specific element when a `ref` is provided. The function's return value is serialized back as the result.
+Evaluate a JavaScript expression on the page, or on a specific element when a `ref` is provided. The function's return value is serialized back as the result. The response has no page snapshot: call `browser_snapshot` to see what the script changed.
 
 JSON-compatible values are returned as pretty-printed JSON, including objects that share references without forming a cycle. Values that JSON cannot faithfully represent, such as `undefined`, `NaN`, `Infinity`, `-0`, `BigInt`, dates, or cyclic objects, use readable JavaScript inspection text instead. This formatting applies to the value transferred by Playwright; it does not add support for transferring other browser-side types.
 
@@ -1122,6 +1125,7 @@ Inspection text is **not JSON**. Clients must not assume every result can be pas
 #### `browser_take_screenshot`
 Take a screenshot of the current page.
 - Parameters: `filename` (optional), `type` (`png`, `jpeg`, or `webp`), `scale` (`css` or `device`, default `css`), `fullPage` (optional), `element`/`ref` pair (for element screenshots)
+- A `fullPage` image is only saved to a file, not attached to the response. Open the file to look at it.
 - `scale: device` captures a high-resolution screenshot using device pixels (accounts for the device pixel ratio); `scale: css` keeps the image sized in CSS pixels.
 - An empty capture is an error, and its output file is removed, including automatically named files. The requested format is never silently changed. If a WebP capture is empty, reduce its dimensions or explicitly request PNG/JPEG.
 
@@ -1163,11 +1167,14 @@ Close the browser and all open tabs. For non-isolated CDP attachments, disconnec
 
 #### `browser_resize`
 Resize the browser window.
-- Parameters: `width`, `height`
+- Parameters: `width`, `height` (both greater than 0)
+- Call it before `browser_navigate` to load the page at that size. It opens a tab when there is none.
+- Handshake-free HTTP requests that get a fresh browser each time must pass a `browserSessionId` from `browser_session_open`. Without it the call is refused, because the size would be lost before the next call.
 
 #### `browser_emulate_media`
 Emulate CSS media features on the current page without resetting omitted features.
 - Parameters: `colorScheme` (`light` or `dark`), `reducedMotion` (`reduce` or `no-preference`), `forcedColors` (`active` or `none`), `contrast` (`more` or `no-preference`), and `media` (`screen` or `print`); provide at least one.
+- Like `browser_resize`, it works before `browser_navigate` and needs a `browserSessionId` in the same handshake-free requests.
 
 ### Tab Management
 
