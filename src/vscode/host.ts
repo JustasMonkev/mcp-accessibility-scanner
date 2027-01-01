@@ -120,7 +120,7 @@ export class VSCodeProxyBackend extends ProxyClientOwner implements ServerBacken
     return await use(await this._sessionClient);
   }
 
-  serverClosed?(): void {
+  serverClosed(): void {
     if (this._closed)
       return;
     this._relay.close();

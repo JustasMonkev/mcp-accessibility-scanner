@@ -514,7 +514,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
           while (inFlight.size)
             await Promise.allSettled(inFlight);
         });
-        throw new Error(errorMessage(error), { cause: error });
+        throw error;
       }
     }
     return { browserContext, close: () => closeContext() };

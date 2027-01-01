@@ -70,7 +70,8 @@ export class BrowserServerBackend implements ServerBackend {
       sessionLog: () => this._ensureSessionLog(), clientInfo: { ...clientVersion },
       browserSessions: {
         open: async () => {
-          BrowserSessionRegistry.checkSessionsSupported(this._browserContextFactory.sessionsUnsupportedReason);
+          if (this._browserContextFactory.sessionsUnsupportedReason)
+            throw new Error(`Cannot open a separate browser session: ${this._browserContextFactory.sessionsUnsupportedReason}`);
           await this._ensureSessionLog();
           return registry.open(id => createContext(true, id));
         },
