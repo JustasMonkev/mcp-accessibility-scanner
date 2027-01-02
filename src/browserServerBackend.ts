@@ -226,11 +226,11 @@ export class BrowserServerBackend implements ServerBackend {
         });
         if (!tool.browserless)
           await measure('response.finish', () => response.finish(), true);
+        for (const error of closingSessionContext?.takeDownloadErrors() ?? [])
+          response.addError(truncateDataUrls(error));
       },
       afterRun: async () => {
         if (name === 'browser_session_close') {
-          for (const error of closingSessionContext?.takeDownloadErrors() ?? [])
-            response.addError(truncateDataUrls(error));
           const closingSessionLog = await (closingSessionContext ? closingSessionContext.resolveSessionLog() : this._sessionLog)?.catch(logUnhandledError);
           return () => closingSessionLog?.logResponse(response);
         }

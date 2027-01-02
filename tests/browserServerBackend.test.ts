@@ -238,6 +238,22 @@ describe('BrowserServerBackend.callTool', () => {
     expect(fs.readdirSync(outputDir)).toEqual([]);
   });
 
+  it('leaves download errors with a session that a busy or cancelled close did not close', async () => {
+    const backend = await initializeBackend(new BrowserServerBackend(await resolveConfig({}), unusedFactory));
+    const browserSessionId = openedSessionId(await backend.callTool('browser_session_open', {}));
+    const session = backend.peekSession(browserSessionId)!;
+    const takeDownloadErrors = vi.spyOn(session, 'takeDownloadErrors').mockReturnValue(['Failed to save download: disk full']);
+
+    const endToolCall = session.beginToolCall('browser_wait_for');
+    expect(textOf(await backend.callTool('browser_session_close', { browserSessionId }))).toContain('still has a tool call running');
+    endToolCall();
+    const canceled = await backend.callTool('browser_session_close', { browserSessionId }, { signal: AbortSignal.abort(new Error('client canceled')) } as Parameters<typeof backend.callTool>[2]);
+    expect(textOf(canceled)).toContain('client canceled');
+    expect(takeDownloadErrors).not.toHaveBeenCalled();
+
+    expect(textOf(await backend.callTool('browser_session_close', { browserSessionId }))).toContain('Failed to save download: disk full');
+  });
+
   it('rejects tool calls before initialize with a clear error', async () => {
     const config = await resolveConfig({});
     const backend = new BrowserServerBackend(config, unusedFactory);
