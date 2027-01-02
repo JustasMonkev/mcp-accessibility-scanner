@@ -226,15 +226,17 @@ export class BrowserServerBackend implements ServerBackend {
         });
         if (!tool.browserless)
           await measure('response.finish', () => response.finish(), true);
+        for (const error of closingSessionContext?.takeDownloadErrors() ?? [])
+          response.addError(truncateDataUrls(error));
       },
       afterRun: async () => {
         if (name === 'browser_session_close') {
-          for (const error of closingSessionContext?.takeDownloadErrors() ?? [])
-            response.addError(truncateDataUrls(error));
-          const closingSessionLog = await closingSessionContext?.resolveSessionLog().catch(logUnhandledError);
+          const closingSessionLog = await (closingSessionContext ? closingSessionContext.resolveSessionLog() : this._sessionLog)?.catch(logUnhandledError);
           return () => closingSessionLog?.logResponse(response);
         }
-        const sessionLog = await this._sessionLogFor(context, routedSessionId);
+        // Like closing an unknown session, a refused open is logged only if a log exists: it must not create a folder.
+        const refusedOpen = name === 'browser_session_open' && response.isError();
+        const sessionLog = await (refusedOpen ? this._sessionLog : this._sessionLogFor(context, routedSessionId));
         return () => sessionLog?.logResponse(response);
       },
     });
@@ -260,6 +262,7 @@ export class BrowserServerBackend implements ServerBackend {
       if (options.cleanupOnError)
         await options.response.cleanupFilesOnError().catch(logUnhandledError);
       options.response.addError(options.formatError ? options.formatError(error) : String(error));
+      await options.afterRun().then(logCall => { beforePublish = logCall; }, logUnhandledError);
     } finally {
       const failed = !!options.response.isError();
       failed && observer?.failure(signal.reason ?? failure);

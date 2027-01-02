@@ -191,6 +191,69 @@ describe('BrowserServerBackend.callTool', () => {
     expect(sessionMd).not.toContain(browserSessionId);
   });
 
+  it('logs calls that throw, once each, in the log of the session they ran in', async () => {
+    const outputDir = makeTempDirSync('mcp-a11y-failed-log-');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const config = await resolveConfig({ saveSession: true, outputDir });
+    const registry = sharedRegistry();
+    const opener = await initializeBackend(new BrowserServerBackend(config, unusedFactory, registry));
+    const browserSessionId = openedSessionId(await opener.callTool('browser_session_open', {}));
+    const router = await initializeBackend(new BrowserServerBackend(config, unusedFactory, registry));
+
+    const routed = await router.callTool('browser_navigate', { url: 'about:blank', browserSessionId });
+    expect(textOf(routed)).toContain('browser should not be launched in this test');
+    const canceled = await opener.callTool('browser_tabs', { action: 'list' }, { signal: AbortSignal.abort(new Error('client \x1b[2mcanceled\x1b[22m')) } as Parameters<typeof opener.callTool>[2]);
+    expect(textOf(canceled)).toContain('client \x1b[2mcanceled\x1b[22m');
+    const unknownSession = await opener.callTool('browser_session_close', { browserSessionId: 'bs_1' });
+    expect(textOf(unknownSession)).toContain('Unknown browserSessionId "bs_1"');
+
+    await opener.peekSession(browserSessionId)!.sessionLog!.flush();
+    const sessionFolders = fs.readdirSync(outputDir).filter(name => name.startsWith('session-'));
+    expect(sessionFolders).toHaveLength(1);
+    const sessionMd = fs.readFileSync(path.join(outputDir, sessionFolders[0], 'session.md'), 'utf-8');
+    const entries = sessionMd.split('### Tool call: ').slice(1);
+    expect(entries.map(entry => entry.split('\n')[0])).toEqual(['browser_session_open', 'browser_navigate', 'browser_tabs', 'browser_session_close']);
+    expect(entries[1]).toContain('- Error\n```\nError: browser should not be launched in this test\n```');
+    expect(entries[2]).toContain('- Error\n```\nError: client canceled\n```');
+    expect(entries[3]).toContain('- Error\n```\nError: Unknown browserSessionId "bs_1"');
+  });
+
+  it('keeps the tool error when the session log cannot be created', async () => {
+    const outputDir = path.join(makeTempDirSync('mcp-a11y-unwritable-log-'), 'file');
+    fs.writeFileSync(outputDir, '');
+    const config = await resolveConfig({ saveSession: true, outputDir });
+    const backend = await initializeBackend(new BrowserServerBackend(config, unusedFactory));
+    const result = await backend.callTool('browser_navigate', { url: 'about:blank' });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('browser should not be launched in this test');
+    expect(textOf(result)).not.toContain(outputDir);
+  });
+
+  it('does not create a session log for closing an unknown session', async () => {
+    const outputDir = makeTempDirSync('mcp-a11y-unknown-close-');
+    const config = await resolveConfig({ saveSession: true, outputDir });
+    const backend = await initializeBackend(new BrowserServerBackend(config, unusedFactory));
+    expect((await backend.callTool('browser_session_close', { browserSessionId: 'bs_1' })).isError).toBe(true);
+    expect(fs.readdirSync(outputDir)).toEqual([]);
+  });
+
+  it('leaves download errors with a session that a busy or cancelled close did not close', async () => {
+    const backend = await initializeBackend(new BrowserServerBackend(await resolveConfig({}), unusedFactory));
+    const browserSessionId = openedSessionId(await backend.callTool('browser_session_open', {}));
+    const session = backend.peekSession(browserSessionId)!;
+    const takeDownloadErrors = vi.spyOn(session, 'takeDownloadErrors').mockReturnValue(['Failed to save download: disk full']);
+
+    const endToolCall = session.beginToolCall('browser_wait_for');
+    expect(textOf(await backend.callTool('browser_session_close', { browserSessionId }))).toContain('still has a tool call running');
+    endToolCall();
+    const canceled = await backend.callTool('browser_session_close', { browserSessionId }, { signal: AbortSignal.abort(new Error('client canceled')) } as Parameters<typeof backend.callTool>[2]);
+    expect(textOf(canceled)).toContain('client canceled');
+    expect(takeDownloadErrors).not.toHaveBeenCalled();
+
+    expect(textOf(await backend.callTool('browser_session_close', { browserSessionId }))).toContain('Failed to save download: disk full');
+  });
+
   it('rejects tool calls before initialize with a clear error', async () => {
     const config = await resolveConfig({});
     const backend = new BrowserServerBackend(config, unusedFactory);
