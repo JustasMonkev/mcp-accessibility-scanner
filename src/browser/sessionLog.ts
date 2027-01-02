@@ -21,7 +21,7 @@ import { createShortGuid } from '@/utils/guid';
 import { logUnhandledError } from '@/utils/log';
 import { outputFile } from '@/config';
 import { createUrlRedactor } from '@/utils/url/urlRedaction';
-import { printToStderr } from '@/utils/terminal';
+import { printToStderr, terminalSafeText } from '@/utils/terminal';
 import type { FullConfig } from '@/config';
 import type * as actions from '@/browser/actions';
 import type { Tab, TabOwner, TabSnapshot } from '@/browser/tab';
@@ -213,7 +213,7 @@ export class SessionLog {
             lines.push(...fencedSection('- Metadata', JSON.stringify(entry.toolCall.meta, null, 2), 'json'));
           lines.push(...fencedSection('- Args', JSON.stringify(entry.toolCall.toolArgs, null, 2), 'json'));
           if (entry.toolCall.result)
-            lines.push(...fencedSection(entry.toolCall.isError ? '- Error' : '- Result', entry.toolCall.result));
+            lines.push(...(entry.toolCall.isError ? fencedSection('- Error', terminalSafeText(entry.toolCall.result)) : fencedSection('- Result', entry.toolCall.result)));
         }
         if (entry.userAction)
           lines.push(...renderUserAction(entry.userAction, entry.browserSessionId, entry.code));
