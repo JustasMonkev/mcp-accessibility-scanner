@@ -202,10 +202,10 @@ const auditFormValidation = defineTabTool({
       }));
       fields = await readFields(page, params, feedback, guard);
     } catch (error) {
-      const reason = guard.reason() ?? (error instanceof Error && ['time-budget', 'target-not-reached', 'field-value-mismatch', 'focus-changed'].includes(error.message) ? error.message : undefined);
+      const reason = guard.reason() ?? (error instanceof Error && ['target-not-reached', 'field-value-mismatch', 'focus-changed'].includes(error.message) ? error.message : undefined);
       if (reason)
         incomplete.push(reason);
-      else if (!actionsStarted)
+      else if (!actionsStarted && !(error instanceof Error && error.message === 'operation-timeout'))
         throw error;
       else
         incomplete.push('scenario-action-or-observation-failed');

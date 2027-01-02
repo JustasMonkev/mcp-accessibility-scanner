@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 import type http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, assert, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Dialog, Page } from 'playwright-core';
 import tools from '@/tools/audits/interaction/auditFormValidation';
 import { pageListenerCount } from '@tests/tools/audits/interaction/pageListenerCount';
@@ -534,7 +534,7 @@ describe('audit_form_validation public tool', () => {
     {
       name: 'action failure on hidden input',
       html: '<input id=email style="display:none"><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>',
-      expected: { outcome: 'incomplete', submitAttempted: false },
+      expected: { outcome: 'incomplete', submitAttempted: false, incomplete: ['scenario-action-or-observation-failed'] },
       after: async () => expect(await page.evaluate(() => 'clicked' in window)).toBe(false),
     },
   ])('stops cleanly on interruption ($name) without leaking listeners', async ({ html, abortBefore, expected, after }) => {
@@ -547,6 +547,28 @@ describe('audit_form_validation public tool', () => {
     expect(report).toMatchObject(expected);
     await after?.();
     expect(pageListenerCount(page, 'framenavigated')).toBe(before);
+  });
+
+  it.each([
+    { name: 'a hung selector check', method: 'evaluateAll', reason: 'scenario-action-or-observation-failed' },
+    { name: 'a hung fill that ignores its timeout', method: 'fill', reason: 'scenario-action-or-observation-failed' },
+    { name: 'a fill that uses up the whole budget', method: 'fill', reason: 'time-budget' },
+  ] as const)('reports $name as $reason', async ({ method, reason }) => {
+    await fixture('<input id=email><button id=submit onclick="window.clicked=true">Submit</button><p id=error></p>');
+    const stall = vi.spyOn(Object.getPrototypeOf(page.locator('#email')), method)
+        .mockImplementation(() => {
+          if (reason !== 'time-budget')
+            return new Promise(() => {});
+          const spent = Date.now() + 60_000;
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(spent);
+          onTestFinished(() => clock.mockRestore());
+          return Promise.resolve();
+        });
+    try {
+      const { report } = await run(scenario);
+      expect(report).toMatchObject({ outcome: 'incomplete', submitAttempted: false, incomplete: [reason] });
+    } finally { stall.mockRestore(); }
+    expect(await page.evaluate(() => 'clicked' in window)).toBe(false);
   });
 
   it.each(['fill', 'click'] as const)('cancels a pending direct %s before the control becomes actionable', async operation => {
