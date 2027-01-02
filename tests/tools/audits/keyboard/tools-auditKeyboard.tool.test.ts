@@ -22,6 +22,7 @@ import auditKeyboardTools from '@/tools/audits/auditKeyboard';
 import { Response } from '@/response';
 import { Tab } from '@/browser/tab';
 import type { FocusPoint } from '@/tools/audits/auditKeyboard';
+import { makeTempDir } from '@tests/helpers/fixtures';
 import { focusPointFactory } from '@tests/tools/audits/keyboard/focusPoint';
 
 const focusPoint = focusPointFactory(40);
@@ -136,6 +137,41 @@ describe('audit_keyboard tool', () => {
       typeof argument === 'object' && argument !== null && 'checkTargetSize' in argument);
     expect(focusReads).toHaveLength(3);
     expect(writeFileSpy).not.toHaveBeenCalled();
+  });
+
+  it('deletes a partly written issue screenshot when the capture fails', async () => {
+    const dir = await makeTempDir();
+    const { context, page, outputFile, response } = createHarness([
+      focusPoint({ role: 'document', tagName: 'BODY' }),
+      focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false }),
+    ]);
+    outputFile.mockImplementation(async name => path.join(dir, name));
+    page.screenshot.mockImplementation(async options => {
+      fs.writeFileSync(options.path, 'partial');
+      throw new Error('ENOSPC: no space left on device');
+    });
+
+    await expect(tool.handle(context, tool.schema.inputSchema.parse({ maxTabs: 1, screenshotOnIssue: true }), response)).rejects.toThrow('ENOSPC');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('deletes its auto-named report and issue screenshots when the report write fails', async () => {
+    const dir = await makeTempDir();
+    const { context, page, outputFile, response } = createHarness([
+      focusPoint({ role: 'document', tagName: 'BODY' }),
+      focusPoint({ role: 'button', name: 'One', tagName: 'BUTTON', id: 'one', hasVisibleIndicator: false }),
+    ]);
+    outputFile.mockImplementation(async name => path.join(dir, name));
+    page.screenshot.mockImplementation(async options => { fs.writeFileSync(options.path, 'png'); });
+    writeFileSpy.mockImplementation(async (file: string) => {
+      fs.writeFileSync(file, '{"partial":');
+      throw new Error('ENOSPC: no space left on device');
+    });
+
+    await expect(tool.handle(context, tool.schema.inputSchema.parse({ maxTabs: 1, screenshotOnIssue: true }), response)).rejects.toThrow('ENOSPC');
+    expect(fs.readdirSync(dir)).toHaveLength(2);
+    await response.cleanupFilesOnError();
+    expect(fs.readdirSync(dir)).toEqual([]);
   });
 
   it.each([undefined, 'relative', 'absolute'] as const)('renders issue screenshots with policy %s and respects maxIssueScreenshots', async filePaths => {

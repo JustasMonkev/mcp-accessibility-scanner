@@ -116,6 +116,11 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   if (!['chromium', 'firefox', 'webkit'].includes(browser.browserName))
     throw new Error(`Unknown browser ${JSON.stringify(browser.browserName)}. Set browserName to chromium, firefox or webkit. --browser also accepts Chromium channels: ${[...chromiumChannels].join(', ')}.`);
   assertNetworkPolicySupported(config);
+  for (const name of ['allowedOrigins', 'blockedOrigins'] as const) {
+    const entries = config.network?.[name] ?? [];
+    if (!Array.isArray(entries) || entries.some(entry => typeof entry !== 'string'))
+      throw new Error(`network.${name} must be an array of origin strings.`);
+  }
   const checks: [unknown, string][] = [
     [browser.cdpEndpoint && browser.cdpLaunch, 'CDP launch is not supported with cdpEndpoint.'],
     [browser.cdpLaunch && (typeof browser.cdpLaunch.command !== 'string' || !browser.cdpLaunch.command.trim()), 'browser.cdpLaunch.command must be a non-blank string.'],

@@ -44,6 +44,7 @@ describe('navigation interrupted by a load-time dialog', () => {
   beforeEach(async () => {
     config = await resolveConfig({
       browser: { browserName: 'chromium', isolated: true },
+      allowedTools: ['browser_mouse_drag_xy'],
       timeouts: { navigationTimeout: 15000, defaultTimeout: 5000, settle: 0 },
     });
     backend = new BrowserServerBackend(config, {
@@ -222,6 +223,37 @@ describe('navigation interrupted by a load-time dialog', () => {
     expect(result.text).toContain(`await page.getByRole('button', { name: 'Source' }).dragTo(page.getByRole('button', { name: 'Target' }));`);
     expect(result.text).toContain('"alert" dialog with message "Dragging"');
     await callOk('browser_handle_dialog', { accept: true });
+  });
+
+  it.each([
+    { name: 'completes without a dialog', dialogOn: undefined, events: ['mousemove 50,50 0', 'mousedown 50,50 1', 'mousemove 300,300 1', 'mouseup 300,300 0'] },
+    { name: 'reports every step after a dialog on the drag move', dialogOn: 'mousemove-pressed', events: ['mousemove 50,50 0', 'mousedown 50,50 1', 'mousemove 300,300 1', 'mouseup 300,300 0'] },
+    { name: 'releases the button in place after a dialog on press', dialogOn: 'mousedown', events: ['mousemove 50,50 0', 'mousedown 50,50 1', 'mouseup 50,50 0'] },
+    { name: 'does not press after a dialog on the first move', dialogOn: 'mousemove', events: ['mousemove 50,50 0'] },
+  ])('browser_mouse_drag_xy $name', async ({ dialogOn, events }) => {
+    const { page } = await openForm('<button>Canvas</button>', []);
+    await page.evaluate(dialogType => {
+      const recorded: string[] = [];
+      for (const type of ['mousemove', 'mousedown', 'mouseup'] as const) {
+        document.addEventListener(type, event => {
+          recorded.push(`${type} ${event.clientX},${event.clientY} ${event.buttons}`);
+          if (dialogType === (type === 'mousemove' && event.buttons ? 'mousemove-pressed' : type))
+            alert('Dragging');
+        });
+      }
+      Object.assign(window, { recorded });
+    }, dialogOn);
+    const result = await callOk('browser_mouse_drag_xy', { element: 'Canvas', startX: 50, startY: 50, endX: 300, endY: 300 });
+    expect(result.text.includes('"alert" dialog with message "Dragging"')).toBe(dialogOn !== undefined);
+    if (dialogOn)
+      await callOk('browser_handle_dialog', { accept: true });
+    await vi.waitFor(async () => expect(await page.evaluate('window.recorded.length')).toBeGreaterThanOrEqual(events.length));
+    await callOk('browser_snapshot');
+    expect(await page.evaluate('window.recorded')).toEqual(events);
+    const reachedEnd = events.some(event => event.startsWith('mousemove 300,300'));
+    expect(result.text.includes('await page.mouse.move(300, 300);')).toBe(reachedEnd);
+    expect(result.text.includes('Drag stopped because a modal opened')).toBe(!reachedEnd);
+    expect(result.text.includes('await page.mouse.up();')).toBe(events.some(event => event.startsWith('mouseup')));
   });
 
   it('stops a form at a file chooser without filling later fields after cancellation', async () => {

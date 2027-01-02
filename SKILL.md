@@ -73,8 +73,8 @@ npx mcp-accessibility-scanner --headless --browser chrome
 | `--cdp-launch-startup-timeout <ms>` | How long to wait for the launched app CDP endpoint |
 | `--proxy-server <proxy>` | Proxy server, e.g. `"http://myproxy:3128"`; credentials in the URL (`"http://user:password@myproxy:3128"`) are sent as proxy username/password |
 | `--proxy-bypass <bypass>` | Comma-separated domains to bypass proxy |
-| `--allowed-origins <origins>` | Semicolon-separated allowed origins |
-| `--blocked-origins <origins>` | Semicolon-separated blocked origins |
+| `--allowed-origins <origins>` | Semicolon-separated allowed origins: hosts with an optional port and no scheme. Letter case does not matter, Unicode hosts are accepted |
+| `--blocked-origins <origins>` | Semicolon-separated blocked origins, written like the allowed ones |
 | `--block-service-workers` | Block service workers |
 | `--ignore-https-errors` | Ignore HTTPS certificate errors |
 | `--user-agent <ua>` | Custom user agent string |
@@ -142,7 +142,7 @@ Crawl and aggregate accessibility violations across multiple pages. Writes a JSO
 - `excludePathPatterns` - Regex patterns to skip (default: `logout|signout`)
 - `reportFile` - Custom output filename
 
-**Behind a login:** the crawl shares the browser context, so signing in with `browser_navigate` / `browser_fill_form` first is enough. Alternatively record a session with `npx playwright@1.66.0 codegen --save-storage=auth.json <login-url>` (pinned to the server's own Playwright, so the recorded state matches what it replays) and start the server with `--storage-state ./auth.json` — fresh contexts receive it at creation, and default persistent mode uses a disposable profile that cannot combine with `--user-data-dir`. Existing CDP and VS Code contexts reject imports before taking a snapshot or resetting storage; add `--isolated` for CDP, or sign in interactively. `--extension` refuses storage imports entirely. Extend `excludePathPatterns` with anything else that ends the session (account deletion, session revocation, account/locale switchers) — it replaces the default, so keep `logout|signout` in the list. If the crawl loses cookies it started with, the result opens with `WARNING: cookie(s) …` lines and the report carries a `sessionLosses` list naming, per lost cookie, the page reached after any redirect, even when that page failed to load; if one of them was the session cookie, everything scanned after that page was audited signed-out. Monitoring continues past the first loss (each cookie is reported once, where it vanished), and URLs discovered mid-crawl join cookie tracking before being visited. Cookie values are not compared and a cookie the browser dropped at its own expiry is ignored, but any other cookie the crawl started with and lost is reported — nothing marks a cookie as an authentication one.
+**Behind a login:** the crawl shares the browser context, so signing in with `browser_navigate` / `browser_fill_form` first is enough. Alternatively record a session with `npx playwright@1.66.0 codegen --save-storage=auth.json <login-url>` (pinned to the server's own Playwright, so the recorded state matches what it replays) and start the server with `--storage-state ./auth.json` — fresh contexts receive it at creation, and default persistent mode uses a disposable profile that cannot combine with `--user-data-dir`. Existing CDP and VS Code contexts reject imports before taking a snapshot or resetting storage; add `--isolated` for CDP, or sign in interactively. `--extension` refuses storage imports entirely. Extend `excludePathPatterns` with anything else that ends the session (account deletion, session revocation, account/locale switchers) — it replaces the default, so keep `logout|signout` in the list. If the crawl loses cookies it started with, the result opens with `WARNING: cookie(s) …` lines and the report carries a `sessionLosses` list naming, per lost cookie, the page reached after any redirect, even when that page failed to load; if one of them was the session cookie, everything scanned after that page was audited signed-out. Monitoring continues past the first loss (each cookie is reported once, where it vanished), and cookies scoped to URLs discovered mid-crawl or to in-scope redirect destinations are tracked too. Cookie values are not compared and a cookie the browser dropped at its own expiry is ignored, but any other cookie the crawl started with and lost is reported — nothing marks a cookie as an authentication one.
 
 ### scan_page_matrix
 
@@ -280,7 +280,7 @@ Local persistent Firefox with client certificates and a configured proxy is reje
 
 **`--caps verify`:** `browser_verify_element_visible`, `browser_verify_text_visible`, `browser_verify_list_visible`, `browser_verify_value`
 
-**`--caps vision`:** `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`
+**`--caps vision`:** `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`. An interrupted drag releases the button where it stopped; take a new snapshot before you retry it
 
 **`--caps devtools`:** `browser_start_recording`, `browser_stop_recording` - Record a browser flow as Playwright JavaScript. Handshake-free HTTP clients must open a browser session and pass its `browserSessionId` to both tools; shared-context modes need a stateful MCP connection.
 

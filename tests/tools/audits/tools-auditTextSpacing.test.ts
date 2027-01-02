@@ -59,7 +59,7 @@ function createSpacingHarness(options: {
     frames: () => frames,
     mainFrame: () => main,
     url: () => 'https://example.com/',
-    screenshot: vi.fn(async () => {
+    screenshot: vi.fn(async (_options: { path: string }) => {
       if (options.screenshot === 'reject')
         throw new Error('Protocol error: capture failed');
     }),
@@ -133,6 +133,7 @@ describe('audit_text_spacing tool handling, budgets and timeouts', () => {
     await fc.assert(fc.asyncProperty(fc.array(fc.boolean(), { minLength: 2, maxLength: 5 }), fc.boolean(), fc.boolean(),
         async (requested, applied, captured) => {
           vi.useFakeTimers();
+          vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
           try {
             const { context, page, main } = createSpacingHarness({ apply: applied ? 'ok' : 'hang', screenshot: captured ? 'ok' : 'reject' });
             const evaluate = main.evaluate.getMockImplementation();
@@ -157,11 +158,11 @@ describe('audit_text_spacing tool handling, budgets and timeouts', () => {
               return evaluate(fn, args);
             });
             const screenshot = page.screenshot.getMockImplementation()!;
-            page.screenshot.mockImplementation(async () => {
+            page.screenshot.mockImplementation(async options => {
               events.push('capture-start');
               await capture.promise;
               try {
-                await screenshot();
+                await screenshot(options);
               } finally {
                 events.push('capture-end');
               }
@@ -204,6 +205,18 @@ describe('audit_text_spacing tool handling, budgets and timeouts', () => {
             vi.useRealTimers();
           }
         }), { numRuns: 12, examples: [[[true, true], false, true], [[false, true], true, false], [[true, true], true, true]] });
+  });
+
+  it('deletes its auto-named report and screenshot when the report write fails', async () => {
+    const { context, page } = createSpacingHarness();
+    const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    const write = vi.spyOn(fs.promises, 'writeFile').mockRejectedValue(new Error('ENOSPC: no space left on device'));
+    const response = new Response(context, 'audit_text_spacing', {});
+
+    await expect(spacingTool.handle(context, spacingTool.schema.inputSchema.parse({ screenshot: true }), response)).rejects.toThrow('ENOSPC');
+    await response.cleanupFilesOnError();
+
+    expect(rm.mock.calls.map(([file]) => file).sort()).toEqual([write.mock.calls[0][0], page.screenshot.mock.calls[0][0].path].sort());
   });
 
   it('bounds re-applying the overrides so a stalled frame cannot block cleanup or the report', async () => {

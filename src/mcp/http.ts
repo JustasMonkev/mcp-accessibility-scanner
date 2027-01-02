@@ -342,6 +342,8 @@ function validateRequest(httpServer: http.Server, req: http.IncomingMessage, aut
     if (!allowedHosts.has(origin.hostname) || origin.scheme !== host.scheme || origin.authority !== host.authority)
       return reject(403, 'Forbidden Origin header', 'reject request with forbidden origin %s for host %s', req.headers.origin, hostHeader);
   }
+  // The MCP transport refuses a Host header that URL parsing would rewrite, such as [::ffff:127.0.0.1].
+  req.headers.host = host.authority;
   if (authToken) {
     const header = req.headers.authorization;
     const provided = typeof header === 'string' ? /^Bearer +(.+)$/i.exec(header)?.[1] : undefined;
@@ -372,10 +374,11 @@ function parseOriginAuthority(origin: string): { hostname: string, authority: st
 }
 
 function normalizeHostname(hostname: string): string {
-  const unbracketed = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  const unbracketed = hostname.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1')
+      .replace(/^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/, (_match, high: string, low: string) =>
+        [high, low].flatMap(group => [parseInt(group, 16) >> 8, parseInt(group, 16) & 255]).join('.'))
+      .replace(/^::ffff:(?=\d+\.)/, '');
   const lowerCase = unbracketed.includes(':') ? unbracketed : domainToASCII(unbracketed);
-  if (lowerCase.startsWith('::ffff:'))
-    return lowerCase.slice(7);
   if (allowedLoopbackHostnamePattern.test(lowerCase))
     return '127.0.0.1';
   return lowerCase.endsWith('.localhost') ? 'localhost' : lowerCase;

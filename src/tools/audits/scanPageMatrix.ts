@@ -340,7 +340,6 @@ const scanPageMatrix = defineTabTool({
       },
       variants: variantResults.map(({ url, ...rest }) => ({ ...rest, differentPageUrl: url === baseline.url ? null : url })),
     };
-    response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
       name: 'scan-page-matrix-report',
       title: 'Scan page matrix JSON report',
