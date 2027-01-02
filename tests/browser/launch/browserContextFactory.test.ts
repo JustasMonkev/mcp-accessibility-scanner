@@ -890,6 +890,20 @@ describe('browserContextFactory', () => {
     }), { numRuns: 16, examples: [[['https://app.example/a', 'https://app.example/a', 'about:blank'], 1]] });
   });
 
+  it('reports why an open page could not be replaced instead of closing it and continuing', async () => {
+    temporaryProfiles();
+    const page = createMockPage('https://app.example/');
+    const browserContext = createMockBrowserContext();
+    browserContext.pages.mockReturnValue([page]);
+    browserContext.newPage.mockRejectedValue(new Error('browserContext.newPage: Failed to open a new tab'));
+    vi.mocked(playwright.chromium.launchPersistentContext).mockResolvedValue(browserContext);
+    const factory = await makeFactory({ contextOptions: { storageState: { cookies: [], origins: [] } } });
+    await expect(factory.createContext(clientInfo, makeSignal())).rejects.toThrow('Failed to open a new tab');
+    expect(page.close).not.toHaveBeenCalled();
+    expect(browserContext.setStorageState).not.toHaveBeenCalled();
+    expect(browserContext.close).toHaveBeenCalledOnce();
+  });
+
   it('rejects contradictory --user-data-dir + --storage-state and closes persistent browser on storage-state failure', async () => {
     const conflicting = await makeFactory({ userDataDir: '/home/user/my-profile', contextOptions: { storageState: '/tmp/auth.json' } });
     await expect(conflicting.createContext(clientInfo, makeSignal())).rejects.toThrow('--storage-state and --user-data-dir contradict each other');

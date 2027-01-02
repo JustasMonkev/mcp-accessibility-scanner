@@ -542,8 +542,7 @@ async function replaceOpenPages(browserContext: BrowserContext, inFlight: Set<Pr
       const batch = Promise.all(pending.map(page => {
         const work = (async () => {
           const url = page.url();
-          let fresh: Page;
-          try { fresh = await browserContext.newPage(); } catch { await page.close(); return; }
+          const fresh = await browserContext.newPage();
           seen.add(fresh);
           if (isClosed()) { await fresh.close().catch(() => {}); return; }
           try { await page.close(); } catch (error) { await fresh.close().catch(() => {}); throw error; }
