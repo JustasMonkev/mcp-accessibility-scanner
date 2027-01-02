@@ -367,6 +367,14 @@ describe.concurrent('interactive session recording', () => {
     expect(sessionText(outputDir).match(/### Tool call: browser_session_open/g)).toHaveLength(count);
   });
 
+  it('rejects JSON arguments that are not an object in the REPL', async () => {
+    const values = ['42', '"https://example.com"', 'true', 'null', '[]'];
+    const input = values.map(value => `browser_navigate ${value}\n`).join('');
+    const run = await runProcess([...cliArgs, '--isolated', 'interactive'], { input });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stderr.trim().split('\n')).toEqual(values.map(() => 'Invalid arguments: expected a JSON object.'));
+  });
+
   // Starts the REPL, navigates, and resolves once the navigation printed.
   async function startNavigatedRepl(ctx: TestContext, outputDir: string, env: NodeJS.ProcessEnv = {}) {
     const child = spawn(process.execPath, [...cliArgs, '--browser', 'chromium', '--headless', '--isolated', '--save-session', '--output-dir', outputDir, 'interactive'], {

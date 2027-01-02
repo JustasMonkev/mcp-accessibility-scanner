@@ -12,7 +12,7 @@ For Electron apps, prefer launching them through this CLI with `--cdp-launch-com
 
 ### Interactive REPL
 
-Start a readline prompt for tool execution. This is the required mode for AI agents using this skill. Type `<tool-name> <json>` to call tools.
+Start a readline prompt for tool execution. This is the required mode for AI agents using this skill. Type `<tool-name> <json>` to call tools. The JSON must be an object: anything else prints `Invalid arguments: expected a JSON object.` and the tool does not run.
 
 ```bash
 npx mcp-accessibility-scanner interactive
