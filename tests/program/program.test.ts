@@ -139,6 +139,9 @@ describe.concurrent('CLI startup validation', () => {
     { label: 'EXTENSION_PROTOCOL_VERSION with --connect-tool + origins', args: ['--connect-tool', '--allowed-origins', 'https://example.com', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, error: 'PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with origin restrictions' },
     { label: '--close-tabs-on-disconnect persistent', args: ['--close-tabs-on-disconnect'], error: '--close-tabs-on-disconnect is only supported in extension mode' },
     { label: '--cdp-is-local without CDP endpoint or launch', args: ['--cdp-is-local', 'list-tools'], error: 'browser.cdpIsLocal (--cdp-is-local) requires cdpEndpoint or cdpLaunch.' },
+    { label: '--extension with local CDP attach', args: ['--extension', '--cdp-endpoint', 'http://127.0.0.1:9222', '--cdp-is-local', 'list-tools'], error: '--extension cannot be combined with --cdp-is-local' },
+    { label: '--extension with local CDP attach in --connect-tool interactive', args: ['--extension', '--connect-tool', '--cdp-endpoint', 'http://127.0.0.1:9222', '--cdp-is-local', 'interactive'], error: '--extension cannot be combined with --cdp-is-local' },
+    { label: '--extension with local CDP launch from env', args: ['--extension', '--cdp-launch-command', 'unused', 'list-tools'], env: { PLAYWRIGHT_MCP_CDP_IS_LOCAL: '1' }, error: '--extension cannot be combined with --cdp-is-local' },
     ...['--port', '--cdp-timeout', '--navigation-timeout', '--timeout-settle', '--cdp-launch-startup-timeout'].map((flag, index) => ({
       label: `partially numeric ${flag}`, args: ['--cdp-launch-command', 'unused', flag, `30${['s', 'ms', 'px'][index % 3]}`, 'list-tools'],
       error: `(${flag}, `,
@@ -158,8 +161,10 @@ describe.concurrent('CLI startup validation', () => {
     const stateFile = path.join(dir, 'auth.json');
     const profileDir = path.join(dir, 'profile');
     const closeTabsFile = path.join(dir, 'close-tabs.json');
+    const localCdpFile = path.join(dir, 'local-cdp.json');
     fs.writeFileSync(stateFile, JSON.stringify({ cookies: [], origins: [] }));
     fs.writeFileSync(closeTabsFile, JSON.stringify({ closeTabsOnDisconnect: true }));
+    fs.writeFileSync(localCdpFile, JSON.stringify({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', cdpIsLocal: true } }));
 
     const cases: [string[], NodeJS.ProcessEnv | undefined, string | null][] = [
       [['--connect-tool', '--storage-state', stateFile, '--user-data-dir', profileDir], undefined, '--storage-state and --user-data-dir contradict each other'],
@@ -167,6 +172,8 @@ describe.concurrent('CLI startup validation', () => {
       [['--config', closeTabsFile], undefined, '--close-tabs-on-disconnect is only supported in extension mode'],
       // Overriding the config file via env to false allows non-extension mode.
       [['--config', closeTabsFile, 'list-tools'], { PLAYWRIGHT_MCP_CLOSE_TABS_ON_DISCONNECT: '0' }, null],
+      [['--config', localCdpFile, '--extension', 'list-tools'], undefined, '--extension cannot be combined with --cdp-is-local'],
+      [['--config', localCdpFile, '--extension', '--connect-tool', 'list-tools'], undefined, null],
     ];
     const results = await parseCommandLines(cases.map(([args, env]) => ({ args, env })));
     for (const [index, [, , message]] of cases.entries()) {
@@ -216,6 +223,7 @@ describe.concurrent('CLI help, version and list-tools contracts', () => {
   const accepted: (CommandLine & { label: string, expected: string[] })[] = [
     { label: '--image-responses only before subcommand', args: ['--image-responses', 'only', 'list-tools'], expected: ['browser_take_screenshot'] },
     { label: '--cdp-header does not swallow subcommand', args: ['--cdp-header', 'X-Test:1', 'list-tools'], expected: ['browser_navigate'] },
+    { label: '--cdp-is-local with --cdp-endpoint', args: ['--cdp-endpoint', 'http://127.0.0.1:9222', '--cdp-is-local', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--redact-url-params CSV list', args: ['--redact-url-params', 'token,code', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--redact-url-params explicit empty list', args: ['--redact-url-params=', 'list-tools'], expected: ['browser_navigate'] },
     { label: '--blocked-tools= clears env blocklist', args: ['--blocked-tools=', 'list-tools'], env: { PLAYWRIGHT_MCP_BLOCKED_TOOLS: 'browser_navigate' }, expected: ['browser_navigate'] },

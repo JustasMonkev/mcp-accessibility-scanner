@@ -46,8 +46,11 @@ async function resolveProgramContext(options: ProgramOptions, interactive = fals
   if (!interactive && options.vscode && options.extension)
     throw new Error('--extension cannot be combined with --vscode. Choose one browser provider.');
   const config = await resolveCLIConfig(options);
+  const canSwitchProviders = !interactive && options.connectTool && !options.vscode;
+  if (options.extension && !canSwitchProviders && config.browser.cdpIsLocal)
+    throw new Error('--extension cannot be combined with --cdp-is-local.');
   assertNetworkPolicySupported(config, !options.extension);
-  const reachable = options.extension || (!interactive && options.connectTool && !options.vscode);
+  const reachable = options.extension || canSwitchProviders;
   const assertExtensionOptionReachable = (name: string) => {
     if (!reachable)
       throw new Error(`${name} is only supported in extension mode (--extension or --connect-tool).`);

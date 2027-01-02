@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
@@ -22,7 +24,7 @@ import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
 import { forwarder, freePort } from '@tests/browser/cdp/fixtures';
-import { textOf } from '@tests/helpers/fixtures';
+import { makeTempDir, textOf } from '@tests/helpers/fixtures';
 
 let origin: string;
 const busyTab = { spinning: Promise.withResolvers<void>(), release: () => {} };
@@ -126,6 +128,54 @@ async function listTabsThroughMcp(config: FullConfig, localBackends: BrowserServ
   const text = textOf(result);
   return { result, text };
 }
+
+const transferLimit = 'Cannot transfer files larger than 50Mb';
+it.for([
+  { mode: 'attach', local: undefined, restricted: false, error: transferLimit },
+  { mode: 'attach', local: true, restricted: false, error: undefined },
+  { mode: 'launch', local: false, restricted: false, error: transferLimit },
+  { mode: 'launch', local: true, restricted: false, error: undefined },
+  { mode: 'attach', local: true, restricted: true, error: 'Restricted uploads exceed the 50 MiB total limit' },
+])('uploads over 50 MiB via CDP $mode (local: $local, restricted: $restricted)', async ({ mode, local, restricted, error }, ctx) => {
+  if (restricted && process.platform !== 'darwin' && process.platform !== 'linux')
+    ctx.skip('Restricted uploads require macOS or Linux');
+  const directory = await makeTempDir('mcp-cdp-upload-');
+  const file = path.join(directory, 'large.bin');
+  const size = 50 * 1024 * 1024 + 1;
+  await fs.writeFile(file, 'CDP');
+  await fs.truncate(file, size);
+
+  const { browsers, backends } = trackCleanup(ctx);
+  const { endpoint, port, setup } = await launchDisposableBrowser(browsers);
+  browsers.push(setup);
+  const page = await setup.contexts()[0].newPage();
+  await page.setContent('<input type="file" aria-label="Upload">');
+  const connection = mode === 'attach' ? { cdpEndpoint: endpoint } : {
+    cdpLaunch: { command: process.execPath, args: ['-e', forwarder, '{port}', String(port)] },
+  };
+  const config = await resolveConfig({
+    browser: { ...connection, cdpIsLocal: local, allowedUploadDirs: restricted ? [directory] : undefined },
+    timeouts: { settle: 0 },
+  });
+  const backend = await startBackend(config, backends);
+  const snapshot = textOf(await backend.callTool('browser_snapshot', {}));
+  const ref = snapshot.match(/"Upload" \[ref=([^\]]+)\]/)?.[1];
+  expect(ref, snapshot).toBeDefined();
+  const click = await backend.callTool('browser_click', { element: 'Upload', ref });
+  expect(textOf(click)).toContain('browser_file_upload');
+  const result = await backend.callTool('browser_file_upload', { paths: [file] });
+  if (error) {
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(error);
+    expect(await page.$eval('input', input => input.files?.length)).toBe(0);
+    return;
+  }
+  expect(result.isError, textOf(result)).not.toBe(true);
+  expect(await page.$eval('input', async input => {
+    const selected = input.files?.[0];
+    return selected && { name: selected.name, size: selected.size, prefix: await selected.slice(0, 3).text() };
+  })).toEqual({ name: 'large.bin', size, prefix: 'CDP' });
+});
 
 it.concurrent('requires an explicit index to close a tab from a fresh CDP backend', async ctx => {
   const { browsers, backends } = trackCleanup(ctx);
