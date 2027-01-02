@@ -47,7 +47,7 @@ export default [
       const fileType = params.type;
       const { fileName, displayPath } = await prepareCaptureFile(tab, response, params.filename, fileType);
       const options: PageScreenshotOptions = { type: fileType, quality: fileType === 'png' ? undefined : 90, scale: params.scale, path: fileName };
-      if (params.fullPage !== undefined)
+      if (params.fullPage !== undefined && !params.ref)
         options.fullPage = params.fullPage;
       const defaultTarget = params.fullPage ? 'full page' : 'viewport';
       const screenshotTarget = params.ref ? params.element : defaultTarget;

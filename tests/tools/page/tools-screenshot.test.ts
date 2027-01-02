@@ -57,6 +57,15 @@ describe('Screenshot Tools', () => {
     expect(mockPage.screenshot).toHaveBeenCalledWith(expect.objectContaining(expected));
   });
 
+  it('omits the page-only fullPage option from element captures and their replay code', async () => {
+    const screenshot = vi.fn().mockResolvedValue(Buffer.from('fake-image'));
+    mockTab.refLocator = vi.fn().mockResolvedValue({ screenshot, normalize: async () => "locator('button')" });
+    await screenshotTool.prepare({ element: 'Save', ref: 'e1', fullPage: false }).run(mockContext, response);
+    expect(screenshot.mock.calls[0][0]).not.toHaveProperty('fullPage');
+    expect(response.code()).toContain(".locator('button').screenshot({");
+    expect(response.code()).not.toContain('fullPage');
+  });
+
   it('reserves a caller-supplied filename without clobbering it', async () => {
     const deleteFileOnError = vi.spyOn(response, 'deleteFileOnError');
     await screenshotTool.handle(mockContext, screenshotTool.schema.inputSchema.parse({ filename: 'shot.png' }), response);
