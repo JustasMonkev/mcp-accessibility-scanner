@@ -25,7 +25,6 @@ import { timingSafeTokenEqual } from '@/utils/authToken';
 import { truncateToUtf8Bytes } from '@/utils/fileUtils';
 import { debug, errorMessage, logUnhandledError } from '@/utils/log';
 import { rejectAfterTimeout, rejectOnAbort } from '@/utils/timeout';
-import { isHttpUrl } from '@/utils/url/httpUrl';
 import { ExtensionProtocolV2 } from '@/extension/cdpRelayV2';
 import { ExtensionProtocolV3 } from '@/extension/cdpRelayV3';
 import * as protocol from '@/extension/protocol';
@@ -112,7 +111,7 @@ export class CDPRelayServer {
       const origin = URL.parse(request.headers.origin);
       if (!origin)
         return { statusCode: 400, message: 'Invalid Origin header' };
-      if (isHttpUrl(origin))
+      if (origin.protocol !== 'chrome-extension:')
         return { statusCode: 403, message: 'Forbidden Origin header' };
     }
     const url = new URL(`http://localhost${request.url}`);
