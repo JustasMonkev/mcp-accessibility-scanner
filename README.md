@@ -1335,6 +1335,7 @@ Click at specific coordinates.
 #### `browser_mouse_drag_xy`
 Drag from one coordinate to another.
 - Parameters: `element`, `startX`, `startY`, `endX`, `endY`
+- If a dialog or file chooser opens before the move to the end point, the drag stops there, a pressed button is released, and the result says so. Handle the modal, take a new snapshot, then retry the drag.
 
 #### Note
 Coordinate-based tools require `element` descriptions for permission checks, but the coordinates themselves are used for action targeting.
