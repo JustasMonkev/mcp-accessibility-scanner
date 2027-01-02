@@ -399,6 +399,18 @@ describe('mcp http transport hardening', () => {
         expect((await sendRequest(port, { hostHeader })).statusCode).toBe(403);
     });
 
+    it('accepts IPv4-mapped IPv6 spellings of loopback addresses', async () => {
+      const { port } = await startServer(testBackendFactory, undefined, '::ffff:127.0.0.1');
+      for (const address of ['::ffff:127.0.0.1', '::ffff:127.0.0.2']) {
+        const { host, origin } = new URL(`http://[${address}]:${port}`);
+        expect((await sendRequest(port, { hostHeader: host, origin })).statusCode, host).toBe(405);
+      }
+      const initialized = await postJson(port, initializeMessage(), { hostHeader: `[::ffff:127.0.0.1]:${port}` });
+      expect(initialized.statusCode).toBe(200);
+      const { host } = new URL(`http://[::ffff:192.0.2.1]:${port}`);
+      expect((await sendRequest(port, { hostHeader: host })).statusCode, host).toBe(403);
+    });
+
     it('enforces bearer auth token casing, exact match, blank rejection and loopback restriction', async () => {
       const { port } = await startServer(probeFactory, 'secret-token');
       const postList = (authorization?: string) => postJson(port, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { authorization });
