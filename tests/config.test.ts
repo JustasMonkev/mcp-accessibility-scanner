@@ -140,7 +140,7 @@ describe('Config', () => {
 
     it.each(['', '   '])('preserves blank file paths for existing validation: %j', async blank => {
       const outputConfig = await writeConfigFile({ outputDir: blank });
-      await expect(resolveCLIConfig({ config: outputConfig })).rejects.toThrow('outputDir must not be blank');
+      await expect(resolveCLIConfig({ config: outputConfig })).rejects.toThrow('outputDir must be a non-blank string');
       expect((await resolveCLIConfig({ config: outputConfig, outputDir: './override' })).outputDir).toBe('./override');
       const uploadConfig = await writeConfigFile({ browser: { allowedUploadDirs: [blank] } });
       await expect(resolveCLIConfig({ config: uploadConfig })).rejects.toThrow('allowedUploadDirs must not contain blank');
@@ -856,7 +856,13 @@ describe('Config', () => {
         await expect(outputFile(unusedConfig, name)).rejects.toThrow('portable, non-reserved');
       expect(fs.existsSync(unusedDir)).toBe(false);
 
-      await expect(resolveCLIConfig({ outputDir: '' })).rejects.toThrow('outputDir must not be blank');
+      await expect(resolveCLIConfig({ outputDir: '' })).rejects.toThrow('outputDir must be a non-blank string');
+    });
+
+    it.each([null, 123, {}])('rejects the non-string outputDir %j at startup', async outputDir => {
+      const config = await writeConfigFile({ outputDir });
+      await expect(resolveCLIConfig({ config })).rejects.toThrow('outputDir must be a non-blank string');
+      expect((await resolveCLIConfig({ config, outputDir: './override' })).outputDir).toBe('./override');
     });
 
     it('atomically refuses collisions, serializes concurrent reservations and recreates deleted dirs', async () => {
