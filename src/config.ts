@@ -92,7 +92,7 @@ export async function resolveCLIConfig(cliOptions: CLIOptions): Promise<FullConf
   const device = cliOptions.device || envOptions.device;
   if (device && !Object.hasOwn(devices, device))
     throw new Error(`Unknown device "${device}"`);
-  const envOverrides = configFromCLIOptions(envOptions, true);
+  const envOverrides = configFromCLIOptions(cliOptions.device ? { ...envOptions, device: undefined } : envOptions, true);
   const noTabGroup = envToBoolean(process.env.PLAYWRIGHT_MCP_NO_TAB_GROUP);
   if (noTabGroup !== undefined)
     envOverrides.tabGroup = !noTabGroup;

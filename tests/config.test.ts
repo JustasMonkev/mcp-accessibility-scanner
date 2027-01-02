@@ -819,6 +819,10 @@ describe('Config', () => {
       expect((await resolveCLIConfig({ device: 'iPhone 15' })).browser.contextOptions).toMatchObject({
         screen: { width: 393, height: 852 }, isMobile: true, deviceScaleFactor: 3,
       });
+
+      vi.stubEnv('PLAYWRIGHT_MCP_DEVICE', 'iPhone 15');
+      const replaced = await resolveCLIConfig({ device: 'Galaxy S5' });
+      expect(replaced.browser.contextOptions).toEqual(devices['Galaxy S5']);
     });
 
     it.each<{ label: string; env?: Record<string, string>; cli: Record<string, unknown>; error: string }>([
