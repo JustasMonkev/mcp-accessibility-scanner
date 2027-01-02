@@ -183,7 +183,7 @@ describe('Tab', () => {
 
   describe('goBackReturningOnDialog', () => {
     it('returns a dialog without waiting for the navigation and attaches its late errors only to the original document', async () => {
-      await fc.assert(fc.asyncProperty(fc.string(), fc.boolean(), fc.array(fc.boolean(), { maxLength: 8 }), async (message, back, navigations) => {
+      await fc.assert(fc.asyncProperty(fc.string(), fc.boolean(), fc.array(fc.boolean(), { maxLength: 8 }), fc.constantFrom('navigation interrupted', 'page.goto: Target page has been closed'), async (message, back, navigations, reason) => {
         const pending = Promise.withResolvers<null>();
         mockPage.goBack = vi.fn(() => pending.promise);
         mockPage.goto = vi.fn(() => pending.promise);
@@ -199,17 +199,17 @@ describe('Tab', () => {
           mockPage.emit('dialogclosed', dialog);
           for (const main of navigations)
             mockPage.emit('framenavigated', { parentFrame: () => main ? null : {} });
-          pending.reject(new Error('navigation interrupted'));
+          pending.reject(new Error(reason));
           await new Promise(resolve => setImmediate(resolve));
           expect(tab.modalStates()).toEqual([]);
-          const errors = tab.consoleMessages().map(m => m.text);
-          expect(errors).toEqual(navigations.includes(true) ? [] : [expect.stringContaining('navigation interrupted')]);
+          const errors = tab.consoleMessages().map(String);
+          expect(errors).toEqual(navigations.includes(true) ? [] : [`Error: Navigation failed after dialog interruption: ${reason}`]);
           expect(tab.listenerCount('modalState')).toBe(0);
         } finally {
           pending.resolve(null);
           tab.dispose();
         }
-      }), { numRuns: 32 });
+      }), { numRuns: 32, examples: [['', false, [], 'page.goto: Target page has been closed']] });
     });
 
     it('propagates a navigation failure before any dialog opens', async () => {
@@ -299,33 +299,6 @@ describe('Tab', () => {
         await navigation;
       }
       await vi.waitFor(() => expect(mockPage.listenerCount('download')).toBe(1));
-    });
-
-    it.each([
-      { label: 'records rejection on same document without server stack', navigated: false },
-      { label: 'ignores rejection after a newer document navigates', navigated: true },
-    ])('$label', async ({ navigated }) => {
-      const gate = Promise.withResolvers<void>();
-      mockPage.goto = vi.fn().mockReturnValue(gate.promise);
-      const tab = makeTab();
-      const navigation = tab.navigate('https://example.com/dialog', { returnOnDialog: true });
-      mockPage.emit('dialog', makeDialog('Still open'));
-      await navigation;
-
-      if (navigated)
-        emitMainNav();
-      gate.reject(new Error('page.goto: Target page has been closed'));
-      await new Promise(resolve => setImmediate(resolve));
-
-      if (navigated) {
-        expect(tab.consoleMessages()).toEqual([]);
-      } else {
-        const msg = tab.consoleMessages()[0];
-        expect(msg.text).toContain('Navigation failed after dialog interruption: page.goto: Target page has been closed');
-        expect(msg.toString()).toBe(`Error: ${msg.text}`);
-      }
-      expect(tab.listenerCount('modalState')).toBe(0);
-      expect(mockPage.listenerCount('download')).toBe(1);
     });
 
     it('keeps download handling active after returning a dialog', async () => {

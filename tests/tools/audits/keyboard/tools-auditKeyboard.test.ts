@@ -64,8 +64,11 @@ describe('runKeyboardFocusAudit', () => {
         fc.integer({ min: -1000, max: 1000 }), async (tagName, fallback, ring, inViewport, scrollY) => {
           const point = { ...focusPoint({ tagName, hasVisibleIndicator: ring, inViewport, scrollY }), documentFallback: fallback };
           const result = await auditSingleStop(point, { checkFocusVisibility: true, checkFocusJumps: true });
-          expect(result.focusVisibilityIssues).toHaveLength(!fallback && !ring ? 1 : 0);
-          expect(result.focusJumpIssues).toHaveLength(!inViewport || Math.abs(scrollY) > 800 ? 1 : 0);
+          const indicatorMissing = !fallback && !ring;
+          const jumped = !inViewport || Math.abs(scrollY) > 800;
+          expect(result.focusVisibilityIssues).toHaveLength(indicatorMissing ? 1 : 0);
+          expect(result.focusJumpIssues).toHaveLength(jumped ? 1 : 0);
+          expect(result.stops[0].issues).toEqual([...(indicatorMissing ? ['no-visible-focus-indicator'] : []), ...(jumped ? ['focus-jump-or-not-visible'] : [])]);
           expect(result.stops[0]).not.toHaveProperty('documentFallback');
         }), { examples: [['BODY', true, false, false, 800], ['HTML', false, false, true, -801]] });
   });
@@ -107,10 +110,7 @@ describe('runKeyboardFocusAudit', () => {
     expect(result.focusJumpIssues.map(stop => stop.step)).toEqual([3]);
   });
 
-  it('continues past a focus trap with stopOnCycle=false, keeps HTML fallback jump issue, and handles unparseable skip-link URLs', async () => {
-    const htmlFallback = await auditSingleStop({ ...focusPoint({ tagName: 'HTML', hasVisibleIndicator: false, inViewport: false }), documentFallback: true }, { checkFocusVisibility: true, checkFocusJumps: true });
-    expect(htmlFallback.stops[0].issues).toEqual(['focus-jump-or-not-visible']);
-
+  it('continues past a focus trap with stopOnCycle=false, bounds focus jumps, and handles unparseable skip-link URLs', async () => {
     const jumpSteps = async (point: Partial<FocusPoint>) =>
       (await auditSingleStop(focusPoint(point), { checkFocusJumps: true })).focusJumpIssues.map(stop => stop.step);
     expect([await jumpSteps({ scrollY: 800 }), await jumpSteps({ scrollY: 801 }), await jumpSteps({ inViewport: false }), await jumpSteps({ boundingBox: null })])

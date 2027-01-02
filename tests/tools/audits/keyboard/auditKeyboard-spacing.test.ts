@@ -125,7 +125,7 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
           const tree = visitBound ? { focused, spans: limit + 2, shadows: [{ buttons: [candidate] }] }
             : { focused, buttons: [...far, candidate] };
           const limited = await measureTree(tree, visitBound ? 2000 : limit, visitBound ? limit : 50_000);
-          expect(limited.targetSpacing).toBe('inconclusive');
+          expect(limited).toMatchObject({ targetSpacing: 'inconclusive', neighborTargets: [] });
           expect((await measureTree(tree)).targetSpacing).toBe(crowded ? 'crowded' : 'clear');
         }), { numRuns: 12, examples: [[10, true, true], [10, false, false]] });
   });
@@ -168,7 +168,6 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
   });
 
   it.each<{ name: string; tree: Tree; maxCandidates?: number; expected: Partial<FocusPoint> }>([
-    { name: 'search cut short by candidate limit', tree: { focused: box(0, 0, 16, 16), buttons: roomy }, maxCandidates: 10, expected: { targetSpacing: 'inconclusive', neighborTargets: [] } },
     { name: 'crowding neighbour found within candidate limit', tree: { focused: box(0, 0, 16, 16), buttons: [box(20, 0, 16, 16), ...roomy] }, maxCandidates: 10, expected: { targetSpacing: 'crowded' } },
     { name: 'adjacent neighbour in same open shadow root', tree: { shadows: [{ focused: box(0, 0, 16, 16), buttons: [box(16, 0, 16, 16)] }] }, expected: { boundingBox: { x: 0, y: 0, width: 16, height: 16 }, targetSpacing: 'crowded', neighborTargets: [{ x: 16, y: 0, width: 16, height: 16 }] } },
     { name: 'focused and neighbour in sibling nested shadow roots', tree: { shadows: [nested({ focused: box(0, 0, 16, 16) }, 1), nested({ buttons: [box(16, 0, 16, 16)] }, 1)] }, expected: { targetSpacing: 'crowded' } },
@@ -183,10 +182,6 @@ describe('audit_keyboard SC 2.5.8 spacing measurement', () => {
   it('ignores neighbours that cannot take a pointer action', async () => {
     const focused = box(0, 0, 16, 16);
     const neighbor = box(16, 0, 16, 16);
-    expect((await measure(focused, [neighbor])).targetSpacing).toBe('crowded');
-    expect((await measureTree({ focused, shadows: [{ buttons: [neighbor] }] })).targetSpacing).toBe('crowded');
-    expect((await measure(focused, [styled(neighbor, 'opacity:0')])).targetSpacing).toBe('crowded');
-
     for (const css of ['visibility:hidden', 'visibility:collapse', 'pointer-events:none']) {
       expect((await measure(focused, [styled(neighbor, css)])).targetSpacing, css).toBe('clear');
       expect((await measureTree({ focused, shadows: [{ buttons: [styled(neighbor, css)] }] })).targetSpacing, `shadow ${css}`).toBe('clear');

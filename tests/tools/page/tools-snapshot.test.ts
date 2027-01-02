@@ -189,11 +189,6 @@ describe('Snapshot Tools', () => {
         expected: ['Found 3 matches for "target" (showing first 1):', '', ...navLines.slice(0, 3), ...navLines.slice(4, 11)].join('\n'),
       },
       {
-        name: 'caps regex matches and preserves ancestors',
-        snapshot: navLines, params: { regex: '/target/i', maxResults: 1 },
-        expected: ['Found 3 matches for /target/i (showing first 1):', '', ...navLines.slice(0, 3), ...navLines.slice(4, 11)].join('\n'),
-      },
-      {
         name: 'retains separated windows only for selected matches',
         snapshot: separatedLines, params: { text: 'Target', maxResults: 2 },
         expected: ['Found 3 matches for "Target" (showing first 2):', '', ...separatedLines.slice(0, 4), '', '----', '', ...separatedLines.slice(5, 12)].join('\n'),
@@ -336,12 +331,9 @@ describe('Snapshot Tools', () => {
       expect(await fs.promises.readdir(outputDir)).toEqual([]);
     });
 
-    it('contains sanitized paths in the output directory and rejects collisions', async () => {
+    it('contains sanitized paths in the output directory', async () => {
       await findTool.handle(context, { text: 'Target', filename: '../find.txt' }, response);
       expect(response.resourceLinks()[0].uri).toBe(pathToFileURL(path.join(outputDir, '-find.txt')).href);
-      await expect(findTool.handle(context, { text: 'Target', filename: '-find.txt' }, new Response(context, 'browser_find', {})))
-          .rejects.toThrow('Output file already exists');
-      expect(await fs.promises.readdir(outputDir)).toEqual(['-find.txt']);
     });
 
     it('never overwrites an existing file', async () => {

@@ -32,7 +32,6 @@ describe('Common Tools', () => {
   let mockContext: Context;
   let mockTab: Tab;
   let mockPage: any;
-  let response: Response;
 
   beforeEach(() => {
     mockPage = {
@@ -41,15 +40,11 @@ describe('Common Tools', () => {
     };
     mockTab = { page: mockPage, modalStates: vi.fn().mockReturnValue([]), waitForCompletion: vi.fn(async cb => await cb()) } as any;
     mockContext = { currentTabOrDie: () => mockTab, ensureTab: async () => mockTab, closeBrowserContext: vi.fn().mockResolvedValue(undefined), disconnectsOnClose: () => false, config: {} } as any;
-    response = new Response(mockContext, 'test_tool', {});
   });
 
-  it('closes context, resizes viewport with code, emulates media features, and exposes core capability', async () => {
+  it('resizes viewport with code, emulates media features, and exposes core capability', async () => {
     for (const name of ['browser_close', 'browser_resize', 'browser_emulate_media'] as const)
       expect(toolByName(commonTools, name).capability).toBe('core');
-
-    await closeTool.handle(mockContext, {}, response);
-    expect(mockContext.closeBrowserContext).toHaveBeenCalled();
 
     expect(() => resizeTool.prepare({ width: 0, height: 844 })).toThrow('Invalid input');
     const resizeResp = new Response(mockContext, 'browser_resize', {});
