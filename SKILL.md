@@ -65,6 +65,7 @@ npx mcp-accessibility-scanner --headless --browser chrome
 | `--executable-path <path>` | Custom browser executable |
 | `--cdp-endpoint <endpoint>` | Connect to existing CDP endpoint |
 | `--cdp-header <header>` | CDP connect header, e.g. `"Authorization: Bearer <token>"`. Repeat the flag for multiple |
+| `--cdp-is-local` | Treat the CDP-attached or CDP-launched browser as local so uploads over 50 MB can be passed by path instead of over the connection |
 | `--cdp-timeout <ms>` | Timeout for connecting to the CDP endpoint (default 30000) |
 | `--cdp-launch-command <command>` | Launch a Chromium-family desktop app with CDP enabled |
 | `--cdp-launch-args <args>` | Comma-separated launch arguments. Use `{port}` placeholder for the debug port |

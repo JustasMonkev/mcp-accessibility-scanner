@@ -138,6 +138,7 @@ describe.concurrent('CLI startup validation', () => {
     { label: 'EXTENSION_PROTOCOL_VERSION with --connect-tool --vscode', args: ['--connect-tool', '--vscode', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, error: 'PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION is only supported in extension mode' },
     { label: 'EXTENSION_PROTOCOL_VERSION with --connect-tool + origins', args: ['--connect-tool', '--allowed-origins', 'https://example.com', 'list-tools'], env: { PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION: '3' }, error: 'PLAYWRIGHT_MCP_EXTENSION_PROTOCOL_VERSION cannot reach the extension provider with origin restrictions' },
     { label: '--close-tabs-on-disconnect persistent', args: ['--close-tabs-on-disconnect'], error: '--close-tabs-on-disconnect is only supported in extension mode' },
+    { label: '--cdp-is-local without CDP endpoint or launch', args: ['--cdp-is-local', 'list-tools'], error: 'browser.cdpIsLocal (--cdp-is-local) requires cdpEndpoint or cdpLaunch.' },
     ...['--port', '--cdp-timeout', '--navigation-timeout', '--timeout-settle', '--cdp-launch-startup-timeout'].map((flag, index) => ({
       label: `partially numeric ${flag}`, args: ['--cdp-launch-command', 'unused', flag, `30${['s', 'ms', 'px'][index % 3]}`, 'list-tools'],
       error: `(${flag}, `,

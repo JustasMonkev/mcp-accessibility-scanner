@@ -43,6 +43,7 @@ program
     .option('--cdp-launch-startup-timeout <ms>', 'maximum time in milliseconds to wait for a launched app CDP endpoint.', cliNumber)
     .option('--cdp-endpoint <endpoint>', 'CDP endpoint to connect to.')
     .option('--cdp-header <header>', 'CDP header to send with the connect request, in "Name: Value" form (for example "Authorization: Bearer <token>"). Repeat the flag to send multiple headers.', appendCdpHeader, [])
+    .option('--cdp-is-local', 'treat the CDP-attached or CDP-launched browser as local so uploads over 50 MB can be passed by path instead of over the connection.')
     .option('--cdp-timeout <ms>', 'maximum time in milliseconds to wait when connecting to the CDP endpoint. Defaults to 30000ms (30 seconds).', cliNumber)
     .option('--close-tabs-on-disconnect', 'close all tabs of the session when the client disconnects in extension mode. Requires Playwright Extension > 0.6.0.')
     .option('--config <path>', 'path to the configuration file.')

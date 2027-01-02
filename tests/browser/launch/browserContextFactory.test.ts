@@ -196,15 +196,35 @@ describe('browserContextFactory', () => {
       expectedHeaders: { 'User-Agent': 'vitest/1.0.0', 'Authorization': 'Bearer abc' },
       expectedTimeout: 4321,
     },
-  ])('forwards configured CDP headers and timeout on $label', async ({ browser: browserOptions, expectedHeaders, expectedTimeout }) => {
+  ])('forwards configured CDP headers, timeout, and isLocal on $label', async ({ browser: browserOptions, expectedHeaders, expectedTimeout }) => {
     spawnMock.mockReturnValue(createMockChildProcess());
     connectOverCDP.mockResolvedValue(createMockBrowser(createMockBrowserContext()));
     await (await makeFactory(browserOptions)).createContext(clientInfo, makeSignal());
     expect(connectOverCDP).toHaveBeenLastCalledWith('http://127.0.0.1:9222', {
       headers: expectedHeaders,
       timeout: expectedTimeout,
+      isLocal: false,
       noDefaults: true,
     });
+  });
+
+  it.each([
+    {
+      label: 'endpoint attach',
+      browser: { cdpEndpoint: 'http://127.0.0.1:9222', cdpIsLocal: true },
+    },
+    {
+      label: 'launch path',
+      browser: { cdpIsLocal: true, cdpLaunch: { command: 'open', port: 9222, startupTimeoutMs: 10000 } },
+    },
+  ])('forwards isLocal: true to connectOverCDP on $label', async ({ browser: browserOptions }) => {
+    spawnMock.mockReturnValue(createMockChildProcess());
+    connectOverCDP.mockResolvedValue(createMockBrowser(createMockBrowserContext()));
+    await (await makeFactory(browserOptions)).createContext(clientInfo, makeSignal());
+    expect(connectOverCDP).toHaveBeenLastCalledWith('http://127.0.0.1:9222', expect.objectContaining({
+      isLocal: true,
+      noDefaults: true,
+    }));
   });
 
   it('launches a desktop app, retries CDP attach, and terminates the child on close', async () => {
@@ -227,6 +247,7 @@ describe('browserContextFactory', () => {
     expect(connectOverCDP).toHaveBeenLastCalledWith('http://127.0.0.1:9222', {
       headers: { 'User-Agent': 'vitest/1.0.0' },
       timeout: expect.any(Number),
+      isLocal: false,
       noDefaults: true,
     });
 

@@ -31,7 +31,7 @@ type StringCLIKey = 'authToken' | 'browser' | 'cdpLaunchCommand' | 'cdpLaunchCwd
   | 'proxyBypass' | 'proxyServer' | 'storageState' | 'userAgent' | 'userDataDir' | 'viewportSize';
 type ListCLIKey = 'allowedOrigins' | 'allowedUploadDirs' | 'blockedOrigins' | 'caps' | 'allowedTools' | 'blockedTools'
   | 'cdpLaunchArgs' | 'cdpHeader' | 'redactUrlParams';
-type BoolCLIKey = 'blockServiceWorkers' | 'closeTabsOnDisconnect' | 'extension' | 'headless' | 'ignoreHttpsErrors'
+type BoolCLIKey = 'blockServiceWorkers' | 'cdpIsLocal' | 'closeTabsOnDisconnect' | 'extension' | 'headless' | 'ignoreHttpsErrors'
   | 'isolated' | 'mobile' | 'sandbox' | 'tabGroup' | 'otel' | 'saveSession' | 'saveTrace' | 'smartSettle' | 'snapshotBoxes';
 type NumberCLIKey = 'cdpLaunchPort' | 'cdpLaunchStartupTimeout' | 'cdpTimeout' | 'otelMaxScreenshots' | 'otelMaxStorageMb'
   | 'otelMaxTotalStorageMb' | 'otelRetentionDays' | 'port' | 'navigationTimeout' | 'defaultTimeout' | 'timeoutSettle' | 'timeoutIdle';
@@ -61,6 +61,7 @@ export type FullConfig = Config & {
 const defaultConfig: FullConfig = {
   browser: {
     browserName: 'chromium',
+    cdpIsLocal: false,
     launchOptions: { channel: 'chrome', headless: os.platform() === 'linux' && !process.env.DISPLAY },
     contextOptions: { viewport: null },
   },
@@ -118,6 +119,8 @@ async function validateResolvedConfig(config: FullConfig): Promise<FullConfig> {
   assertNetworkPolicySupported(config);
   const checks: [unknown, string][] = [
     [browser.cdpEndpoint && browser.cdpLaunch, 'CDP launch is not supported with cdpEndpoint.'],
+    [typeof browser.cdpIsLocal !== 'boolean', `browser.cdpIsLocal must be a boolean; got ${JSON.stringify(browser.cdpIsLocal)}.`],
+    [browser.cdpIsLocal === true && !browser.cdpEndpoint && !browser.cdpLaunch, 'browser.cdpIsLocal (--cdp-is-local) requires cdpEndpoint or cdpLaunch.'],
     [browser.cdpLaunch && (typeof browser.cdpLaunch.command !== 'string' || !browser.cdpLaunch.command.trim()), 'browser.cdpLaunch.command must be a non-blank string.'],
     [config.imageResponses !== undefined && !['allow', 'omit', 'auto', 'only'].includes(config.imageResponses), 'imageResponses (--image-responses) must be allow, omit, auto or only.'],
     [telemetry?.enabled !== undefined && typeof telemetry.enabled !== 'boolean', 'telemetry.enabled must be a boolean.'],
@@ -284,7 +287,7 @@ function configFromCLIOptions(options: CLIOptions, sandboxTrueIsExplicit = false
     browser: {
       browserName,
       isolated: options.isolated, userDataDir: options.userDataDir, profileDirName: options.profileDirName, allowedUploadDirs: options.allowedUploadDirs,
-      launchOptions, cdpEndpoint: options.cdpEndpoint, cdpHeaders: parseCdpHeaders(options.cdpHeader), cdpTimeout: options.cdpTimeout,
+      launchOptions, cdpEndpoint: options.cdpEndpoint, cdpHeaders: parseCdpHeaders(options.cdpHeader), cdpIsLocal: options.cdpIsLocal, cdpTimeout: options.cdpTimeout,
       contextOptions: {
         ...(options.device ? devices[options.device] : undefined),
         ...pickDefined<BrowserContextOptions>({
@@ -318,7 +321,7 @@ const envParserGroups: [readonly (keyof CLIOptions)[], (value: string | undefine
   [['browser', 'cdpLaunchCwd', 'cdpEndpoint', 'config', 'device', 'executablePath', 'host',
     'imageResponses', 'otelDetail', 'otelScreenshots', 'outputDir', 'filePaths', 'proxyBypass', 'proxyServer', 'storageState',
     'userAgent', 'userDataDir', 'viewportSize'], envToString],
-  [['blockServiceWorkers', 'closeTabsOnDisconnect', 'headless', 'ignoreHttpsErrors', 'isolated', 'mobile',
+  [['blockServiceWorkers', 'cdpIsLocal', 'closeTabsOnDisconnect', 'headless', 'ignoreHttpsErrors', 'isolated', 'mobile',
     'sandbox', 'otel', 'saveTrace', 'smartSettle', 'snapshotBoxes'], envToBoolean],
   [['cdpLaunchPort', 'cdpLaunchStartupTimeout', 'cdpTimeout', 'otelMaxScreenshots', 'otelMaxStorageMb',
     'otelMaxTotalStorageMb', 'otelRetentionDays', 'port', 'navigationTimeout', 'defaultTimeout', 'timeoutSettle', 'timeoutIdle'], envToNumber],
