@@ -1075,6 +1075,7 @@ describe('cdp relay upgrade hardening', () => {
   it.each([
     { label: 'rejects non-loopback Host', headers: (port: number) => ({ host: `evil.example:${port}` }), expected: { opened: false, statusCode: 403 } },
     { label: 'rejects LAN IP Host', headers: (port: number) => ({ host: `192.168.1.10:${port}` }), expected: { opened: false, statusCode: 403 } },
+    { label: 'rejects Host with userinfo', headers: (port: number) => ({ host: `evil.example@127.0.0.1:${port}` }), expected: { opened: false, statusCode: 403 } },
     { label: 'rejects web-page Origin', headers: (port: number) => ({ host: `127.0.0.1:${port}`, origin: 'https://evil.example' }), expected: { opened: false, statusCode: 403 } },
     { label: 'rejects malformed Origin', headers: () => ({ origin: 'not a URL' }), expected: { opened: false, statusCode: 400 } },
     { label: 'accepts chrome-extension Origin', headers: () => ({ origin: `chrome-extension://${EXTENSION_ID}` }), expected: { opened: true } },
