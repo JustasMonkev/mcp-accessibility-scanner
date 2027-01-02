@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import { assertStorageStateDoesNotResetUserProfile, existingOrNewBrowserContext } from '@/browser/browserContextFactory';
+import { assertStorageStateDoesNotResetUserProfile, existingOrNewBrowserContext, leaveOnAbort } from '@/browser/browserContextFactory';
+import { rejectOnAbort } from '@/utils/timeout';
 import type { BrowserContextFactory, ClientInfo, ContextHandle } from '@/browser/browserContextFactory';
 import type { FullConfig } from '@/config';
 
@@ -63,7 +64,11 @@ export class VSCodeBrowserContextFactory implements BrowserContextFactory {
 
   constructor(private _config: FullConfig, private _playwright: typeof import('playwright-core'), private _connectionString: string) {}
 
-  async createContext(_clientInfo: ClientInfo, _abortSignal: AbortSignal): Promise<ContextHandle> {
+  createContext(_clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<ContextHandle> {
+    return leaveOnAbort(this._connect(abortSignal), abortSignal);
+  }
+
+  private async _connect(abortSignal: AbortSignal): Promise<ContextHandle> {
     assertStorageStateDoesNotResetUserProfile(this._config, vscodeProfileConflictRemedy);
     const { browser: browserCfg } = this._config;
     const launchOptions: Record<string, unknown> = { ...browserCfg.launchOptions };
@@ -78,7 +83,8 @@ export class VSCodeBrowserContextFactory implements BrowserContextFactory {
     connectionUrl.searchParams.set('launch-options', JSON.stringify(launchOptions));
     const browser = await this._playwright.chromium.connect(connectionUrl.toString());
     try {
-      return { browserContext: await existingOrNewBrowserContext(browser, this._config), close: () => browser.close() };
+      const browserContext = await rejectOnAbort(() => existingOrNewBrowserContext(browser, this._config), abortSignal);
+      return { browserContext, close: () => browser.close() };
     } catch (error) {
       await browser.close().catch(() => {});
       throw error;

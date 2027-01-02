@@ -342,50 +342,54 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
 
 const cookieIdentity = (cookie: Cookie) => JSON.stringify([cookie.name, cookie.domain, cookie.path, cookie.partitionKey]);
 
+// The same rules as the URL filter of BrowserContext.cookies(), which cannot be asked about a cookie that is gone.
+function cookieMatchesUrl({ domain, path, secure }: Cookie, { hostname, pathname, protocol }: URL): boolean {
+  const local = /^(?:localhost|.*\.localhost|\[::1\]|127\.\d+\.\d+\.\d+)$/.test(hostname);
+  return (hostname === domain || (domain.startsWith('.') && `.${hostname}`.endsWith(domain)))
+    && (pathname === path || pathname.startsWith(path.endsWith('/') ? path : `${path}/`))
+    && (!secure || protocol === 'https:' || local);
+}
+
 async function createSessionLossDetector(page: Page, scopeUrls: string[], signal?: AbortSignal) {
-  const readCookies = (target: Page, urls?: string[]) => rejectOnAbort(() => target.context().cookies(urls).catch(() => {
+  const readCookies = async (target: Page) => new Map((await rejectOnAbort(() => target.context().cookies().catch(() => {
     throw new Error('Site audit stopped: could not read browser cookies to monitor session loss.');
-  }), signal);
-  const readCrawlCookies = async (target: Page, urls: string[]) =>
-    new Map((await readCookies(target, urls)).map(cookie => [cookieIdentity(cookie), { name: cookie.name, expires: cookie.expires }]));
-  const initialIdentities = new Set((await readCookies(page)).map(cookieIdentity));
-  const baseline = await readCrawlCookies(page, scopeUrls);
+  }), signal)).map(cookie => [cookieIdentity(cookie), cookie]));
+  const baseline = await readCookies(page);
   const scope = new Set(scopeUrls);
-  const untracked = new Set([...initialIdentities].filter(id => !baseline.has(id)));
   const activeSinceCheck = new Map<number, string>();
   const inFlight = new Set<number>();
-  const losses: SessionLoss[] = [];
+  const losses: { url: string; cookies: Cookie[]; concurrentUrls: string[] }[] = [];
   let checks: Promise<void> = Promise.resolve();
 
   return {
-    losses,
-    widenScope: async (targetPage: Page, cookieUrl: string) => {
-      if (scope.has(cookieUrl))
-        return;
-      scope.add(cookieUrl);
-      if (!untracked.size)
-        return;
-      for (const [id, cookie] of await readCrawlCookies(targetPage, [cookieUrl])) {
-        if (untracked.delete(id))
-          baseline.set(id, cookie);
-      }
+    // A redirect can widen the scope after the loss was seen, so the scope is applied only here.
+    losses: (): SessionLoss[] => {
+      const urls = [...scope].map(url => new URL(url));
+      return losses.flatMap(({ url, cookies, concurrentUrls }) => {
+        const names = [...new Set(cookies.filter(cookie => urls.some(scopeUrl => cookieMatchesUrl(cookie, scopeUrl))).map(cookie => cookie.name))];
+        return names.length ? [{ url, cookies: names, ...(concurrentUrls.length && { concurrentUrls }) }] : [];
+      });
     },
+    widenScope: (cookieUrl: string) => { scope.add(cookieUrl); },
     pageStarted: (seq: number, url: string) => { inFlight.add(seq); activeSinceCheck.set(seq, url); },
     pageFinished: (seq: number) => { inFlight.delete(seq); },
     check: (targetPage: Page, seq: number, url: string, finished: boolean) => {
       const next = checks.then(async () => {
         const activeDuringWindow = [...activeSinceCheck];
         if (baseline.size) {
-          const snapshot = new Map(baseline);
-          const current = await readCrawlCookies(targetPage, [...scope]);
+          const current = await readCookies(targetPage);
           const now = Date.now();
-          const missing = [...snapshot].filter(([id, cookie]) => !current.has(id) && !(cookie.expires > 0 && cookie.expires * 1000 <= now));
+          const gone = [...baseline].filter(([id]) => !current.has(id));
+          const missing = gone.filter(([, cookie]) => !(cookie.expires > 0 && cookie.expires * 1000 <= now));
           if (missing.length) {
             const concurrentUrls = activeSinceCheck.entries().filter(([other]) => other !== seq).map(([, activeUrl]) => activeUrl).toArray();
-            const cookies = [...new Set(missing.map(([, cookie]) => cookie.name))];
-            losses.push(concurrentUrls.length ? { url, cookies, concurrentUrls } : { url, cookies });
-            for (const [id] of missing)
-              baseline.delete(id);
+            losses.push({ url, cookies: missing.map(([, cookie]) => cookie), concurrentUrls });
+          }
+          for (const [id] of gone)
+            baseline.delete(id);
+          for (const [id, cookie] of current) {
+            if (baseline.has(id))
+              baseline.set(id, cookie);
           }
         }
         if (finished)
@@ -419,13 +423,13 @@ async function seedFrontier(frontier: ReturnType<typeof createFrontier>, scope: 
 }
 
 async function scanCrawledPage(
-  visit: { tab: Tab; item: CrawlItem; report: PageReport; dialogWatch: ReturnType<typeof watchForDialog> },
+  visit: { tab: Tab; item: CrawlItem; report: PageReport; dialogWatch: ReturnType<typeof watchForDialog>; session: Awaited<ReturnType<typeof createSessionLossDetector>> },
   scope: CrawlScope,
   params: AuditSiteParams,
   commitLinks: (links: string[]) => void,
   signal?: AbortSignal
 ) {
-  const { tab, item, report, dialogWatch } = visit;
+  const { tab, item, report, dialogWatch, session } = visit;
   await rejectOnAbort(() => dialogWatch.ready(params.smartSettle ? tab.trackPendingWork() : undefined), signal);
   const outcome = await rejectOnAbort(() => dialogWatch.guard(measure('page.navigate', () => tab.navigate(item.url, { waitUntil: params.waitUntil }))), signal);
   if (outcome === 'download') {
@@ -439,8 +443,10 @@ async function scanCrawledPage(
   }
 
   const reachedUrl = tab.url();
-  if (!scope.admit(reachedUrl))
+  const admittedUrl = scope.admit(reachedUrl);
+  if (!admittedUrl)
     throw new Error(`Requested URL "${item.url}" reached "${truncateDataUrls(reachedUrl)}", which is outside the allowed crawl scope or matches excludePathPatterns. The destination was not audited.`);
+  session.widenScope(admittedUrl);
 
   let linkSelector = '';
   if (params.strategy === 'links' && item.depth < params.maxDepth)
@@ -509,7 +515,7 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
     };
     pages[seq] = report;
     worker.tab ??= await context.newTab();
-    await session.widenScope(worker.tab.page, item.url);
+    session.widenScope(item.url);
     if (worker.abandoned || openDialog(worker.tab)) {
       const frozenTab = worker.tab;
       worker.abandoned = false;
@@ -523,7 +529,7 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
     const dialogWatch = watchForDialog(tab, item.url);
     let retry = false;
     try {
-      const findings = await measure('page.scan', () => scanCrawledPage({ tab, item, report, dialogWatch }, scope, params, commitLinks, signal), true);
+      const findings = await measure('page.scan', () => scanCrawledPage({ tab, item, report, dialogWatch, session }, scope, params, commitLinks, signal), true);
       if (findings)
         pageFindings.set(report, findings);
       else
@@ -545,6 +551,10 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
           url = urlBefore;
         else if (reachedUrl !== urlBefore && /^https?:\/\//i.test(reachedUrl))
           url = reachedUrl;
+        // A navigation that failed can still have reached its destination.
+        const admittedUrl = scope.admit(url);
+        if (admittedUrl)
+          session.widenScope(admittedUrl);
         await session.check(tab.page, seq, url, !retry);
       }
       if (!retry && !signal?.aborted) {
@@ -613,7 +623,7 @@ async function runSiteCrawl(setup: { context: Context; params: AuditSiteParams; 
     if (findings.incomplete)
       aggregateIntoSummary(incomplete, findings.incomplete, page.url);
   }
-  return { pages, crawlTabRestarts, sessionLosses: session.losses, violations: toSortedSummaryViolations(violations), incomplete: toSortedSummaryViolations(incomplete) };
+  return { pages, crawlTabRestarts, sessionLosses: session.losses(), violations: toSortedSummaryViolations(violations), incomplete: toSortedSummaryViolations(incomplete) };
 }
 
 const topSummaryEntries = (violations: SummaryViolation[]) => violations.slice(0, 5).map(violation => ({
@@ -707,7 +717,6 @@ const auditSite = defineTabTool({
       crawlTabRestarts,
     };
 
-    response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
       name: 'audit-site-report',
       title: 'Audit site JSON report',

@@ -4,14 +4,14 @@ import { Context } from '@/browser/context';
 import { Response } from '@/response';
 import * as axe from '@/tools/audits/axe';
 import { createAxeResult, createViolation } from '@tests/tools/audits/axeFixtures';
-import { auditSiteTool, cookiesInScope, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
+import { auditSiteTool, fixtureCookies, resetAuditSiteMocks } from '@tests/tools/audits/site/auditSiteHarness';
 
 // Every crawl tab gets a page of its own, with its own current URL, and
 // navigations take as long as `delayFor` says, so pages finish out of order.
 function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
   delayFor?: (url: string) => number;
   cookies?: () => { name: string, path?: string }[];
-  beforeCookieRead?: (urls?: string[]) => Promise<void>;
+  beforeCookieRead?: () => Promise<void>;
   onNavigate?: (url: string) => void | Promise<void>;
   newTabFails?: (opened: number) => boolean;
 } = {}) {
@@ -23,11 +23,9 @@ function createConcurrentHarness(linkMap: Record<string, string[]>, options: {
   let navigating = 0;
   let maxNavigating = 0;
   let opened = 0;
-  const cookies = vi.fn(async (urls?: string[]) => {
-    // Browser requests serialize their URL scope before the asynchronous read.
-    const scope = urls && [...urls];
-    await options.beforeCookieRead?.(urls);
-    return cookiesInScope(options.cookies?.() ?? [], scope);
+  const cookies = vi.fn(async () => {
+    await options.beforeCookieRead?.();
+    return fixtureCookies(options.cookies?.() ?? []);
   });
   const originalTab = { page: { url: () => 'https://example.com/' }, url: () => 'https://example.com/', modalStates: () => [] };
   const tabs = [originalTab];
@@ -256,8 +254,8 @@ describe('audit_site concurrent crawl', () => {
     let signedIn = true;
     const harness = createConcurrentHarness(graph, {
       cookies: () => signedIn ? [{ name: 'sid' }] : [],
-      beforeCookieRead: async scope => {
-        if (rootNavigated && scope?.includes(urls[0]) && !delayed) {
+      beforeCookieRead: async () => {
+        if (rootNavigated && !delayed) {
           delayed = true;
           checkStarted.resolve();
           await cookieRemoved.promise;
@@ -294,17 +292,13 @@ describe('audit_site concurrent crawl', () => {
     let rootNavigated = false;
     let delayed = false;
     let signedIn = true;
-    let scopeAtStart: string[] | undefined;
-    let scopeAtEnd: string[] | undefined;
     const harness = createConcurrentHarness({ [root]: [branch], [branch]: [app], [app]: [logout] }, {
       cookies: () => [{ name: 'root_sid' }, ...(signedIn ? [{ name: 'app_sid', path: '/app' }] : [])],
-      beforeCookieRead: async urls => {
-        if (rootNavigated && urls?.includes(root) && !delayed) {
+      beforeCookieRead: async () => {
+        if (rootNavigated && !delayed) {
           delayed = true;
-          scopeAtStart = [...urls];
           checkStarted.resolve();
           await appNavigated.promise;
-          scopeAtEnd = [...urls];
         }
       },
       onNavigate: async url => {
@@ -333,8 +327,6 @@ describe('audit_site concurrent crawl', () => {
     const report = JSON.parse(String(writeFileSpy.mock.calls[0][1]));
     expect(report.summary.totals.scannedPages).toBe(4);
     expect(report.sessionLosses).toEqual(removeCookie ? [{ url: logout, cookies: ['app_sid'] }] : []);
-    expect(scopeAtStart).toEqual([root, branch]);
-    expect(scopeAtEnd).toEqual(scopeAtStart);
     if (removeCookie)
       expect(harness.response.result()).toContain(`WARNING: cookie(s) app_sid present when the crawl started disappeared while loading ${logout}.`);
     else

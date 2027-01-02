@@ -36,6 +36,7 @@ export async function writeJsonReport(
   report: unknown,
   resource: { name: string; title: string; description: string }
 ): Promise<JsonReportResource> {
+  response.deleteFileOnError(path);
   await measure('report.write', () => fs.promises.writeFile(path, JSON.stringify(report, null, 2), 'utf-8'));
   return fileResource(response, path, { ...resource, mimeType: 'application/json' });
 }

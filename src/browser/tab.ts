@@ -15,6 +15,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import type { ConsoleMessage as PlaywrightConsoleMessage, Dialog, Download, FileChooser, Frame, Locator, Page, Request, Response } from 'playwright-core';
 import { errorMessage, logUnhandledError } from '@/utils/log';
@@ -339,7 +340,12 @@ export class Tab extends EventEmitter<TabEventsInterface> {
 
   async saveFullPageScreenshot(fileName: string): Promise<string> {
     const file = await this.context.outputFile(fileName);
-    await this.page.screenshot({ path: file, fullPage: true });
+    try {
+      await this.page.screenshot({ path: file, fullPage: true });
+    } catch (error) {
+      await fs.promises.rm(file, { force: true }).catch(logUnhandledError);
+      throw error;
+    }
     return file;
   }
 

@@ -107,6 +107,59 @@ describe('isUrlAllowedByOriginPolicy', () => {
   });
 
   it.each([
+    ['Example.COM', 'https://example.com/'],
+    ['Example.COM.', 'https://example.com/'],
+    ['Example.COM:8443', 'https://example.com:8443/'],
+    ['*.Example.COM', 'https://a.example.com/'],
+    ['Example.COM:84*', 'https://example.com:8443/'],
+    ['[2001:DB8::1]', 'http://[2001:db8::1]/'],
+    ['*.MÜNCHEN.example', 'https://a.münchen.example/'],
+    ['MÜNCHEN.example:8443', 'https://münchen.example:8443/'],
+    ['１２３.example', 'https://123.example/'],
+    ['ａ＊ｂ.example', 'https://a*b.example/'],
+    ['mün＊.example', 'https://mün*.example/'],
+    ['x\\｛.example', 'https://x{.example/'],
+    ['{münchen,köln}.example', 'https://köln.example/'],
+    ['{münchen.foo,bar}cdn.example', 'https://barcdn.example/'],
+    ['mün*.example', 'https://münchen.example/'],
+    ['m{ü,u}n{ch,}en.example', 'https://münchen.example/'],
+    ['MÜN*.example:84*', 'https://münchen.example:8443/'],
+    ['mu\u0308nchen.example.', 'https://münchen.example/'],
+    ['{münchen,xn--*}.example', 'https://köln.example/'],
+    ['ﺏ.example', 'https://ب.example/'],
+    ['ΟΔΟΣ-Α.example', 'https://οδοσ-α.example/'],
+    ['Example\\.COM', 'https://example.com/'],
+    ['Example.COM:8443/Admin', 'https://example.com:8443/Admin/users'],
+  ] as const)('entry %s matches %s in both lists whatever its spelling', (entry, url) => {
+    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: [entry] }, url)).toBe(false);
+    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, url)).toBe(true);
+  });
+
+  it('does not read a compatibility character as a wildcard', () => {
+    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['ａ＊ｂ.example'] }, 'https://axb.example/')).toBe(true);
+  });
+
+  it('does not let a pattern without Unicode letters see the Unicode form of a host', () => {
+    expect(isUrlAllowedByOriginPolicy({ allowedOrigins: ['m*.example'] }, 'https://münchen.example/')).toBe(false);
+  });
+
+  it.each(['abcd?ü.example', 'abcd。x?ü.example', 'abcd／ü.example', 'abcd\\\\ü.example'])('matches no other host for the invalid entry %s', entry => {
+    for (const host of ['ab', 'abcd', 'abcdü'])
+      expect(isUrlAllowedByOriginPolicy({ allowedOrigins: [entry] }, `https://${host}.example/`), host).toBe(false);
+  });
+
+  it('blocks a host that is added to the list after the first check', () => {
+    const blockedOrigins = ['other.example'];
+    expect(isUrlAllowedByOriginPolicy({ blockedOrigins }, 'https://example.com/')).toBe(true);
+    blockedOrigins.push('example.com');
+    expect(isUrlAllowedByOriginPolicy({ blockedOrigins }, 'https://example.com/')).toBe(false);
+  });
+
+  it('keeps the path of an entry case-sensitive', () => {
+    expect(isUrlAllowedByOriginPolicy({ blockedOrigins: ['example.com:8443/Admin'] }, 'https://example.com:8443/admin/users')).toBe(true);
+  });
+
+  it.each([
     ['example.c*', 'https://example.com:8443/'],
     ['example.*', 'http://example.com:8080/'],
     ['example.com*', 'http://example.com:8080/'],

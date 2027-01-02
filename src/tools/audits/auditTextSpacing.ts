@@ -197,6 +197,8 @@ async function runTextSpacingAudit(tab: Tab, params: z.output<typeof auditTextSp
   const blocked = outcomes.flatMap(outcome => (outcome.measurement?.blocked ?? []).map(entry => ({ ...entry, frameUrl: outcome.frameUrl })));
   const unmeasuredFrames = outcomes.flatMap(outcome => outcome.error === null ? [] : [{ frameUrl: outcome.frameUrl ?? 'main frame', error: outcome.error }]);
   const { path: screenshotPath, error: screenshotError } = params.screenshot ? await captureWithOverrides(tab, outcomes, { layerName, css }, cleanupFailures) : { path: null, error: null };
+  if (screenshotPath)
+    response.deleteFileOnError(screenshotPath);
 
   const totalFindings = countByCheck['text-clipped'] + countByCheck['text-overlap'];
   const report = {
