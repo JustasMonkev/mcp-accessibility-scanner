@@ -390,8 +390,9 @@ class ExtensionConnection {
       } else {
         this._messages.event(parsed.method as keyof ExtensionEventsV2, parsed.params);
       }
-    } catch {
+    } catch (error) {
       this._ws.close();
+      debugLogger('Error while handling extension message:', error instanceof Error && error.stack?.replace(error.message, '[message omitted]'));
     }
   }
 

@@ -31,6 +31,8 @@ import { makeTempDir, startHttpServer } from '@tests/helpers/fixtures';
 
 import type { CDPMessage, Tab } from '@/extension/protocol';
 
+const debugLog = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/log', async original => ({ ...await original<object>(), debug: () => debugLog }));
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events');
   const spawnedChild = () => {
@@ -1200,16 +1202,18 @@ describe('extension protocol v3', () => {
     expect(new URL((vi.mocked(spawn).mock.calls[0][1] as string[]).at(-1)!).searchParams.get('protocolVersion')).toBe('3');
   });
 
-  it('closes on malformed JSON and reconnects in v3 mode', async () => {
+  it('closes on malformed JSON, logs the error without the payload, and reconnects in v3 mode', async () => {
     const { relay } = await createRelay({ browserChannel: 'chrome', executablePath: '/tmp/chrome', protocolVersion: 3 });
 
-    for (const badPayload of ['{not-json', '[]']) {
+    for (const badPayload of ['{"id":secret-token}', '[]']) {
+      debugLog.mockClear();
       const badFailure = expect(relay.ensureExtensionConnectionForMCPContext(clientInfo, makeSignal()))
           .rejects.toThrow('Extension disconnected before initialization');
       const malformed = await openSocket(relay.extensionEndpoint());
       malformed.send(badPayload);
       await once(malformed, 'close');
       await badFailure;
+      expect(debugLog).toHaveBeenLastCalledWith('Error while handling extension message:', expect.stringMatching(/^\w*Error: \[message omitted\]\n +at /));
       await vi.waitFor(() => expect((relay as any)._extensionConnection).toBeNull());
     }
 
