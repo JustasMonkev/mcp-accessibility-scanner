@@ -308,6 +308,16 @@ describe('Context', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('reports a later idle close after a tool listing reattached without reporting the first one', async () => {
+      const context = await createContext();
+      await context.ensureTab();
+      await vi.advanceTimersByTimeAsync(1000);
+      await context.ensureTab();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(close).toHaveBeenCalledTimes(2);
+      await expect(context.resumeAfterIdle()).resolves.toContain('Use browser_navigate');
+    });
+
     it('does not release a shared context with a disabled sibling and rearms when that sibling leaves', async () => {
       const first = await createContext();
       const second = await createContext(0);

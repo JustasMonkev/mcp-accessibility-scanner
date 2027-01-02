@@ -518,9 +518,11 @@ export class Context {
   }
 
   async closeBrowserContext() {
-    if (this._idleClosePromise) {
-      await this._idleClosePromise;
-      this._idleClosePromise = undefined;
+    const idleClosing = this._idleClosePromise;
+    if (idleClosing) {
+      await idleClosing;
+      if (idleClosing === this._idleClosePromise)
+        this._idleClosePromise = undefined;
     }
     this._closeBrowserContextPromise ??= this._closeBrowserContextImpl().catch(logUnhandledError);
     await this._closeBrowserContextPromise;
