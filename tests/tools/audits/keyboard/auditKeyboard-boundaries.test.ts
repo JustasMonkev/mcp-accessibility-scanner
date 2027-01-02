@@ -52,6 +52,24 @@ describe('keyboard focus boundaries', () => {
     expect(result.focusTrap.detected).toBe(false);
   });
 
+  it('names a control by its label without its own text', async () => {
+    const page = await browser.newPage();
+    await page.setContent(`<label for="size">Small</label><select id="size"><option>Small</option><option>Large</option></select>
+      <label>Country <select><option>Austria</option><option>Belgium</option></select></label>
+      <label>Small size <select><option>Small</option></select></label><label>Message for a friend <textarea>a</textarea></label>
+      <button role="checkbox" aria-checked="false" id="terms"></button><label for="terms">Accept terms</label>`);
+    const result = await audit(page, 5);
+    expect(result.stops.map(stop => stop.name)).toEqual(['Small', 'Country', 'Small size', 'Message for a friend', 'Accept terms']);
+  });
+
+  it('reports a button that its own label covers as obstructed', async () => {
+    const page = await browser.newPage();
+    await page.setContent(`<button id="save" style="position:fixed;left:0;top:0;width:60px;height:30px">Save</button>
+      <label for="save" style="position:fixed;left:0;top:0;width:60px;height:30px;background:white">Cover</label>`);
+    const result = await audit(page, 1);
+    expect(result.stops[0].obstruction).toEqual({ sampled: 5, blocked: 5, blockedBy: 'label' });
+  });
+
   it('requires positive viewport overlap for visibility and obstruction sampling', async () => {
     const page = await browser.newPage();
     await page.setContent(`<style>button {position:fixed; width:30px; height:30px}</style>
