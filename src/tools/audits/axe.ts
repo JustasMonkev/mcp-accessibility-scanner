@@ -146,7 +146,7 @@ async function installAxe(frame: Frame, token = '') {
 
 export const frameConcurrency = 4;
 export const frameReadTimeoutMs = (frame: Frame): number => frame.parentFrame() === null ? 10_000 : 1000;
-export const injectAxeForNames = (frame: Frame): Promise<boolean> => frame.evaluate(axeForNamesSource).then(() => true, () => false);
+export const injectAxeForNames = (frame: Pick<Frame, 'evaluate'>): Promise<boolean> => frame.evaluate(axeForNamesSource).then(() => true, () => false);
 export const withFrameTimeout = <T>(work: Promise<T>, fallback: T, timeoutMs = 1000): Promise<T> =>
   rejectAfterTimeout(work, timeoutMs, 'timeout').catch(() => fallback);
 

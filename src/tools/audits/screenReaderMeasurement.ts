@@ -6,7 +6,7 @@
 import { frameConcurrency, frameReadTimeoutMs, injectAxeForNames, withFrameTimeout } from '@/tools/audits/axe';
 import { withConcurrency } from '@/utils/timeout';
 
-import type { ElementHandle, Frame, Page } from 'playwright-core';
+import type { ElementHandle, Frame, JSHandle, Page } from 'playwright-core';
 
 /** @public */
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -33,12 +33,44 @@ type ScreenReaderMeasurementOptions = {
   reportProgress?: (progress: { progress: number; total: number; message: string }) => Promise<void>;
 };
 
-type ElementFactsInput<T> = { elements: T[]; measureNames: boolean; measureNameMask?: boolean[] };
+type NameOptions = { measureNames: boolean; measureNameMask?: boolean[] };
+type ElementFactsInput<T> = NameOptions & { elements: T[] };
+
+type SnapshotEngine = {
+  parseSelector: (selector: string) => unknown;
+  querySelector: (selector: unknown, root: Document, strict: boolean) => SVGElement | HTMLElement | undefined;
+};
+type SnapshotWorld = Pick<Frame, 'evaluate'> & { injectedScript: () => Promise<JSHandle<SnapshotEngine>> };
+type SnapshotInput = NameOptions & { injected: SnapshotEngine; refs: string[] };
+type SnapshotFact = ElementFacts | null | 'adopted';
+
+// Playwright keeps the live aria-ref selector engine in its isolated world. The
+// public single-element API moves every match into the main world and back.
+// Only the in-process driver exposes this context; remote drivers use handles.
+function snapshotWorlds(page: Page) {
+  type LocalFrame = { seq: number; existingContext: (world: 'utility' | 'main') => SnapshotWorld | null };
+  const connection = (page as Page & { _connection?: { toImpl?: (frame: Frame) => LocalFrame } })._connection;
+  const worlds = new Map<string, { frame: Frame; world: SnapshotWorld }>();
+  if (!connection?.toImpl)
+    return worlds;
+  for (const frame of page.frames()) {
+    // A detached frame can already have lost its driver-side dispatcher.
+    try {
+      const local = connection.toImpl(frame);
+      const world = local.existingContext('utility');
+      if (world?.injectedScript && world !== local.existingContext('main') && Number.isInteger(local.seq))
+        worlds.set(local.seq ? `f${local.seq}` : '', { frame, world });
+    } catch {}
+  }
+  return worlds;
+}
 
 const measureChunkSize = 200;
 const refResolutionTimeoutMs = 1000;
 
-function collectElementFacts({ elements, measureNames, measureNameMask }: ElementFactsInput<SVGElement | HTMLElement>): ElementFacts[] {
+function collectElementFacts(input: ElementFactsInput<SVGElement | HTMLElement> | SnapshotInput) {
+  const { measureNames, measureNameMask } = input;
+
   const memo = <V>(fn: (el: Element) => V) => {
     const cache = new Map<Element, V>();
     return (el: Element): V => {
@@ -249,7 +281,7 @@ function collectElementFacts({ elements, measureNames, measureNameMask }: Elemen
   }
 
   try {
-    return elements.map((el, index): ElementFacts => {
+    const measureElement = (el: SVGElement | HTMLElement, index: number): ElementFacts => {
       const rect = getRect(el);
       const style = getStyle(el);
       const text = visibleTextOf(el);
@@ -266,7 +298,17 @@ function collectElementFacts({ elements, measureNames, measureNameMask }: Elemen
         floating: style.float !== 'none',
         ariaHidden: isAriaHidden(el),
       };
-    });
+    };
+    if ('elements' in input)
+      return input.elements.map(measureElement);
+    // Keep the positions of stale and adopted refs. JSON in the isolated world
+    // avoids Playwright's per-property protocol wrappers on the way back.
+    return JSON.stringify(input.refs.map((ref, index): SnapshotFact => {
+      const el = input.injected.querySelector(input.injected.parseSelector(`aria-ref=${ref}`), document, false);
+      if (!el)
+        return null;
+      return el.ownerDocument === document ? measureElement(el, index) : 'adopted';
+    }));
   } finally {
     if (ownsAxeTree)
       axe?.teardown();
@@ -278,7 +320,7 @@ export async function readElementFacts(
   target: Pick<Frame, 'evaluate'>,
   input: ElementFactsInput<ElementHandle<SVGElement | HTMLElement>>,
 ): Promise<ElementFacts[]> {
-  return target.evaluate(collectElementFacts, input);
+  return target.evaluate(collectElementFacts, input) as Promise<ElementFacts[]>;
 }
 
 type WorkPool = { limit: number; inFlight: number; timedOut: number; waiters: Set<() => void> };
@@ -329,7 +371,8 @@ export async function measureScreenReaderElements(
   const refIndexes = ariaNodes.flatMap((node, index) => node.ref ? [index] : []);
   type Measured = { index: number; handle: ElementHandle<SVGElement | HTMLElement>; frame?: Frame; pendingCheck?: Promise<unknown> };
   const factsByIndex = new Map<number, ElementFacts>();
-  const axeByFrame = new Map<Frame, boolean>();
+  const worlds = snapshotWorlds(page);
+  const axeByTarget = new Map<Pick<Frame, 'evaluate'>, boolean>();
   const unavailableFrames = new Set<Frame>();
   let unmeasuredNames = 0;
   let analyzedElements = 0;
@@ -406,55 +449,93 @@ export async function measureScreenReaderElements(
     return Map.groupBy(entries.filter((entry): entry is Measured & { frame: Frame } => !!entry.frame), entry => entry.frame);
   };
 
-  const ensureAxeForNames = async (frame: Frame): Promise<boolean | undefined> => {
-    const known = axeByFrame.get(frame);
+  const ensureAxeForNames = async (frame: Frame, target: Pick<Frame, 'evaluate'>): Promise<boolean | undefined> => {
+    const known = axeByTarget.get(target);
     if (known !== undefined)
       return known;
-    const installation = await runFrameWork(() => injectAxeForNames(frame), false, frame);
+    const installation = await runFrameWork(() => injectAxeForNames(target), false, frame);
     if (installation.state === 'timedOut')
-      holdUnavailable(frame, installation.pending, installed => axeByFrame.set(frame, installed));
+      holdUnavailable(frame, installation.pending, installed => axeByTarget.set(target, installed));
     if (installation.state !== 'complete')
       return undefined;
-    axeByFrame.set(frame, installation.value);
+    axeByTarget.set(target, installation.value);
     return installation.value;
   };
 
-  const measureFrameBatch = async ([frame, batch]: [Frame, Measured[]]) => {
+  type Batch = { world: SnapshotWorld; indexes: number[] } | { handles: Measured[] };
+  const measureFrameBatch = async (frame: Frame, batch: Batch) => {
+    const release = 'handles' in batch ? () => batch.handles.forEach(dispose) : undefined;
     if (frameWorkSaturated || unavailableFrames.has(frame)) {
-      batch.forEach(dispose);
-      return;
+      release?.();
+      return [];
     }
-    const nameMask = options.checkNames ? batch.map(entry => options.needsName ? options.needsName(entry.index) : true) : undefined;
-    const batchNeedsNames = !!nameMask?.some(Boolean);
-    const measureNames = batchNeedsNames ? await ensureAxeForNames(frame) : false;
+    const indexes = 'world' in batch ? batch.indexes : batch.handles.map(entry => entry.index);
+    const nameMask = options.checkNames ? indexes.map(index => options.needsName?.(index) ?? true) : undefined;
+    const measureNames = nameMask?.some(Boolean) ? await ensureAxeForNames(frame, 'world' in batch ? batch.world : frame) : false;
     if (measureNames === undefined) {
-      batch.forEach(dispose);
-      return;
+      release?.();
+      return [];
     }
-    const elements = batch.map(entry => entry.handle);
-    const input = measureNames && nameMask ? { elements, measureNames, measureNameMask: nameMask } : { elements, measureNames };
-    const collected = await runFrameWork(() => readElementFacts(frame, input), null, frame);
-    if (collected.state === 'timedOut') {
-      holdUnavailable(frame, collected.pending, () => batch.forEach(dispose));
-      return;
+    const settings = measureNames ? { measureNames, measureNameMask: nameMask } : { measureNames };
+    const collected = await runFrameWork(async (): Promise<SnapshotFact[]> => {
+      if ('handles' in batch)
+        return readElementFacts(frame, { elements: batch.handles.map(entry => entry.handle), ...settings });
+      const injected = await batch.world.injectedScript();
+      const refs = indexes.map(index => ariaNodes[index].ref ?? '');
+      const json = await batch.world.evaluate(collectElementFacts, { injected, refs, ...settings });
+      return JSON.parse(json as string);
+    }, null, frame);
+    if (collected.state === 'timedOut')
+      holdUnavailable(frame, collected.pending, release);
+    else
+      release?.();
+    if (collected.state !== 'complete')
+      return [];
+    if (!collected.value)
+      return 'world' in batch ? indexes : [];
+    const adopted: number[] = [];
+    collected.value.forEach((fact, pos) => {
+      if (fact === 'adopted') {
+        adopted.push(indexes[pos]);
+      } else if (fact) {
+        if (nameMask?.[pos] && !fact.nameMeasured)
+          unmeasuredNames++;
+        factsByIndex.set(indexes[pos], fact);
+      }
+    });
+    return adopted;
+  };
+
+  const measureChunk = async (chunk: number[]) => {
+    const groups = Map.groupBy(chunk, index => {
+      const match = /^(f\d+)?e\d+$/.exec(ariaNodes[index].ref ?? '');
+      return match ? worlds.get(match[1] ?? '') : undefined;
+    });
+    const remaining = await withConcurrency([...groups], async ([local, indexes]) => {
+      if (!local)
+        return indexes;
+      const fallback = await measureFrameBatch(local.frame, { indexes, world: local.world });
+      analyzedElements += indexes.length - fallback.length;
+      return fallback;
+    });
+    // Adoption can move a snapshot ref to another document. Resolve its current
+    // owner just as for drivers without direct access to the snapshot world.
+    const fallback = remaining.flat();
+    if (fallback.length) {
+      const byFrame = await groupByFrame(fallback);
+      await withConcurrency([...byFrame], ([frame, handles]) => measureFrameBatch(frame, { handles }));
     }
-    batch.forEach(dispose);
-    const facts = collected.state === 'complete' ? collected.value : null;
-    if (!facts)
-      return;
-    if (batchNeedsNames && nameMask)
-      unmeasuredNames += facts.filter((fact, pos) => nameMask[pos] && !fact.nameMeasured).length;
-    batch.forEach((entry, pos) => factsByIndex.set(entry.index, facts[pos]));
   };
 
   const measureCeiling = Math.min(refIndexes.length, options.maxElements * 2);
   const hidden: boolean[] = [];
   let reachable = 0;
   for (let start = 0; start < measureCeiling && reachable < options.maxElements;) {
+    // Both local and handle-based reads get a fresh frame deadline per chunk.
     const size = Math.min(measureChunkSize, options.maxElements - reachable, measureCeiling - start);
     const chunk = refIndexes.slice(start, start + size);
     start += size;
-    await withConcurrency([...await groupByFrame(chunk)], measureFrameBatch);
+    await measureChunk(chunk);
     // Frame-local DOM reads cannot see a hidden iframe ancestor. Follow snapshot
     // parents in order, including nodes without refs, once all frame reads settle.
     for (let index = hidden.length; index <= chunk[chunk.length - 1]; index++) {
