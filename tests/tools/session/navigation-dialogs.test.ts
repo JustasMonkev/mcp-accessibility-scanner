@@ -176,6 +176,15 @@ describe('navigation interrupted by a load-time dialog', () => {
     await expect(page.getByLabel('Later').inputValue()).resolves.toBe('ready');
   });
 
+  it('does not ask to retry fields when the last field opens the dialog', async () => {
+    const { page, refs: [ref] } = await openForm(`<input aria-label="Only" oninput="alert('Form prompt')">`, [/textbox "Only" \[ref=([^\]]+)\]/]);
+    const result = await callOk('browser_fill_form', { fields: [{ name: 'Only', type: 'textbox', ref, value: 'filled' }] });
+    expect(result.text).toContain('"alert" dialog with message "Form prompt"');
+    expect(result.text).not.toContain('remaining field');
+    await callOk('browser_handle_dialog', { accept: true });
+    await expect(page.getByLabel('Only').inputValue()).resolves.toBe('filled');
+  });
+
   it.each([
     {
       name: 'with submit without submitting after answer',

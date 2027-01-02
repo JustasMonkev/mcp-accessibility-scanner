@@ -76,8 +76,11 @@ describe('form tool generated-code replay', () => {
       await toolByName(keyboardTools, 'browser_fill_form').prepare({ fields }).run(context, result);
       expect(actions).toEqual(expected);
       expect(tab.refLocator.mock.calls).toEqual(fields.slice(0, attempted).map(({ name, ref }) => [{ element: name, ref }]));
-      if (fields.length > stop)
-        expect(result.result()).toContain((fields.length - attempted) + ' remaining');
+      const remaining = fields.length - attempted;
+      if (remaining)
+        expect(result.result()).toContain(remaining + ' remaining');
+      else
+        expect(result.result()).not.toContain('remaining');
       actions.length = 0;
       await new Function('page', 'return (async () => {\n' + result.code() + '\n})();')({ getByLabel });
       expect(actions).toEqual(expected);

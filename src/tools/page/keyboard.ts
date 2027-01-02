@@ -115,7 +115,9 @@ export default [
       callerStoppedWaiting = true;
       if (tab.modalStates().length) {
         response.setIncludeSnapshot();
-        response.addResult(`Form stopped because a modal opened; ${params.fields.length - attempted} remaining field(s) were not filled. Handle the modal, then retry the remaining fields.`);
+        const remaining = params.fields.length - attempted;
+        if (remaining)
+          response.addResult(`Form stopped because a modal opened; ${remaining} remaining field(s) were not filled. Handle the modal, then retry the remaining fields.`);
       }
     },
   }),
