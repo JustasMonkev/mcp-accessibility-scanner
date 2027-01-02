@@ -34,8 +34,8 @@ async function raceTimeout<T>(work: Promise<T>, timeoutMs: number, onTimeout: (r
   }
 }
 
-export const settleWithin = (work: Promise<unknown>, timeoutMs: number): Promise<void> =>
-  raceTimeout(work.then(() => {}, () => {}), timeoutMs, resolve => resolve());
+export const settleWithin = (work: Promise<unknown>, timeoutMs: number, signal?: AbortSignal): Promise<void> =>
+  raceTimeout(work.then(() => {}, () => {}), timeoutMs, resolve => resolve(), signal);
 
 export const rejectAfterTimeout = <T>(work: Promise<T>, timeoutMs: number, message: string, signal?: AbortSignal): Promise<T> =>
   raceTimeout(work, timeoutMs, (_resolve, reject) => reject(new Error(message)), signal);

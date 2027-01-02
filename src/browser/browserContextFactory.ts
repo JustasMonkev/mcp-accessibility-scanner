@@ -88,6 +88,15 @@ export type ClientInfo = { name?: string; version?: string };
 export type ContextHandle = { browserContext: BrowserContext; close: () => Promise<void>; closeStarting?: () => void };
 export type CreateContextOptions = { browserSession?: boolean };
 
+export async function leaveOnAbort(creating: Promise<ContextHandle>, abortSignal: AbortSignal): Promise<ContextHandle> {
+  try {
+    return await rejectOnAbort(() => creating, abortSignal);
+  } catch (error) {
+    void creating.then(handle => handle.close()).catch(logUnhandledError);
+    throw error;
+  }
+}
+
 export interface BrowserContextFactory {
   readonly ownsBrowser?: boolean;
   readonly sharedContext?: boolean;
@@ -100,6 +109,7 @@ export interface BrowserContextFactory {
 }
 
 abstract class BaseContextFactory implements BrowserContextFactory {
+  readonly ownsBrowser: boolean = false;
   readonly appliesStorageState = true;
   private _browserPromise: Promise<Browser> | undefined;
   private _handoutCounts = new WeakMap<Browser, number>();
@@ -118,7 +128,11 @@ abstract class BaseContextFactory implements BrowserContextFactory {
       this._browserPromise = undefined;
   }
 
-  async createContext(clientInfo: ClientInfo): Promise<ContextHandle> {
+  createContext(clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<ContextHandle> {
+    return this.ownsBrowser ? this._createContext(clientInfo) : leaveOnAbort(this._createContext(clientInfo, abortSignal), abortSignal);
+  }
+
+  private async _createContext(clientInfo: ClientInfo, abortSignal?: AbortSignal): Promise<ContextHandle> {
     testDebug(`create browser context (${this._logName})`);
     let obtainedPromise = this._browserPromise;
     if (!obtainedPromise) {
@@ -155,10 +169,13 @@ abstract class BaseContextFactory implements BrowserContextFactory {
         await browser.close().catch(logUnhandledError);
       }
     };
+    let creating: Promise<BrowserContext> | undefined;
     try {
-      const browserContext = await this._doCreateContext(browser);
+      const browserContext = await rejectOnAbort(() => creating = this._doCreateContext(browser), abortSignal);
       return { browserContext, close: () => release(browserContext) };
     } catch (error) {
+      if (abortSignal?.aborted && this._ownsContext)
+        void creating?.then(context => context.close()).catch(logUnhandledError);
       await release();
       throw error;
     }
@@ -186,7 +203,7 @@ async function withCdpLaunchEnv<T>(config: FullConfig, contextOptions: BrowserCo
 }
 
 class IsolatedContextFactory extends BaseContextFactory {
-  readonly ownsBrowser = true;
+  override readonly ownsBrowser = true;
   readonly createsEmptyContext = true;
 
   constructor(config: FullConfig) { super('isolated', config); }
@@ -293,12 +310,12 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
       return "the pinned --cdp-launch-port can serve only one launched application at a time, so a second session would attach to the first session's instance. Drop --cdp-launch-port (each session then launches on its own free port) or run one session at a time.";
   }
 
-  async createContext(clientInfo: ClientInfo): Promise<ContextHandle> {
+  async createContext(clientInfo: ClientInfo, abortSignal: AbortSignal): Promise<ContextHandle> {
     const cdpLaunch = this._cdpLaunch;
     const startupTimeoutMs = cdpLaunch.startupTimeoutMs ?? defaultCdpTimeoutMs;
     if (cdpLaunch.port !== undefined) {
       if (this._pinnedPortSlot.current?.closing)
-        await settleWithin(this._pinnedPortSlot.current.released, startupTimeoutMs);
+        await settleWithin(this._pinnedPortSlot.current.released, startupTimeoutMs, abortSignal);
       if (this._pinnedPortSlot.current)
         throw new Error(`The pinned --cdp-launch-port ${cdpLaunch.port} already serves a launched application from another live browser context, and a second launch on the same port would silently attach to that application instead of its own. Close the other context first, or drop --cdp-launch-port so each context launches on its own free port.`);
     }
@@ -311,7 +328,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
     const launchFinished = Promise.withResolvers<void>();
     try {
       childProcess = spawn(cdpLaunch.command, args, { cwd: cdpLaunch.cwd, env: { ...process.env, ...cdpLaunch.env }, stdio: ['ignore', 'ignore', 'pipe'] });
-      const launchFailure = watchLaunchFailure(childProcess, cdpLaunch.command, endpoint);
+      const launchFailure = AbortSignal.any([watchLaunchFailure(childProcess, cdpLaunch.command, endpoint), abortSignal]);
       if (cdpLaunch.port !== undefined) {
         const claim = this._pinnedPortSlot.claim();
         pinnedLaunch = claim;
@@ -342,7 +359,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
       childProcess.kill('SIGTERM');
     };
     try {
-      return { browserContext: await existingOrNewBrowserContext(browser, this.config, !this.config.browser.isolated), close: closeLaunchedApp };
+      return { browserContext: await rejectOnAbort(() => existingOrNewBrowserContext(browser, this.config, !this.config.browser.isolated), abortSignal), close: closeLaunchedApp };
     } catch (error) {
       await closeLaunchedApp();
       throw error;
@@ -418,7 +435,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
       return 'the configured --user-data-dir profile can back only one running browser at a time. Drop --user-data-dir (extra sessions run in their own disposable profiles) or use --isolated.';
   }
 
-  async createContext(_clientInfo: ClientInfo, _abortSignal?: AbortSignal, options?: CreateContextOptions): Promise<ContextHandle> {
+  async createContext(_clientInfo: ClientInfo, abortSignal?: AbortSignal, options?: CreateContextOptions): Promise<ContextHandle> {
     const { storageState, ...contextOptions } = this.config.browser.contextOptions;
     assertStorageStateDoesNotResetUserProfile(this.config, persistentProfileConflictRemedy);
     return withCdpLaunchEnv(this.config, contextOptions, async baseOptions => {
@@ -432,8 +449,9 @@ export class PersistentContextFactory implements BrowserContextFactory {
         else if (options?.browserSession)
           suffix = `-session-${createGuid()}`;
         if (!suffix && !this.config.browser.userDataDir) {
-          if (this._stableProfileSlot.current?.closing)
-            await this._stableProfileSlot.current.released;
+          const holder = this._stableProfileSlot.current;
+          if (holder?.closing)
+            await rejectOnAbort(() => holder.released, abortSignal);
           if (!this._stableProfileSlot.current)
             claim = this._stableProfileSlot.claim();
           else
@@ -447,7 +465,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
           await fs.promises.mkdir(userDataDir, { recursive: true });
           disposableProfile = !!suffix;
         }
-        const browserContext = await this._launchPersistentContext(userDataDir, baseOptions);
+        const browserContext = await this._launchPersistentContext(userDataDir, baseOptions, abortSignal);
         const result = await this._applyStorageState(browserContext, storageState, userDataDir, disposableProfile);
         if (!claim)
           return result;
@@ -466,10 +484,11 @@ export class PersistentContextFactory implements BrowserContextFactory {
     });
   }
 
-  private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<BrowserType['launchPersistentContext']>[1]): Promise<BrowserContext> {
+  private async _launchPersistentContext(userDataDir: string, launchOptions: Parameters<BrowserType['launchPersistentContext']>[1], abortSignal?: AbortSignal): Promise<BrowserContext> {
     const browserType = playwright[this.config.browser.browserName];
     const maxAttempts = 5;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      abortSignal?.throwIfAborted();
       try {
         return await browserType.launchPersistentContext(userDataDir, launchOptions);
       } catch (error) {
@@ -479,7 +498,7 @@ export class PersistentContextFactory implements BrowserContextFactory {
         if (!message.includes('ProcessSingleton'))
           throw error;
         if (attempt < maxAttempts)
-          await sleep(1000);
+          await sleep(1000, abortSignal);
       }
     }
     throw new Error(`Browser is already in use for ${userDataDir}, use --isolated to run multiple instances of the same browser`);
