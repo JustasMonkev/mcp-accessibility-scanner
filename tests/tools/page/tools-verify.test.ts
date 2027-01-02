@@ -69,7 +69,9 @@ it('verifies a subset of rendered list items and replays literal text on the ref
     toBeVisible: async () => expect(await locator.isVisible()).toBe(true),
     toContainText: async ([item]: string[], options: unknown) => {
       expect(options).toMatchObject({ useInnerText: true, ignoreCase: true });
-      expect(await locator.allInnerTexts()).toEqual(['Extra', 'Nested text', literal]);
+      const received = await locator.allInnerTexts();
+      expect(received).toEqual(['Extra', 'Nested text', literal]);
+      expect(received.some(text => text.toLowerCase().includes(item.toLowerCase()))).toBe(true);
       assertions.push(item);
     },
   }));
