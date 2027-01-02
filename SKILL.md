@@ -73,8 +73,8 @@ npx mcp-accessibility-scanner --headless --browser chrome
 | `--cdp-launch-startup-timeout <ms>` | How long to wait for the launched app CDP endpoint |
 | `--proxy-server <proxy>` | Proxy server, e.g. `"http://myproxy:3128"`; credentials in the URL (`"http://user:password@myproxy:3128"`) are sent as proxy username/password |
 | `--proxy-bypass <bypass>` | Comma-separated domains to bypass proxy |
-| `--allowed-origins <origins>` | Semicolon-separated allowed origins |
-| `--blocked-origins <origins>` | Semicolon-separated blocked origins |
+| `--allowed-origins <origins>` | Semicolon-separated allowed origins: hosts with an optional port and no scheme. Letter case does not matter, Unicode hosts are accepted |
+| `--blocked-origins <origins>` | Semicolon-separated blocked origins, written like the allowed ones |
 | `--block-service-workers` | Block service workers |
 | `--ignore-https-errors` | Ignore HTTPS certificate errors |
 | `--user-agent <ua>` | Custom user agent string |
