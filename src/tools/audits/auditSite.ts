@@ -321,6 +321,7 @@ function watchForDialog(tab: Tab, requestedUrl: string) {
         committed = true;
     },
   }, { exposeFunctions: true });
+  initScript.catch(() => {});
 
   return {
     ready: (tracking?: Promise<void>) => Promise.race([Promise.all([initScript, tracking]).then(() => { navMayHaveStarted = true; }), failed]),

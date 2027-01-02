@@ -1,5 +1,6 @@
 import fs from 'fs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import fc from 'fast-check';
 import * as axe from '@/tools/audits/axe';
 import { createAxeResult } from '@tests/tools/audits/axeFixtures';
@@ -158,6 +159,34 @@ describe('audit_site cancellation and crawl-tab cleanup', () => {
       ['https://example.com/after', 'scanned'],
     ]);
     expect(report.pages[1].error).toContain('The page opened a dialog that the crawl does not answer');
+    expect(tabs).toHaveLength(1);
+  });
+
+  it('handles the init-script failure when the audit is canceled while the replacement tab also has a dialog', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    onTestFinished(() => { process.off('unhandledRejection', unhandled); });
+    const { context, response, crawlTab, queueReplacement } = createHarness({});
+    const { replacement, tabs } = queueReplacement();
+    const dialog = [{ type: 'dialog', description: '["alert" dialog with message "Hi"]' }];
+    crawlTab.modalStates.mockReturnValue(dialog);
+    replacement.modalStates.mockReturnValue(dialog);
+    const install = Promise.withResolvers<never>();
+    crawlTab.page.addInitScript = () => install.promise;
+    const controller = new AbortController();
+    context.closeTab.mockImplementation(async (index: number) => {
+      const [closed] = tabs.splice(index, 1);
+      if (closed === crawlTab)
+        controller.abort(new Error('cancel crawl'));
+      else
+        install.reject(new Error('page.addInitScript: Target page, context or browser has been closed'));
+      return '';
+    });
+
+    await expect(auditSiteTool.handle(response.context, tool.schema.inputSchema.parse({ concurrency: 1 }), response, controller.signal)).rejects.toThrow('cancel crawl');
+    await setImmediate();
+
+    expect(unhandled).not.toHaveBeenCalled();
     expect(tabs).toHaveLength(1);
   });
 
