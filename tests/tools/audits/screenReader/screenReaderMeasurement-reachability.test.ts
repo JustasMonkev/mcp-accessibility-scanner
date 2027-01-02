@@ -24,7 +24,7 @@ describe('screen-reader reachable budget', () => {
     const progress = vi.fn();
     const result = await measureScreenReaderElements(page, nodes, { maxElements: nodes.length, checkNames: true, reportProgress: progress });
     expect(lookup).not.toHaveBeenCalled();
-    expect(progress).toHaveBeenCalledOnce();
+    expect(progress.mock.calls.map(([entry]) => entry.progress)).toEqual([200, 202]);
     expect(result.limitations.unresolvedElements).toBe(1);
     expect(result.factsByIndex.has(0)).toBe(false);
     expect(result.factsByIndex.get(200)?.accessibleName).toBe('Save');

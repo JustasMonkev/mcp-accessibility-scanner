@@ -521,21 +521,18 @@ export async function measureScreenReaderElements(
     // Adoption can move a snapshot ref to another document. Resolve its current
     // owner just as for drivers without direct access to the snapshot world.
     const fallback = remaining.flat();
-    for (let start = 0; start < fallback.length; start += measureChunkSize) {
-      const byFrame = await groupByFrame(fallback.slice(start, start + measureChunkSize));
+    if (fallback.length) {
+      const byFrame = await groupByFrame(fallback);
       await withConcurrency([...byFrame], ([frame, handles]) => measureFrameBatch(frame, { handles }));
-      if (frameWorkSaturated || refWorkSaturated)
-        break;
     }
   };
 
   const measureCeiling = Math.min(refIndexes.length, options.maxElements * 2);
-  // One Axe tree per document, not one rebuild per 200 individual handles.
-  const batchSize = worlds.size ? options.maxElements : measureChunkSize;
   const hidden: boolean[] = [];
   let reachable = 0;
   for (let start = 0; start < measureCeiling && reachable < options.maxElements;) {
-    const size = Math.min(batchSize, options.maxElements - reachable, measureCeiling - start);
+    // Both local and handle-based reads get a fresh frame deadline per chunk.
+    const size = Math.min(measureChunkSize, options.maxElements - reachable, measureCeiling - start);
     const chunk = refIndexes.slice(start, start + size);
     start += size;
     await measureChunk(chunk);

@@ -21,6 +21,31 @@ function factReads(frame: ReturnType<typeof createToolHarness>['frame']) {
 const unresolvedElements = /None of the \d+ accessibility tree elements could be resolved/;
 
 describe('screen-reader measurement contract', () => {
+  it.each([
+    { prefix: 'e', costMs: 6 },
+    { prefix: 'f1e', costMs: 0.75 },
+  ])('preserves the per-chunk read budget for 2,000 local $prefix refs', async ({ prefix, costMs }) => {
+    const snapshot = buttonSnapshot(2000, prefix);
+    const harness = createToolHarness({ snapshot, frameCount: 2 });
+    const page = harness.context.currentTabOrDie().page;
+    const world = {
+      injectedScript: async () => ({}),
+      evaluate: async (_fn: unknown, { refs }: { refs: string[] }) => {
+        await new Promise(resolve => setTimeout(resolve, refs.length * costMs));
+        return JSON.stringify(refs.map(selector => ({ selector })));
+      },
+    };
+    page._connection = { toImpl: (frame: unknown) => ({
+      seq: frame === harness.frame ? 0 : 1,
+      existingContext: (name: string) => name === 'utility' ? world : null,
+    }) };
+    const pending = measureScreenReaderElements(page, parseAriaSnapshot(snapshot), { maxElements: 2000, checkNames: false });
+    const [result] = await Promise.all([pending, vi.runAllTimersAsync()]);
+    expect(result.factsByIndex.size).toBe(2000);
+    expect(result.factsByIndex.get(2000)?.selector).toBe(`${prefix}1999`);
+    expect(page.$).not.toHaveBeenCalled();
+  });
+
   it('property: the Axe name build uses the actual owner’s deadline: ten seconds on main, one on children', async () => {
     const delay = fc.constantFrom(50, 999, 1001, 5000, 9999, 10001);
     await fc.assert(fc.asyncProperty(delay, delay, async (main, child) => {
