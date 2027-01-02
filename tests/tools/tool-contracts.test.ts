@@ -30,7 +30,7 @@ it('retains the optional paired target and both field descriptions for evaluatio
       ref: { description: elementSchema.shape.ref.description },
     },
   });
-  expect(() => evaluate.prepare({ function: 'document.title', ref: 'e1' })).toThrow('Both element and ref');
+  expect(() => evaluate.prepare({ function: 'document.title', ref: 'e1' })).toThrow(/Both element and ref must be provided or neither\.$/);
 });
 
 it('limits coordinate click counts to bounded integers in both the schema and runtime', () => {

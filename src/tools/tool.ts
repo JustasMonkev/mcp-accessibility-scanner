@@ -110,6 +110,5 @@ export function withCheckedValue<S extends z.ZodType<{ type: string; value: stri
 export function withElementRefPair<S extends z.ZodType<{ element?: string; ref?: string }>>(schema: S) {
   return schema.refine(data => !!data.element === !!data.ref, {
     message: 'Both element and ref must be provided or neither.',
-    path: ['ref', 'element'],
   });
 }
