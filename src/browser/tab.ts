@@ -586,7 +586,7 @@ export class Tab extends EventEmitter<TabEventsInterface> {
       if (!cached)
         return false;
       const current = await this.page.locator(`aria-ref=${param.ref}`).ariaSnapshot({ mode: 'ai', depth: 1, timeout }).catch(() => '');
-      return withoutSnapshotBox(current.split('\n', 1)[0]?.trim() ?? '') === withoutSnapshotBox(cached.trim());
+      return withoutSnapshotBox(current.split('\n', 1)[0].trim()) === withoutSnapshotBox(cached.trim());
     }));
     return pageGeneration === this._pageGeneration && matches.every(Boolean);
   }

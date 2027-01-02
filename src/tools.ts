@@ -39,7 +39,6 @@ import auditFormValidation from '@/tools/audits/interaction/auditFormValidation'
 
 import type { FullConfig } from '@/config';
 
-/** @public */
 export const allTools = [
   ...common, ...dialogs, ...evaluate, ...files, ...install, ...keyboard, ...network, ...mouse,
   ...screenshot, ...snapshot, ...tabs, ...wait, ...verify, ...auditSite, getScanFindings,

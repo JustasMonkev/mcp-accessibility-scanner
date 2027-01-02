@@ -40,14 +40,9 @@ export class BrowserSessionRegistry {
     this._sessions.set(id, { context: createContext(id), lastUsedAt: Date.now() });
     if (!this._reaper && this._ttlMs > 0) {
       this._reaper = setInterval(() => this._reap(), Math.min(this._ttlMs, 60_000));
-      this._reaper.unref?.();
+      this._reaper.unref();
     }
     return id;
-  }
-
-  static checkSessionsSupported(sessionsUnsupportedReason: string | undefined): void {
-    if (sessionsUnsupportedReason)
-      throw new Error(`Cannot open a separate browser session: ${sessionsUnsupportedReason}`);
   }
 
   // Unlike resolve(), observing a session must not extend its lifetime.

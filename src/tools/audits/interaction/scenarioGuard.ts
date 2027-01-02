@@ -25,7 +25,7 @@ export function scenarioGuard(tab: Tab, signal: AbortSignal | undefined, budgetM
     clearTimeout(budgetTimer);
     deadline = Date.now() + ms;
     budgetTimer = setTimeout(() => stop('time-budget'), ms);
-    budgetTimer.unref?.();
+    budgetTimer.unref();
   };
   const onAbort = () => stop('aborted');
   const onModal = () => stop('modal');
