@@ -707,7 +707,6 @@ const auditSite = defineTabTool({
       crawlTabRestarts,
     };
 
-    response.deleteFileOnError(reportPath);
     const reportResource = await writeJsonReport(response, reportPath, report, {
       name: 'audit-site-report',
       title: 'Audit site JSON report',

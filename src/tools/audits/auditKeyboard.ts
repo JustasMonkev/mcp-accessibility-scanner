@@ -689,7 +689,11 @@ const auditKeyboard = defineTabTool({
         getActiveElementInfo: () => measure('focus.read', focusReader.read, true),
         onStep: async stop => { await response.reportProgress({ progress: stop.step, total: params.maxTabs, message: `Processed keyboard step ${stop.step}/${params.maxTabs}: ${stop.key}` }); },
         getCurrentUrl: async () => tab.url(),
-        captureScreenshot: label => tab.saveFullPageScreenshot(`${sanitizeForFilePath(label)}-${safeIsoTimestampForFileName()}.png`),
+        captureScreenshot: async label => {
+          const file = await tab.saveFullPageScreenshot(`${sanitizeForFilePath(label)}-${safeIsoTimestampForFileName()}.png`);
+          response.deleteFileOnError(file);
+          return file;
+        },
       });
     } finally {
       await focusReader.dispose();
