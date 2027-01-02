@@ -14,10 +14,11 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveConfig } from '@/config';
 import { validateBrowserConnectConnectionString, validateBrowserConnectLib, VSCodeBrowserContextFactory } from '@/vscode/browserContextFactory';
 import { VSCodeProxyBackend } from '@/vscode/host';
+import { mockProvider } from '@tests/helpers/proxy';
 
 describe('browser_connect validation', () => {
   afterEach(() => {
@@ -103,17 +104,13 @@ describe('browser_connect validation', () => {
 
   describe('VSCodeProxyBackend rejects exploits without spawning', () => {
     async function makeBackend() {
-      const config = await resolveConfig({});
-      const backend = new VSCodeProxyBackend(config, vi.fn(async () => ({ id: 'default-transport' } as any)));
-      const close = vi.fn(async () => undefined);
-      (backend as any)._currentClient = {
-        listTools: vi.fn(async () => ({ tools: [{ name: 'scan_page' }] })),
-        callTool: vi.fn(async () => ({ content: [] })),
-        close,
-      };
+      const { instances, connect } = mockProvider('scan_page');
+      const backend = new VSCodeProxyBackend(await resolveConfig({}), connect);
+      await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+      onTestFinished(() => backend.serverClosed?.());
       const createSwitchTransport = vi.spyOn(backend as any, '_createSwitchTransport');
       const setCurrentClient = vi.spyOn(backend as any, '_setCurrentClient').mockResolvedValue(undefined);
-      return { backend, close, createSwitchTransport, setCurrentClient };
+      return { backend, provider: instances[0], createSwitchTransport, setCurrentClient };
     }
 
     it.each([
@@ -122,12 +119,12 @@ describe('browser_connect validation', () => {
       ['lib=https: URL', { connectionString: 'ws://127.0.0.1:1234/', lib: 'https://evil.example/evil.mjs' }],
       ['connectionString=metadata SSRF', { connectionString: 'ws://169.254.169.254/', lib: 'playwright' }],
     ])('rejects %s with isError and without spawning', async (_label, args) => {
-      const { backend, close, createSwitchTransport, setCurrentClient } = await makeBackend();
+      const { backend, provider, createSwitchTransport, setCurrentClient } = await makeBackend();
       const result = await backend.callTool('browser_connect', args);
       expect(result.isError).toBe(true);
       expect(createSwitchTransport).not.toHaveBeenCalled();
       expect(setCurrentClient).not.toHaveBeenCalled();
-      expect(close).not.toHaveBeenCalled();
+      expect(provider.closed).toBe(0);
     });
   });
 
