@@ -643,11 +643,15 @@ export function renderModalStates(context: Pick<TabOwner, 'config' | 'modalState
 export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>, requestedSettleMs?: number): Promise<R> {
   const settleMs = requestedSettleMs ?? tab.context.config.timeouts.settle ?? 500;
   const inFlight = new Set<Request>();
-  let sawRequest = false;
+  let sawActivity = false;
   let mainFrameNavigated = false;
   let waitingForIdle = false;
   const idle = Promise.withResolvers<void>();
   const firstActivity = Promise.withResolvers<void>();
+  const onActivity = () => {
+    sawActivity = true;
+    firstActivity.resolve();
+  };
   const onSettled = (request: Request) => {
     inFlight.delete(request);
     if (waitingForIdle && !inFlight.size)
@@ -662,11 +666,11 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     clearTimeout(timeout);
   };
   const unlisten = listenAll(tab.page, [
-    ['request', (request: Request) => { sawRequest = true; inFlight.add(request); firstActivity.resolve(); }],
+    ['request', (request: Request) => { inFlight.add(request); onActivity(); }],
     ['requestfinished', onSettled],
     ['requestfailed', onSettled],
     ['framenavigated', (frame: Frame) => {
-      firstActivity.resolve();
+      onActivity();
       if (frame.parentFrame())
         return;
       mainFrameNavigated = true;
@@ -681,10 +685,16 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
   try {
     const result = await callback();
     const firstWindowMs = Math.min(100, settleMs);
-    if (firstWindowMs <= 0)
+    if (firstWindowMs <= 0) {
       await setImmediate();
-    if (!sawRequest && !mainFrameNavigated) {
-      const firstWindow = settleWithin(firstActivity.promise, firstWindowMs <= 0 ? 2 : firstWindowMs);
+      if (!sawActivity && !tab.page.isClosed()) {
+        // A renderer round trip lets queued action events (e.g. a fetch on
+        // keyup) arrive. Keep the delivery grace for a busy or navigating page.
+        const flushed = callOnPageNoTrace(tab.page, page => page.evaluate(() => undefined)).catch(() => firstActivity.promise);
+        await settleWithin(Promise.race([firstActivity.promise, flushed]), 2);
+      }
+    } else if (!sawActivity) {
+      const firstWindow = settleWithin(firstActivity.promise, firstWindowMs);
       if (smartSettle)
         quiet = await Promise.race([firstWindow.then(() => false), isPageIdle(tab.page, settleMs)]);
       if (!quiet)
@@ -694,15 +704,16 @@ export async function waitForCompletion<R>(tab: Tab, callback: () => Promise<R>,
     if (!inFlight.size && !mainFrameNavigated)
       idle.resolve();
     await idle.promise;
-    if (sawRequest || mainFrameNavigated)
-      quiet = false;
-    if (settleMs > 0 && !quiet && !tab.page.isClosed()) {
+    // Only a quiet fixed wait has already spent part of its delay watching
+    // for activity. A request or frame navigation gets the full delay afterwards.
+    const remaining = sawActivity || smartSettle ? settleMs : settleMs - firstWindowMs;
+    if (remaining > 0 && (sawActivity || !quiet) && !tab.page.isClosed()) {
       try {
-        const fullDelay = tab.waitForTimeout(settleMs);
-        if (!smartSettle || !await Promise.race([fullDelay.then(() => false), isPageIdle(tab.page, settleMs)]) || inFlight.size)
-          await fullDelay;
+        const delay = tab.waitForTimeout(remaining);
+        if (!smartSettle || !await Promise.race([delay.then(() => false), isPageIdle(tab.page, settleMs)]) || inFlight.size)
+          await delay;
         else
-          fullDelay.catch(logUnhandledError);
+          delay.catch(logUnhandledError);
       } catch (error) {
         if (!(tab.page.isClosed() && error instanceof Error && error.message.includes('Target page, context or browser has been closed')))
           throw error;

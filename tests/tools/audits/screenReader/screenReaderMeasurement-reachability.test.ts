@@ -3,7 +3,7 @@
  * Licensed under the Apache License, Version 2.0.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseAriaSnapshot } from '@/tools/audits/auditScreenReader';
 import { measureScreenReaderElements } from '@/tools/audits/screenReaderMeasurement';
 import { useChromiumBrowser } from '@tests/helpers/fixtures';
@@ -11,6 +11,25 @@ import { createToolHarness } from '@tests/tools/audits/screenReader/auditScreenR
 
 describe('screen-reader reachable budget', () => {
   const browser = useChromiumBrowser();
+
+  it('measures a full local document and its child without per-ref lookups after navigation', async () => {
+    const page = await browser.newPage();
+    await page.goto('data:text/html,<title>First</title>');
+    await page.goto('data:text/html,<title>Second</title>');
+    await page.setContent(`<main>${'<button><span>Save</span></button>'.repeat(201)}
+      <iframe srcdoc="<button id='child'>Next</button>"></iframe></main>`);
+    const nodes = parseAriaSnapshot(await page.ariaSnapshot({ mode: 'ai' })).filter(node => node.role === 'button');
+    await page.evaluate(() => document.querySelector('button')?.remove());
+    const lookup = vi.spyOn(page, '$');
+    const progress = vi.fn();
+    const result = await measureScreenReaderElements(page, nodes, { maxElements: nodes.length, checkNames: true, reportProgress: progress });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(progress).toHaveBeenCalledOnce();
+    expect(result.limitations.unresolvedElements).toBe(1);
+    expect(result.factsByIndex.has(0)).toBe(false);
+    expect(result.factsByIndex.get(200)?.accessibleName).toBe('Save');
+    expect(result.factsByIndex.get(201)).toMatchObject({ selector: 'button#child', accessibleName: 'Next' });
+  });
 
   it('does not spend the reachable quota on buttons inside an aria-hidden iframe', async () => {
     const page = await browser.newPage();

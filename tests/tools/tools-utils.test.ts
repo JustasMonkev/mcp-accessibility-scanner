@@ -99,14 +99,26 @@ describe('Tool Utils', () => {
       }
     });
 
-    it('should preserve the settle delay for delayed DOM-only work', async () => {
-      // A timer can update the DOM without a request or navigation signal.
-      mockTab.context.config.timeouts.settle = 5;
-      const callback = vi.fn().mockResolvedValue('result');
-
-      await waitForCompletion(mockTab, callback);
-
-      expect(mockTab.waitForTimeout).toHaveBeenCalledWith(5);
+    it.each([
+      { settle: 5, explicit: false },
+      { settle: 100, explicit: false },
+      { settle: 500, explicit: false },
+      { settle: 200, explicit: true },
+    ])('includes the quiet activity window in the full $settle ms delay (explicit: $explicit)', async ({ settle, explicit }) => {
+      vi.useFakeTimers();
+      try {
+        if (explicit)
+          mockTab.context.config.timeouts.smartSettle = true;
+        else
+          mockTab.context.config.timeouts.settle = settle;
+        vi.mocked(mockTab.waitForTimeout).mockImplementation(ms => new Promise(resolve => setTimeout(resolve, ms)));
+        const start = Date.now();
+        const elapsed = waitForCompletion(mockTab, async () => {}, explicit ? settle : undefined).then(() => Date.now() - start);
+        await vi.runAllTimersAsync();
+        expect(await elapsed).toBe(settle);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should not fail when the action closes its page before settling', async () => {
@@ -183,6 +195,22 @@ describe('Tool Utils', () => {
       expect(mockTab.waitForTimeout).toHaveBeenCalledWith(25);
       // Still no top-level load state: a sub-frame navigation never produces one.
       expect(mockTab.waitForLoadState).not.toHaveBeenCalled();
+    });
+
+    it('flushes browser events on zero settle and waits for work delivered with the reply', async () => {
+      const request = {};
+      const order: string[] = [];
+      mockPage.evaluate = vi.fn(async () => {
+        mockPage.emit('request', request);
+        setImmediate(() => {
+          order.push('finished');
+          mockPage.emit('requestfinished', request);
+        });
+      });
+      await waitForCompletion(mockTab, async () => {}, 0);
+      order.push('returned');
+      expect(order).toEqual(['finished', 'returned']);
+      expect(mockTab.waitForTimeout).not.toHaveBeenCalled();
     });
 
     it.each([false, true])('awaits requests delivered after a zero-settle callback (earlier request already finished: %s)', async earlierRequest => {
