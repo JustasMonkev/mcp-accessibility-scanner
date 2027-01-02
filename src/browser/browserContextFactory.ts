@@ -215,7 +215,7 @@ class CdpContextFactory extends BaseContextFactory {
   }
 
   protected override async _doObtainBrowser(clientInfo: ClientInfo): Promise<Browser> {
-    return connectOverCDP(this._cdpEndpoint, { headers: cdpConnectHeaders(clientInfo, this.config.browser), timeout: this.config.browser.cdpTimeout, noDefaults: true }).catch(error => {
+    return connectOverCDP(this._cdpEndpoint, { headers: cdpConnectHeaders(clientInfo, this.config.browser), timeout: this.config.browser.cdpTimeout, isLocal: this.config.browser.cdpIsLocal, noDefaults: true }).catch(error => {
       if (isCdpAttachTimeout(error))
         error.message += `\n${cdpAttachTimeoutHint}`;
       throw error;
@@ -364,7 +364,7 @@ class CdpLaunchContextFactory implements BrowserContextFactory {
         childProcess.kill('SIGTERM');
         throw new Error(`Timed out waiting for CDP endpoint ${endpoint}.${attachTimedOut ? ` ${cdpAttachTimeoutHint}` : ''}`, { cause: lastError });
       }
-      const attempt = connectOverCDP(endpoint, { headers, timeout: cdpTimeout > 0 ? Math.min(cdpTimeout, remaining) : remaining, noDefaults: true });
+      const attempt = connectOverCDP(endpoint, { headers, timeout: cdpTimeout > 0 ? Math.min(cdpTimeout, remaining) : remaining, isLocal: this.config.browser.cdpIsLocal, noDefaults: true });
       try {
         return await rejectOnAbort(() => attempt, launchFailure);
       } catch (error) {

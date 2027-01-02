@@ -747,6 +747,34 @@ describe('Config', () => {
     });
   });
 
+  describe('CDP isLocal', () => {
+    it('defaults to false and accepts CLI, env, and config file values when CDP is configured', async () => {
+      expect((await resolveConfig({})).browser.cdpIsLocal).toBe(false);
+      expect((await resolveCLIConfig({})).browser.cdpIsLocal).toBe(false);
+
+      expect((await resolveCLIConfig({ cdpEndpoint: 'http://127.0.0.1:9222', cdpIsLocal: true })).browser.cdpIsLocal).toBe(true);
+      expect((await resolveCLIConfig({ cdpLaunchCommand: './app', cdpIsLocal: true })).browser.cdpIsLocal).toBe(true);
+
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_IS_LOCAL', 'true');
+      expect((await resolveCLIConfig({ cdpEndpoint: 'http://127.0.0.1:9222' })).browser.cdpIsLocal).toBe(true);
+
+      const configFile = await writeConfigFile({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', cdpIsLocal: true } });
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_IS_LOCAL', 'false');
+      expect((await resolveCLIConfig({ config: configFile })).browser.cdpIsLocal).toBe(false);
+      expect((await resolveCLIConfig({ config: configFile, cdpIsLocal: true })).browser.cdpIsLocal).toBe(true);
+    });
+
+    it('rejects cdpIsLocal without cdpEndpoint or cdpLaunch and rejects non-boolean values', async () => {
+      await expect(resolveConfig({ browser: { cdpIsLocal: true } })).rejects.toThrow('browser.cdpIsLocal (--cdp-is-local) requires cdpEndpoint or cdpLaunch.');
+      await expect(resolveCLIConfig({ cdpIsLocal: true })).rejects.toThrow('browser.cdpIsLocal (--cdp-is-local) requires cdpEndpoint or cdpLaunch.');
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_IS_LOCAL', '1');
+      await expect(resolveCLIConfig({})).rejects.toThrow('browser.cdpIsLocal (--cdp-is-local) requires cdpEndpoint or cdpLaunch.');
+      vi.stubEnv('PLAYWRIGHT_MCP_CDP_IS_LOCAL', undefined);
+      const badConfig = await writeConfigFile({ browser: { cdpEndpoint: 'http://127.0.0.1:9222', cdpIsLocal: 'yes' } });
+      await expect(resolveCLIConfig({ config: badConfig })).rejects.toThrow('browser.cdpIsLocal must be a boolean');
+    });
+  });
+
   describe('resolveCLIConfig mobile and device emulation', () => {
     it('selects mobile emulation from the effective browser and only for local launches', async () => {
       const config = await writeConfigFile({});

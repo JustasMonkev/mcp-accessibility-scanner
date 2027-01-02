@@ -101,6 +101,13 @@ export type Config = {
     cdpEndpoint?: string;
 
     /**
+     * Whether the CDP-attached or CDP-launched browser is running locally and can read the same files as the server.
+     * When true, Playwright passes uploaded files by path instead of sending them over the connection (which has a 50 MB limit).
+     * Defaults to `false`.
+     */
+    cdpIsLocal?: boolean;
+
+    /**
      * Additional HTTP headers to send with the CDP connect request. Useful for
      * endpoints that require header-based authentication (for example
      * `{ "Authorization": "Bearer <token>" }`).
