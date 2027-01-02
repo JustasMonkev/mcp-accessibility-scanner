@@ -86,9 +86,9 @@ describe('ensureNetworkPolicyRoutes', () => {
     }
   });
 
-  it.each(['firefox'] as const)('rejects restricted %s but preserves unrestricted use', async browserName => {
-    await expect(resolveConfig({ browser: { browserName }, network: { blockedOrigins: ['example.com'] } })).rejects.toThrow('locally launched Chromium');
-    await expect(resolveConfig({ browser: { browserName } })).resolves.toMatchObject({ browser: { browserName } });
+  it('rejects restricted Firefox but preserves unrestricted use', async () => {
+    await expect(resolveConfig({ browser: { browserName: 'firefox' }, network: { blockedOrigins: ['example.com'] } })).rejects.toThrow('locally launched Chromium');
+    await expect(resolveConfig({ browser: { browserName: 'firefox' } })).resolves.toMatchObject({ browser: { browserName: 'firefox' } });
   });
 
   it.each([

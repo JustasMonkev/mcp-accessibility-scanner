@@ -18,7 +18,6 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest';
 import { chromium, type Browser } from 'playwright-core';
-import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig, type FullConfig } from '@/config';
@@ -68,7 +67,6 @@ const server = http.createServer((request, response) => {
 beforeAll(async () => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  process.stdout.write(JSON.stringify({ platform: process.platform, node: process.version, playwrightCore: playwrightCorePackage.version }) + '\n');
 });
 
 afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });

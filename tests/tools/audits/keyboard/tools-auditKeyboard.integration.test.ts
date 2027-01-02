@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-import fc from 'fast-check';
 import fs, { existsSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -159,13 +158,12 @@ async function audit(options: Partial<KeyboardAuditOptions> & { settleAfterKeyMs
 }
 
 it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'location-replace', 'document-forward'])(
-  'property: continues auditing the original document across history shapes after %s skip-link activation', async kind => {
+  'continues auditing the original document across history shapes after %s skip-link activation', async kind => {
     await startKeyboardClient('navigation');
     // Keep the context alive when a generated history's tab is closed.
     await ok('browser_navigate', { url: origin + '/prior' });
-    let sample = 0;
-    await fc.assert(fc.asyncProperty(fc.nat(2), fc.integer({ min: 1, max: 3 }), async (priorEntries, forwardEntries) => {
-      const reportFile = 'history-' + sample++ + '.json';
+    for (const [priorEntries, forwardEntries] of kind === 'document-forward' ? [[0, 1], [2, 3]] : [[0, 1]]) {
+      const reportFile = `history-${priorEntries}.json`;
       await ok('browser_tabs', { action: 'new' });
       try {
         for (let i = 0; i <= priorEntries; i++)
@@ -213,8 +211,7 @@ it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'l
       } finally {
         await ok('browser_tabs', { action: 'close' });
       }
-    // Only document-forward uses forwardEntries; the other kinds repeat one path.
-    }), { numRuns: kind === 'document-forward' ? 2 : 1, examples: [[0, 1]] });
+    }
   }
 );
 

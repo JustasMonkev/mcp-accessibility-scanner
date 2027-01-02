@@ -91,7 +91,6 @@ describe('Tab', () => {
       currentTab: vi.fn(),
       outputFile: vi.fn().mockResolvedValue('/tmp/download'),
       trackPendingDownload: vi.fn(),
-      tools: [],
       modalStateTools: [],
     } as any;
     onPageClose = vi.fn();
@@ -1265,7 +1264,7 @@ describe('renderModalStates', () => {
     { label: 'empty', states: [], expected: ['### Modal state', 'There is no modal state present'] },
     { label: 'dialog', states: dialogState, expected: ['Test dialog', 'can be handled by the "browser_handle_dialog" tool'] },
   ])('renders $label modal state', ({ states, expected }) => {
-    const mockContext = { tools: [], modalStateTools: states.length ? [dialogHandler] : [], config: { blockedTools: ['browser_file_upload'] } } as any;
+    const mockContext = { modalStateTools: states.length ? [dialogHandler] : [], config: { blockedTools: ['browser_file_upload'] } } as any;
     const text = renderModalStates(mockContext, states).join('\n');
     for (const part of expected)
       expect(text).toContain(part);

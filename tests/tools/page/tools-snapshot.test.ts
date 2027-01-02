@@ -82,7 +82,6 @@ function scanHarness(options: { violations?: any[]; markedNodes?: number; screen
   const tab = {
     page: { evaluate, screenshot, viewportSize: () => ({ width: 800, height: 600 }) },
     context: { outputFile: vi.fn(async () => '/out/annotated.png') },
-    saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot,
   };
   return {
     context: { currentTabOrDie: vi.fn().mockReturnValue(tab) },
@@ -845,7 +844,7 @@ describe.skipIf(!hasChromium)('Snapshot Tools in a real browser', () => {
           return screenshot(options);
         });
         const response = { addResult: vi.fn(), addError: vi.fn(), formatFilePath: (file: string) => file, addFileResourceLink: vi.fn(), deleteFileOnError: vi.fn() };
-        const tab = { page, context: { outputFile: async (name: string) => path.join(outputDir, name) }, saveFullPageScreenshot: Tab.prototype.saveFullPageScreenshot };
+        const tab = { page, context: { outputFile: async (name: string) => path.join(outputDir, name) } };
         const bodyBefore = await page.evaluate(() => document.body.innerHTML);
         await scanPageTool.handle({ currentTabOrDie: () => tab } as any, scanParams(), response as any);
         const bodyAfter = await page.evaluate(() => document.body.innerHTML);
