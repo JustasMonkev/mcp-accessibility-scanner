@@ -42,8 +42,8 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
   let candidateCount = 0;
   let paragraphsTruncated = 0;
   const skippedTags = new Set([
-    'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION', 'OPTGROUP', 'DATALIST',
-    'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'CANVAS', 'VIDEO', 'AUDIO', 'HEAD', 'TITLE',
+    'script', 'style', 'noscript', 'template', 'textarea', 'select', 'option', 'optgroup', 'datalist',
+    'iframe', 'frame', 'object', 'embed', 'canvas', 'video', 'audio', 'head', 'title',
   ]);
   type Box = { left: number; top: number; right: number; bottom: number };
   type Region = { element: Element; box: Box; lossX: boolean; lossY: boolean; paintX: boolean; paintY: boolean };
@@ -82,7 +82,7 @@ export async function measureTextSpacing(args: TextSpacingMeasureArgs): Promise<
         if (stoppedEarly)
           return NodeFilter.FILTER_ACCEPT;
         const el = node as Element;
-        return el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || skippedTags.has(el.tagName) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+        return el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || skippedTags.has(el.localName) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
       },
     });
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {

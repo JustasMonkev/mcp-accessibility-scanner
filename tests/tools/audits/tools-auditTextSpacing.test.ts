@@ -582,6 +582,16 @@ describe.skipIf(!hasBundledChromium)('measureTextSpacing in a real page', () => 
     check(result);
   });
 
+  it.each(['text/html', 'application/xhtml+xml'])('skips form control text in a %s document', async contentType => {
+    const page = await browser.newPage();
+    await page.goto(`data:${contentType},<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Text</p><textarea>Value</textarea></body></html>`);
+    const result = await page.evaluate(measureTextSpacing, {
+      css: textSpacingCss(textSpacingLayerPrefix + 'skip'), maxElements: 10, maxOverlapLines: 200,
+      maxNodes: 100, timeBudgetMs: 10_000, overrides: textSpacingOverrides,
+    });
+    expect(result.measured).toBe(1);
+  });
+
   it('restores styles instead of returning partial counts when overlap comparison runs out of time', async () => {
     const page = await browser.newPage();
     await page.setContent('<span>First</span><span>Second</span>');

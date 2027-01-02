@@ -279,6 +279,16 @@ it.skipIf(!canRun).each([
   expect(report.focusTrap.detected).toBe(false);
 });
 
+it.skipIf(!canRun).each(['/focus-ring?focus=html', '/focus-ring.xhtml?focus=html', '/focus-ring.xhtml?focus=body'])(
+  'does not report a focus trap when Tab wraps past the focused document root on %s', async route => {
+    await startKeyboardClient('focus-wrap');
+    await ok('browser_navigate', { url: `${origin}${route}` });
+    const { report } = await audit({ maxTabs: 4, checkTargetSize: false, checkFocusObscured: false });
+    expect(report.stops[3].id).toBe('bare');
+    expect(report.focusTrap.detected).toBe(false);
+  }
+);
+
 it.skipIf(!canRun).each(['focus-identity', 'shadow-focus', 'reverse-focus', 'trapped-focus'])(
   'distinguishes actual traps from %s traversal', async fixture => {
     await startKeyboardClient('identity');

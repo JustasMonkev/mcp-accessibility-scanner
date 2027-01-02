@@ -135,6 +135,16 @@ describe('runKeyboardFocusAudit', () => {
     expect(skipUnparseable.skipLink.activation).toMatchObject({ attempted: true, hashChanged: false });
   });
 
+  it.each(['BODY', 'html'])('reports a %s that keeps the focus, but not one that a wraparound passes', async tagName => {
+    const root = focusPoint({ role: 'document', tagName });
+    const away = { ...root, documentFallback: true };
+    const trapStep = async (sequence: FocusObservation[]) =>
+      (await auditSequence(sequence, { maxTabs: sequence.length - 1, cycleWindow: 4, checkFocusTrap: true })).focusTrap.step;
+    expect(await trapStep([away, root, root, root])).toBe(3);
+    expect(await trapStep([away, root, away, root, root, away, root, root, away])).toBeNull();
+    expect(await trapStep([away, away, away])).toBeNull();
+  });
+
   it('alternates Tab/Shift+Tab and caps issue screenshots', async () => {
     const pressKey = vi.fn<KeyboardDriver['pressKey']>(async () => undefined);
     const buttons = (n: number, extra: Partial<FocusPoint> = {}) => [
