@@ -15,19 +15,13 @@
  */
 
 import { existsSync } from 'node:fs';
-import fs from 'node:fs/promises';
 import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/client';
+import { expect, it, onTestFinished } from 'vitest';
 import { chromium } from 'playwright-core';
-import playwrightCorePackage from 'playwright-core/package.json' with { type: 'json' };
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
-import { wrapInProcess } from '@/mcp/server';
-import { testBrowserName, textOf } from '@tests/helpers/fixtures';
+import { connectInProcessClient, makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 
 // Playwright 1.63.0 answered a website's 401 challenge with the cached proxy
 // credentials after a 407 had been answered (microsoft/playwright#43482, #284).
@@ -37,71 +31,41 @@ const browser = testBrowserName();
 const canRun = !!process.env.MCP_TEST_BROWSER_NAME || existsSync(chromium.executablePath());
 
 const encoded = Buffer.from('proxy-user:proxy-secret').toString('base64');
-const siteAuthorization: (string | null)[] = [];
-let proxyAuthorized = 0;
-const site = http.createServer((request, response) => {
-  siteAuthorization.push(request.headers.authorization ?? null);
-  response.writeHead(401, { 'www-authenticate': 'Basic realm="site"', 'content-type': 'text/html' });
-  response.end('<title>Site login required</title>');
-});
-// A plain HTTP proxy that challenges with 407 until the browser authenticates.
-const proxy = http.createServer((request, response) => {
-  if (request.headers['proxy-authorization'] !== `Basic ${encoded}`) {
-    response.writeHead(407, { 'proxy-authenticate': 'Basic realm="proxy"' });
-    response.end();
-    return;
-  }
-  proxyAuthorized++;
-  const { port } = site.address() as { port: number };
-  const headers = { ...request.headers };
-  delete headers['proxy-authorization'];
-  const upstream = http.request({ host: '127.0.0.1', port, path: new URL(request.url!).pathname, method: request.method, headers }, upstreamResponse => {
-    response.writeHead(upstreamResponse.statusCode!, upstreamResponse.headers);
-    upstreamResponse.pipe(response);
-  });
-  upstream.on('error', () => response.destroy());
-  request.pipe(upstream);
-});
-let directory: string | undefined;
-let client: Client | undefined;
-
-beforeAll(async () => {
-  await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve));
-  await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
-  process.stdout.write(JSON.stringify({ platform: process.platform, browser, node: process.version, playwrightCore: playwrightCorePackage.version }) + '\n');
-});
-
-afterEach(async () => {
-  try {
-    if (client)
-      await client.callTool({ name: 'browser_close', arguments: {} });
-  } finally {
-    await client?.close();
-    if (directory)
-      await fs.rm(directory, { recursive: true, force: true });
-    client = directory = undefined;
-  }
-});
-
-afterAll(async () => {
-  for (const server of [site, proxy]) {
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
-  }
-});
 
 it.skipIf(!canRun)(`sends proxy credentials only to the proxy (${browser}) #284`, async () => {
-  directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-proxy-credentials-'));
-  const { port } = proxy.address() as { port: number };
+  const siteAuthorization: (string | null)[] = [];
+  let proxyAuthorized = 0;
+  const { port: sitePort } = await startHttpServer((request, response) => {
+    siteAuthorization.push(request.headers.authorization ?? null);
+    response.writeHead(401, { 'www-authenticate': 'Basic realm="site"', 'content-type': 'text/html' });
+    response.end('<title>Site login required</title>');
+  });
+  // A plain HTTP proxy that challenges with 407 until the browser authenticates.
+  const { port: proxyPort } = await startHttpServer((request, response) => {
+    if (request.headers['proxy-authorization'] !== `Basic ${encoded}`) {
+      response.writeHead(407, { 'proxy-authenticate': 'Basic realm="proxy"' });
+      response.end();
+      return;
+    }
+    proxyAuthorized++;
+    const headers = { ...request.headers };
+    delete headers['proxy-authorization'];
+    const upstream = http.request({ host: '127.0.0.1', port: sitePort, path: new URL(request.url!).pathname, method: request.method, headers }, upstreamResponse => {
+      response.writeHead(upstreamResponse.statusCode!, upstreamResponse.headers);
+      upstreamResponse.pipe(response);
+    });
+    upstream.on('error', () => response.destroy());
+    request.pipe(upstream);
+  });
   const config = await resolveCLIConfig({
     browser,
     headless: true,
     isolated: true,
-    outputDir: directory,
-    proxyServer: `http://proxy-user:proxy-secret@127.0.0.1:${port}`,
+    outputDir: await makeTempDir('mcp-proxy-credentials-'),
+    proxyServer: `http://proxy-user:proxy-secret@127.0.0.1:${proxyPort}`,
   });
-  client = new Client({ name: 'proxy-credentials-test', version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, contextFactory(config))));
+  const { client } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)));
+  onTestFinished(async () => { await client.callTool({ name: 'browser_close', arguments: {} }); });
 
   // A non-loopback name, so Chromium does not bypass the proxy; the second
   // navigation reuses the cached proxy answer that used to leak. Without

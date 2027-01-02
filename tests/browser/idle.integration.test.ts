@@ -14,36 +14,30 @@
  * limitations under the License.
  */
 
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { expect, it } from 'vitest';
-import { z } from 'zod';
-import { chromium, type Browser, type BrowserContext } from 'playwright-core';
+import { chromium, type BrowserContext } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveConfig } from '@/config';
 import { Context } from '@/browser/context';
-import { readDevToolsPort } from '@tests/helpers/fixtures';
+import { makeTempDir, readDevToolsPort, useChromiumBrowser } from '@tests/helpers/fixtures';
+import { openedSessionId } from '@tests/helpers/tool';
+
+const browser = useChromiumBrowser();
 
 it('reopens an idle owned context and reports recovery exactly once under each screenshot output policy', async () => {
-  const browser = await chromium.launch();
-  try {
-    for (const [policy, format] of [['allow', 'png'], ['only', 'jpeg'], ['omit', 'webp']] as const)
-      await checkIdleRecovery(browser, policy, format);
-  } finally {
-    await browser.close();
-  }
+  for (const [policy, format] of [['allow', 'png'], ['only', 'jpeg'], ['omit', 'webp']] as const)
+    await checkIdleRecovery(policy, format);
 });
 
-async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'only' | 'omit', format: string) {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-idle-owned-'));
+async function checkIdleRecovery(imageResponses: 'allow' | 'only' | 'omit', format: string) {
+  const directory = await makeTempDir('mcp-idle-owned-');
   const contexts: BrowserContext[] = [];
   const closed = Promise.withResolvers<void>();
   const config = await resolveConfig({ outputDir: directory, imageResponses, timeouts: { idle: 50, settle: 0 } });
   const backend = new BrowserServerBackend(config, {
     createContext: async () => {
-      const browserContext = await browser.newContext();
+      const browserContext = await browser.get().newContext();
       await browserContext.newPage();
       contexts.push(browserContext);
       browserContext.once('close', () => closed.resolve());
@@ -70,9 +64,7 @@ async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'on
     expect(next.isError).not.toBe(true);
     expect(next.content).not.toContainEqual(expect.objectContaining({ type: 'text', text: expect.stringContaining('released after inactivity') }));
     await new Promise<void>(resolve => contexts[1].once('close', () => resolve()));
-    const opened = await backend.callTool('browser_session_open', {});
-    expect(opened.isError).not.toBe(true);
-    const { browserSessionId } = z.object({ browserSessionId: z.string() }).parse(opened.structuredContent);
+    const browserSessionId = openedSessionId(await backend.callTool('browser_session_open', {}));
     const sessionClosed = await backend.callTool('browser_session_close', { browserSessionId });
     expect(sessionClosed.isError).not.toBe(true);
     const browserClosed = await backend.callTool('browser_close', {});
@@ -80,12 +72,11 @@ async function checkIdleRecovery(browser: Browser, imageResponses: 'allow' | 'on
     expect(contexts).toHaveLength(2);
   } finally {
     await Context.disposeAll();
-    await fs.rm(directory, { recursive: true, force: true });
   }
 }
 
 it('disconnects an idle CDP client while preserving the external page and reconnects on demand', async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-idle-cdp-'));
+  const directory = await makeTempDir('mcp-idle-cdp-');
   const external = await chromium.launchPersistentContext(directory, { headless: true, args: ['--remote-debugging-port=0'] });
   const disconnected = Promise.withResolvers<void>();
   try {
@@ -130,6 +121,5 @@ it('disconnects an idle CDP client while preserving the external page and reconn
   } finally {
     await Context.disposeAll();
     await external.close();
-    await fs.rm(directory, { recursive: true, force: true });
   }
 });

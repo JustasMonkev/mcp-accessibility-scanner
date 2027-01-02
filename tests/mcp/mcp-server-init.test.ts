@@ -16,10 +16,10 @@
 
 import fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
-import { Client } from '@modelcontextprotocol/client';
 import { isJSONRPCResponse, type JSONRPCResponse } from '@modelcontextprotocol/server';
 import { createServer, type ServerBackend } from '@/mcp/server';
 import { InProcessTransport } from '@/mcp/inProcessTransport';
+import { connectInProcessClient } from '@tests/helpers/fixtures';
 
 function createBackend() {
   return {
@@ -93,19 +93,13 @@ describe('mcp server lazy initialization', () => {
 
   it('still initializes from the handshake with the client identity', async () => {
     const backend = createBackend();
-    const server = createServer('Test', '1.0.0', backend, false);
-    const client = new Client({ name: 'test-client', version: '1.0.0' });
-    await client.connect(new InProcessTransport(server));
-    try {
-      const { tools } = await client.listTools();
-      expect(tools).toEqual([]);
-      await client.callTool({ name: 'some_tool', arguments: {} });
-      // The handshake path and the request path share one initialization.
-      expect(backend.initialize).toHaveBeenCalledTimes(1);
-      expect(backend.initialize.mock.calls[0][1]).toMatchObject({ name: 'test-client', version: '1.0.0' });
-    } finally {
-      await client.close();
-    }
+    const { client } = await connectInProcessClient(backend, { name: 'test-client', version: '1.0.0' });
+    const { tools } = await client.listTools();
+    expect(tools).toEqual([]);
+    await client.callTool({ name: 'some_tool', arguments: {} });
+    // The handshake path and the request path share one initialization.
+    expect(backend.initialize).toHaveBeenCalledTimes(1);
+    expect(backend.initialize.mock.calls[0][1]).toMatchObject({ name: 'test-client', version: '1.0.0' });
   });
 
   it('shares each lazy-init attempt across a mixed burst and retries only failed attempts', async () => {

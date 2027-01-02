@@ -37,12 +37,8 @@ describe.skipIf(!await canLaunchBundledChromium() || !await canLaunchBundledChro
     const config = await resolveCLIConfig({ browser: 'chromium', headless: true, sandbox: false, saveTrace: true, timeoutSettle: 0, outputDir: root, ...options(root) } satisfies CLIOptions);
     if (tracesDir)
       config.browser.launchOptions = { ...config.browser.launchOptions, tracesDir: path.join(root, tracesDir) };
-    const { client } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)));
+    const { client, callOkText: call } = await connectInProcessClient(new BrowserServerBackend(config, contextFactory(config)));
     onTestFinished(async () => { await client.callTool({ name: 'browser_close', arguments: {} }).catch(() => {}); });
-    const call = async (name: string, args = {}) => {
-      const result = await client.callTool({ name, arguments: args });
-      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
-    };
 
     await call('browser_navigate', { url: origin });
     const url = stderr.mock.calls.flat().join('\n').match(/Trace viewer listening on (\S+)/)?.[1];

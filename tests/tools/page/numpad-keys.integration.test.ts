@@ -36,25 +36,29 @@ const presses = [
 
 type RecordedEvent = { type: string, key: string, code: string, location: number, keyCode: number };
 
-it(`records numpad key events delivered by browser_press_key (${browserName}, #244)`, async () => {
+async function openPage(html: string, focused: string, settle: number) {
   const browser = await playwright[browserName].launch();
   onTestFinished(() => browser.close());
   const context = await browser.newContext();
   const page = await context.newPage();
-  await page.setContent(`<textarea aria-label="Numpad target"></textarea><script>
+  await page.setContent(html);
+  await page.focus(focused);
+  const backend = new BrowserServerBackend(await resolveConfig({ timeouts: { settle } }), {
+    createContext: async () => ({ browserContext: context, close: async () => context.close() }),
+  });
+  onTestFinished(() => backend.serverClosed());
+  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  return { page, backend };
+}
+
+it(`records numpad key events delivered by browser_press_key (${browserName}, #244)`, async () => {
+  const { page, backend } = await openPage(`<textarea aria-label="Numpad target"></textarea><script>
     window.recorded = [];
     for (const type of ['keydown', 'keyup'])
       document.querySelector('textarea').addEventListener(type, event => window.recorded.push({
         type, key: event.key, code: event.code, location: event.location, keyCode: event.keyCode,
       }));
-  </script>`);
-  await page.focus('textarea');
-  const config = await resolveConfig({ timeouts: { settle: 0 } });
-  const backend = new BrowserServerBackend(config, {
-    createContext: async () => ({ browserContext: context, close: async () => context.close() }),
-  });
-  onTestFinished(() => backend.serverClosed());
-  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  </script>`, 'textarea', 0);
   // Adopts the prepared page as the current tab, as a client's first look would.
   const snapshot = await backend.callTool('browser_snapshot', {});
   expect(JSON.stringify(snapshot.content)).toContain('Numpad target');
@@ -97,21 +101,11 @@ it(`records numpad key events delivered by browser_press_key (${browserName}, #2
 });
 
 it(`releases the keys of a shortcut that ends in an unknown key (${browserName}, #503)`, async () => {
-  const browser = await playwright[browserName].launch();
-  onTestFinished(() => browser.close());
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  await page.setContent(`<input><script>
+  const { page, backend } = await openPage(`<input><script>
     window.recorded = [];
     for (const type of ['keydown', 'keyup'])
       addEventListener(type, event => window.recorded.push([type, event.key, event.shiftKey, event.altKey, event.repeat]));
-  </script>`);
-  await page.focus('input');
-  const backend = new BrowserServerBackend(await resolveConfig({ timeouts: { settle: 50 } }), {
-    createContext: async () => ({ browserContext: context, close: async () => context.close() }),
-  });
-  onTestFinished(() => backend.serverClosed());
-  await backend.initialize({ notifyToolListChanged: async () => {} }, { name: 'vitest', version: '1.0.0' });
+  </script>`, 'input', 50);
   await backend.callTool('browser_tabs', { action: 'list' });
 
   const recordedAfter = async (key: string) => {

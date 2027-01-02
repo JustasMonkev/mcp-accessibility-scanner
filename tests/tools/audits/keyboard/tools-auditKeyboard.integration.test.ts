@@ -17,16 +17,13 @@
 import fc from 'fast-check';
 import fs, { existsSync } from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/client';
+import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 import { chromium, firefox, webkit, type Browser } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { resolveCLIConfig } from '@/config';
 import type { KeyboardAuditOptions } from '@/tools/audits/auditKeyboard';
-import { wrapInProcess } from '@/mcp/server';
-import { listenOnLoopback, testBrowserName, textOf } from '@tests/helpers/fixtures';
+import { connectInProcessClient, listenOnLoopback, makeTempDir, testBrowserName } from '@tests/helpers/fixtures';
 
 const browserTypes = { chromium, firefox, webkit };
 const browser = testBrowserName();
@@ -122,27 +119,14 @@ const server = http.createServer((request, response) => {
 });
 let origin: string;
 let sharedBrowser: Browser | undefined;
-let directory: string | undefined;
-let client: Client | undefined;
+let directory: string;
+let ok: Awaited<ReturnType<typeof connectInProcessClient>>['callOkText'];
 
 beforeAll(async () => {
   origin = `http://127.0.0.1:${await listenOnLoopback(server)}`;
   if (canRun) {
     const baseConfig = await resolveCLIConfig({ browser, headless: true, isolated: true });
     sharedBrowser = await browserTypes[browser].launch(baseConfig.browser.launchOptions);
-  }
-});
-
-afterEach(async () => {
-  try {
-    if (client)
-      await client.callTool({ name: 'browser_close', arguments: {} });
-  } finally {
-    await client?.close();
-    if (directory)
-      await fs.promises.rm(directory, { recursive: true, force: true });
-    client = undefined;
-    directory = undefined;
   }
 });
 
@@ -153,7 +137,7 @@ afterAll(async () => {
 });
 
 async function startKeyboardClient(label: string) {
-  directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), `audit-keyboard-${label}-`));
+  directory = await makeTempDir(`audit-keyboard-${label}-`);
   const config = await resolveCLIConfig({ browser, headless: true, isolated: true, outputDir: directory, timeoutSettle: 0 });
   const factory = {
     ownsBrowser: true,
@@ -163,21 +147,15 @@ async function startKeyboardClient(label: string) {
       return { browserContext, close: () => browserContext.close() };
     },
   };
-  client = new Client({ name: `keyboard-${label}-test`, version: '1' });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, factory)));
+  const connection = await connectInProcessClient(new BrowserServerBackend(config, factory));
+  onTestFinished(async () => { await connection.client.callTool({ name: 'browser_close', arguments: {} }); });
+  ok = connection.callOkText;
 }
 
 async function audit(options: Partial<KeyboardAuditOptions> & { settleAfterKeyMs?: number }, reportFile = 'keyboard.json') {
   const summary = await ok('audit_keyboard', { ...options, reportFile });
-  const report = JSON.parse(await fs.promises.readFile(path.join(directory!, reportFile), 'utf8'));
+  const report = JSON.parse(await fs.promises.readFile(path.join(directory, reportFile), 'utf8'));
   return { report, summary };
-}
-
-async function ok(name: string, args = {}) {
-  const result = await client!.callTool({ name, arguments: args });
-  const text = textOf(result);
-  expect(result.isError, text).not.toBe(true);
-  return text;
 }
 
 it.skipIf(!canRun).each(['replace', 'push', 'fragment', 'document', 'reload', 'location-replace', 'document-forward'])(

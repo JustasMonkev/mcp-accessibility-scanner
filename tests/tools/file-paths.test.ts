@@ -40,15 +40,9 @@ function outputContext(config: Context['config'], page: Page) {
 describe('output path rendering with real files', () => {
   const browser = useChromiumBrowser();
 
-  async function newPage() {
-    const page = await browser.get().newPage();
-    onTestFinished(() => page.close());
-    return page;
-  }
-
   it('writes a PDF to a distinct generated filename for each call', async () => {
     const outputDir = await makeTempDir('mcp-pdf-output-');
-    const page = await newPage();
+    const page = await browser.newPage();
     const config = await resolveConfig({ outputDir, filePaths: 'absolute' });
     const context = outputContext(config, page);
     const tool = toolByName(screenshotTools, 'browser_pdf_save');
@@ -82,7 +76,7 @@ describe('output path rendering with real files', () => {
       const reportPath = await outputFile(config, 'report #1.json');
       if (!configuredDir)
         onTestFinished(() => fs.rm(path.dirname(path.resolve(reportPath)), { recursive: true, force: true }));
-      const page = await newPage();
+      const page = await browser.newPage();
       const context = outputContext(config, page);
       const display = (file: string) => filePaths === 'absolute' ? path.resolve(file)
         : filePaths === 'relative' ? path.relative(process.cwd(), path.resolve(file)) : file;

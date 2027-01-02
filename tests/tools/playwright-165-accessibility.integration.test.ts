@@ -18,14 +18,12 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { Client } from '@modelcontextprotocol/client';
 import { chromium } from 'playwright-core';
 import type { BrowserContextOptions } from 'playwright-core';
 import { BrowserServerBackend } from '@/browserServerBackend';
 import { contextFactory } from '@/browser/browserContextFactory';
 import { resolveCLIConfig } from '@/config';
-import { wrapInProcess } from '@/mcp/server';
-import { makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
+import { connectInProcessClient, makeTempDir, startHttpServer, testBrowserName, textOf } from '@tests/helpers/fixtures';
 
 const requestedBrowser = process.env.MCP_TEST_BROWSER_NAME;
 const browser = testBrowserName();
@@ -75,15 +73,8 @@ async function setup(device?: string, contextOptions: BrowserContextOptions = {}
       throw error;
     }
   };
-  const client = new Client({ name: 'playwright-165-test', version: '1' });
-  onTestFinished(async () => {
-    try {
-      await client.callTool({ name: 'browser_close', arguments: {} });
-    } finally {
-      await client.close();
-    }
-  });
-  await client.connect(await wrapInProcess(new BrowserServerBackend(config, factory)));
+  const { client } = await connectInProcessClient(new BrowserServerBackend(config, factory));
+  onTestFinished(async () => { await client.callTool({ name: 'browser_close', arguments: {} }); });
 
   async function call(name: string, args = {}) {
     const result = await client.callTool({ name, arguments: args });
