@@ -131,6 +131,9 @@ async function launchWithDiscardedTab() {
   profiles.push(profile);
   const child = spawn(chromium.executablePath(), [
     `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
+    // Match Playwright's launch defaults: Chromium 160 can crash on chrome://discards
+    // with field trials enabled, and macOS Keychain prompts can block the fixture pages.
+    '--disable-field-trial-config', '--use-mock-keychain',
     '--no-first-run', '--no-default-browser-check', `${origin}/healthy`,
   ], { detached: true, stdio: 'ignore' });
   processes.push(child);
